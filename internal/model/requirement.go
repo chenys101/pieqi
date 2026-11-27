@@ -43,6 +43,43 @@ const (
 	PathS2 ExecutionPath = "s2" // 完整 Collaboration Plane
 )
 
+// SolutionPreference 建需求时用户对「实现方式」的态度（C1 三选一）。
+//
+// 它记的是**用户脑子里有没有东西**，不是「系统里有几条路」：
+// 方案数、执行路径这些是 Solution 章的**产物**（写进 design.md），不落库为需求字段。
+// 所以这里只有三种态度，没有「路径 A / 路径 B」。
+type SolutionPreference string
+
+const (
+	// SolutionAuto 没想过，按你的判断来（默认）：agent 按 D6 自己决定要不要给对比。
+	SolutionAuto SolutionPreference = "auto"
+	// SolutionUserIdea 用户已有想法：Solution 章不出方案卡，直接按 SolutionIdea 拆票。
+	SolutionUserIdea SolutionPreference = "user_idea"
+	// SolutionForceCompare 用户没想法但要对比：强制给两条路，各自写代价。
+	SolutionForceCompare SolutionPreference = "force_compare"
+)
+
+// Normalize 空值归 auto —— 历史需求与「用户没碰过这一栏」都是同一件事。
+func (p SolutionPreference) Normalize() SolutionPreference {
+	switch p {
+	case SolutionUserIdea, SolutionForceCompare, SolutionAuto:
+		return p
+	case "":
+		return SolutionAuto
+	default:
+		return p // 交给 Valid 拒绝，别在这里静默改成合法值
+	}
+}
+
+// Valid 是否是受支持的取值。
+func (p SolutionPreference) Valid() bool {
+	switch p {
+	case "", SolutionAuto, SolutionUserIdea, SolutionForceCompare:
+		return true
+	}
+	return false
+}
+
 // Requirement 协作平面的需求容器（文件夹 + 验收总账）。ADR-0021。
 type Requirement struct {
 	ID           string            `json:"id"`
@@ -59,6 +96,11 @@ type Requirement struct {
 	// 未手填时系统生成 feature/<年月日>/<id8> 并从默认基线拉出。
 	// 各实现/test 票 worktree 以此为 base；合入目标也是它，不是 main。
 	IntegrationBranch string `json:"integration_branch,omitempty"`
+	// SolutionPreference / SolutionIdea：建需求时那个「实现方式你现在有想法吗」的答案。
+	// user_idea 时 SolutionIdea 存用户原话，Solution 章据此不出方案卡、直接拆票；
+	// 其余两态 SolutionIdea 为空（用户没描述，不该编一段出来）。
+	SolutionPreference SolutionPreference `json:"solution_preference,omitempty"`
+	SolutionIdea       string             `json:"solution_idea,omitempty"`
 	// Path 执行路径 S0/S1/S2；空 = 历史需求，按 S2 行为兼容。
 	Path ExecutionPath `json:"path,omitempty"`
 	// WorkflowID / WorkflowVersion 创建时钉死的流程包；跑中不可偷换。

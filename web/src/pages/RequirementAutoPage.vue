@@ -469,6 +469,8 @@ const tabs = computed(() => {
           :checks="checks"
           :blockers="blockers"
           :publish-blocked="publishBlocked"
+          :solution-preference="req?.solution_preference"
+          :solution-idea="req?.solution_idea"
           :starting="busy"
           @answer="answer"
           @send="sendText"

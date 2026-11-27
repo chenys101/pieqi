@@ -99,3 +99,65 @@ describe('新建需求材料门禁与入口分立', () => {
     app.unmount()
   })
 })
+
+describe('C1：实现方式三选一（建需求只问当场知道的事）', () => {
+  beforeEach(() => {
+    isMobile.value = false
+    document.body.innerHTML = ''
+  })
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  async function settle() {
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+  }
+
+  function type(host: HTMLElement, testid: string, value: string) {
+    const el = host.querySelector(`[data-testid="${testid}"]`) as HTMLInputElement | HTMLTextAreaElement
+    el.value = value
+    el.dispatchEvent(new Event('input'))
+  }
+
+  it('三档齐、默认最后一档；选「有想法」没说清思路时拦住', async () => {
+    const { host, app } = mount(NewRequirementPage)
+    await settle()
+
+    const radios = host.querySelectorAll('input[name="solution-pref"]') as NodeListOf<HTMLInputElement>
+    expect(radios.length, '应该是 auto / user_idea / force_compare 三档').toBe(3)
+    // 默认「没想过，按你的判断来」：不问出来的默认值才是真默认值
+    expect(radios[2].checked).toBe(true)
+    expect(host.textContent).toContain('实现方式你现在有想法吗？')
+
+    // 路径/流程包不再摆在这一步让人选
+    expect(host.querySelector('[data-testid="path-s1"]')).toBeNull()
+    expect(host.querySelector('[data-testid="path-s2"]')).toBeNull()
+
+    // 填到只差「思路」这一步
+    type(host, 'new-requirement-title', 'Bot 创建流程')
+    type(host, 'new-requirement-project', 'D://repo')
+    type(host, 'new-requirement-ac', '用户能一键建 Bot')
+    await settle()
+
+    const submit = host.querySelector('[data-testid="new-requirement-submit"]') as HTMLButtonElement
+    expect(submit.disabled, '默认档不需要额外输入').toBe(false)
+
+    // 选 A：不给描述就等于既不让 agent 沿用思路、又告诉它别给方案
+    radios[0].checked = true
+    radios[0].dispatchEvent(new Event('change'))
+    await settle()
+
+    const idea = host.querySelector('[data-testid="new-requirement-solution-idea"]')
+    expect(idea, '选 A 必须出现描述框').not.toBeNull()
+    expect(submit.disabled).toBe(true)
+    expect(host.querySelector('[data-testid="new-requirement-block-reason"]')?.textContent).toContain('思路')
+
+    type(host, 'new-requirement-solution-idea', '复用现成 webhook 客户端')
+    await settle()
+    expect(submit.disabled).toBe(false)
+
+    app.unmount()
+  })
+})

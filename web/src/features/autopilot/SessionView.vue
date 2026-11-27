@@ -42,6 +42,9 @@ const props = defineProps<{
   blockers: SelfCheck[]
   /** 后端门禁给的阻断项（PublishBlockers），原样展示 */
   publishBlocked?: string[]
+  /** 建需求时「实现方式你有想法吗」的答案，决定 Solution 章走哪一态 */
+  solutionPreference?: string
+  solutionIdea?: string
   starting: boolean
 }>()
 
@@ -249,7 +252,12 @@ const composerChips = computed<ApChip[]>(() => {
               :group-summary="groupSummary"
               :open-doc="() => emit('openDoc')"
             />
-            <ChapterSolution v-else-if="b.key === 'solution'" :assertions="assertions" />
+            <ChapterSolution
+              v-else-if="b.key === 'solution'"
+              :assertions="assertions"
+              :preference="solutionPreference"
+              :idea="solutionIdea"
+            />
             <ChapterEngineering
               v-else
               :change-points="changePoints"

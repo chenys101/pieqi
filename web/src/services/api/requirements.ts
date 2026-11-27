@@ -7,6 +7,7 @@ import type {
   ProposedTaskNode,
   Requirement,
   RequirementOutcome,
+  SolutionPreference,
   SuggestOutcome,
 } from '@/types/requirement'
 import type { TaskDto, TaskGroupDto } from '@/types/api'
@@ -29,6 +30,9 @@ export async function createRequirement(body: {
   acceptance?: Array<{ id: string; text: string; verifiable?: boolean }>
   path?: 's0' | 's1' | 's2'
   workflow_id?: string
+  /** 不传 = auto；user_idea 必须同时给 solution_idea，否则后端 400 */
+  solution_preference?: SolutionPreference
+  solution_idea?: string
 }): Promise<Requirement> {
   return request<Requirement>('/requirements', { method: 'POST', body })
 }

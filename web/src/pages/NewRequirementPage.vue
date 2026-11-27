@@ -1,12 +1,13 @@
 <script setup lang="ts">
 // 新建需求：只服务「已有材料」。说明|AC 至少一侧；一句话走新建任务（入口分立）。
 //
-// 交互取舍（为什么不把字段一次铺开）：
-//   「叫什么 / 在哪做 / 怎样算完成」是**输入**，必须当场答；
-//   「执行路径 / 流程包 / 需求分支」是**决策**——三者都有默认值，答不出也照样能建。
-//   把它们平铺在主路径上，等于逼用户先做技术选型再填标题，所以收进默认折叠的「高级」，
-//   折叠标题上仍给出当前生效值摘要（S1 · 包@版本 · 分支），信息不丢、注意力不抢。
+// 交互取舍：**把不同时间点才能答的问题拆开**。
+//   「叫什么 / 在哪做 / 怎样算完成 / 实现方式你有没有想法」是**此刻**就能答的 —— 摆在主路径上；
+//   「走 S1 还是 S2 / 用哪个流程包」要的是「这条需求多大、几个人干」，此刻根本不存在，
+//   摆上来只会让所有人点默认值 —— 那不是选择，是噪音。所以它们退成自动判 + 一行说明。
+//   真正需要对比方案的时刻在 Solution 章（那时调研结果在手，用户才有资格拍）。
 //
+// 分支仍留在「高级」（有默认值、可覆盖），折叠标题上给当前生效值摘要，信息不丢、注意力不抢。
 // 分支在这里填会顺带 PATCH 一次：填了分支，详情页那块橙色「先登记合入分支」就不会再出现
 // —— 同一件事不问第二遍。PATCH 失败不阻塞创建（需求已经建成，去详情页补即可）。
 import { computed, onMounted, ref, watch } from 'vue'
@@ -14,14 +15,13 @@ import { useRouter } from 'vue-router'
 import ContentColumn from '@/components/layout/ContentColumn.vue'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
-import Select from '@/components/ui/Select.vue'
 import Textarea from '@/components/ui/Textarea.vue'
 import { useResponsive } from '@/composables/useResponsive'
 import { createRequirement, patchRequirement } from '@/services/api/requirements'
 import { getSettings } from '@/services/api/settings'
-import { listWorkflows, type WorkflowSummary } from '@/services/api/workflows'
+import { listWorkflows } from '@/services/api/workflows'
 import { useNotificationStore } from '@/stores/notification'
-import type { ExecutionPath } from '@/types/requirement'
+import type { ExecutionPath, SolutionPreference } from '@/types/requirement'
 import { branchName, branchPlaceholder } from '@/utils/branch'
 import { ApiError } from '@/services/api/client'
 
@@ -40,17 +40,32 @@ const submitting = ref(false)
 const projectEditing = ref(false)
 
 const path = ref<ExecutionPath>('s1')
-const suggestedPath = ref<ExecutionPath>('s1')
-const heuristicHint = ref('有定案必要但单仓 → 建议 S1')
-const workflows = ref<WorkflowSummary[]>([])
 const workflowId = ref('')
 const integrationBranch = ref('')
 /** 人改过分支就停掉自动派生 —— 别跟人抢输入框 */
 const branchTouched = ref(false)
 const dupExisting = ref<{ id: string; title: string } | null>(null)
-const pathTouched = ref(false)
 
-const selectedPack = computed(() => workflows.value.find((w) => w.id === workflowId.value))
+/**
+ * ③「实现方式你现在有想法吗」—— 建需求这一步唯一新增的问题。
+ *
+ * 为什么只问这一个：标题/项目/需求内容是**用户此刻就知道的事**；执行路径、流程包、要不要
+ * 多方案都是**调研之后才有答案的事**。把它们摆在这一步，等于逼用户先做完设计再填表单，
+ * 于是所有人都点默认值 —— 那不是选择，是噪音。所以这里只留一个能当场答的问题，
+ * 剩下的交给 Solution 章：那里的答案会带上证据，用户也更有资格拍。
+ */
+const solutionPref = ref<SolutionPreference>('auto')
+const solutionIdea = ref('')
+
+const SOLUTION_OPTIONS: {
+  value: SolutionPreference
+  label: string
+  hint: string
+}[] = [
+  { value: 'user_idea', label: '有，我说一下', hint: '直接按你的思路拆票，不再给方案对比' },
+  { value: 'force_compare', label: '没有，你调研后给我对比', hint: '强制给两条路，各自写清代价' },
+  { value: 'auto', label: '没想过，按你的判断来', hint: '默认；Agent 自己判断要不要对比' },
+]
 
 const acLines = computed(() =>
   acText.value
@@ -63,12 +78,9 @@ const hasMaterial = computed(() => !!(body.value.trim() || acText.value.trim()))
 
 /** 高级折叠标题上的「当前生效值」摘要：不展开也知道自己在用什么 */
 const branchUnset = computed(() => !integrationBranch.value.trim())
-const pathSummary = computed(() => {
-  const p = path.value === 's2' ? 'S2 协作平面' : 'S1 轻量'
-  const pack = selectedPack.value
-  const packText = pack ? `${pack.id}@${pack.version}` : workflowId.value || '默认包'
-  return `${p} · ${packText}`
-})
+/** 路径不再让人选，但仍要让人看得见「这条需求会怎么跑」 */
+const pathLabel = computed(() => (path.value === 's2' ? 'S2 协作平面' : 'S1 轻量'))
+const autoSummary = computed(() => `自动：${pathLabel.value}`)
 
 const projectLabel = computed(() => projectPath.value.trim())
 
@@ -110,24 +122,13 @@ const newTaskQuery = computed(() => {
 
 function recomputeHeuristic() {
   const lines = acLines.value
-  const bodyLen = body.value.trim().length
   const multi =
     /多模块|多仓|前后端|frontend|backend|微服务/i.test(body.value) ||
     /多模块|多仓/.test(title.value)
-  let next: ExecutionPath = 's1'
-  let hint = '单仓、有定案必要 · 建议 S1'
-  if (lines.length >= 5 || multi) {
-    next = 's2'
-    hint = 'AC≥5 或多仓/多角色 · 建议 S2'
-  } else if (!hasMaterial.value || (lines.length <= 3 && bodyLen < 200 && !multi)) {
-    next = 's1'
-    hint = '材料偏短 · 仍可建；只有一句话时建议先建任务'
-  }
-  suggestedPath.value = next
-  heuristicHint.value = hint
-  if (!pathTouched.value) {
-    path.value = next
-  }
+  // 路径不问人了，但**不能没有**：S2 会多开几个角色、多几条并行语义。
+  // 所以还是按可见的材料量自动判 —— 这也是规格里「按规模自动判」在当前没有
+  // 规模估算引擎时的诚实实现：判据是能数出来的东西（AC 条数 / 多仓字样），不是猜。
+  path.value = lines.length >= 5 || multi ? 's2' : 's1'
 }
 
 watch([acText, body, title], () => recomputeHeuristic())
@@ -139,7 +140,7 @@ onMounted(async () => {
     if (!projectPath.value && s.default_project_path) {
       projectPath.value = s.default_project_path
     }
-    workflows.value = wf.workflows
+    // 流程包仍要钉一个（创建时定版本，跑中不可换）；只是不再摆在这一步让人挑
     workflowId.value =
       s.default_workflow_id || wf.default_id || wf.workflows.find((w) => w.is_default)?.id || 's1-plan-serial'
   } catch {
@@ -152,7 +153,18 @@ const canSubmit = computed(
     !!title.value.trim() &&
     !!projectPath.value.trim() &&
     hasMaterial.value &&
+    !solutionBlockReason.value &&
     !submitting.value,
+)
+
+/**
+ * 选了「有，我说一下」却什么都没说 —— 这不是一个更省事的状态，是一个 agent 无法执行的状态：
+ * 它既不能沿用用户思路，又被告知不要给方案。所以拦在这里，而不是建完再补。
+ */
+const solutionBlockReason = computed(() =>
+  solutionPref.value === 'user_idea' && !solutionIdea.value.trim()
+    ? '选「有，我说一下」时请写下你的思路，或改成最后一档让 Agent 自己判断'
+    : '',
 )
 
 const submitBlockReason = computed(() => {
@@ -160,6 +172,7 @@ const submitBlockReason = computed(() => {
   if (!title.value.trim()) return '请先填写标题'
   if (!projectPath.value.trim()) return '请先填写项目路径'
   if (!hasMaterial.value) return '请填写说明或至少一条验收标准'
+  if (solutionBlockReason.value) return solutionBlockReason.value
   return ''
 })
 
@@ -170,10 +183,12 @@ function onAdvToggle() {
   requestAnimationFrame(() => advEl.value?.scrollIntoView({ block: 'end', behavior: 'smooth' }))
 }
 
-function pickPath(p: 's1' | 's2') {
-  pathTouched.value = true
-  path.value = p
-}
+/** 选 A 时把描述框滚进视口（它可能正好在折叠区下方，点完看不到输入框等于没点） */
+const ideaEl = ref<HTMLElement | null>(null)
+watch(solutionPref, (v) => {
+  if (v !== 'user_idea') return
+  requestAnimationFrame(() => ideaEl.value?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }))
+})
 
 async function submit() {
   if (!canSubmit.value) return
@@ -190,8 +205,12 @@ async function submit() {
       body: body.value.trim(),
       project_path: projectPath.value.trim(),
       acceptance: acceptance.length ? acceptance : undefined,
+      // 路径与流程包不再让人选，但照旧提交：自动判出来的值也要落库，
+      // 否则「不问」就变成「没值」，后端只能按历史兼容行为瞎猜。
       path: path.value === 's2' ? 's2' : 's1',
       workflow_id: workflowId.value || undefined,
+      solution_preference: solutionPref.value,
+      solution_idea: solutionPref.value === 'user_idea' ? solutionIdea.value.trim() : undefined,
     })
     // 分支：创建接口不收这个字段，单独 PATCH 一次。
     // 失败只提示、不回滚 —— 需求已经建成，分支可以到详情页补，别让用户重填整张表。
@@ -332,7 +351,55 @@ async function submit() {
             </label>
           </section>
 
-          <!-- ④ 决策项：有默认值，不挡路；折叠标题上带当前值 -->
+          <!-- ④ 实现方式：建需求这一步唯一新增的问题。
+               只问「你脑子里有没有东西」——有答案、且答错代价低；方案对比留在调研之后。 -->
+          <fieldset class="space-y-2" data-testid="new-requirement-solution-pref">
+            <legend class="text-[11.5px] font-medium text-text-secondary">实现方式你现在有想法吗？</legend>
+            <div class="space-y-1.5">
+              <label
+                v-for="o in SOLUTION_OPTIONS"
+                :key="o.value"
+                class="flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2 transition-colors"
+                :class="
+                  solutionPref === o.value
+                    ? 'border-accent bg-accent/5'
+                    : 'border-border bg-surface/50 hover:border-border-strong'
+                "
+              >
+                <input
+                  type="radio"
+                  name="solution-pref"
+                  class="mt-[3px] h-3.5 w-3.5 shrink-0 accent-accent"
+                  :value="o.value"
+                  :checked="solutionPref === o.value"
+                  :data-testid="`solution-pref-${o.value}`"
+                  @change="solutionPref = o.value"
+                />
+                <span class="min-w-0">
+                  <span
+                    class="block text-[12.5px]"
+                    :class="solutionPref === o.value ? 'font-medium text-text' : 'text-text-secondary'"
+                  >
+                    {{ o.label }}<span v-if="o.value === 'auto'" class="text-muted">（默认）</span>
+                  </span>
+                  <span class="mt-0.5 block text-[11px] leading-relaxed text-muted">{{ o.hint }}</span>
+                </span>
+              </label>
+            </div>
+            <div v-if="solutionPref === 'user_idea'" ref="ideaEl" class="space-y-1.5 pl-6">
+              <Textarea
+                v-model="solutionIdea"
+                :rows="3"
+                placeholder="比如：复用现成的 webhook 客户端，不引新依赖"
+                data-testid="new-requirement-solution-idea"
+              />
+              <span class="block text-[11px] text-muted">
+                写清打算怎么改。Solution 章不再给方案对比，直接按这段拆票。
+              </span>
+            </div>
+          </fieldset>
+
+          <!-- ⑤ 决策项：有默认值，不挡路；折叠标题上带当前值 -->
           <details
             ref="advEl"
             class="group border-t border-border pt-3"
@@ -351,7 +418,7 @@ async function submit() {
               </svg>
               <span class="font-medium text-text-secondary">高级</span>
               <span class="min-w-0 flex-1 truncate text-[11px] text-muted" data-testid="new-requirement-advanced-summary">
-                {{ pathSummary }} ·
+                {{ autoSummary }} ·
                 <span class="text-muted" data-testid="new-requirement-branch-summary">{{ branchUnset ? '分支留空自动生成' : integrationBranch.trim() }}</span>
               </span>
             </summary>
@@ -375,40 +442,14 @@ async function submit() {
                 </span>
               </label>
 
-              <div class="space-y-1.5">
-                <span class="text-[11.5px] text-text-secondary">执行路径</span>
-                <div class="inline-flex gap-0.5 rounded-md bg-surface-inset p-[3px]" role="group" aria-label="执行路径">
-                  <button
-                    v-for="p in [
-                      { value: 's1' as const, label: 'S1 轻量', note: '先定案再串行' },
-                      { value: 's2' as const, label: 'S2 协作平面', note: '多角色 / 多仓' },
-                    ]"
-                    :key="p.value"
-                    type="button"
-                    class="rounded px-2.5 py-1 text-[12px] transition-colors"
-                    :class="path === p.value ? 'bg-surface font-medium text-text shadow-xs' : 'text-muted hover:text-text'"
-                    :aria-pressed="path === p.value"
-                    :data-testid="`path-${p.value}`"
-                    @click="pickPath(p.value)"
-                  >
-                    {{ p.label }}
-                    <span v-if="suggestedPath === p.value" class="ml-0.5 text-[10px] text-accent">建议</span>
-                  </button>
-                </div>
-                <p class="text-[11px] text-muted">{{ heuristicHint }}</p>
-              </div>
-
-              <div class="flex flex-wrap items-center gap-2">
-                <span class="text-[11.5px] text-text-secondary">流程包</span>
-                <Select v-model="workflowId" size="sm" class="max-w-[220px]" aria-label="流程包">
-                  <option v-for="w in workflows" :key="w.id" :value="w.id">
-                    {{ w.label }} @{{ w.version }}
-                  </option>
-                </Select>
-                <RouterLink class="text-[11px] text-accent underline-offset-2 hover:underline" to="/settings">
-                  管理…
-                </RouterLink>
-              </div>
+              <!-- 执行路径与流程包不再让人选：它们需要「这条需求多大、要几个人」这种
+                   此刻还不存在的知识。收起成一行说明，值照旧落库（见 submit）。 -->
+              <p class="text-[11px] leading-relaxed text-muted" data-testid="new-requirement-auto-note">
+                执行路径与流程包按材料自动定（当前 <span class="text-text-secondary">{{ pathLabel }}</span>，
+                判据是 AC 条数与是否多仓），这一步不用做技术选型；要换到
+                <RouterLink class="text-accent underline-offset-2 hover:underline" to="/settings">设置</RouterLink>
+                改默认流程包。
+              </p>
             </div>
           </details>
 

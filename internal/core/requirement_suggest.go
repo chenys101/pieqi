@@ -149,6 +149,18 @@ func buildSplitSuggestPrompt(r *model.Requirement, s *RequirementStore) string {
 		b.WriteString("**合入目标（已登记，禁止改猜）**：`" + br + "`\n")
 		b.WriteString("禁止把 `task/` 任务 worktree 分支当作合入目标。\n")
 	}
+	// 「实现方式你有想法吗」的答案要进 prompt —— 否则用户在入口选的态在拆票这一步被静默丢掉，
+	// 他选了「我有想法」，拿回来的还是一张方案对比卡。
+	switch r.SolutionPreference.Normalize() {
+	case model.SolutionUserIdea:
+		b.WriteString("**实现方式（用户已有想法，已定）**：\n")
+		b.WriteString(r.SolutionIdea + "\n")
+		b.WriteString("不要另起方案、不要给「方案 A / 方案 B」对比，直接按上面的思路拆票；" +
+			"若你认为这条思路不可行，用 blocked 说明原因并发问，不要擅自换一条。\n")
+	case model.SolutionForceCompare:
+		b.WriteString("**实现方式（用户要求对比）**：先给出两条可行路线及各自代价（各自要放弃什么、" +
+			"返工风险在哪），等用户选完再定拆分。\n")
+	}
 	b.WriteString("\n")
 	if len(r.Acceptance) > 0 {
 		b.WriteString("## 验收标准（AC）\n")

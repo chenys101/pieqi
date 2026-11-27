@@ -8,6 +8,12 @@ export type ACState = 'pending' | 'green' | 'red' | 'deferred'
 
 export type ExecutionPath = 's0' | 's1' | 's2'
 
+/**
+ * 「实现方式你现在有想法吗」的三种答案。
+ * 这是**用户态度**，不是方案数量 —— 方案数由 Solution 章的调研结果决定，不进需求字段。
+ */
+export type SolutionPreference = 'auto' | 'user_idea' | 'force_compare'
+
 export interface AcceptanceItem {
   id: string
   text: string
@@ -39,6 +45,13 @@ export interface Requirement {
   project_path: string
   /** 需求分支（合入目标）：规范 feature/<年月日>/<小写·短横线>，未填时后端生成 feature/<年月日>/<id8> */
   integration_branch?: string
+  /**
+   * 建需求时「实现方式你有想法吗」的答案。记的是用户脑子里的状态，不是系统里有几条路：
+   * auto 没想过（默认）/ user_idea 已有想法 / force_compare 没想法但要对比。
+   */
+  solution_preference?: SolutionPreference
+  /** user_idea 下的用户原话；其余两态为空 */
+  solution_idea?: string
   /** s0 | s1 | s2 */
   path?: ExecutionPath
   workflow_id?: string

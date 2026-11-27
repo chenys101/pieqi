@@ -223,3 +223,44 @@ func TestTryIngest_Blocked(t *testing.T) {
 		t.Fatalf("block=%v ok=%v", b, ok)
 	}
 }
+
+// 用户在入口选的「实现方式偏好」必须进拆分 prompt。
+// 否则他在新建页选了「我有想法」，拆分 agent 拿到的还是一张要求他自己给方案对比的题面 ——
+// 用户的选择被静默丢掉了，这是比没做这个功能更糟的状态。
+func TestBuildSplitSuggestPrompt_SolutionPreference(t *testing.T) {
+	base := &model.Requirement{Title: "t", Body: "b", ProjectPath: `D:/p`}
+
+	t.Run("user_idea", func(t *testing.T) {
+		r := *base
+		r.SolutionPreference = model.SolutionUserIdea
+		r.SolutionIdea = "复用现成 webhook 客户端，不引新依赖"
+		got := buildSplitSuggestPrompt(&r, nil)
+		if !strings.Contains(got, "复用现成 webhook 客户端，不引新依赖") {
+			t.Fatal("用户描述必须原样进 prompt")
+		}
+		if !strings.Contains(got, "不要另起方案") {
+			t.Fatal("要明说不要另起方案，否则 agent 还是会飘")
+		}
+	})
+
+	t.Run("force_compare", func(t *testing.T) {
+		r := *base
+		r.SolutionPreference = model.SolutionForceCompare
+		got := buildSplitSuggestPrompt(&r, nil)
+		if !strings.Contains(got, "两条可行路线及各自代价") {
+			t.Fatal("force_compare 要强制对比并写代价")
+		}
+		if strings.Contains(got, "用户已有想法") {
+			t.Fatal("force_compare 不该出现 user_idea 段落")
+		}
+	})
+
+	t.Run("auto_is_silent", func(t *testing.T) {
+		r := *base
+		r.SolutionPreference = model.SolutionAuto
+		got := buildSplitSuggestPrompt(&r, nil)
+		if strings.Contains(got, "实现方式") {
+			t.Fatal("auto 不该在 prompt 里加任何约束（交回 D6 的判断）")
+		}
+	})
+}

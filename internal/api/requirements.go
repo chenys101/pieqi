@@ -19,6 +19,10 @@ type createRequirementReq struct {
 	Acceptance  []model.AcceptanceItem `json:"acceptance"`
 	Path        model.ExecutionPath    `json:"path"`
 	WorkflowID  string                 `json:"workflow_id"`
+	// SolutionPreference / SolutionIdea：建需求入口那个「实现方式你有想法吗」的答案。
+	// 空 = auto（不传的旧客户端按默认走）。
+	SolutionPreference model.SolutionPreference `json:"solution_preference"`
+	SolutionIdea       string                   `json:"solution_idea"`
 }
 
 type patchRequirementReq struct {
@@ -51,14 +55,37 @@ func (s *Server) createRequirement(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	if !req.SolutionPreference.Valid() {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "solution_preference must be one of auto|user_idea|force_compare",
+			"code":  "invalid_solution_preference",
+		})
+		return
+	}
+	pref := req.SolutionPreference.Normalize()
+	idea := ""
+	if pref == model.SolutionUserIdea {
+		idea = strings.TrimSpace(req.SolutionIdea)
+		// 选了「有，我说一下」却什么都没说 —— 这不是一个更省事的状态，
+		// 是一个 agent 无法执行的状态：它既不能沿用用户思路，又被告知不要给方案。
+		if idea == "" {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": "solution_idea required when solution_preference is user_idea",
+				"code":  "solution_idea_required",
+			})
+			return
+		}
+	}
 	r, err := s.requirements.Create(&model.Requirement{
-		Title:       strings.TrimSpace(req.Title),
-		Body:        req.Body,
-		ProjectPath: strings.TrimSpace(req.ProjectPath),
-		ProjectID:   req.ProjectID,
-		Acceptance:  req.Acceptance,
-		Path:        req.Path,
-		WorkflowID:  strings.TrimSpace(req.WorkflowID),
+		Title:              strings.TrimSpace(req.Title),
+		Body:               req.Body,
+		ProjectPath:        strings.TrimSpace(req.ProjectPath),
+		ProjectID:          req.ProjectID,
+		Acceptance:         req.Acceptance,
+		Path:               req.Path,
+		WorkflowID:         strings.TrimSpace(req.WorkflowID),
+		SolutionPreference: pref,
+		SolutionIdea:       idea,
 	})
 	if err != nil {
 		if dup, ok := err.(*core.ErrDuplicateRequirement); ok && dup.Existing != nil {
