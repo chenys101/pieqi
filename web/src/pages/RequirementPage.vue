@@ -31,6 +31,7 @@ import { useNotificationStore } from '@/stores/notification'
 import { useRequirementStore } from '@/stores/requirement'
 import type { AcceptanceItem, ProposedTaskNode, SplitBlock, SuggestOutcomeKind } from '@/types/requirement'
 import { ApiError } from '@/services/api/client'
+import { isAcceptanceDraftTitle, isMetaTaskTitle, isSplitSuggestTitle } from '@/utils/metaTask'
 
 const route = useRoute()
 const router = useRouter()
@@ -95,16 +96,8 @@ watch(
   { immediate: true },
 )
 
-const isSplitSuggestTitle = (title: string) =>
-  title.startsWith('[split]') || title.startsWith('[pieqi-split]')
-/**
- * 「起草 AC」会话（后端 title 前缀 [ac]）。
- *
- * 它和拆分会话一样是**编排用的**会话，不是这条需求要交付的工作票 ——
- * 混进任务列表会让「有 3 个任务」看起来像已经拆过了。
- */
-const isAcceptanceDraftTitle = (title: string) => title.startsWith('[ac]')
-const isMetaTaskTitle = (title: string) => isSplitSuggestTitle(title) || isAcceptanceDraftTitle(title)
+// 编排会话（[split] / [ac]）不算这条需求的票：判据与自动推进页共用一份，
+// 两边各写一遍就迟早会只改一处（自动推进页曾把它们算成「执行 5/5 完成」）。
 /** 全部非编排会话任务（含已废弃 cancelled） */
 const workTasks = computed(() => store.tasks.filter((t) => !isMetaTaskTitle(t.title)))
 /** 当前有效任务图（覆盖确认后旧票为 cancelled，不进主列表） */

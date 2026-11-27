@@ -15,7 +15,13 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useNotificationStore } from '@/stores/notification'
 import * as api from '@/services/api/requirements'
-import type { PlanAssertion, PlanView, Requirement, RequirementOutcome } from '@/types/requirement'
+import type {
+  PlanAssertion,
+  PlanView,
+  Requirement,
+  RequirementOutcome,
+  SuggestOutcome,
+} from '@/types/requirement'
 import type { Task } from '@/types/task'
 import ApStageBar from '@/features/autopilot/components/ApStageBar.vue'
 import DocView from '@/features/autopilot/DocView.vue'
@@ -28,6 +34,7 @@ import {
   acCounts,
   acRows,
   buildChangePoints,
+  buildPlanTrace,
   buildStages,
   buildTickets,
   chapterDef,
@@ -42,6 +49,7 @@ import {
   toAssertions,
   type AssertionVM,
 } from '@/features/autopilot/vm'
+import { isMetaTaskTitle } from '@/utils/metaTask'
 
 const route = useRoute()
 const router = useRouter()
@@ -51,6 +59,8 @@ const id = computed(() => String(route.params.id || ''))
 const req = ref<Requirement>()
 const plan = ref<PlanView>()
 const outcome = ref<RequirementOutcome>()
+/** 拆分会话给的提案 / 阻断（内存态，重启即丢 —— 丢了就是空，不编） */
+const suggest = ref<SuggestOutcome>()
 const tasks = ref<Task[]>([])
 const loading = ref(true)
 const failed = ref('')
@@ -76,15 +86,17 @@ async function load() {
   loading.value = true
   failed.value = ''
   try {
-    const [r, p, o, ts] = await Promise.all([
+    const [r, p, o, s, ts] = await Promise.all([
       api.getRequirement(id.value),
       api.getRequirementPlan(id.value).catch(() => undefined),
       api.getRequirementOutcome(id.value).catch(() => undefined),
+      api.getSuggestOutcome(id.value).catch(() => undefined),
       api.listTasksForRequirement(id.value).catch(() => [] as Task[]),
     ])
     req.value = r
     plan.value = p
     outcome.value = o
+    suggest.value = s
     tasks.value = ts
   } catch (e) {
     failed.value = e instanceof Error ? e.message : '加载失败'
@@ -101,10 +113,18 @@ watch(id, load)
 const draft = computed(() => plan.value?.draft)
 const nodes = computed(() => draft.value?.nodes ?? [])
 const assertions = computed(() => toAssertions(draft.value?.assertions))
-const tickets = computed(() => buildTickets(nodes.value, tasks.value))
+/**
+ * 只把**真的票**交给票相关推导。
+ *
+ * `[split]` / `[ac]` 是为这条需求起的编排会话（产出提案 / AC 草案），它们也是
+ * Task，但绝不是这条需求的票。混进来会让页脚写「执行 5/5 完成 · 改了 20 个文件」
+ * —— 而实际上一个字的代码都还没写。判据与旧需求页共用 `utils/metaTask`。
+ */
+const workTasks = computed(() => tasks.value.filter((t) => !isMetaTaskTitle(t.title)))
+const tickets = computed(() => buildTickets(nodes.value, workTasks.value))
 const changePoints = computed(() => buildChangePoints(tickets.value))
 const counts = computed(() => ticketCounts(tickets.value))
-const acRowList = computed(() => acRows(req.value, outcome.value, nodes.value, tasks.value, changePoints.value))
+const acRowList = computed(() => acRows(req.value, outcome.value, nodes.value, workTasks.value, changePoints.value))
 const acStat = computed(() => acCounts(acRowList.value))
 const acGroups = computed(() => groupAcceptance(acRowList.value, changePoints.value))
 const checks = computed(() => selfChecks(req.value, nodes.value, tickets.value))
@@ -146,6 +166,33 @@ const started = computed(() => {
  */
 const emptyPlan = computed(() => (draft.value?.assertions?.length ?? 0) === 0 && (draft.value?.nodes?.length ?? 0) === 0)
 
+/** 拆分会话给出的票提案（没确认 → 不进 Task 表） */
+const proposalTitles = computed(() =>
+  (suggest.value?.proposal?.nodes ?? []).map((n, i) => (n.title || n.temp_id || `#${i + 1}`).trim()),
+)
+const agentAcCount = computed(() => (req.value?.acceptance ?? []).filter((a) => a.source === 'agent').length)
+
+/**
+ * 继承来的规划：draft 是空的，但需求已经有 AC 或票提案。
+ *
+ * 这是老路径的常态 —— 旧页的 Agent 拆分（`[split]` 会话）与 AC 起草（`[ac]` 会话）
+ * 都只写需求（acceptance / suggest-outcome），从不写 PlanDraft。于是自动推进页的
+ * 会话永远是空模板，而实际上这条需求已经有 8 条标准和 7 张票提案了。
+ *
+ * 有值时**不装作在对话**：把需求事件流按发生顺序摊开，每条能点进产生它的会话。
+ * 这是读时降级，不落库、不编内容（ADR-0023 第 6 条）。
+ */
+const inherited = computed(() => {
+  if (!emptyPlan.value) return undefined
+  const hasContent = (req.value?.acceptance?.length ?? 0) > 0 || proposalTitles.value.length > 0
+  if (!hasContent) return undefined
+  return {
+    trace: buildPlanTrace(req.value?.events),
+    proposalTitles: proposalTitles.value,
+    agentAcCount: agentAcCount.value,
+  }
+})
+
 const currentTicket = computed(() => {
   const tid = String(route.query.t || '')
   if (!tid) return undefined
@@ -155,7 +202,7 @@ const currentTicket = computed(() => {
 const currentTask = computed(() => {
   const t = currentTicket.value
   if (!t) return undefined
-  return tasks.value.find((x) => x.id === t.id)
+  return workTasks.value.find((x) => x.id === t.id)
 })
 
 const deliveryVM = computed(() => delivery(tickets.value, acRowList.value))
@@ -185,7 +232,7 @@ function writeSeen() {
 
 const changes = computed(() => {
   if (!lastSeen.value) return []
-  const list = tasks.value
+  const list = workTasks.value
     .filter((t) => Date.parse(t.updatedAt) > lastSeen.value)
     .map((t) => {
       const kind: 'wait' | 'bad' | 'ok' =
@@ -379,6 +426,11 @@ function backToRequirement() {
   router.push(`/requirements/${id.value}`)
 }
 
+/** 规划记录里点「看会话」：那条会话（拆分 / AC 起草）自己的原文页 */
+function openSession(taskId: string) {
+  router.push(`/sessions/${taskId}`)
+}
+
 // 离开时记下时间点：下一次回来据此算「变了什么」
 watch(
   () => tasks.value.map((t) => t.updatedAt).join(','),
@@ -429,7 +481,7 @@ const tabs = computed(() => {
       <template v-else>
         <!-- 空规划：这一版没有生成引擎，空需求进来只会停在空 Intent 章。
              必须自己说清楚并给出路，否则就是死路（用户会以为「卡住了」）。 -->
-        <div v-if="emptyPlan" class="sb note" data-role="empty-plan">
+        <div v-if="emptyPlan && !inherited" class="sb note" data-role="empty-plan">
           <span class="dot" />
           <span>
             这条需求还没有任何规划内容。<b>这一版不会自己生成</b>（后端还没有规划会话载体）：由旧版让
@@ -439,7 +491,9 @@ const tabs = computed(() => {
           <span class="sp"><button class="link" type="button" @click="backToRequirement">去旧版规划</button></span>
         </div>
 
-        <ApStageBar :items="stages" />
+        <!-- 继承来的规划没有章可指：bar 会写「Intent 当前 · 0 条」，
+             而实际上 8 条标准已定、7 张票待确认。宁可不出这条 bar。 -->
+        <ApStageBar v-if="!inherited" :items="stages" />
         <div class="cvtabs">
           <button
             v-for="t in tabs"
@@ -471,6 +525,7 @@ const tabs = computed(() => {
           :publish-blocked="publishBlocked"
           :solution-preference="req?.solution_preference"
           :solution-idea="req?.solution_idea"
+          :inherited="inherited"
           :starting="busy"
           @answer="answer"
           @send="sendText"
@@ -480,6 +535,7 @@ const tabs = computed(() => {
           @open-doc="go('doc')"
           @open-tickets="go('tickets')"
           @open-legacy="backToRequirement"
+          @open-session="openSession"
         />
 
         <DocView
@@ -496,6 +552,7 @@ const tabs = computed(() => {
           :change-points="changePoints"
           :tickets="tickets"
           :counts="counts"
+          :proposal-count="proposalTitles.length"
           :delivery="deliveryVM"
           :finished="req?.status === 'done'"
           :changes="changes"

@@ -18,6 +18,7 @@ import type {
   PlanDraft,
   PlanNodeRevision,
   Requirement,
+  RequirementEvent,
   RequirementOutcome,
 } from '@/types/requirement'
 import type { Task } from '@/types/task'
@@ -741,4 +742,72 @@ export function relTime(iso: string | undefined, now = Date.now()): string {
   const h = Math.round(m / 60)
   if (h < 24) return `${h} 小时前`
   return `${Math.round(h / 24)} 天前`
+}
+
+// ---------------------------------------------------------------- 规划记录（需求事件流）
+
+/**
+ * 「规划记录」的一行。**不是综述**：一条需求事件 = 一行，文案只做已知前缀的
+ * 中文化，认不出的前缀原样显示 —— 宁可露着英文，也不编一句后端没说过的话。
+ */
+export interface PlanTraceItem {
+  seq: number
+  at: string
+  text: string
+  /** 这条记录对应的 agent 会话（拆分 / 起草），可点进去看原文 */
+  sessionId?: string
+  tone: 'info' | 'ok' | 'bad'
+}
+
+/** `split suggest started <uuid>` 这类事件把任务 id 写在文案尾部 */
+const UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i
+
+function traceOf(text: string): { text: string; sessionId?: string; tone: PlanTraceItem['tone'] } {
+  const raw = text.trim()
+  const sessionId = UUID_RE.exec(raw)?.[1]
+
+  if (raw === 'created') return { text: '提交需求', tone: 'info' }
+
+  if (raw.startsWith('split suggest started'))
+    return { text: '拆分会话开始', sessionId, tone: 'info' }
+  if (raw.startsWith('acceptance draft started'))
+    return { text: 'AC 起草会话开始', sessionId, tone: 'info' }
+
+  let m = /^split suggest ready \((\d+) nodes?\)$/.exec(raw)
+  if (m) return { text: `拆出 ${m[1]} 张票（提案，待确认）`, tone: 'ok' }
+  m = /^acceptance drafted \((\d+) added, (\d+) kept\)$/.exec(raw)
+  if (m) return { text: `起草 ${m[1]} 条验收标准${Number(m[2]) ? `，保留原有 ${m[2]} 条` : ''}`, tone: 'ok' }
+
+  if (raw.startsWith('split suggest blocked:'))
+    return { text: '拆分被拦下：' + raw.slice('split suggest blocked:'.length).trim(), tone: 'bad' }
+  if (raw.startsWith('split suggest rejected:'))
+    return { text: '拆分结果被拒：' + raw.slice('split suggest rejected:'.length).trim(), tone: 'bad' }
+  if (raw.startsWith('split suggest parse failed:'))
+    return { text: '拆分结果没解析出来：' + raw.slice('split suggest parse failed:'.length).trim(), tone: 'bad' }
+  if (raw.startsWith('acceptance draft parse failed:'))
+    return { text: 'AC 草案没解析出来：' + raw.slice('acceptance draft parse failed:'.length).trim(), tone: 'bad' }
+  if (raw.startsWith('acceptance auto draft skipped:'))
+    return { text: '没有自动起草：' + raw.slice('acceptance auto draft skipped:'.length).trim(), tone: 'bad' }
+
+  m = /^plan published rev=(\d+)$/.exec(raw)
+  if (m) return { text: `规划发布 rev=${m[1]}`, tone: 'ok' }
+  if (raw === 'marked done') return { text: '标记完成', tone: 'ok' }
+  if (raw.startsWith('human verify ')) return { text: '人工验收：' + raw.slice('human verify '.length), tone: 'info' }
+
+  return { text: raw, tone: 'info' }
+}
+
+/**
+ * 需求事件 → 规划记录。
+ *
+ * `issue` 类事件不进：它们是长路径（验不过→修→重验）的过程，不是规划过程，
+ * 混在一起会让「这条需求的规划走了几步」变得数不清。
+ */
+export function buildPlanTrace(events: RequirementEvent[] | undefined): PlanTraceItem[] {
+  return (events ?? [])
+    .filter((e) => e && e.type !== 'issue')
+    .slice()
+    .sort((a, b) => a.seq - b.seq)
+    .map((e) => ({ seq: e.seq, at: e.at, ...traceOf(e.text ?? '') }))
+    .filter((e) => e.text !== '')
 }

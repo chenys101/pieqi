@@ -65,10 +65,31 @@ export interface Requirement {
    * 用完之后界面只留人工触发的按钮。
    */
   acceptance_draft_tries?: number
+  /** 事件流：接口只在详情里下发，列表接口不带 */
+  events?: RequirementEvent[]
   issues?: Issue[]
   graph_version: number
   created_at: string
   updated_at: string
+}
+
+/** 需求事件类型（append-only 事实源） */
+export type RequirementEventType = 'created' | 'status' | 'plan' | 'confirm' | 'issue' | string
+
+/**
+ * 需求事件。
+ *
+ * 这是「这条需求发生过什么」的唯一事实源：拆分会话起/停、AC 起草、规划发布、
+ * 人工验收都记在这里，且**不随会话任务删除而消失**。自动推进页的「规划记录」
+ * 就是把它按发生顺序渲染出来，而不是另编一段综述。
+ */
+export interface RequirementEvent {
+  seq: number
+  type: RequirementEventType
+  text?: string
+  /** 结构化快照（提案 / block / issue 的 JSON），展示层不解析 */
+  payload?: string
+  at: string
 }
 
 export interface ACOutcome {

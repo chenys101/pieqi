@@ -10,6 +10,7 @@ import ApAskDock from './components/ApAskDock.vue'
 import ApComposer from './components/ApComposer.vue'
 import ApDecidedFolds from './components/ApDecidedFolds.vue'
 import ApGate from './components/ApGate.vue'
+import ApInheritedPlan from './ApInheritedPlan.vue'
 import ApMsg from './components/ApMsg.vue'
 import ChapterBusiness from './components/ChapterBusiness.vue'
 import ChapterEngineering from './components/ChapterEngineering.vue'
@@ -22,6 +23,7 @@ import type {
   AssertionVM,
   ChangePointVM,
   ChapterKey,
+  PlanTraceItem,
   SelfCheck,
   StageKey,
   TicketVM,
@@ -45,6 +47,15 @@ const props = defineProps<{
   /** 建需求时「实现方式你有想法吗」的答案，决定 Solution 章走哪一态 */
   solutionPreference?: string
   solutionIdea?: string
+  /**
+   * 规划不是这条会话产出的（老路径：拆分会话 + AC 起草）。
+   * 有值时本章四段话不出现 —— 它们只会是空模板，真正发生过的事在 trace 里。
+   */
+  inherited?: {
+    trace: PlanTraceItem[]
+    proposalTitles: string[]
+    agentAcCount: number
+  }
   starting: boolean
 }>()
 
@@ -62,6 +73,8 @@ const emit = defineEmits<{
   openTickets: []
   /** 去旧版需求页（本页不能编辑需求正文/AC，需要时给出口） */
   openLegacy: []
+  /** 打开某条编排会话（拆分 / AC 起草）的原文 */
+  openSession: [taskId: string]
 }>()
 
 const order: ChapterKey[] = ['intent', 'business', 'solution', 'engineering']
@@ -171,13 +184,36 @@ const thr = ref<HTMLElement>()
 function toBottom() {
   nextTick(() => {
     const el = thr.value
-    if (el) el.scrollTop = el.scrollHeight
+    if (!el) return
+    /* 继承来的规划是**一条记录**，要按时间从头读：滚到底等于把「提交需求」和
+       「这些记录哪来的」一起藏掉，那一屏只剩过程行，还是像「什么都没有」。 */
+    el.scrollTop = props.inherited ? 0 : el.scrollHeight
   })
 }
 watch(() => [props.stage, ask.value?.id, props.changePoints.length], toBottom, { immediate: true })
 
 /** 右侧产物：只列这一章与已冻结的那些 */
 const artifacts = computed<ApArtifactItem[]>(() => {
+  // 继承来的规划：四章里只有 requirement.md 真的有内容（AC），
+  // 写「未生成」等于骗人；engineering.md 只有提案，写「已冻结」也是骗人。
+  const inh = props.inherited
+  if (inh) {
+    const all = props.acCounts.all
+    return [
+      { name: 'intent.md', meta: '未生成 · 旧路径没有这一章', state: 'next' as const },
+      all
+        ? { name: 'requirement.md', meta: `${all} 条标准 · ${props.acCounts.ok} 已定`, state: 'frozen' as const }
+        : { name: 'requirement.md', meta: '还没有标准', state: 'next' as const },
+      { name: 'design.md', meta: '未生成', state: 'next' as const },
+      inh.proposalTitles.length
+        ? {
+            name: 'engineering.md',
+            meta: `${inh.proposalTitles.length} 张票提案 · 待确认`,
+            state: 'draft' as const,
+          }
+        : { name: 'engineering.md', meta: '还没有票', state: 'next' as const },
+    ]
+  }
   const out: ApArtifactItem[] = []
   const cur = curIndex.value
   for (let i = 0; i < CHAPTERS.length; i++) {
@@ -227,6 +263,30 @@ const composerChips = computed<ApChip[]>(() => {
         <div class="cvbub">{{ reqBody }}</div>
       </ApMsg>
 
+      <!-- 继承来的规划：四章模板在这里只会是空壳（断言、节点都是空的），
+           真正发生过的是拆分/起草会话。所以这一段换成事实记录，不装作在对话。 -->
+      <ApMsg
+        v-if="inherited"
+        who="P"
+        name="pieqi"
+        :meta="['规划记录 · 旧路径', '本页只读']"
+        chip="刚刚"
+        focus
+      >
+        这条需求的拆分和 AC 起草是在各自的会话里做的，本页没有对应的规划会话
+        （后端还没有这个载体）。下面是它们留下的记录，原文点进去看。
+        <ApInheritedPlan
+          :trace="inherited.trace"
+          :ac-rows="acRows"
+          :ac-counts="acCounts"
+          :proposal-titles="inherited.proposalTitles"
+          :agent-ac-count="inherited.agentAcCount"
+          @open-session="(id: string) => emit('openSession', id)"
+          @open-legacy="emit('openLegacy')"
+        />
+      </ApMsg>
+
+      <template v-else>
       <template v-for="(b, i) in blocks" :key="b.key">
         <ApGate v-if="b.gateLabel" :label="b.gateLabel" />
         <ApMsg
@@ -286,6 +346,7 @@ const composerChips = computed<ApChip[]>(() => {
             </div>
           </template>
         </ApMsg>
+      </template>
       </template>
 
       <ApAskDock

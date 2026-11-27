@@ -25,6 +25,8 @@ const props = defineProps<{
   result?: { previewUrl?: string; files?: number; additions?: number; deletions?: number; commits?: number }
   onOpenTicket: (t: TicketVM) => void
   onOpenPlan: () => void
+  /** 拆分会话给出的票提案数（未确认 → 不进票列表）。0 = 没有提案 */
+  proposalCount?: number
 }>()
 
 const emit = defineEmits<{ verify: []; merge: [] }>()
@@ -160,7 +162,12 @@ const allDone = computed(() => props.counts.total > 0 && props.counts.done === p
       </div>
 
       <p v-if="!changePoints.length" class="empty-note">
-        还没有票。确认改动点之后，这里会按「一个改动点 = 开发 + 测试」列出来。
+        <template v-if="proposalCount">
+          还没有票：拆分会话给了 {{ proposalCount }} 张提案，确认后才变成票（本页只读，确认在旧版需求页）。
+        </template>
+        <template v-else>
+          还没有票。确认改动点之后，这里会按「一个改动点 = 开发 + 测试」列出来。
+        </template>
       </p>
 
       <div class="tfoot">列表只回答「到哪了 / 谁等你」。点一票进它自己的会话，那里才有为什么。</div>
