@@ -70,3 +70,62 @@ describe('SplitBlockedPanel', () => {
     unmount()
   })
 })
+
+// agent 拒绝拆分时列出的是具体问题（冻结结论是哪个、U7/U8 要不要测）。
+// 界面上原来只有「说明」和「验收 AC」两个框 —— 问题注定答不上，
+// 用户点一次「保存并重新拆分」还是同一个结论，只能得出「动不了」。
+describe('SplitBlockedPanel · blocked 模式的回答入口', () => {
+  const block = {
+    id: 'b1',
+    summary: '合入分支已钉死，但可验证 AC 与冻结结论未钉死，禁止硬拆',
+    reasons: ['仓库里没有 acceptance 表'],
+    questions: ['给出未 deferred 的 AC 列表', 'data-hub v0.3 冻结结论是什么？'],
+    missing: ['acceptance', 'scope'],
+  }
+
+  it('有问题就必须有输入框，且「什么都没补」要提前说清', async () => {
+    const { host, unmount } = mount({ mode: 'blocked', block, integrationBranch: 'feature/20261127/x', body: '旧说明' })
+    await nextTick()
+
+    expect(host.querySelector('[data-testid="split-polish-answers"]')).not.toBeNull()
+    expect(host.querySelector('[data-testid="split-polish-nudge"]')).not.toBeNull()
+
+    // 填一条 AC 后提示就该消失（不是死文案）
+    const ac = host.querySelector('[data-testid="split-polish-ac"]') as HTMLTextAreaElement
+    ac.value = '冻结结论落地：v0.3 已冻结'
+    ac.dispatchEvent(new Event('input'))
+    await nextTick()
+    expect(host.querySelector('[data-testid="split-polish-nudge"]')).toBeNull()
+    unmount()
+  })
+
+  it('回答追加进 body 末尾，原说明不被覆盖', async () => {
+    const save = vi.fn()
+    const { host, unmount } = mount(
+      { mode: 'blocked', block, integrationBranch: 'feature/20261127/x', body: '旧说明' },
+      { save },
+    )
+    await nextTick()
+
+    const answers = host.querySelector('[data-testid="split-polish-answers"]') as HTMLTextAreaElement
+    answers.value = '1. AC 见下\n2. 直接冻结'
+    answers.dispatchEvent(new Event('input'))
+    await nextTick()
+
+    ;(host.querySelector('[data-testid="split-polish-save-resuggest"]') as HTMLButtonElement).click()
+    await nextTick()
+
+    const payload = save.mock.calls[0][0] as { body: string }
+    expect(payload.body.startsWith('旧说明'), '原说明必须在前面').toBe(true)
+    expect(payload.body).toContain('## 对拆分问题的回答')
+    expect(payload.body).toContain('2. 直接冻结')
+    unmount()
+  })
+
+  it('gate 模式不渲染回答框（那是 blocked 专属）', async () => {
+    const { host, unmount } = mount({ mode: 'gate', candidateBranch: 'feat/x', body: '旧说明' })
+    await nextTick()
+    expect(host.querySelector('[data-testid="split-polish-answers"]')).toBeNull()
+    unmount()
+  })
+})

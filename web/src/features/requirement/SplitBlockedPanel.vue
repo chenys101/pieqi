@@ -35,6 +35,17 @@ const emit = defineEmits<{
 const branch = ref('')
 const acText = ref('')
 const bodyText = ref('')
+/**
+ * 「需要你回答」那几条的回答。
+ *
+ * 为什么必须有个写的地方：agent 拒绝拆分时列出的是**具体问题**（冻结结论是哪个、
+ * U7/U8 要不要测），而界面上原来只有「说明」和「验收 AC」两个框 —— 问题注定答不上，
+ * 于是用户点一次「保存并重新拆分」还是同一个结论，只能得出「动不了」。
+ *
+ * 回答拼进 body 末尾而不是新字段：agent 重跑只读 body/acceptance，
+ * 而这条回答的寿命就是这一轮拆分建议，没必要为它加持久字段。
+ */
+const answers = ref('')
 
 /** 输入框示例带真实日期，和新建页同一套格式 */
 const branchExample = branchPlaceholder()
@@ -71,6 +82,7 @@ watch(
     branch.value = (props.integrationBranch || props.candidateBranch || '').trim()
     acText.value = acToText(props.acceptance)
     bodyText.value = props.body || ''
+    answers.value = ''
     editing.value = { branch: false, ac: false, body: false }
   },
   { immediate: true },
@@ -107,9 +119,12 @@ const questions = computed(() => (props.mode === 'blocked' ? props.block?.questi
 const missing = computed(() => (props.mode === 'blocked' ? props.block?.missing || [] : []))
 
 function onSave(resuggest: boolean) {
+  const extra = answers.value.trim()
+  const base = bodyText.value.trim()
   emit('save', {
     integration_branch: branch.value.trim(),
-    body: bodyText.value,
+    // 没有原说明时别留一个空段开头（agent 读到空白段落会当成「用户没说」）
+    body: extra ? (base ? `${base}\n\n## 对拆分问题的回答\n${extra}` : `## 对拆分问题的回答\n${extra}`) : bodyText.value,
     acceptance: textToAcceptance(acText.value),
     resuggest,
   })
@@ -136,6 +151,16 @@ function onSave(resuggest: boolean) {
       <ul class="list-disc space-y-0.5 pl-4 text-[12px] text-text-secondary">
         <li v-for="(q, i) in questions" :key="'q' + i">{{ q }}</li>
       </ul>
+      <!-- 有问题就必须给写的地方：否则用户只能点同一个按钮、得到同一个结论 -->
+      <label class="mt-1.5 block">
+        <Textarea
+          v-model="answers"
+          :rows="3"
+          placeholder="按上面问题的顺序逐条答，一行一条。会追加到需求说明里，Agent 重跑时读得到。"
+          data-testid="split-polish-answers"
+          :disabled="busy"
+        />
+      </label>
     </div>
 
     <div v-if="missing.length" class="flex flex-wrap gap-1.5">
@@ -221,10 +246,26 @@ function onSave(resuggest: boolean) {
           :disabled="busy"
         />
         <span v-if="!acFilled" class="block text-[11px] text-muted">
-          不写也能拆，但 Agent 多半会反过来问你「怎样算完成」。
+          <template v-if="mode === 'blocked'">
+            一条 AC 都没有时，Agent 常常直接拒绝拆分 —— 它没法判断「怎样算完成」。
+            至少写一条带 Done= 的，比反复点「重新拆分」有用。
+          </template>
+          <template v-else>不写也能拆，但 Agent 多半会反过来问你「怎样算完成」。</template>
         </span>
       </label>
     </div>
+
+    <!-- 什么都没补就点「重新拆分」= 同一份输入问第二遍，agent 只会给同一个结论。
+         与其让用户对着没变化的界面等，不如把这件事写在按钮旁边。
+         注意判据是**本地输入**（acText/answers），不是 acFilled ——
+         后者只表示「需求上已存着 AC」，用来控制折叠，不跟输入框联动。 -->
+    <p
+      v-if="mode === 'blocked' && !acText.trim() && !answers.trim()"
+      class="text-[11px] leading-relaxed text-warning"
+      data-testid="split-polish-nudge"
+    >
+      现在什么都没补：不填 AC、也不回答上面几条的话，再拆一次结论不会变。
+    </p>
 
     <div class="flex flex-wrap gap-2 pt-0.5">
       <Button

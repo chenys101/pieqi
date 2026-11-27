@@ -668,13 +668,6 @@ onUnmounted(stopPoll)
             审不过来：全局高风险审批待处理 ≥ 2（当前 {{ capacityCount }}）。请先处理后再 Start 新实现票。design / 只读仍可开。
           </div>
 
-          <PlanEngineeringPanel
-            v-if="id"
-            :requirement-id="id"
-            class="mb-1"
-            @refreshed="reload"
-          />
-
           <!-- 原始需求正文 -->
           <section class="space-y-1.5">
             <h2 class="text-xs font-semibold text-text-secondary">原始需求</h2>
@@ -817,6 +810,15 @@ onUnmounted(stopPoll)
               />
             </template>
           </section>
+
+          <!-- 手工兜底：直接编辑草案 / 过门 / 发布物化。放在拆分建议之后 ——
+               空需求时它是噪音，有草案的人才知道要来这里。 -->
+          <PlanEngineeringPanel
+            v-if="id"
+            :requirement-id="id"
+            class="mb-1"
+            @refreshed="reload"
+          />
 
           <section
             class="rounded-md border border-border bg-elevated/40 px-3 py-2.5 text-[11px] leading-relaxed text-muted"
