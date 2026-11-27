@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>pieqi · PE 统一轨 Autopilot（线框）</title>
+  <title>pieqi · PE Auto 推进（线框 v2）</title>
   <style>
     :root {
       --bg: 246 247 249; --surface: 255 255 255; --elevated: 248 249 251;
@@ -25,7 +25,40 @@
     .top button { border: 1px solid rgb(var(--border)); background: rgb(var(--surface)); color: rgb(var(--text)); border-radius: 8px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
     .top button.on { border-color: rgb(var(--accent)); background: rgb(var(--accent) / 0.08); color: rgb(var(--accent)); font-weight: 600; }
     .shell { max-width: 44rem; margin: 0 auto; padding: 16px 16px 88px; }
+    .shell.wide { max-width: 68rem; }
     .screen { display: none; } .screen.on { display: block; }
+    .split { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(17rem, 0.85fr); gap: 12px; align-items: stretch; min-height: 28rem; }
+    .split .pane { border: 1px solid rgb(var(--border)); border-radius: var(--radius); background: rgb(var(--surface)); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+    .split .pane-h { padding: 8px 10px; border-bottom: 1px solid rgb(var(--border)); font-size: 11px; font-weight: 600; color: rgb(var(--text2)); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .split .pane-b { padding: 10px; overflow: auto; flex: 1; }
+    .split .chat { display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
+    .split .bubble { padding: 8px 10px; border-radius: 8px; background: rgb(var(--elevated)); border: 1px solid rgb(var(--border)); }
+    .split .bubble.me { background: rgb(var(--accent) / 0.08); border-color: rgb(var(--accent) / 0.35); }
+    .split .bubble.hl { outline: 2px solid rgb(var(--warning) / 0.55); }
+    .split .composer { border-top: 1px solid rgb(var(--border)); padding: 8px; display: flex; gap: 6px; align-items: flex-end; background: rgb(var(--elevated)); }
+    .split .composer textarea { flex: 1; min-height: 2.6rem; max-height: 6rem; resize: vertical; }
+    @media (max-width: 900px) {
+      .split { grid-template-columns: 1fr; }
+      .split .pane.session { order: 2; max-height: 16rem; }
+    }
+    .narrow-demo { position: relative; max-width: 24rem; margin: 0 auto; border: 1px solid rgb(var(--border)); border-radius: 12px; background: rgb(var(--surface)); overflow: hidden; min-height: 32rem; }
+    .narrow-demo .nd-body { padding: 12px 12px 4.5rem; }
+    .narrow-bar {
+      position: absolute; left: 0; right: 0; bottom: 0; z-index: 3;
+      border-top: 1px solid rgb(var(--border)); background: rgb(var(--surface) / 0.97);
+      padding: 8px 10px; display: flex; align-items: center; gap: 8px; cursor: pointer;
+    }
+    .narrow-sheet {
+      position: absolute; left: 0; right: 0; bottom: 0; z-index: 4;
+      height: 58%; border-radius: 12px 12px 0 0; border: 1px solid rgb(var(--border));
+      background: rgb(var(--surface)); box-shadow: 0 -8px 24px rgb(0 0 0 / 0.12);
+      display: none; flex-direction: column;
+    }
+    .narrow-sheet.open { display: flex; }
+    .narrow-sheet .grab { width: 2.5rem; height: 4px; border-radius: 2px; background: rgb(var(--border)); margin: 8px auto 4px; }
+    .narrow-sheet .sh-h { padding: 4px 10px 8px; font-size: 11px; font-weight: 600; color: rgb(var(--text2)); display: flex; gap: 6px; align-items: center; border-bottom: 1px solid rgb(var(--border)); }
+    .narrow-sheet .sh-b { flex: 1; overflow: auto; padding: 10px; }
+    .narrow-sheet .composer { border-top: 1px solid rgb(var(--border)); padding: 8px; display: flex; gap: 6px; background: rgb(var(--elevated)); }
     h1 { font-size: 15px; margin: 0; }
     .muted { color: rgb(var(--text2)); font-size: 12px; }
     .tiny { color: rgb(var(--muted)); font-size: 11px; }
@@ -35,9 +68,11 @@
     .btn-p { background: rgb(var(--accent)); color: #fff; }
     .btn-g { background: transparent; color: rgb(var(--text2)); border: 1px solid rgb(var(--border)); }
     .btn-w { background: rgb(var(--warning) / 0.15); color: rgb(var(--warning)); border: 1px solid rgb(var(--warning) / 0.4); }
+    .btn-e { background: rgb(var(--error) / 0.12); color: rgb(var(--error)); border: 1px solid rgb(var(--error) / 0.35); }
     .pill { font-size: 10px; font-weight: 600; color: rgb(var(--accent)); background: rgb(var(--accent) / 0.12); border-radius: 6px; padding: 1px 6px; }
     .pill.ok { color: rgb(var(--ok)); background: rgb(var(--ok) / 0.12); }
     .pill.warn { color: rgb(var(--warning)); background: rgb(var(--warning) / 0.14); }
+    .pill.err { color: rgb(var(--error)); background: rgb(var(--error) / 0.12); }
     .pill.mute { color: rgb(var(--text2)); background: rgb(var(--elevated)); }
     .rail { display: flex; flex-wrap: wrap; gap: 4px 0; align-items: center; font-size: 11px; margin: 0 0 14px; padding: 10px 12px; border: 1px solid rgb(var(--border)); border-radius: var(--radius); background: rgb(var(--surface)); }
     .rail .sep { color: rgb(var(--muted)); margin: 0 4px; }
@@ -46,6 +81,7 @@
     .rail .todo { color: rgb(var(--muted)); }
     .card { border: 1px solid rgb(var(--border)); background: rgb(var(--surface)); border-radius: var(--radius); padding: 12px; margin-bottom: 10px; }
     .card.need { border-color: rgb(var(--warning) / 0.55); background: rgb(var(--warning) / 0.08); }
+    .card.bad { border-color: rgb(var(--error) / 0.5); background: rgb(var(--error) / 0.06); }
     .card.quiet { border-color: rgb(var(--accent) / 0.35); background: rgb(var(--accent) / 0.05); }
     .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
     .node { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-bottom: 1px solid rgb(var(--border)); font-size: 12px; }
@@ -55,6 +91,7 @@
     .node .st.done { color: rgb(var(--ok)); }
     .node .st.wait { color: rgb(var(--muted)); }
     .node .st.dec { color: rgb(var(--warning)); }
+    .node .st.fail { color: rgb(var(--error)); }
     details.more { margin-top: 8px; font-size: 12px; color: rgb(var(--text2)); }
     details.more summary { cursor: pointer; color: rgb(var(--accent)); }
     .sticky-cta {
@@ -75,160 +112,573 @@
       border: 1px solid rgb(var(--border)); background: rgb(var(--elevated)); color: inherit; font: inherit;
     }
     textarea.field { resize: vertical; }
+    pre.prompt {
+      margin: 6px 0 0; padding: 8px 10px; border-radius: 8px; font-size: 11px;
+      background: rgb(var(--elevated)); border: 1px solid rgb(var(--border));
+      white-space: pre-wrap; word-break: break-word; max-height: 9rem; overflow: auto;
+    }
+    .check { display: flex; gap: 8px; align-items: flex-start; font-size: 12px; margin: 6px 0; }
+    .check .mark { width: 1.1rem; font-weight: 700; flex-shrink: 0; }
+    .check .mark.ok { color: rgb(var(--ok)); }
+    .check .mark.bad { color: rgb(var(--error)); }
+    .strike { text-decoration: line-through; color: rgb(var(--muted)); }
   </style>
 </head>
 <body>
   <div class="banner">
-    <strong>线框 · PE 统一轨 Autopilot</strong>
-    — 入口<strong>分立</strong>（新建任务 / 新建需求）；桥只在会话「升格」。规划默认一条会话。
-    笔记：<span class="path">docs/notes/pe-autopilot-ui.md</span>
+    <strong>线框 v2 · PE Auto 推进</strong>
+    — 章 = md 真源；宽屏 = <strong>左结构化 + 右规划会话</strong>。笔记：
+    <span class="path">docs/notes/pe-auto-advance-ui.md</span>
     · 本文件：<span class="path">docs/notes/ui-mock-pe-autopilot.html</span>
   </div>
   <div class="top">
-    <button type="button" class="on" data-s="entry">A 入口对照</button>
+    <button type="button" class="on" data-s="trash">0 现行垃圾</button>
+    <button type="button" data-s="entry">A 入口</button>
     <button type="button" data-s="direct">A1 新建需求</button>
-    <button type="button" data-s="polish">A2 任务会话</button>
-    <button type="button" data-s="promote">A3 升格轻确认</button>
-    <button type="button" data-s="pe-run">B PE 自动推进</button>
+    <button type="button" data-s="promote">A3 升格</button>
+    <button type="button" data-s="intent-raw">I1 随口→澄清</button>
+    <button type="button" data-s="intent-wide">I1w 宽屏双栏</button>
+    <button type="button" data-s="intent-narrow">I1n 窄屏 sheet</button>
+    <button type="button" data-s="intent-gate">I2 Intent 过门</button>
+    <button type="button" data-s="biz-gate">Biz AC</button>
+    <button type="button" data-s="biz-decide">Biz2 决策</button>
+    <button type="button" data-s="biz-rewrite">告诉 agent</button>
+    <button type="button" data-s="pe-run">B Solution+</button>
     <button type="button" data-s="pe-session">B2 规划会话</button>
-    <button type="button" data-s="pe-decide">C 必要决策卡</button>
-    <button type="button" data-s="exec">D 物化后节点推进</button>
-    <button type="button" data-s="compare">E 对照</button>
+    <button type="button" data-s="pe-decide">C 决策卡</button>
+    <button type="button" data-s="pe-preview">C2 Publish 预览</button>
+    <button type="button" data-s="pe-preflight">C3 体检失败</button>
+    <button type="button" data-s="exec">D Run</button>
+    <button type="button" data-s="compare">E 定案</button>
     <button type="button" id="theme">深色</button>
   </div>
 
   <div class="shell">
-    <!-- A: two entries stay separate -->
-    <section id="entry" class="screen on">
-      <div class="page-h"><h1>入口对照（不合并）</h1></div>
-      <p class="muted" style="margin-top:-6px">一句话走<strong>新建任务</strong>；已有材料走<strong>新建需求</strong>。桥 = 会话里「升格为需求」。禁止「建需求页主 CTA 去建 Task」。</p>
+    <!-- 0: current garbage -->
+    <section id="trash" class="screen on">
+      <div class="page-h">
+        <h1>现行 PE（定罪）</h1>
+        <span class="pill err">主路径禁止保留</span>
+      </div>
+      <p class="muted" style="margin-top:-6px">这是今天需求页上的 <span class="path">PlanEngineeringPanel</span>。人以为在规划，实际在造执行票。</p>
 
-      <div class="card" style="border-left:3px solid rgb(var(--accent))">
+      <div class="card bad">
+        <div class="row"><strong>手填面板（反模式）</strong><span class="pill err">prompt = 标题</span></div>
+        <label class="muted field">阶段（下拉）</label>
+        <input class="field" value="review" disabled />
+        <label class="muted field">加节点</label>
         <div class="row">
-          <strong>新建任务</strong>
-          <span class="pill">短路径 · 一句话 OK</span>
+          <input class="field" style="flex:1" value="intent" disabled />
+          <input class="field" style="flex:1" value="backend" disabled />
         </div>
-        <div class="tiny" style="margin-top:6px">现有 <span class="path">/tasks/new</span> → <code>POST /tasks</code> → 跳转会话。打磨在会话里发生。</div>
+        <ul class="compact">
+          <li>节点：intent / business / system / solutions / engages / reviews</li>
+          <li>每张票 prompt = 一个词；无 depends_on；无 covers_ac</li>
+          <li>「发布并物化」恒 <code>force:true</code>；断言 0 条 = 门禁空过</li>
+        </ul>
+        <div class="callout" style="margin-top:10px">样本 <code>5450ab88</code>：79 分钟 · 0 completed · 真写文档约数分钟。</div>
+      </div>
+
+      <div class="card quiet">
+        <strong>v2 改成什么</strong>
+        <ul class="compact">
+          <li><strong>随口一句 → Intent 转正卡 → 人确认</strong>，再 Business AC 过门</li>
+          <li>章在<strong>一条</strong>规划会话里推进；只有 Engineering 章产出 DAG</li>
+          <li>人主路径：答 OQ 选项 / 确认过门 / Publish 预览</li>
+          <li>合入 <code>req/*</code> 由 pieqi 做，不弹审批卡</li>
+        </ul>
         <div class="row" style="margin-top:10px">
-          <button type="button" class="btn btn-p" data-s="polish">演示：进任务会话</button>
+          <button type="button" class="btn btn-p" data-s="intent-wide">看宽屏双栏</button>
+          <button type="button" class="btn btn-g" data-s="intent-raw">单列澄清</button>
+          <button type="button" class="btn btn-g" data-s="biz-gate">看 AC 过门</button>
+          <button type="button" class="btn btn-g" data-s="pe-preview">Publish 预览</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- A entry -->
+    <section id="entry" class="screen">
+      <div class="page-h"><h1>入口对照（不合并）</h1></div>
+      <p class="muted" style="margin-top:-6px">一句话走<strong>新建任务</strong>；已有材料走<strong>新建需求</strong>。桥 = 会话「升格」。本 v2 不改入口心智。</p>
+      <div class="card" style="border-left:3px solid rgb(var(--accent))">
+        <div class="row"><strong>新建任务</strong><span class="pill">短路径</span></div>
+        <div class="tiny" style="margin-top:6px">一句话 → 会话。够用可不升格。</div>
+      </div>
+      <div class="card">
+        <div class="row"><strong>新建需求</strong><span class="pill mute">长路径 · 说明|AC</span></div>
+        <div class="tiny" style="margin-top:6px">创建并启动 PE Autopilot（不是手填面板）。</div>
+        <div class="row" style="margin-top:10px">
+          <button type="button" class="btn btn-g" data-s="direct">演示表单</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- A1 -->
+    <section id="direct" class="screen">
+      <div class="page-h">
+        <h1>新建需求</h1>
+        <span class="pill">材料门禁</span>
+        <button type="button" class="btn btn-g" style="margin-left:auto" data-s="entry">返回</button>
+      </div>
+      <p class="muted" style="margin-top:-6px">允许<strong>只有标题</strong>（随口一句）；说明|AC 空 → Intent 全量转正，不静默打钩。</p>
+      <label class="muted field">标题</label>
+      <input id="direct-title" class="field" value="搞个记住我" />
+      <label class="muted field">项目路径</label>
+      <input id="direct-cwd" class="field" value="D:\code\go\pieqi" />
+      <label class="muted field">说明（可空）</label>
+      <textarea id="direct-body" class="field" rows="2" placeholder="可空 · 空则 Intent 章澄清"></textarea>
+      <label class="muted field">验收（可空 · 每行一条）</label>
+      <textarea id="direct-ac" class="field" rows="2" placeholder="可空 · 由 Business 章长出"></textarea>
+      <div class="callout" id="direct-gate">材料薄 · 将走 Intent 全量转正</div>
+      <p class="tiny" id="direct-hint"></p>
+      <div class="sticky-cta">
+        <div class="inner">
+          <button type="button" class="btn btn-p" id="direct-submit" data-s="intent-raw">创建并启动 PE</button>
+          <button type="button" class="btn btn-g" data-s="entry">取消</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- A3 promote -->
+    <section id="promote" class="screen">
+      <div class="page-h">
+        <h1>升格为需求</h1>
+        <span class="pill">轻确认</span>
+      </div>
+      <p class="muted" style="margin-top:-6px">编辑种子后一键确认。进 PE 仍先见 <strong>Intent 转正卡</strong>（可预填），不够格照样问 OQ。</p>
+      <label class="muted field">标题</label>
+      <input class="field" value="登录页记住我" />
+      <label class="muted field">说明</label>
+      <textarea class="field" rows="2">本机 cookie 7 天免登。不改跨设备。</textarea>
+      <label class="muted field">验收</label>
+      <textarea class="field" rows="2">默认关
+勾选后 7 天免登</textarea>
+      <div class="card quiet">
+        <div class="tiny">确认后：建需求 · Promote · 停写打磨 Task · 进 Intent 转正（种子预填，非静默打钩）</div>
+      </div>
+      <div class="sticky-cta">
+        <div class="inner">
+          <button type="button" class="btn btn-p" data-s="intent-gate">确认并启动 PE</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- I1: raw one-liner → clarifying -->
+    <section id="intent-raw" class="screen">
+      <div class="page-h">
+        <h1>搞个记住我</h1>
+        <span class="pill warn">Intent · 转正中</span>
+      </div>
+      <p class="tiny">来源：新建需求 · 只有标题 · 规划会话 pe-sess-7f2a</p>
+
+      <div class="rail">
+        <span class="cur">Intent ●</span><span class="sep">→</span>
+        <span class="todo">Business</span><span class="sep">→</span>
+        <span class="todo">Solution</span><span class="sep">→</span>
+        <span class="todo">Engineering</span><span class="sep">→</span>
+        <span class="todo">Publish</span><span class="sep">→</span>
+        <span class="todo">Run</span>
+      </div>
+
+      <div class="card">
+        <div class="row"><span class="pill mute">原话</span><span class="tiny">只读 · 转正对照用</span></div>
+        <p class="q" style="margin-top:8px">「搞个记住我」</p>
+        <div class="tiny">说明空 · AC 空 · 不能当 Goal · 须规划会话对齐项目</div>
+      </div>
+
+      <div class="card quiet">
+        <div class="row">
+          <strong>对齐项目上下文</strong>
+          <span class="pill">规划会话 pe-sess-7f2a</span>
+          <span class="tiny" style="margin-left:auto">进行中</span>
+        </div>
+        <ul class="compact">
+          <li>读 <span class="path">web/src/pages/Login*</span>、<span class="path">internal/auth</span>…</li>
+          <li>关联原话：「记住我」↔ 已有 JWT cookie / session</li>
+          <li>再写 Goal；对不上才问人，不瞎编</li>
+        </ul>
+        <details class="more">
+          <summary>依据（可折叠）</summary>
+          <ul class="compact">
+            <li>已有登录页与 cookie 签发</li>
+            <li>未见 remember-me 开关</li>
+          </ul>
+        </details>
+      </div>
+
+      <div class="card need">
+        <div class="row"><span class="pill warn">OpenQuestion · 1</span><span class="tiny">不答不能 Intent ✓</span></div>
+        <p class="q">「记住我」保持多久？范围？</p>
+        <button type="button" class="opt" data-s="intent-gate"><strong>A · 本机 7 天 · 默认关</strong><div class="tiny">推荐</div></button>
+        <button type="button" class="opt" data-s="intent-gate"><strong>B · 本机 30 天 · 默认关</strong></button>
+        <button type="button" class="opt" data-s="intent-gate"><strong>C · 要跨设备同步</strong><div class="tiny">会记 Assumption / 可能扩 scope</div></button>
+      </div>
+
+      <div class="callout">决策收件箱 · <strong>1</strong> · 进度条<strong>不会</strong>提前打 Intent ✓</div>
+      <p class="legend">单列示意。宽屏 <strong>I1w</strong>；窄屏 <strong>I1n</strong>（本页 sheet，不跳转）。</p>
+      <div class="row">
+        <button type="button" class="btn btn-p" data-s="intent-wide">宽屏双栏</button>
+        <button type="button" class="btn btn-g" data-s="intent-narrow">窄屏 sheet</button>
+      </div>
+    </section>
+
+    <!-- I1w: widescreen split -->
+    <section id="intent-wide" class="screen">
+      <div class="page-h">
+        <h1>搞个记住我</h1>
+        <span class="pill warn">Intent · 宽屏</span>
+        <span class="tiny">左结构化 · 右同会话</span>
+      </div>
+      <div class="rail">
+        <span class="cur">Intent ●</span><span class="sep">→</span>
+        <span class="todo">Business</span><span class="sep">→</span>
+        <span class="todo">Solution</span><span class="sep">→</span>
+        <span class="todo">…</span>
+      </div>
+      <p class="tiny" style="margin:-8px 0 10px">≥1100px 默认双栏。OQ <strong>选项在左</strong>（主路径）；右栏渲染同一 <span class="path">pe-sess</span>，底输入 = 告诉 agent / 自由补充。</p>
+
+      <div class="split">
+        <div class="pane">
+          <div class="pane-h">PE 结构化面 <span class="pill warn">决策 1</span></div>
+          <div class="pane-b">
+            <div class="card" style="margin-bottom:8px">
+              <div class="row"><span class="pill mute">原话</span></div>
+              <p class="q" style="margin-top:6px">「搞个记住我」</p>
+            </div>
+            <div class="card quiet" style="margin-bottom:8px">
+              <div class="row"><strong>对齐项目上下文</strong><span class="pill">进行中</span></div>
+              <ul class="compact">
+                <li>读 Login* / auth…</li>
+                <li>原话 ↔ JWT cookie / session</li>
+              </ul>
+            </div>
+            <div class="card need" style="margin-bottom:0">
+              <div class="row"><span class="pill warn">OpenQuestion</span><span class="tiny">点选项 = 主路径</span></div>
+              <p class="q">「记住我」保持多久？范围？</p>
+              <button type="button" class="opt" data-s="intent-gate"><strong>A · 本机 7 天 · 默认关</strong></button>
+              <button type="button" class="opt" data-s="intent-gate"><strong>B · 本机 30 天 · 默认关</strong></button>
+              <button type="button" class="opt" data-s="intent-gate"><strong>C · 要跨设备同步</strong></button>
+            </div>
+          </div>
+        </div>
+        <div class="pane session">
+          <div class="pane-h">
+            规划会话
+            <span class="path">pe-sess-7f2a</span>
+            <span class="pill mute">与左同一会话</span>
+          </div>
+          <div class="pane-b">
+            <div class="chat">
+              <div class="bubble tiny">系统 · 已挂载 cwd，开始对齐项目…</div>
+              <div class="bubble">读到登录页与 cookie 签发；未见 remember-me 开关。原话「搞个记住我」映射为登录页本机记住我。</div>
+              <div class="bubble hl">
+                <strong>提问（与左卡同步）</strong>
+                <div class="tiny" style="margin-top:4px">「记住我」保持多久？范围？</div>
+              </div>
+              <div class="bubble tiny">选项不够用时，直接在下方输入大致意思；agent 改 intent.md / 再抛 OQ。</div>
+            </div>
+          </div>
+          <div class="composer">
+            <textarea class="field" rows="2" placeholder="告诉 agent…（等同改 md 的大致意思）"></textarea>
+            <button type="button" class="btn btn-p">发送</button>
+          </div>
+        </div>
+      </div>
+      <p class="legend">窄屏见 <strong>I1n</strong>：本页底栏上拉会话，<strong>不跳</strong> Session 路由。</p>
+      <div class="row"><button type="button" class="btn btn-g" data-s="intent-narrow">看窄屏 sheet</button></div>
+    </section>
+
+    <!-- I1n: narrow in-page sheet (no route jump) -->
+    <section id="intent-narrow" class="screen">
+      <div class="page-h">
+        <h1>窄屏 · 不跳转会话</h1>
+        <span class="pill warn">本页 sheet</span>
+      </div>
+      <p class="muted" style="margin-top:-6px">主列照常点 OQ。要看过程 / 告诉 agent → 底栏上拉半屏，仍在需求页。</p>
+
+      <div class="narrow-demo" id="narrow-demo">
+        <div class="nd-body">
+          <div class="row" style="margin-bottom:8px">
+            <strong>搞个记住我</strong>
+            <span class="pill warn">Intent ●</span>
+          </div>
+          <div class="rail" style="margin-bottom:8px;padding:8px">
+            <span class="cur">Intent</span><span class="sep">→</span><span class="todo">Business</span><span class="sep">→</span><span class="todo">…</span>
+          </div>
+          <div class="card" style="margin-bottom:8px">
+            <span class="pill mute">原话</span>
+            <p class="q" style="margin:6px 0 0">「搞个记住我」</p>
+          </div>
+          <div class="card need" style="margin-bottom:8px">
+            <div class="row"><span class="pill warn">OpenQuestion</span><span class="tiny">主列可点，不必开 sheet</span></div>
+            <p class="q">「记住我」保持多久？范围？</p>
+            <button type="button" class="opt" data-s="intent-gate"><strong>A · 本机 7 天 · 默认关</strong></button>
+            <button type="button" class="opt" data-s="intent-gate"><strong>B · 本机 30 天</strong></button>
+            <button type="button" class="opt" data-s="intent-gate"><strong>C · 跨设备</strong></button>
+          </div>
+          <button type="button" class="btn btn-w" id="narrow-tell" style="width:100%">告诉 agent…（拉起 sheet + 聚焦输入）</button>
+        </div>
+        <div class="narrow-bar" id="narrow-bar" title="上拉规划会话">
+          <span class="pill">规划会话</span>
+          <span class="tiny path">pe-sess-7f2a</span>
+          <span class="tiny" style="margin-left:auto">上拉 · 不跳转</span>
+        </div>
+        <div class="narrow-sheet" id="narrow-sheet">
+          <div class="grab"></div>
+          <div class="sh-h">
+            规划会话 <span class="path">pe-sess-7f2a</span>
+            <button type="button" class="btn btn-g" id="narrow-close" style="margin-left:auto;padding:3px 8px">收起</button>
+          </div>
+          <div class="sh-b">
+            <div class="chat">
+              <div class="bubble tiny">对齐项目中… 读 Login* / auth</div>
+              <div class="bubble hl"><strong>提问（与主列卡同步）</strong><div class="tiny">保持多久？范围？</div></div>
+              <div class="bubble tiny">选项不够用 → 下面输入。收起 = 仍在本页，不是返回离开需求。</div>
+            </div>
+          </div>
+          <div class="composer">
+            <textarea id="narrow-input" class="field" rows="2" placeholder="告诉 agent… 改 intent.md"></textarea>
+            <button type="button" class="btn btn-p">发送</button>
+          </div>
+        </div>
+      </div>
+      <p class="legend">禁止 navigate 到 /sessions/…。sheet 近全屏也只是上拉高度，路由不变。</p>
+    </section>
+
+    <!-- I2: Intent gate card -->
+    <section id="intent-gate" class="screen">
+      <div class="page-h">
+        <h1>搞个记住我</h1>
+        <span class="pill">Intent · 待你确认</span>
+      </div>
+      <div class="rail">
+        <span class="cur">Intent ●</span><span class="sep">→</span>
+        <span class="todo">Business</span><span class="sep">→</span>
+        <span class="todo">Solution</span><span class="sep">→</span>
+        <span class="todo">…</span>
+      </div>
+
+      <div class="card">
+        <div class="row"><span class="pill mute">原话</span></div>
+        <p class="tiny" style="margin:6px 0 0">「搞个记住我」</p>
+      </div>
+
+      <div class="card quiet">
+        <div class="row">
+          <strong>转正稿</strong>
+          <span class="pill ok">OQ = 0</span>
+          <span class="pill mute">真源 md</span>
+        </div>
+        <p class="tiny" style="margin:8px 0">
+          <span class="path">docs/plans/req-a1b2c3d4-intent.md</span>
+          · Intent 允许短；Business 再在 md 里变厚
+        </p>
+        <p style="margin:10px 0 4px"><strong>Goal</strong></p>
+        <p class="muted">登录页增加可选「记住我」：默认关；勾选后本机 cookie 保持 7 天免登。</p>
+        <p style="margin:10px 0 4px"><strong>不做</strong></p>
+        <ul class="compact">
+          <li>跨设备 / 账号级同步</li>
+          <li>改现有 JWT 签发算法</li>
+        </ul>
+        <p style="margin:10px 0 4px"><strong>已决 Decision</strong></p>
+        <ul class="compact">
+          <li>默认关 · 本机 · 7 天</li>
+        </ul>
+        <details class="more">
+          <summary>依据 · 项目对齐</summary>
+          <ul class="compact">
+            <li>已有 JWT cookie；原话映射为登录页 remember-me</li>
+          </ul>
+        </details>
+        <div class="row" style="margin-top:8px">
+          <button type="button" class="btn btn-w" data-s="biz-rewrite">告诉 agent 改这份 md</button>
+          <button type="button" class="btn btn-g">预览 md</button>
+          <button type="button" class="btn btn-g" data-s="pe-session">打开规划会话</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <strong class="tiny">过门清单 · Intent → Business</strong>
+        <div class="check"><span class="mark ok">✓</span><span>已对齐项目上下文</span></div>
+        <div class="check"><span class="mark ok">✓</span><span>intent.md 已落盘（可短）</span></div>
+        <div class="check"><span class="mark ok">✓</span><span>Goal 非空且 ≠ 原话标题</span></div>
+        <div class="check"><span class="mark ok">✓</span><span>不做 ≥1 条</span></div>
+        <div class="check"><span class="mark ok">✓</span><span>阻断 OQ = 0</span></div>
+        <div class="check"><span class="mark ok">✓</span><span>待你点确认（默认不自动打钩）</span></div>
+      </div>
+
+      <div class="sticky-cta">
+        <div class="inner">
+          <button type="button" class="btn btn-p" data-s="biz-gate">确认 Intent，进入 Business</button>
+          <button type="button" class="btn btn-g">暂停</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Biz: editable AC gate -->
+    <section id="biz-gate" class="screen">
+      <div class="page-h">
+        <h1>搞个记住我</h1>
+        <span class="pill">Business · 可改 · 待确认</span>
+      </div>
+      <div class="rail">
+        <span class="done">Intent ✓</span><span class="sep">→</span>
+        <span class="cur">Business ●</span><span class="sep">→</span>
+        <span class="todo">Solution</span><span class="sep">→</span>
+        <span class="todo">Engineering</span><span class="sep">→</span>
+        <span class="todo">Publish</span><span class="sep">→</span>
+        <span class="todo">Run</span>
+      </div>
+
+      <div class="card quiet">
+        <div class="row">
+          <div>
+            <div class="tiny">已冻 Goal</div>
+            <p style="margin:6px 0 0">登录页可选「记住我」：默认关；本机 cookie 7 天免登。</p>
+          </div>
+          <button type="button" class="btn btn-g" style="margin-left:auto" data-s="intent-gate">退回改 Intent</button>
         </div>
       </div>
 
       <div class="card">
         <div class="row">
-          <strong>新建需求</strong>
-          <span class="pill mute">长路径 · 须说明或 AC</span>
+          <strong>AC 转正</strong>
+          <span class="pill">agent 落笔</span>
+          <span class="pill mute">真源 md</span>
         </div>
-        <div class="tiny" style="margin-top:6px">现有 <span class="path">/requirements/new</span>：标题 + cwd + 说明|AC 门禁 → 创建并启动 PE。主 CTA <strong>不</strong>建 Task。</div>
+        <p class="tiny" style="margin:8px 0 4px">
+          <span class="path">docs/plans/req-a1b2c3d4-business.md</span>
+          · 读短 intent.md + 仓库写厚；卡片只是投影
+        </p>
+        <div class="node">
+          <span class="st wait">AC1</span>
+          <div style="flex:1">
+            <strong>默认关闭记住我</strong>
+            <div class="tiny">Done= 打开登录页，复选框未勾选</div>
+            <div class="tiny">覆盖 Goal · 默认关</div>
+            <div class="row" style="margin-top:6px">
+              <button type="button" class="btn btn-w" data-s="biz-rewrite">告诉 agent…</button>
+              <button type="button" class="btn btn-g">deferred</button>
+              <button type="button" class="btn btn-g" data-s="biz-decide">变成问题</button>
+            </div>
+          </div>
+        </div>
+        <div class="node">
+          <span class="st wait">AC2</span>
+          <div style="flex:1">
+            <strong>勾选后 7 天内同机免登</strong>
+            <div class="tiny">Done= 勾选登录 → 清会话 cookie 保留 remember → 7 天内再访免登</div>
+            <div class="row" style="margin-top:6px">
+              <button type="button" class="btn btn-w" data-s="biz-rewrite">告诉 agent…</button>
+              <button type="button" class="btn btn-g" data-s="biz-decide">变成问题</button>
+            </div>
+          </div>
+        </div>
+        <div class="node">
+          <span class="st wait">AC3</span>
+          <div style="flex:1">
+            <strong>清 cookie 后必须重新登录</strong>
+            <div class="tiny">Done= 删除 remember cookie 后访问需账密</div>
+            <div class="row" style="margin-top:6px">
+              <button type="button" class="btn btn-w" data-s="biz-rewrite">告诉 agent…</button>
+              <button type="button" class="btn btn-g">deferred</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="row" style="margin-bottom:10px">
+        <button type="button" class="btn btn-w" data-s="biz-rewrite">请 agent 补一条</button>
+        <button type="button" class="btn btn-w" data-s="biz-rewrite">告诉 agent 重写全部</button>
+        <button type="button" class="btn btn-g">打开 business.md</button>
+        <button type="button" class="btn btn-g" data-s="biz-decide">（演示）卡决策</button>
+      </div>
+
+      <div class="card">
+        <strong class="tiny">过门清单 · Business → Solution</strong>
+        <div class="check"><span class="mark ok">✓</span><span>≥1 条未 deferred AC</span></div>
+        <div class="check"><span class="mark ok">✓</span><span>每条有 Done=</span></div>
+        <div class="check"><span class="mark ok">✓</span><span>Goal 被至少一条 AC 覆盖</span></div>
+        <div class="check"><span class="mark ok">✓</span><span>Business 期 OQ = 0</span></div>
+        <div class="check"><span class="mark ok">✓</span><span>待你点确认（默认不自动）</span></div>
+      </div>
+
+      <div class="sticky-cta">
+        <div class="inner">
+          <button type="button" class="btn btn-p" data-s="pe-run">确认 Business，进入 Solution</button>
+          <button type="button" class="btn btn-g" data-s="intent-gate">退回改 Intent</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Biz2: Business-period decision -->
+    <section id="biz-decide" class="screen">
+      <div class="page-h">
+        <h1>搞个记住我</h1>
+        <span class="pill warn">Business · 需要你决定 · 1</span>
+      </div>
+      <div class="rail">
+        <span class="done">Intent ✓</span><span class="sep">→</span>
+        <span class="cur">Business ●</span><span class="sep">→</span>
+        <span class="todo">Solution</span><span class="sep">→</span>
+        <span class="todo">…</span>
+      </div>
+      <div class="card need" role="alertdialog">
+        <div class="row">
+          <span class="pill warn">OpenQuestion</span>
+          <span class="tiny">关于 AC2 · 不答不能确认 Business</span>
+        </div>
+        <p class="q">AC2 的 Done= 用哪种验法？</p>
+        <button type="button" class="opt" data-s="biz-gate"><strong>A · 人工点验即可</strong><div class="tiny">写入 Done= 手测步骤</div></button>
+        <button type="button" class="opt" data-s="biz-gate"><strong>B · 要自动化测试</strong><div class="tiny">Done= 指到 e2e/用例名</div></button>
+        <button type="button" class="opt" data-s="intent-gate"><strong>C · 这条超出 Goal，退回改 Intent</strong><div class="tiny">撤销 Intent ✓</div></button>
+        <div class="row" style="margin-top:8px">
+          <button type="button" class="btn btn-g">稍后</button>
+        </div>
+      </div>
+      <div class="callout">决策收件箱 · <strong>1</strong> · 「确认 Business」禁用，直到 OQ=0</div>
+      <p class="legend">与 Intent 决策卡同一组件；进度条停在 Business，除非选退回 Intent。</p>
+    </section>
+
+    <!-- Biz3 / shared: tell agent (Intent or Business) -->
+    <section id="biz-rewrite" class="screen">
+      <div class="page-h">
+        <h1>告诉 agent</h1>
+        <span class="pill warn">人发起意思 · agent 落笔</span>
+      </div>
+      <div class="rail">
+        <span class="done">Intent ✓</span><span class="sep">→</span>
+        <span class="cur">Business ●</span><span class="sep">→</span>
+        <span class="todo">Solution</span>
+      </div>
+      <div class="card need">
+        <p class="q">你不改正文。写大致意思，由规划会话理解并改转正稿/AC。</p>
+        <label class="muted field">作用范围</label>
+        <div class="row">
+          <button type="button" class="btn btn-g">整份 AC</button>
+          <button type="button" class="btn btn-p">仅 AC2</button>
+          <button type="button" class="btn btn-g">Intent Goal</button>
+        </div>
+        <label class="muted field">大致意思</label>
+        <textarea class="field" rows="3">AC2 别写清会话那步；只要勾选后同机再开浏览器还能免登就行。</textarea>
         <div class="row" style="margin-top:10px">
-          <button type="button" class="btn btn-g" data-s="direct">演示：新建需求表单</button>
+          <button type="button" class="btn btn-p" data-s="biz-gate">交给 agent 修改</button>
+          <button type="button" class="btn btn-g" data-s="biz-gate">取消</button>
         </div>
       </div>
-
-      <div class="callout">仪表盘继续两个入口。短意图用户点「新建任务」；有需求级材料才点「新建需求」。</div>
-      <p class="legend">已否决：统一「你想做什么」页把建需求主路径改成建 Task（心智冲突 + 与新建任务重复）。</p>
-    </section>
-
-    <!-- A1 New requirement only -->
-    <section id="direct" class="screen">
-      <div class="page-h">
-        <h1>新建需求</h1>
-        <span class="pill">S1 · PE</span>
-        <button type="button" class="btn btn-g" style="margin-left:auto" data-s="entry">返回对照</button>
-      </div>
-      <p class="muted" style="margin-top:-6px">只服务「已有材料」。说明或 AC 至少一侧非空。材料不够 → 去新建任务，会话里再升格。</p>
-
-      <label class="muted field">标题</label>
-      <input id="direct-title" class="field" value="登录页记住我" />
-      <label class="muted field">项目路径</label>
-      <input id="direct-cwd" class="field" value="D:\code\go\pieqi" />
-      <label class="muted field">说明（背景 / 范围 / 非目标）</label>
-      <textarea id="direct-body" class="field" rows="4">登录页增加可选「记住我」：默认关；勾选后本机 cookie 保持 7 天免登；清 cookie 后需重新登录。不改跨设备同步。</textarea>
-      <label class="muted field">验收标准（每行一条）</label>
-      <textarea id="direct-ac" class="field" rows="3">默认关闭记住我
-勾选后 7 天内免登
-清除 cookie 后必须重新登录</textarea>
-
-      <div class="callout" id="direct-gate">材料够用 · 可创建并启动 PE</div>
-      <div class="row" style="margin-top:8px">
-        <span class="tiny">流程包</span>
-        <strong style="font-size:12px">s1-plan-serial@1</strong>
-        <button type="button" class="btn btn-g" style="padding:4px 8px;font-size:11px">更换</button>
-      </div>
-
-      <div class="sticky-cta">
-        <div class="inner">
-          <button type="button" class="btn btn-p" id="direct-submit" data-s="pe-run">创建需求并启动 PE</button>
-          <button type="button" class="btn btn-g" data-s="polish">材料不够？去新建任务打磨</button>
-          <span class="tiny" id="direct-hint"></span>
-        </div>
-      </div>
-      <p class="legend">无打磨 Task。Intent 用本表种子；仍可能出 OpenQuestion。不在此页提供「开始任务打磨」主 CTA。</p>
-    </section>
-
-    <!-- A2 = existing SessionPage -->
-    <section id="polish" class="screen">
-      <div class="page-h">
-        <h1>会话 · 登录页记住我</h1>
-        <span class="pill">running</span>
-        <span class="pill mute">短路径 · 未挂需求</span>
-        <button type="button" class="btn btn-g" style="margin-left:auto;padding:4px 8px;font-size:11px" data-s="promote" data-testid="session-promote">升格</button>
-      </div>
-      <p class="tiny"><span class="path">/sessions/task-9c1e</span> · 来自<strong>新建任务</strong>（不是新建需求）· 同一套 Session UI</p>
-
-      <div class="callout">首 prompt / 系统姿态建议 discovery：先澄清范围与验收，勿默认开写。人随时可当普通短路径做完，不升格。</div>
-
       <div class="card quiet">
-        <div class="row"><strong>会话时间线</strong><span class="tiny" style="margin-left:auto">Turn 3</span></div>
-        <ul class="compact">
-          <li>你：登录页加记住我</li>
-          <li>Agent：默认开还是关？只本机？N 天免登？</li>
-          <li>你：默认关；本机 cookie；7 天；合入 req 分支</li>
-          <li>Agent：整理了范围 / 非目标 / 验收草案</li>
-        </ul>
-      </div>
-
-      <p class="legend">升格在<strong>头部次要</strong>（不 sticky）。多数任务一直短路径收工。「够用」= 人点升格。禁止自动 Promote。</p>
-    </section>
-
-    <!-- A3 light promote confirm -->
-    <section id="promote" class="screen">
-      <div class="page-h">
-        <h1>升格为需求</h1>
-        <span class="pill">轻确认</span>
-        <button type="button" class="btn btn-g" style="margin-left:auto" data-s="polish">返回会话</button>
-      </div>
-      <p class="muted" style="margin-top:-6px">编辑种子后一键确认。不是五步说明书页。</p>
-
-      <label class="muted field">标题</label>
-      <input class="field" value="登录页记住我" />
-      <label class="muted field">说明（可改）</label>
-      <textarea class="field" rows="3">登录页可选「记住我」，默认关，本机 cookie 7 天免登。不改跨设备。</textarea>
-      <label class="muted field">验收（可改 · 每行一条）</label>
-      <textarea class="field" rows="3">默认关闭记住我
-勾选后 7 天内免登
-清除 cookie 后必须重新登录</textarea>
-
-      <div class="card quiet">
-        <div class="tiny">确认后自动：建需求(S1) · Promote 挂靠 task-9c1e（不改 Timeline）· 停写打磨 Task · PlanDraft Intent 种子过门 · 进 PE（从 Business/Solution 续）</div>
-      </div>
-
-      <div class="sticky-cta">
-        <div class="inner">
-          <button type="button" class="btn btn-p" data-s="pe-run">确认并启动 PE</button>
-          <button type="button" class="btn btn-g" data-s="polish">取消</button>
-        </div>
+        <div class="tiny">同一 <span class="path">pe-sess-7f2a</span> 改的是 md 真源（intent/business），不是卡片。主路径无富文本编辑器。</div>
       </div>
     </section>
 
-    <!-- B PE auto -->
+    <!-- B auto run (Solution+) -->
     <section id="pe-run" class="screen">
       <div class="page-h">
-        <h1>登录页记住我</h1>
+        <h1>搞个记住我</h1>
         <span class="pill ok">自动推进</span>
-        <span class="tiny">无需你操作</span>
+        <span class="tiny">Intent/Business 已手确认</span>
       </div>
-      <p class="tiny">D:\code\go\pieqi · 由 task-9c1e 升格 · 打磨 Task 已停写 · 规划会话 pe-sess-7f2a（一条）</p>
+      <p class="tiny">D:\code\go\pieqi · 规划会话 pe-sess-7f2a（一条）· 手填面板已隐藏</p>
 
       <div class="rail" aria-label="PE 阶段">
         <span class="done">Intent ✓</span><span class="sep">→</span>
@@ -238,22 +688,21 @@
         <span class="todo">Publish</span><span class="sep">→</span>
         <span class="todo">Run</span>
       </div>
-      <p class="tiny" style="margin:-8px 0 12px">升格路径：Intent 已由种子过门，不空转重问。进度条 = 门禁切章。</p>
+      <p class="tiny" style="margin:-8px 0 12px">此前两章已<strong>转正并确认</strong>。此后章产出方案/DAG；<strong>只有 Engineering 产出执行票</strong>。</p>
 
       <div class="card quiet">
         <div class="row">
           <strong>正在起草方案</strong>
-          <span class="pill">规划会话 · claude</span>
-          <span class="pill mute">设置默认</span>
+          <span class="pill">规划会话 · cursor</span>
           <span class="tiny" style="margin-left:auto">约 40s</span>
         </div>
-        <p class="tiny" style="margin:8px 0 0">Business 已过门。本阶段后进 Engineering → 门禁空则 Publish + 物化。实现票另开，≠ 打磨 Task。</p>
+        <p class="tiny" style="margin:8px 0 0">Business 已过门。本阶段后进 Engineering → 预览 → Publish+物化 → 按依赖 Start。</p>
         <details class="more">
-          <summary>本阶段摘要（可折叠）</summary>
+          <summary>本章迄今摘要</summary>
           <ul class="compact">
-            <li>种子：升格确认里编辑过的说明/AC</li>
-            <li>task-9c1e：挂靠 · role=discovery · 已停写 · 作证据源</li>
-            <li>草案节点预览：design → implement → test</li>
+            <li>Intent：原话「搞个记住我」→ Goal/不做/本机7天 · 已确认</li>
+            <li>Business：AC×3 + Done= · 已确认</li>
+            <li>尚无执行票 · 不会出现「intent」一词票</li>
           </ul>
         </details>
       </div>
@@ -262,61 +711,59 @@
       <div class="row">
         <button type="button" class="btn btn-g">暂停自动推进</button>
         <button type="button" class="btn btn-g" data-s="pe-session">打开规划会话</button>
-        <button type="button" class="btn btn-g" data-s="pe-decide">（演示）模拟卡决策</button>
+        <button type="button" class="btn btn-g" data-s="pe-decide">（演示）卡决策</button>
+        <button type="button" class="btn btn-g" data-s="pe-preview">（演示）到 Publish 预览</button>
       </div>
-      <p class="legend">主路径不按阶段选 Agent。节点拆票只在 Publish 之后。</p>
+      <p class="legend">主路径无「加节点」。调试手填仅高级折叠（本线框不展示）。</p>
     </section>
 
-    <!-- B2 PE session -->
+    <!-- B2 session chapters -->
     <section id="pe-session" class="screen">
       <div class="page-h">
         <h1>规划会话</h1>
         <span class="pill">pe-sess-7f2a</span>
-        <span class="pill mute">claude · 设置默认</span>
         <button type="button" class="btn btn-g" style="margin-left:auto" data-s="pe-run">返回进度</button>
       </div>
-      <p class="muted" style="margin-top:-6px">≠ 打磨 Task 会话。章 = PE 门禁；升格热启动后 Intent 章可已折叠为种子摘要。</p>
+      <p class="muted" style="margin-top:-6px">Intent/Business <strong>必须</strong>同一规划会话承接：先对齐项目再转正；改稿也在这会话。<span class="strike">每阶段一张票</span> 已否决。</p>
 
       <div class="card" style="padding-top:4px;padding-bottom:4px">
         <div class="node">
           <span class="st done">章</span>
           <div>
             <strong>Intent</strong>
-            <div class="tiny">种子过门 ✓ · 未再开聊</div>
-            <ul class="compact">
-              <li>Decision：默认关 remember-me · 本机 7 天</li>
-            </ul>
+            <div class="tiny">读仓库 → 关联原话 → 转正 · 人确认 · 非票</div>
+            <ul class="compact"><li>Goal / 不做 / Decision：本机 7 天默认关</li></ul>
           </div>
         </div>
         <div class="node">
           <span class="st done">章</span>
           <div>
             <strong>Business</strong>
-            <div class="tiny">验收边界 · 过门 ✓</div>
-            <ul class="compact">
-              <li>SystemFact：已有 JWT cookie</li>
-            </ul>
+            <div class="tiny">同会话续写 AC · 人「告诉 agent」改 · 确认过门</div>
           </div>
         </div>
         <div class="node">
           <span class="st run">章</span>
           <div>
             <strong>Solution ●</strong>
-            <div class="tiny">方案起草中 · 同一规划会话续写</div>
+            <div class="tiny">同会话续写 · 非票</div>
           </div>
         </div>
         <div class="node">
           <span class="st wait">章</span>
-          <div><strong>Engineering</strong><div class="tiny">待 Solution 过门后继续</div></div>
+          <div>
+            <strong>Engineering</strong>
+            <div class="tiny">唯一产出可执行节点（完整 prompt + depends_on）</div>
+          </div>
         </div>
       </div>
-      <p class="legend">非目标：每阶段各起 Agent。</p>
+      <p class="legend">打开此页是钻取；默认面仍是进度条。</p>
     </section>
 
-    <!-- C Decision -->
+    <!-- C decision -->
     <section id="pe-decide" class="screen">
       <div class="page-h">
-        <h1>登录页记住我</h1>
+        <h1>v1.0.2 需求</h1>
         <span class="pill warn">需要你决定 · 1</span>
       </div>
       <div class="rail">
@@ -327,53 +774,153 @@
         <span class="todo">Publish</span><span class="sep">→</span>
         <span class="todo">Run</span>
       </div>
-      <div class="card need" role="alertdialog" aria-label="必要决策">
+      <div class="card need" role="alertdialog">
         <div class="row">
           <span class="pill warn">OpenQuestion</span>
-          <span class="tiny">阻断 Publish</span>
+          <span class="tiny">阻断进 Publish 预览</span>
         </div>
-        <p class="q">合入面要钉在需求分支 req/&lt;id&gt;，还是直接合 main？</p>
-        <button type="button" class="opt" data-s="exec"><strong>A · 需求分支</strong><div class="tiny">默认 · 对齐交付约定</div></button>
-        <button type="button" class="opt" data-s="exec"><strong>B · 直接 main</strong><div class="tiny">记为 Decision · 接受合入风险</div></button>
+        <p class="q">0B 是否纳入本需求，还是另开需求？</p>
+        <button type="button" class="opt" data-s="pe-preview"><strong>A · 本需求含 0B</strong><div class="tiny">记 Decision</div></button>
+        <button type="button" class="opt" data-s="pe-preview"><strong>B · 0B 另开</strong><div class="tiny">本需求只到 0A + 报告</div></button>
         <div class="row" style="margin-top:8px">
           <button type="button" class="btn btn-w">标 Assumption 并接受风险</button>
           <button type="button" class="btn btn-g">稍后</button>
         </div>
       </div>
-      <p class="legend">不弹：阶段切章、选 Agent/模型、L0 免审探测。</p>
+      <p class="legend">不弹：切章、选模型、L0、合入 req、依赖齐后的 Start。</p>
     </section>
 
-    <!-- D Exec -->
-    <section id="exec" class="screen">
+    <!-- C2 publish preview -->
+    <section id="pe-preview" class="screen">
       <div class="page-h">
-        <h1>登录页记住我</h1>
-        <span class="pill ok">执行中</span>
+        <h1>Publish 预览</h1>
+        <span class="pill ok">门禁已过 · 待确认</span>
       </div>
       <div class="rail">
         <span class="done">… Engineering ✓</span><span class="sep">→</span>
+        <span class="cur">Publish ●</span><span class="sep">→</span>
+        <span class="todo">Run</span>
+      </div>
+      <p class="muted" style="margin-top:-6px">物化前必看（除非设置「空收件箱自动 Publish」且预检全绿）。</p>
+
+      <div class="card">
+        <div class="row"><strong>Pack 约束</strong><span class="pill mute">s1-plan-serial</span></div>
+        <div class="check"><span class="mark ok">✓</span><span>节点 3 ≤ max_nodes 5</span></div>
+        <div class="check"><span class="mark ok">✓</span><span>实现票串行 depends_on 链</span></div>
+        <div class="check"><span class="mark ok">✓</span><span>无 prompt=title；最短 prompt ≥ 80 字</span></div>
+        <div class="check"><span class="mark ok">✓</span><span>需求正文已注入每票上下文</span></div>
+      </div>
+
+      <div class="card">
+        <div class="row" style="margin-bottom:4px"><strong>将物化的执行票</strong><span class="tiny">≠ 规划章</span></div>
+        <div class="node">
+          <span class="st wait">n1</span>
+          <div>
+            <strong>冻结 Intent 文档合入</strong>
+            <div class="tiny">design · covers AC-scope · 无依赖</div>
+            <details class="more">
+              <summary>展开最终 prompt</summary>
+              <pre class="prompt">需求 5450ab88「v1.0.2」· 分支 req/5450ab88
+正文：评审并冻结 data-hub v0.3；实现 0A→0B；写 p0-report。
+交付：docs/plans/v1.0.2-intent.md + handoff 种子。Done=合入 req 分支。</pre>
+            </details>
+          </div>
+        </div>
+        <div class="node">
+          <span class="st wait">n2</span>
+          <div>
+            <strong>实现 0A</strong>
+            <div class="tiny">backend · depends n1 · covers AC-0A</div>
+            <details class="more">
+              <summary>展开最终 prompt</summary>
+              <pre class="prompt">…（完整可跑 brief，含 Done= 与 handoff 路径）</pre>
+            </details>
+          </div>
+        </div>
+        <div class="node">
+          <span class="st wait">n3</span>
+          <div>
+            <strong>写 p0-report 并验</strong>
+            <div class="tiny">test · depends n2 · covers AC-report</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card quiet">
+        <div class="tiny">合入 <code>req/5450ab88</code> 由 <strong>pieqi 执行</strong>，不进工具审批卡。handoff：每票一文件，系统汇总。</div>
+      </div>
+
+      <div class="sticky-cta">
+        <div class="inner">
+          <button type="button" class="btn btn-p" data-s="exec">确认发布并启动</button>
+          <button type="button" class="btn btn-g">只发布不 Start</button>
+          <button type="button" class="btn btn-g" data-s="pe-run">回 Engineering</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- C3 preflight fail -->
+    <section id="pe-preflight" class="screen">
+      <div class="page-h">
+        <h1>v1.0.2 需求</h1>
+        <span class="pill err">启动前体检未过</span>
+      </div>
+      <div class="rail">
         <span class="done">Publish ✓</span><span class="sep">→</span>
         <span class="cur">Run ●</span>
       </div>
-      <p class="tiny">Pin rev a1b2c3d4 · 规划会话已结束 · 物化执行票（≠ 已停写的 discovery 票）</p>
+      <div class="card bad">
+        <div class="row"><span class="pill err">脏工作区</span><span class="tiny">阻断自动 Start</span></div>
+        <p class="q">主工作区有未提交改动。从 HEAD 切出的 worktree 看不到这些文件。</p>
+        <ul class="compact">
+          <li>docs/product-plan.md</li>
+          <li>internal/…（未跟踪）</li>
+        </ul>
+        <div class="row" style="margin-top:10px">
+          <button type="button" class="btn btn-p">我去提交后再启动</button>
+          <button type="button" class="btn btn-e">勾选后强制 Start</button>
+        </div>
+        <label class="tiny" style="display:flex;gap:6px;margin-top:10px;align-items:center">
+          <input type="checkbox" /> 我知道 worktree 仍是空的，仍要强制
+        </label>
+      </div>
+      <div class="card">
+        <strong class="tiny">对比：一词 prompt 硬红（Publish 预检）</strong>
+        <div class="check"><span class="mark bad">✕</span><span>节点 system：prompt === title（不可 Force 静默）</span></div>
+        <div class="check"><span class="mark bad">✕</span><span>6 个实现节点且无 depends_on</span></div>
+      </div>
+      <p class="legend">样本事故根因之一：sta main 停在 Initial commit，代码全在未提交区。</p>
+    </section>
+
+    <!-- D exec -->
+    <section id="exec" class="screen">
+      <div class="page-h">
+        <h1>v1.0.2 需求</h1>
+        <span class="pill ok">执行中</span>
+      </div>
+      <div class="rail">
+        <span class="done">… Publish ✓</span><span class="sep">→</span>
+        <span class="cur">Run ●</span>
+      </div>
+      <p class="tiny">Pin rev a1b2 · 规划会话已结束 · 物化 3 执行票 · 串行自动 Start</p>
 
       <div class="card">
         <div class="row" style="margin-bottom:4px">
           <strong>节点推进</strong>
-          <span class="tiny">串行 · 每票各自会话</span>
-        </div>
-        <div class="node">
-          <span class="st done">证据</span>
-          <div><strong>task-9c1e · 打磨</strong><div class="tiny">discovery · 已停写 · 仅证据源</div></div>
+          <span class="tiny">依赖齐 → 自动 Start · 合入无审批卡</span>
         </div>
         <div class="node">
           <span class="st done">完成</span>
-          <div><strong>n1 · 定案</strong><div class="tiny">design</div></div>
+          <div>
+            <strong>n1 · 冻结 Intent</strong>
+            <div class="tiny">design · 已合入 req/5450ab88（pieqi）</div>
+          </div>
         </div>
         <div class="node">
           <span class="st run">进行中</span>
           <div>
-            <strong>n2 · 实现记住我</strong>
-            <div class="tiny">implement · 执行会话</div>
+            <strong>n2 · 实现 0A</strong>
+            <div class="tiny">backend · 执行会话 · handoff/n2.md</div>
             <div class="row" style="margin-top:6px">
               <button type="button" class="btn btn-g">打开执行会话</button>
             </div>
@@ -381,46 +928,55 @@
         </div>
         <div class="node">
           <span class="st wait">等待</span>
-          <div><strong>n3 · 功能测</strong><div class="tiny">test · depends n2</div></div>
+          <div><strong>n3 · p0-report</strong><div class="tiny">test · depends n2</div></div>
         </div>
       </div>
+
+      <div class="callout">工具审批 · 真 L2+ 才会打断。合入 / 只读自检不占收件箱。</div>
       <div class="row">
         <button type="button" class="btn btn-g">暂停后续自动 Start</button>
         <button type="button" class="btn btn-g">查看 Revision</button>
         <button type="button" class="btn btn-g" data-s="pe-session">回看规划会话</button>
       </div>
+      <p class="legend">票失败行内：「重试 / 跳过下游 / 回 PE 改计划」。额度类失败 → 换下一启用 agent（执行层，本屏只露原因）。</p>
     </section>
 
-    <!-- E Compare -->
+    <!-- E compare -->
     <section id="compare" class="screen">
       <div class="page-h"><h1>交互定案摘要</h1></div>
-      <div class="card">
-        <strong class="tiny">否决</strong>
+      <div class="card bad">
+        <strong class="tiny">否决 / 撕掉主路径</strong>
         <ul class="compact">
-          <li>新建需求页主 CTA 去建 Task / 统一「你想做什么」吞掉双入口</li>
-          <li>另做打磨页；自动升格；升格后再空聊 Intent</li>
-          <li>打磨 Task 升格后继续当实现票跑</li>
+          <li>手填「加节点」且 prompt=标题</li>
+          <li>把 Intent/Business/System… 当成执行票</li>
+          <li>随口一句无转正卡就打 Intent ✓ / Business ✓</li>
+          <li>Publish 恒 force；无 prompt 预览</li>
+          <li>合入 req 让 agent 自己 merge 并弹 L2</li>
+          <li>新建需求主 CTA 去建 Task；自动升格</li>
         </ul>
       </div>
       <div class="card quiet">
         <strong class="tiny">采用</strong>
         <ul class="compact">
-          <li>入口分立：新建任务（一句话）↔ 新建需求（说明|AC）</li>
-          <li>桥：会话头部次要「升格」→ 轻确认（可编辑种子）→ PE</li>
-          <li>升格：停写打磨 Task · Intent 种子过门 · 单规划会话续 Business+</li>
-          <li>PE 统一轨 + 决策收件箱空可离开</li>
+          <li>入口分立 + 升格轻确认（沿用 pe-autopilot-ui）</li>
+          <li>Intent/Business = md 真源；宽屏双栏（I1w）；窄屏本页 sheet 不跳转（I1n）</li>
+          <li>单规划会话 · Solution+ 可自动切 · 决策收件箱空可离开</li>
+          <li>Publish 预览：完整 prompt / 依赖 / pack 约束</li>
+          <li>脏工作区体检；合入由 pieqi；依赖齐自动 Start</li>
         </ul>
       </div>
-      <p class="muted">确认后施工：会话升格 CTA · 新建需求门禁 · Promote+热启动 · PE runner · 需求页统一轨。</p>
+      <p class="muted">笔记：<span class="path">docs/notes/pe-auto-advance-ui.md</span> §2.1a。点头后施工：撕面板 → runner → 转正卡/过门 API → 预览 → 统一轨。</p>
     </section>
   </div>
 
   <script>
     const screens = [...document.querySelectorAll('.screen')]
     const tabs = [...document.querySelectorAll('.top [data-s]')]
+    const shell = document.querySelector('.shell')
     function show(id) {
       screens.forEach((el) => el.classList.toggle('on', el.id === id))
       tabs.forEach((b) => b.classList.toggle('on', b.getAttribute('data-s') === id))
+      shell.classList.toggle('wide', id === 'intent-wide')
     }
     document.querySelectorAll('[data-s]').forEach((b) => {
       b.addEventListener('click', (e) => {
@@ -452,15 +1008,32 @@
       let reason = ''
       if (!title) reason = '请先填写标题'
       else if (!cwd) reason = '请先填写项目路径'
-      else if (!body && !ac) reason = '请填写说明或至少一条验收标准'
       const ok = !reason
       submitEl.disabled = !ok
       submitEl.style.opacity = ok ? '1' : '0.45'
       hintEl.textContent = reason
-      gateEl.textContent = ok ? '材料够用 · 可创建并启动 PE' : '材料不足 · ' + reason
+      if (!ok) gateEl.textContent = '材料不足 · ' + reason
+      else if (!body && !ac) gateEl.textContent = '材料薄 · 将走 Intent 全量转正（原话→澄清→转正卡）'
+      else gateEl.textContent = '材料较满 · Intent 轻量转正（仍展示转正卡，默认手确认）'
     }
     ;[bodyEl, acEl, titleEl, cwdEl].forEach((el) => el.addEventListener('input', syncDirectGate))
     syncDirectGate()
+
+    const nSheet = document.getElementById('narrow-sheet')
+    const nInput = document.getElementById('narrow-input')
+    function openNarrowSheet(focus) {
+      nSheet.classList.add('open')
+      if (focus) setTimeout(() => nInput.focus(), 50)
+    }
+    function closeNarrowSheet() {
+      nSheet.classList.remove('open')
+    }
+    document.getElementById('narrow-bar').addEventListener('click', () => openNarrowSheet(false))
+    document.getElementById('narrow-tell').addEventListener('click', () => openNarrowSheet(true))
+    document.getElementById('narrow-close').addEventListener('click', (e) => {
+      e.stopPropagation()
+      closeNarrowSheet()
+    })
   </script>
 </body>
 </html>

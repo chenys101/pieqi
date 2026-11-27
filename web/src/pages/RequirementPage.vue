@@ -543,6 +543,15 @@ onUnmounted(stopPoll)
           <span v-if="store.current" class="shrink-0 text-[11px] text-muted">
             {{ statusLabel[store.current.status] || store.current.status }}
           </span>
+          <!-- PE 自动推进（v5.2）：新视图与这一页并存，先从这里进 -->
+          <RouterLink
+            v-if="store.current"
+            class="shrink-0 rounded-lg border border-border px-2.5 py-1 text-xs text-muted hover:bg-elevated/60 hover:text-text"
+            data-testid="requirement-open-auto"
+            :to="`/requirements/${store.current.id}/auto`"
+          >
+            自动推进
+          </RouterLink>
           <RouterLink
             v-if="store.current"
             class="shrink-0 rounded-lg border border-border px-2.5 py-1 text-xs text-muted hover:bg-elevated/60 hover:text-text"

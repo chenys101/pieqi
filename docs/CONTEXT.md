@@ -69,7 +69,12 @@ _Avoid_: 附件, 下载区, 文件管理
 
 **DecisionKind**:
 `waiting_input` 的两种决策：`approval`（工具权限，agent 进程仍活，resolve 续跑）与 `choice`（文本选项，进程已死，resume 新进程）。启动恢复必须维持这个区分。
-_Avoid_: 把两种 waiting_input 当成同一种
+`choice` 目前**没有生产者**（`maybePauseForChoice` 直接返回 false），读代码/写 UI 时不要假设它可用；恢复条件与替代方案见 [notes/structured-choice.md](notes/structured-choice.md)。
+_Avoid_: 把两种 waiting_input 当成同一种；把「已停用」当成「可用」
+
+**选项（Choice / 结构化提问）**:
+Agent 向用户提问并给出候选答案，用户点选后结构化回传（选项 id 而不只是文本）。**当前未落地**：能点的只有权限卡的批准/拒绝，所有提问都是正文文字 + 用户打字。ACP 的 `elicitation/create` 未实现且生态未跟上，唯一可移植的落点是 MCP 工具。见 [notes/structured-choice.md](notes/structured-choice.md)。
+_Avoid_: 多选一弹窗（已废止的路径 B）、把审批按钮当选项、把正文里的 A/B/C 列表当已支持
 
 **ToolKind / 风险档**:
 审批与免审共用的工具类别：L0 `read/search/fetch/think`、L1 `edit/move`、L2 `execute/switch_mode/other`、L3 `delete`。未知/空 kind → L2。免审认 ToolKind，不认工具名。见 ADR-0008 / ADR-0015。

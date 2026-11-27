@@ -1,0 +1,25 @@
+<script setup lang="ts">
+// 右侧「本章产物」。
+//
+// 窄屏（≤820）隐藏，入口是「产物」tab —— 不收的话它固定占 236px，
+// 390px 下会话正文只剩 143px，字会被挤成竖排。
+import type { ApArtifactItem } from '../types'
+
+defineProps<{ title: string; items: ApArtifactItem[]; note?: string }>()
+</script>
+
+<template>
+  <aside class="cvside">
+    <div class="cvside-h">{{ title }}</div>
+    <div class="cvside-b">
+      <div v-for="it in items" :key="it.name" class="cvdoc" :class="{ next: it.state === 'next' }">
+        <div class="dn">{{ it.name }}</div>
+        <div class="dm" :class="{ miss: it.state === 'next' }">{{ it.meta }}</div>
+        <button v-if="it.open" class="link" style="margin-top: 5px; font-size: 11px" type="button" @click="it.open">
+          {{ it.openLabel ?? '打开' }}
+        </button>
+      </div>
+      <p v-if="note" class="empty-note mt12" style="font-size: 11px">{{ note }}</p>
+    </div>
+  </aside>
+</template>

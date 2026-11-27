@@ -36,6 +36,14 @@ export interface Task {
   projectPath: string
   /** 所属需求；空 = 短路径 */
   requirementId?: string
+  /** 计划职责稳定身份（ADR-0023）；空 = 视作 id 自身 */
+  nodeId?: string
+  /** 本票覆盖的验收条目 id；undefined = 旧任务/非计划票 */
+  coversAC?: string[]
+  /** 本票验收方式；空 = 未声明 */
+  verify?: string
+  /** 同一 Node 的执行序号（1 起）；缺省按 1 */
+  attempt?: number
   status: TaskStatus
   /** 执行 Agent 业务名（claude / qoder，取值见 GET /api/agents） */
   agent: string

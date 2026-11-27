@@ -1,11 +1,11 @@
 /* ESM 不认 NODE_PATH，直接按绝对路径加载项目内已装的 playwright（CJS 包需取 default） */
-const _pw = await import('file:///G:/my_workspace/go/pieqi/web/node_modules/playwright/index.js');
+const _pw = await import('file:///D:/code/go/pieqi/web/node_modules/playwright/index.js');
 const { chromium } = _pw.chromium ? _pw : _pw.default;
 import fs from 'node:fs';
 import path from 'node:path';
 
-const HTML = 'G:/my_workspace/go/pieqi/docs/ui-design/prototype/index.html';
-const SHOTS = 'G:/my_workspace/go/pieqi/docs/ui-design/prototype/_shots';
+const HTML = 'D:/code/go/pieqi/docs/ui-design/prototype/index.html';
+const SHOTS = 'D:/code/go/pieqi/docs/ui-design/prototype/_shots';
 fs.mkdirSync(SHOTS, { recursive: true });
 
 const errs = [];

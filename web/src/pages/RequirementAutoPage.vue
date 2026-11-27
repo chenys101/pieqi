@@ -1,0 +1,488 @@
+<script setup lang="ts">
+// PE 自动推进（v5.2 原型）的实现入口。
+//
+// 这一版落在**新路由**上，不改旧的 RequirementPage：老的表单式路径照常可用，
+// 验收通过后再决定默认入口（旧页有拆票/提案/阻断那一整套，替换要单独一轮）。
+//
+// 数据全部走真实接口（requirement / plan / outcome / tasks）：
+//   · 会话里每一条都从 PlanDraft.assertions 渲染 —— 不编文案；
+//   · 回答一条待定 = 把 open_question 落成 decision 并 PUT 回 draft，门禁真的会变；
+//   · 确认改动点 = publish + materialize，票是真的 Task；
+//   · 后端还没有的（规划会话载体、轮次、改动点分组）→ 界面如实降级并标出来源，
+//     不补默认值。
+import '@/features/autopilot/autopilot.css'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { useNotificationStore } from '@/stores/notification'
+import * as api from '@/services/api/requirements'
+import type { PlanAssertion, PlanView, Requirement, RequirementOutcome } from '@/types/requirement'
+import type { Task } from '@/types/task'
+import ApStageBar from '@/features/autopilot/components/ApStageBar.vue'
+import DocView from '@/features/autopilot/DocView.vue'
+import IdleView from '@/features/autopilot/IdleView.vue'
+import SessionView from '@/features/autopilot/SessionView.vue'
+import SpecView from '@/features/autopilot/SpecView.vue'
+import TicketsView from '@/features/autopilot/TicketsView.vue'
+import TicketView from '@/features/autopilot/TicketView.vue'
+import {
+  acCounts,
+  acRows,
+  buildChangePoints,
+  buildStages,
+  buildTickets,
+  currentStage,
+  delivery,
+  groupAcceptance,
+  relTime,
+  selfCheckBlockers,
+  selfChecks,
+  ticketCounts,
+  toAssertions,
+  type AssertionVM,
+} from '@/features/autopilot/vm'
+
+const route = useRoute()
+const router = useRouter()
+const notify = useNotificationStore()
+
+const id = computed(() => String(route.params.id || ''))
+const req = ref<Requirement>()
+const plan = ref<PlanView>()
+const outcome = ref<RequirementOutcome>()
+const tasks = ref<Task[]>([])
+const loading = ref(true)
+const failed = ref('')
+const busy = ref(false)
+
+// ---------------------------------------------------------------- 视图状态
+
+type ViewKey = 'session' | 'doc' | 'tickets' | 'ticket' | 'spec'
+const view = computed<ViewKey>(() => {
+  const v = String(route.query.v || '')
+  if (v === 'doc' || v === 'tickets' || v === 'spec') return v
+  if (route.query.t) return 'ticket'
+  return 'session'
+})
+
+function go(v: ViewKey, extra: Record<string, string> = {}) {
+  router.replace({ query: { ...(v === 'session' ? {} : { v }), ...extra } })
+}
+
+// ---------------------------------------------------------------- 加载
+
+async function load() {
+  loading.value = true
+  failed.value = ''
+  try {
+    const [r, p, o, ts] = await Promise.all([
+      api.getRequirement(id.value),
+      api.getRequirementPlan(id.value).catch(() => undefined),
+      api.getRequirementOutcome(id.value).catch(() => undefined),
+      api.listTasksForRequirement(id.value).catch(() => [] as Task[]),
+    ])
+    req.value = r
+    plan.value = p
+    outcome.value = o
+    tasks.value = ts
+  } catch (e) {
+    failed.value = e instanceof Error ? e.message : '加载失败'
+  } finally {
+    loading.value = false
+  }
+}
+
+onMounted(load)
+watch(id, load)
+
+// ---------------------------------------------------------------- 派生
+
+const draft = computed(() => plan.value?.draft)
+const nodes = computed(() => draft.value?.nodes ?? [])
+const assertions = computed(() => toAssertions(draft.value?.assertions))
+const tickets = computed(() => buildTickets(nodes.value, tasks.value))
+const changePoints = computed(() => buildChangePoints(tickets.value))
+const counts = computed(() => ticketCounts(tickets.value))
+const acRowList = computed(() => acRows(req.value, outcome.value, nodes.value, tasks.value, changePoints.value))
+const acStat = computed(() => acCounts(acRowList.value))
+const acGroups = computed(() => groupAcceptance(acRowList.value, changePoints.value))
+const checks = computed(() => selfChecks(req.value, nodes.value, tickets.value))
+const blockers = computed(() => selfCheckBlockers(checks.value))
+/** 后端门禁（PublishBlockers）。null 与「缺失」在界面上都等于没有阻断 */
+const publishBlocked = computed(() => plan.value?.publish_blocked ?? [])
+const stage = computed(() => currentStage(draft.value))
+const stages = computed(() =>
+  buildStages({
+    stage: stage.value,
+    assertions: draft.value?.assertions,
+    nodes: nodes.value,
+    // 只有**物化出真实执行会话**之后才进执行段：计划里有 6 张票不等于已经在跑，
+    // 否则阶段条会在没人开始执行时写「执行 0/6」，读起来像卡住了。
+    tickets: tickets.value.some((t) => t.id) ? { total: counts.value.total, done: counts.value.done } : undefined,
+  }),
+)
+const groupSummary = computed(() => {
+  if (!acGroups.value.length) return '还没有分组依据：票链为空时不编分类'
+  return '与票链同构：' + acGroups.value.map((g) => `${g.title}（${g.total}）`).join(' · ')
+})
+
+/** 规划是否已经开始：后端总有 draft，靠 stage / 内容 / updated_at 判 */
+const started = computed(() => {
+  const d = draft.value
+  if (!d) return false
+  if ((d.stage ?? '').trim() !== '') return true
+  if ((d.assertions?.length ?? 0) > 0 || (d.nodes?.length ?? 0) > 0) return true
+  const t = d.updated_at ? Date.parse(d.updated_at) : 0
+  return Number.isFinite(t) && t > 0
+})
+
+const currentTicket = computed(() => {
+  const tid = String(route.query.t || '')
+  if (!tid) return undefined
+  return tickets.value.find((t) => t.id === tid || t.nodeId === tid)
+})
+
+const currentTask = computed(() => {
+  const t = currentTicket.value
+  if (!t) return undefined
+  return tasks.value.find((x) => x.id === t.id)
+})
+
+const deliveryVM = computed(() => delivery(tickets.value, acRowList.value))
+
+// ---------------------------------------------------------------- 「你回来时」的变化
+//
+// 前端本地记 last-seen 时间即可，不需要新接口（原型也这么定的）。
+// 首次进入不显示：没有基线时「变了 40 件事」全是噪音。
+
+const SEEN_KEY = () => `pieqi.auto.seen.${id.value}`
+const lastSeen = ref(0)
+const awayMinutes = ref(0)
+
+function readSeen() {
+  const raw = Number(localStorage.getItem(SEEN_KEY()) || 0)
+  lastSeen.value = Number.isFinite(raw) ? raw : 0
+  awayMinutes.value = lastSeen.value ? Math.max(1, Math.round((Date.now() - lastSeen.value) / 60000)) : 0
+}
+
+function writeSeen() {
+  try {
+    localStorage.setItem(SEEN_KEY(), String(Date.now()))
+  } catch {
+    /* 隐私模式写不进去：退化成「不显示变化」，不影响主流程 */
+  }
+}
+
+const changes = computed(() => {
+  if (!lastSeen.value) return []
+  const list = tasks.value
+    .filter((t) => Date.parse(t.updatedAt) > lastSeen.value)
+    .map((t) => {
+      const kind: 'wait' | 'bad' | 'ok' =
+        t.status === 'waiting_input' ? 'wait' : t.status === 'failed' ? 'bad' : t.status === 'completed' ? 'ok' : 'ok'
+      const what =
+        t.status === 'waiting_input'
+          ? '停下来等你决定'
+          : t.status === 'failed'
+            ? `失败${t.error ? '：' + t.error.slice(0, 40) : ''}`
+            : t.status === 'completed'
+              ? `完成${t.diffStat ? `，改了 ${t.diffStat.files} 个文件` : ''}`
+              : `状态变为 ${t.status}`
+      return { kind, text: `${t.title} ${what}`, at: relTime(t.updatedAt) }
+    })
+    .slice(0, 6)
+  return list
+})
+
+// ---------------------------------------------------------------- 动作
+
+function currentDraftBody(next: Partial<{ assertions: PlanAssertion[]; nodes: PlanView['draft']['nodes'] }>) {
+  return {
+    stage: (draft.value?.stage || '').trim() || stage.value,
+    assertions: next.assertions ?? draft.value?.assertions ?? [],
+    nodes: next.nodes ?? draft.value?.nodes ?? [],
+  }
+}
+
+async function patchDraft(next: Partial<{ assertions: PlanAssertion[]; nodes: PlanView['draft']['nodes'] }>) {
+  const res = await api.savePlanDraft(id.value, currentDraftBody(next))
+  // savePlanDraft 会顺带回门禁结论：答完一条待定 / 接受一条默认，阻断项就变了，
+  // 界面必须立刻跟着变，否则会停在「旧原因 + 新状态」的自相矛盾上。
+  // 注意不能用 `?? base`：后端「没有阻断」返回的是 `null`（Go 的 nil slice），
+  // `null ?? base` 会保留**旧的**阻断数组 —— 表现就是点了「接受默认」门开了、按钮还是灰的。
+  const base = plan.value ?? { draft: res.draft }
+  plan.value = {
+    ...base,
+    draft: res.draft,
+    publish_blocked: 'publish_blocked' in res ? res.publish_blocked : base.publish_blocked,
+  }
+  return res
+}
+
+async function startPlan() {
+  busy.value = true
+  try {
+    await api.savePlanDraft(id.value, { stage: 'intent', assertions: [], nodes: [] })
+    await load()
+    notify.success('已开始规划：agent 写入第一条理解后会出现在会话里')
+  } catch (e) {
+    notify.error(e instanceof Error ? e.message : '开始失败')
+  } finally {
+    busy.value = false
+  }
+}
+
+/** 回答一条待定：open_question → decision。这是真实的状态推进，门禁会跟着变。 */
+async function answer(q: AssertionVM, choice: string, label: string) {
+  busy.value = true
+  try {
+    const list = (draft.value?.assertions ?? []).map((a) =>
+      a.id === q.id
+        ? {
+            ...a,
+            kind: 'decision',
+            blocks_publish: false,
+            accepted_by: 'you',
+            text: `${a.text}（${choice} · ${label}）`,
+          }
+        : a,
+    )
+    await patchDraft({ assertions: list })
+    notify.success(`已定：${label}`)
+  } catch (e) {
+    notify.error(e instanceof Error ? e.message : '保存失败')
+  } finally {
+    busy.value = false
+  }
+}
+
+/**
+ * 接受 agent 替你填的默认（assumption → accepted_risk）。
+ *
+ * 不接这一步会变成死结：后端门禁卡的是 `assumption needs accepted_risk`，
+ * 而前端那四项自检（AC 覆盖 / 无环 / 有验法 / 预览）全是绿的 —— 界面就成了
+ * 「全绿但点不动」。所以按钮必须真的能把这个标记写回去。
+ */
+async function acceptDefaults() {
+  busy.value = true
+  try {
+    const list = (draft.value?.assertions ?? []).map((a) =>
+      a.kind === 'assumption' && !a.accepted_risk
+        ? { ...a, accepted_risk: true, accepted_by: 'you', blocks_publish: false }
+        : a,
+    )
+    await patchDraft({ assertions: list })
+    notify.success('已接受这些默认，门禁重新判定')
+  } catch (e) {
+    notify.error(e instanceof Error ? e.message : '保存失败')
+  } finally {
+    busy.value = false
+  }
+}
+
+/** 自由输入：落成一条 assumption。这是「规划会话载体」缺位时的最小可用替代。 */
+async function sendText(text: string) {
+  busy.value = true
+  try {
+    const item: PlanAssertion = {
+      id: `A-${Date.now().toString(36)}`,
+      kind: 'assumption',
+      text,
+      blocks_publish: false,
+    }
+    await patchDraft({ assertions: [...(draft.value?.assertions ?? []), item] })
+    notify.success('已加入这一章（按假设记录，未过门）')
+  } catch (e) {
+    notify.error(e instanceof Error ? e.message : '保存失败')
+  } finally {
+    busy.value = false
+  }
+}
+
+/** 确认改动点：publish + materialize。票是真的 Task。 */
+async function confirmAndStart() {
+  busy.value = true
+  try {
+    await api.publishPlan(id.value, { materialize: true, actor: 'you' })
+    await load()
+    go('tickets')
+    notify.success('已确认，票按依赖开始排队')
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : '确认失败'
+    notify.error(msg)
+    await load()
+  } finally {
+    busy.value = false
+  }
+}
+
+async function verifyDone() {
+  busy.value = true
+  try {
+    await api.markRequirementDone(id.value)
+    await load()
+    notify.success('需求已验收通过')
+  } catch (e) {
+    notify.error(e instanceof Error ? e.message : '验收失败')
+  } finally {
+    busy.value = false
+  }
+}
+
+function openTicket(nodeOrId: string) {
+  const t = tickets.value.find((x) => x.nodeId === nodeOrId || x.id === nodeOrId)
+  if (!t) return
+  if (!t.id) {
+    notify.error('这张票还没生成会话（排队中）—— 等它启动后再点')
+    return
+  }
+  go('ticket', { t: t.id })
+}
+
+function openFullSession() {
+  if (currentTask.value) router.push(`/sessions/${currentTask.value.id}`)
+}
+
+function backToRequirement() {
+  router.push(`/requirements/${id.value}`)
+}
+
+// 离开时记下时间点：下一次回来据此算「变了什么」
+watch(
+  () => tasks.value.map((t) => t.updatedAt).join(','),
+  () => writeSeen(),
+)
+onMounted(readSeen)
+
+const tabs = computed(() => {
+  const list: { key: ViewKey; label: string; badge?: string }[] = [
+    { key: 'session', label: '会话' },
+    { key: 'doc', label: '需求文档', badge: acStat.value.all ? String(acStat.value.all) : undefined },
+    { key: 'tickets', label: '任务', badge: counts.value.total ? String(counts.value.total) : undefined },
+    { key: 'spec', label: '说明' },
+  ]
+  return list
+})
+</script>
+
+<template>
+  <div class="ap">
+    <div class="ap-shell">
+      <div class="ap-top">
+        <button class="link" type="button" @click="backToRequirement">← 需求</button>
+        <span class="ttl">{{ req?.title || '需求' }}</span>
+        <span v-if="req?.project_path" class="sub">{{ req.project_path }}</span>
+        <span class="sp">
+          <button class="link" type="button" @click="load">刷新</button>
+          <button class="link" type="button" @click="go('spec')">说明</button>
+        </span>
+      </div>
+
+      <div v-if="failed" class="sb bad">
+        <span class="dot" />加载失败：{{ failed }}
+        <span class="sp"><button class="link" type="button" @click="load">重试</button></span>
+      </div>
+
+      <template v-else-if="loading">
+        <div class="pad">
+          <div class="sk" style="width: 40%" />
+          <div class="sk" style="width: 70%" />
+        </div>
+      </template>
+
+      <template v-else-if="!started && req">
+        <IdleView :req="req" :starting="busy" @start="startPlan" @edit="backToRequirement" />
+      </template>
+
+      <template v-else>
+        <ApStageBar :items="stages" />
+        <div class="cvtabs">
+          <button
+            v-for="t in tabs"
+            :key="t.key"
+            class="cvtab"
+            :class="{ on: view === t.key || (view === 'ticket' && t.key === 'tickets') }"
+            type="button"
+            @click="go(t.key)"
+          >
+            {{ t.label }}<span v-if="t.badge" class="cn">{{ t.badge }}</span>
+          </button>
+          <span v-if="view === 'session' && draft" class="cvconv">
+            {{ acStat.all }} 条标准 · {{ acStat.pending }} 条未确认
+          </span>
+        </div>
+
+        <SessionView
+          v-if="view === 'session'"
+          :stage="stage"
+          :req-body="req?.body"
+          :assertions="assertions"
+          :ac-rows="acRowList"
+          :ac-counts="acStat"
+          :group-summary="groupSummary"
+          :change-points="changePoints"
+          :tickets="tickets"
+          :checks="checks"
+          :blockers="blockers"
+          :publish-blocked="publishBlocked"
+          :starting="busy"
+          @answer="answer"
+          @send="sendText"
+          @start="confirmAndStart"
+          @accept-defaults="acceptDefaults"
+          @open-doc="go('doc')"
+          @open-tickets="go('tickets')"
+        />
+
+        <DocView
+          v-else-if="view === 'doc'"
+          :rows="acRowList"
+          :counts="acStat"
+          :groups="acGroups"
+          :state-label="stage === 'business' ? '起草中' : '已冻结'"
+          :on-back="() => go('session')"
+        />
+
+        <TicketsView
+          v-else-if="view === 'tickets'"
+          :change-points="changePoints"
+          :tickets="tickets"
+          :counts="counts"
+          :delivery="deliveryVM"
+          :finished="req?.status === 'done'"
+          :changes="changes"
+          :away-minutes="awayMinutes"
+          :result="{
+            previewUrl: undefined,
+            files: tasks.reduce((n, t) => n + (t.diffStat?.files ?? 0), 0) || undefined,
+            additions: tasks.reduce((n, t) => n + (t.diffStat?.additions ?? 0), 0),
+            deletions: tasks.reduce((n, t) => n + (t.diffStat?.deletions ?? 0), 0),
+          }"
+          :on-open-ticket="(t) => openTicket(t.nodeId)"
+          :on-open-plan="() => go('session')"
+          @verify="verifyDone"
+          @merge="notify.push('合并入口在需求页的交付区，这里先不重复实现', 'info')"
+        />
+
+        <TicketView
+          v-else-if="view === 'ticket' && currentTask && currentTicket"
+          :task="currentTask"
+          :ticket="currentTicket"
+          :ac-rows="acRowList.filter((r) => currentTicket!.coversAC.includes(r.id))"
+          :prereq="tickets.filter((x) => currentTicket!.dependsOn.includes(x.nodeId))"
+          :on-back="() => go('tickets')"
+          :on-open-full="openFullSession"
+          @decide="notify.push('审批在完整会话里提交（这里只读）', 'info')"
+          @resolve-fail="notify.push('验不过的处置需要后端先支持补票，已记录这条选择', 'info')"
+          @send="notify.push('请在完整会话里继续对话', 'info')"
+        />
+
+        <SpecView v-else-if="view === 'spec'" />
+
+        <div v-else class="pad">
+          <p class="empty-note">没有这张票（可能已被删除或还未生成会话）。</p>
+          <button class="btn ghost" type="button" @click="go('tickets')">回任务列表</button>
+        </div>
+      </template>
+    </div>
+  </div>
+</template>

@@ -203,6 +203,10 @@ export function adaptTask(dto: TaskDto | TaskSummaryDto): Task {
     project: dto.project_id || dto.project_path,
     projectPath: dto.project_path,
     requirementId: dto.requirement_id || undefined,
+    nodeId: dto.node_id || undefined,
+    coversAC: Array.isArray(dto.covers_ac) ? dto.covers_ac : undefined,
+    verify: dto.verify || undefined,
+    attempt: dto.attempt || undefined,
     status: dto.status,
     // 后端 agent 业务名（claude / qoder）。
     // planned 允许显式空（启动前再指定）；其它状态空/缺省 → 默认 agent（旧任务兼容）。

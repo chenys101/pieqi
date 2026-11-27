@@ -1,0 +1,169 @@
+<script setup lang="ts">
+// 任务列表：执行期的**唯一入口**。
+//
+// 三态同源，不是三个页面（v3.1 的合并点）：
+//   执行中 —— 正常列表；你回来 —— 顶部多一条「变了什么」；完成 —— 顶部换成结果摘要。
+//
+// 两条不做的事：
+//   · 不显示百分比/进度条。6 张票里 2 张完成的「33%」没有信息量，还会掩盖「1 张卡住」。
+//   · 这里没有输入框。列表不是会话，要说话就进票。
+import { computed } from 'vue'
+import type { ChangePointVM, DeliveryVM, TicketCounts, TicketVM } from './vm'
+import { humanDuration, ticketAction, ticketLabel, ticketStateLabel } from './vm'
+
+const props = defineProps<{
+  changePoints: ChangePointVM[]
+  tickets: TicketVM[]
+  counts: TicketCounts
+  delivery: DeliveryVM
+  /** 执行期是否已收尾（全部票完结且验收通过） */
+  finished: boolean
+  /** 离开期间的「变了什么」；空数组 = 不显示那一条 */
+  changes: { kind: 'wait' | 'bad' | 'ok'; text: string; at: string }[]
+  awayMinutes: number
+  /** 结果卡：预览地址 / 改动量，来自任务 artifacts 与 diffStat */
+  result?: { previewUrl?: string; files?: number; additions?: number; deletions?: number; commits?: number }
+  onOpenTicket: (t: TicketVM) => void
+  onOpenPlan: () => void
+}>()
+
+const emit = defineEmits<{ verify: []; merge: [] }>()
+
+const sumbarText = computed(() => {
+  const c = props.counts
+  const parts = [`${c.total} 张票`]
+  if (c.wait) parts.push(`${c.wait} 张等你`)
+  if (c.run) parts.push(`${c.run} 张在跑`)
+  if (c.done) parts.push(`${c.done} 张完成`)
+  if (c.queue - c.planned > 0) parts.push(`${c.queue - c.planned} 张排队`)
+  if (c.planned) parts.push(`${c.planned} 张还没开始`)
+  if (c.bad) parts.push(`${c.bad} 张失败`)
+  return parts.join(' · ')
+})
+
+const allDone = computed(() => props.counts.total > 0 && props.counts.done === props.counts.total)
+</script>
+
+<template>
+  <div style="display: flex; flex-direction: column; min-height: 0; flex: 1">
+    <!-- 汇总条：完成态换成绿色结论 -->
+    <div v-if="finished || allDone" class="sumbar" style="background: var(--ok-bg); border-bottom-color: var(--ok-border)">
+      <span style="width: 7px; height: 7px; border-radius: 50%; background: var(--success); flex: none" />
+      <b style="color: var(--success)">{{ counts.total }} 张票全部完成 · 验收待确认</b>
+      <span v-if="delivery.acTotal" class="si">{{ delivery.acGreen }} / {{ delivery.acTotal }} 条标准有检查</span>
+      <span class="sp"><button class="link" style="font-size: 11.5px" type="button" @click="onOpenPlan">规划记录</button></span>
+    </div>
+    <div v-else class="sumbar">
+      <b>{{ sumbarText }}</b>
+      <span v-if="counts.wait" class="si wait">· 等你</span>
+      <span class="sp"><button class="link" style="font-size: 11.5px" type="button" @click="onOpenPlan">规划记录</button></span>
+    </div>
+
+    <!-- 回来时：只列变化，不重放全量状态 -->
+    <div v-if="changes.length && !finished" class="backbar">
+      <div class="bbh">
+        <span style="width: 7px; height: 7px; border-radius: 50%; background: var(--warning)" />
+        你离开了 {{ awayMinutes }} 分钟 · {{ changes.filter((c) => c.kind !== 'ok').length }} 件事需要你
+        <span class="sp">
+          <span style="font-weight: 400">只列变化，不重放状态</span>
+        </span>
+      </div>
+      <ul class="dlist">
+        <li v-for="(c, i) in changes" :key="i" :class="{ imp: c.kind !== 'ok' }">
+          <span class="dm" :style="c.kind === 'ok' ? 'color: var(--success)' : ''">{{ c.kind === 'ok' ? '✓' : '!' }}</span>
+          <span>{{ c.text }}</span>
+          <span class="when">{{ c.at }}</span>
+        </li>
+      </ul>
+    </div>
+
+    <div class="twrap">
+      <!-- 完成态的结果摘要：可访问的结果 + 改动量 + 逐条验收 -->
+      <div v-if="finished || allDone" class="card" style="border-color: var(--ok-border); margin-bottom: 14px">
+        <div class="grid2">
+          <div>
+            <div class="card-h" style="margin-bottom: 4px">结果</div>
+            <a v-if="result?.previewUrl" class="link" :href="result.previewUrl" target="_blank" rel="noreferrer" style="font-size: 13px">
+              打开预览
+            </a>
+            <span v-else class="empty-note">还没有可访问的预览</span>
+            <div style="font-size: 12px; color: var(--text3); margin-top: 2px">
+              {{ result?.previewUrl ? '由最后一个完成的任务提供' : '预览由服务端在任务完成时生成' }}
+            </div>
+          </div>
+          <div>
+            <div class="card-h" style="margin-bottom: 4px">改动</div>
+            <div style="font-size: 13px; line-height: 1.6">
+              {{ result?.files ?? 0 }} 个文件
+              <template v-if="result?.additions !== undefined">
+                · +{{ result.additions }} / −{{ result.deletions }}
+              </template>
+            </div>
+            <div style="font-size: 12px; color: var(--text3); margin-top: 2px">
+              {{ result?.commits ? `${result.commits} 个 commit，在需求分支` : '按任务统计，来自 diff 快照' }}
+            </div>
+          </div>
+        </div>
+        <div class="deliv">
+          <div class="dv" :class="{ done: delivery.taskDone === delivery.taskTotal && delivery.taskTotal > 0 }">
+            <span class="dl">任务</span><b>{{ delivery.taskDone }}/{{ delivery.taskTotal }} 完成</b>
+          </div>
+          <div class="dv" :class="{ cur: delivery.acGreen < delivery.acTotal }">
+            <span class="dl">验收</span>
+            <b>{{ delivery.acGreen }} / {{ delivery.acTotal }} 已验</b>
+          </div>
+          <div class="dv" :class="{ done: delivery.merge === 'merged' }">
+            <span class="dl">合并</span><b>{{ delivery.merge === 'merged' ? '已合并' : '未合并' }}</b>
+          </div>
+          <div class="dv" :class="{ done: delivery.publish === 'published' }">
+            <span class="dl">发布</span><b>{{ delivery.publish === 'published' ? '已发布' : '未发布' }}</b>
+          </div>
+        </div>
+        <div class="row mt12">
+          <button class="btn primary sm" type="button" @click="emit('verify')">验收通过</button>
+          <button class="btn ghost sm" type="button" :disabled="delivery.acGreen < delivery.acTotal" @click="emit('merge')">
+            合并到 main
+          </button>
+          <span style="font-size: 11.5px; color: var(--text3)">验收要你点头 · 合并等验收 · 发布最后一步</span>
+        </div>
+      </div>
+
+      <div v-for="cp in changePoints" :key="cp.key" class="tgroup">
+        <div class="tgh">{{ cp.title }}<span class="cnt">{{ cp.tickets.length }} 票</span></div>
+        <button
+          v-for="t in cp.tickets"
+          :key="t.nodeId"
+          class="trow"
+          :class="{ wait: t.state === 'wait' }"
+          type="button"
+          @click="onOpenTicket(t)"
+        >
+          <span class="ts" :class="'ts-' + t.state">{{ ticketStateLabel(t) }}</span>
+          <span class="tn">
+            {{ ticketLabel(t) }}
+            <small>
+              <template v-if="t.coversAC.length">覆盖 {{ t.coversAC.slice(0, 3).join(' / ') }} · </template>
+              <template v-if="t.files !== undefined">改 {{ t.files }} 个文件 · </template>
+              <template v-if="t.durationSec">{{ humanDuration(t.durationSec) }} · </template>
+              {{ t.state === 'wait' ? '有决定要你选' : t.state === 'bad' ? '需要处理' : t.state === 'queue' ? '等前置完成' : '' }}
+            </small>
+            <!-- 一票多次执行仍是一行，用角标表达 -->
+            <span v-if="t.runs.length > 1" class="atth">
+              <span v-for="(r, i) in t.runs" :key="i" :class="r.state === 'ok' ? 'a2' : r.state === 'bad' ? 'a1' : ''">
+                {{ ['①', '②', '③', '④', '⑤'][i] ?? i + 1 }} {{ r.note }}
+              </span>
+              <span class="an">同一张票 · {{ t.runs.length }} 次执行</span>
+            </span>
+          </span>
+          <span class="tm">{{ ticketAction(t.state) }}</span>
+        </button>
+      </div>
+
+      <p v-if="!changePoints.length" class="empty-note">
+        还没有票。确认改动点之后，这里会按「一个改动点 = 开发 + 测试」列出来。
+      </p>
+
+      <div class="tfoot">列表只回答「到哪了 / 谁等你」。点一票进它自己的会话，那里才有为什么。</div>
+    </div>
+  </div>
+</template>

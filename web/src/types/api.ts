@@ -125,6 +125,17 @@ export interface TaskDto {
   worktree_path: string
   /** 所属需求；空/缺省 = 短路径 */
   requirement_id?: string
+  /**
+   * 计划职责的稳定身份（ADR-0023）。空 = 读路径视作自身 id。
+   * 同一 Node 重跑（Attempt>1）时 node_id 不变、id 变 —— 这是「一票多次执行仍是一行」的依据。
+   */
+  node_id?: string
+  /** 本票声明覆盖的验收条目 id（AC-01…），用于「这条 AC 谁在做」的双向反查 */
+  covers_ac?: string[]
+  /** 本票验收方式；空 = 未声明（自检第 2 项就是查它） */
+  verify?: string
+  /** 同一 Node 的执行序号；0/缺省按 1 */
+  attempt?: number
   claude_session_id: string
   acp_session_id?: string
   status: TaskStatusDto

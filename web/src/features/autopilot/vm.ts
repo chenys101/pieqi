@@ -1,0 +1,727 @@
+// PE 自动推进（v5.2）的视图模型：把**真实接口数据**映射成界面需要的结构。
+//
+// 两条纪律，改这个文件时别破：
+//
+// 1. **这里不做数据捏造。** 界面上的每个数字都必须能从 Requirement / PlanDraft /
+//    Task 里数出来。所以下面凡是「推导」（章节位置、改动点分组）都写了推导依据，
+//    而且推导失败时宁可退化成单组/空态，也不补默认值 —— 默认值会让界面上出现
+//    一个后端并不存在的数字，用户拿去核对时对不上。
+//
+// 2. **分组必须与状态筛选自洽。** 文档面里「已定 32」这类标签的数字，必须等于
+//    点进去能数出的行数（含折叠行声明的那部分）。上一版这个数对不上过一次，
+//    原因是折叠行没有跟着筛选走。
+
+import type {
+  ACOutcome,
+  AcceptanceItem,
+  PlanAssertion,
+  PlanDraft,
+  PlanNodeRevision,
+  Requirement,
+  RequirementOutcome,
+} from '@/types/requirement'
+import type { Task } from '@/types/task'
+
+// ---------------------------------------------------------------- 章节
+
+export type ChapterKey = 'intent' | 'business' | 'solution' | 'engineering'
+export type StageKey = ChapterKey | 'publish'
+
+export interface ChapterDef {
+  key: ChapterKey
+  label: string
+  /** 本章落到哪份文档（渲染结果，不是数据源） */
+  doc: string
+  /** 对应 SDD 的哪一段；Intent 是 requirement 的上游 */
+  sdd: string
+  /** 章抬头右侧的「收敛物」名词 */
+  artifact: string
+}
+
+export const CHAPTERS: ChapterDef[] = [
+  { key: 'intent', label: 'Intent', doc: 'intent.md', sdd: '—（上游）', artifact: '理解' },
+  { key: 'business', label: 'Business', doc: 'requirement.md', sdd: 'requirement', artifact: '条验收标准' },
+  { key: 'solution', label: 'Solution', doc: 'design.md', sdd: 'design', artifact: '条路径' },
+  { key: 'engineering', label: 'Engineering', doc: 'engineering.md', sdd: 'task', artifact: '张票' },
+]
+
+export function chapterDef(key: ChapterKey): ChapterDef {
+  return CHAPTERS.find((c) => c.key === key) ?? CHAPTERS[0]
+}
+
+/**
+ * 后端 `PlanDraft.Stage` 的 6 个常量 → 产品的四章 + 发布。
+ *
+ * 代码里有 `system` 与 `review`，产品里没有这两章：`system` 并进 Solution
+ * （ADR-0023 的 System 段就是方案的系统影响面），`review` 是发布前的机器自检、
+ * 不占章。**这是读时映射，不写迁移脚本**（ADR-0023 第 6 条）。
+ */
+export function normalizeStage(raw: string | undefined): StageKey {
+  switch ((raw ?? '').trim().toLowerCase()) {
+    case 'business':
+      return 'business'
+    case 'system':
+    case 'solution':
+      return 'solution'
+    case 'engineering':
+      return 'engineering'
+    case 'review':
+    case 'publish':
+      return 'publish'
+    default:
+      return 'intent'
+  }
+}
+
+/** 章在条上的位置（publish = 4） */
+export function stageIndex(s: StageKey): number {
+  return s === 'publish' ? CHAPTERS.length : CHAPTERS.findIndex((c) => c.key === s)
+}
+
+/**
+ * 当前章。`Stage` 目前是自由串、没有推进机制（后端缺口，见 `bes`），
+ * 所以当 stage 还没写过时，**按已有数据推导**它走到了哪：
+ *   有 nodes → 已到 Engineering；有 assertions → 已到 Business；否则 Intent。
+ * 为什么敢推：这三样都是 agent 真写进去的结构，不是前端猜的。
+ */
+export function currentStage(draft: PlanDraft | undefined): StageKey {
+  if (!draft) return 'intent'
+  const declared = normalizeStage(draft.stage)
+  if (declared !== 'intent') return declared
+  if ((draft.nodes?.length ?? 0) > 0) return 'engineering'
+  if ((draft.assertions?.length ?? 0) > 0) return 'business'
+  return 'intent'
+}
+
+export type StageState = 'done' | 'cur' | 'todo'
+
+export interface StageItem {
+  key: StageKey
+  label: string
+  state: StageState
+  /** 小字：轮次 / 待生成 / +自检 */
+  note?: string
+  /** 窄屏摘要用「第 n/N 章」 */
+  index: number
+}
+
+export interface StageBarInput {
+  stage: StageKey
+  /** 每章断言数，用来写「6 条理解」这类收敛物 */
+  assertions?: PlanAssertion[]
+  nodes?: PlanNodeRevision[]
+  /** 执行期票数（有值即进入执行段） */
+  tickets?: { total: number; done: number }
+  /** 规划期轮次；后端没有 round 字段时为 undefined —— 不编 */
+  rounds?: Partial<Record<ChapterKey, number>>
+}
+
+/**
+ * 阶段条：五格三态（done / cur / todo）。
+ *
+ * 原型里还有 `rev`（被打回）这一态，需要 stage 回退才有意义；后端 `PlanChange`
+ * 只有 Reason（缺口 D8），所以这里不预置这个态 —— 没有数据能触发它。
+ */
+export function buildStages(input: StageBarInput): StageItem[] {
+  const cur = stageIndex(input.stage)
+  const items: StageItem[] = CHAPTERS.map((c, i) => {
+    let state: StageState = 'todo'
+    if (i < cur) state = 'done'
+    else if (i === cur) state = 'cur'
+    const note = stageNote(c.key, state, input)
+    return { key: c.key, label: c.label, state, note, index: i + 1 }
+  })
+
+  const exec = input.tickets
+  const execState: StageState = exec && exec.total > 0 ? (exec.done >= exec.total ? 'done' : 'cur') : cur >= CHAPTERS.length ? 'cur' : 'todo'
+  items.push({
+    key: 'publish',
+    label: exec && exec.total > 0 ? '执行' : '发布',
+    state: execState,
+    note: exec && exec.total > 0 ? `${exec.done} / ${exec.total} 完成` : '自检',
+    index: CHAPTERS.length + 1,
+  })
+  return items
+}
+
+function stageNote(key: ChapterKey, state: StageState, input: StageBarInput): string | undefined {
+  const round = input.rounds?.[key]
+  if (state === 'cur' && round) return `第 ${round} 轮`
+  if (state === 'todo' && key === 'solution') return '含系统影响'
+  if (state === 'todo' && key === 'engineering') return '确认改动点'
+  const n = countOf(key, input)
+  if (n > 0) return `${n} ${chapterDef(key).artifact}`
+  return undefined
+}
+
+function countOf(key: ChapterKey, input: StageBarInput): number {
+  const assertions = input.assertions ?? []
+  const nodes = input.nodes ?? []
+  if (key === 'intent') return assertions.filter((a) => a.kind === 'decision' || a.kind === 'assumption').length
+  if (key === 'business') return assertions.filter((a) => a.kind === 'open_question').length
+  if (key === 'engineering') return nodes.length
+  return 0
+}
+
+// ---------------------------------------------------------------- 断言（四章的收敛物）
+
+/** 「已定」= decision；「按默认」= 未确认的 assumption；「待你定」= open_question */
+export type AssertionState = 'decided' | 'defaulted' | 'open'
+
+export function assertionState(a: PlanAssertion): AssertionState {
+  if (a.kind === 'open_question') return 'open'
+  if (a.kind === 'assumption') return a.accepted_risk ? 'decided' : 'defaulted'
+  if (a.kind === 'decision') return 'decided'
+  return 'defaulted'
+}
+
+export interface AssertionVM {
+  id: string
+  kind: string
+  text: string
+  state: AssertionState
+  /** 用户替 agent 承担过的风险 / 该条的证据 */
+  evidence?: string
+  acceptedBy?: string
+  /** 会挡住发布（后端 blocks_publish） */
+  blocksPublish: boolean
+}
+
+export function toAssertions(list: PlanAssertion[] | undefined): AssertionVM[] {
+  return (list ?? []).map((a) => ({
+    id: a.id,
+    kind: a.kind,
+    text: a.text,
+    state: assertionState(a),
+    evidence: a.evidence_ref || undefined,
+    acceptedBy: a.accepted_by || undefined,
+    blocksPublish: !!a.blocks_publish,
+  }))
+}
+
+export function openQuestions(list: AssertionVM[]): AssertionVM[] {
+  return list.filter((a) => a.state === 'open')
+}
+
+// ---------------------------------------------------------------- 验收标准（文档面）
+
+/**
+ * AC 的四态。**规划期**用 verifiable / deferred 判，**验收期**叠加 outcome。
+ *
+ * - `ok`    已定：有验法、没被推迟
+ * - `defaulted` 按默认：用户推迟过（deferred）—— agent 先按默认写法填的
+ * - `pending`   待你定：没有验法（verifiable=false），谁也没法验收
+ * - `bad`   未过：验收期跑出红（outcome.state === 'red'）
+ *
+ * 注意 `deferred` 在验收语义里是「本期不做验收」，界面上叫「按默认」比
+ * 「已推迟」准确 —— 后者听起来像还没处理。
+ */
+export type AcState = 'ok' | 'defaulted' | 'pending' | 'bad'
+
+export interface AcRowVM {
+  id: string
+  text: string
+  state: AcState
+  verifiable: boolean
+  /** 覆盖它的票（标题） */
+  covering: string[]
+  /** 覆盖它的改动点名（文档面分组依据） */
+  groups: string[]
+  evidence?: string
+  /** 执行期才有：该条 AC 的验收结论 */
+  outcome?: ACOutcome
+}
+
+export function acRows(
+  req: Requirement | undefined,
+  outcome: RequirementOutcome | undefined,
+  nodes: PlanNodeRevision[] | undefined,
+  tasks: Task[],
+  changePoints: ChangePointVM[],
+): AcRowVM[] {
+  const items: AcceptanceItem[] = req?.acceptance ?? []
+  const outById = new Map<string, ACOutcome>()
+  for (const o of outcome?.acceptance ?? []) outById.set(o.id, o)
+  const cpByNode = new Map<string, string>()
+  for (const cp of changePoints) for (const t of cp.tickets) cpByNode.set(t.nodeId, cp.title)
+
+  return items.map((it) => {
+    const out = outById.get(it.id)
+    const coveringTasks = tasks.filter((t) => (t.coversAC ?? []).includes(it.id))
+    const coveringNodes = (nodes ?? []).filter((n) => (n.covers_ac ?? []).includes(it.id))
+    const groups = uniq(
+      [
+        ...coveringTasks.map((t) => (t.nodeId ? cpByNode.get(t.nodeId) : undefined)),
+        ...coveringNodes.map((n) => cpByNode.get(n.node_id)),
+      ].filter((x): x is string => !!x),
+    )
+    let state: AcState = 'ok'
+    if (out?.state === 'red') state = 'bad'
+    else if (it.deferred) state = 'defaulted'
+    else if (it.verifiable === false) state = 'pending'
+    return {
+      id: it.id,
+      text: it.text,
+      state,
+      verifiable: it.verifiable !== false,
+      covering: uniq(coveringTasks.map((t) => t.title)),
+      groups,
+      evidence: it.evidence_ref || it.human_result || undefined,
+      outcome: out,
+    }
+  })
+}
+
+export interface AcGroupVM {
+  key: string
+  title: string
+  /** 这个组里共有几条（含被折叠的） */
+  total: number
+  rows: AcRowVM[]
+  /** 分组说明：与票链同构，所以标题就是改动点名 */
+  hint?: string
+}
+
+/**
+ * 文档面分组：**按覆盖它的改动点分组**，没有票覆盖的单独一组。
+ *
+ * 为什么不用「会话 / 管理 / 迁移 / 非功能」那种业务分组：`AcceptanceItem`
+ * 没有 group 字段（后端缺口），前端编一组分类就是造假。按改动点分组是
+ * 设计文档自己要求的（「分组与票链同构，才可能双向反查」），而且完全由
+ * `covers_ac` 算出来，点一下就落到票上。
+ */
+export function groupAcceptance(rows: AcRowVM[], changePoints: ChangePointVM[]): AcGroupVM[] {
+  const byGroup = new Map<string, AcRowVM[]>()
+  const orphan: AcRowVM[] = []
+  for (const r of rows) {
+    if (r.groups.length === 0) {
+      orphan.push(r)
+      continue
+    }
+    for (const g of r.groups) {
+      const arr = byGroup.get(g) ?? []
+      arr.push(r)
+      byGroup.set(g, arr)
+    }
+  }
+  const groups: AcGroupVM[] = []
+  for (const cp of changePoints) {
+    const list = byGroup.get(cp.title)
+    if (!list || list.length === 0) continue
+    groups.push({ key: cp.key, title: cp.title, total: list.length, rows: list })
+  }
+  // 有分组但不在当前改动点清单里（历史票 / 计划已改），仍要能看见
+  for (const [title, list] of byGroup) {
+    if (groups.some((g) => g.title === title)) continue
+    groups.push({ key: 'g-' + title, title, total: list.length, rows: list })
+  }
+  if (orphan.length > 0) {
+    groups.push({
+      key: 'orphan',
+      title: '尚无票覆盖',
+      total: orphan.length,
+      rows: orphan,
+      hint: '放到这里不是「还没轮到你」，是「计划里没人认领」——Engineering 的自检会拦',
+    })
+  }
+  if (groups.length === 0 && rows.length > 0) {
+    groups.push({ key: 'all', title: '验收标准', total: rows.length, rows })
+  }
+  return groups
+}
+
+export interface AcCounts {
+  all: number
+  ok: number
+  pending: number
+  defaulted: number
+  bad: number
+}
+
+export function acCounts(rows: AcRowVM[]): AcCounts {
+  const c: AcCounts = { all: rows.length, ok: 0, pending: 0, defaulted: 0, bad: 0 }
+  for (const r of rows) c[r.state] += 1
+  return c
+}
+
+// ---------------------------------------------------------------- 票 / 改动点
+
+export type TicketState = 'ok' | 'run' | 'wait' | 'queue' | 'bad' | 'cancelled'
+
+export function ticketState(t: Task): TicketState {
+  switch (t.status) {
+    case 'waiting_input':
+      return 'wait'
+    case 'running':
+      return 'run'
+    case 'completed':
+      return 'ok'
+    case 'failed':
+      return 'bad'
+    case 'cancelled':
+      return 'cancelled'
+    default:
+      return 'queue'
+  }
+}
+
+export const TICKET_STATE_LABEL: Record<TicketState, string> = {
+  ok: '完成',
+  run: '在跑',
+  wait: '等你',
+  queue: '排队',
+  bad: '失败',
+  cancelled: '已取消',
+}
+
+/**
+ * 行的状态文案。计划里有票、但还没物化成执行会话时不能叫「排队」——
+ * 「排队」意味着前面有票在跑，而这里一张都还没启动。
+ */
+export function ticketStateLabel(t: { state: TicketState; id: string }): string {
+  if (!t.id && t.state === 'queue') return '计划'
+  return TICKET_STATE_LABEL[t.state]
+}
+
+/** 票的动作词；列表右侧只给**一个**动作 */
+export function ticketAction(state: TicketState): string {
+  if (state === 'ok') return '看改动 →'
+  if (state === 'wait') return '进会话 →'
+  if (state === 'run') return '进会话 →'
+  if (state === 'bad') return '处理 →'
+  return '—'
+}
+
+export interface TicketVM {
+  /** 当前执行的 task id（点进去看的就是它） */
+  id: string
+  /** 计划节点 id（同一票多次执行时不变，用它做行的身份） */
+  nodeId: string
+  title: string
+  role: string
+  state: TicketState
+  status: Task['status']
+  coversAC: string[]
+  dependsOn: string[]
+  verify?: string
+  /** 执行次数（同一 node 的 task 条数），>1 才显角标 */
+  runs: Array<{ attempt: number; state: TicketState; note: string }>
+  /** 文件数 / 耗时（来自 diffStat 与时间戳） */
+  files?: number
+  /** 秒 */
+  durationSec?: number
+  /** 票的原始 prompt（票会话「这票的输入」用） */
+  prompt: string
+  agent?: string
+}
+
+export interface ChangePointVM {
+  key: string
+  title: string
+  /** 组内票（开发在前、测试在后） */
+  tickets: TicketVM[]
+  /** 前置改动点（组级依赖） */
+  dependsOn: string[]
+}
+
+const ROLE_LABEL: Record<string, string> = {
+  frontend: '开发',
+  backend: '开发',
+  design: '设计',
+  test: '测试',
+  review: '评审',
+  fix: '修复',
+  other: '任务',
+}
+
+export function roleLabel(role: string | undefined): string {
+  if (!role) return '任务'
+  return ROLE_LABEL[role] ?? role
+}
+
+/** 票标题的展示形：`开发 · 会话表单加选择器`（role 前缀 + 标题） */
+export function ticketLabel(t: TicketVM): string {
+  return `${roleLabel(t.role)} · ${t.title}`
+}
+
+export function buildTickets(nodes: PlanNodeRevision[], tasks: Task[]): TicketVM[] {
+  const byNode = new Map<string, Task[]>()
+  for (const t of tasks) {
+    const key = t.nodeId || t.id
+    const arr = byNode.get(key) ?? []
+    arr.push(t)
+    byNode.set(key, arr)
+  }
+  const out: TicketVM[] = []
+  for (const n of nodes) {
+    const runsRaw = (byNode.get(n.node_id) ?? []).slice().sort((a, b) => (a.attempt ?? 1) - (b.attempt ?? 1))
+    // 同一 node 的多次执行：状态取**最后一次**（行首只写当前该看的那一个）
+    const last = runsRaw[runsRaw.length - 1]
+    const state: TicketState = last ? ticketState(last) : 'queue'
+    out.push({
+      id: last?.id ?? '',
+      nodeId: n.node_id,
+      title: n.title,
+      role: n.role ?? '',
+      state,
+      status: last?.status ?? 'planned',
+      coversAC: n.covers_ac ?? [],
+      dependsOn: n.depends_on_nodes ?? [],
+      verify: n.verify || undefined,
+      runs: runsRaw.length
+        ? runsRaw.map((t) => ({
+            attempt: t.attempt ?? 1,
+            state: ticketState(t),
+            note: runNote(t),
+          }))
+        : [],
+      files: last?.diffStat?.files,
+      durationSec: durationOf(last),
+      prompt: n.prompt || n.title,
+      agent: n.agent || last?.agent || undefined,
+    })
+  }
+  // 有 task 但计划里没有对应 node（计划改过 / 老数据）：仍然要能看见，不能吞掉
+  for (const [nodeId, list] of byNode) {
+    if (nodes.some((n) => n.node_id === nodeId)) continue
+    const last = list[list.length - 1]
+    out.push({
+      id: last.id,
+      nodeId,
+      title: last.title,
+      role: '',
+      state: ticketState(last),
+      status: last.status,
+      coversAC: last.coversAC ?? [],
+      dependsOn: [],
+      verify: last.verify,
+      runs: list.map((t) => ({ attempt: t.attempt ?? 1, state: ticketState(t), note: runNote(t) })),
+      files: last.diffStat?.files,
+      durationSec: durationOf(last),
+      prompt: last.prompt,
+      agent: last.agent,
+    })
+  }
+  return out
+}
+
+function runNote(t: Task): string {
+  const d = durationOf(t)
+  const min = d ? `${Math.max(1, Math.round(d / 60))} 分` : ''
+  if (t.status === 'failed') return `失败${min ? ' · ' + min : ''}`
+  if (t.status === 'completed') return `完成${min ? ' · ' + min : ''}`
+  return TICKET_STATE_LABEL[ticketState(t)]
+}
+
+function durationOf(t: Task | undefined): number | undefined {
+  if (!t?.startedAt) return undefined
+  const end = t.finishedAt ? Date.parse(t.finishedAt) : Date.now()
+  const start = Date.parse(t.startedAt)
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return undefined
+  return Math.round((end - start) / 1000)
+}
+
+/**
+ * 改动点分组。
+ *
+ * 后端 `NodeRevision` **是平的**（没有 group / parent，见 `bes` 的第 4 条缺口），
+ * 所以这里用一条**有数据依据**的推导：一张 test 票依赖某张开发票 ⇒ 两者属于
+ * 同一个改动点（「一个改动点 = 开发票 + 测试票」是这个设计的定案 D2）。
+ * 配不上对的票各自成组。等后端补了 group 字段，这个函数换成直读即可。
+ */
+export function buildChangePoints(tickets: TicketVM[]): ChangePointVM[] {
+  const used = new Set<string>()
+  const groups: ChangePointVM[] = []
+
+  const devOf = (t: TicketVM): boolean => t.role !== 'test'
+  const tests = tickets.filter((t) => t.role === 'test')
+  const devs = tickets.filter(devOf)
+
+  for (const dev of devs) {
+    if (used.has(dev.nodeId)) continue
+    used.add(dev.nodeId)
+    const paired = tests.filter(
+      (t) => !used.has(t.nodeId) && t.dependsOn.includes(dev.nodeId),
+    )
+    paired.forEach((t) => used.add(t.nodeId))
+    groups.push({
+      key: dev.nodeId,
+      title: dev.title,
+      tickets: [dev, ...paired],
+      dependsOn: dev.dependsOn,
+    })
+  }
+  for (const t of tickets) {
+    if (used.has(t.nodeId)) continue
+    used.add(t.nodeId)
+    groups.push({ key: t.nodeId, title: t.title, tickets: [t], dependsOn: t.dependsOn })
+  }
+  return groups
+}
+
+export interface TicketCounts {
+  total: number
+  done: number
+  wait: number
+  run: number
+  queue: number
+  bad: number
+  cancelled: number
+  /** 还在计划里、没有对应执行会话的票（未物化）。和「排队」不是一回事 */
+  planned: number
+}
+
+export function ticketCounts(tickets: TicketVM[]): TicketCounts {
+  const c: TicketCounts = { total: tickets.length, done: 0, wait: 0, run: 0, queue: 0, bad: 0, cancelled: 0, planned: 0 }
+  for (const t of tickets) {
+    if (t.state === 'ok') c.done += 1
+    else if (t.state === 'wait') c.wait += 1
+    else if (t.state === 'run') c.run += 1
+    else if (t.state === 'bad') c.bad += 1
+    else if (t.state === 'cancelled') c.cancelled += 1
+    else c.queue += 1
+    if (!t.id) c.planned += 1
+  }
+  return c
+}
+
+// ---------------------------------------------------------------- 自检（四项）
+
+export interface SelfCheck {
+  key: string
+  label: string
+  /** true 通过 / false 未过 / null 本端判不了（要在服务端跑） */
+  ok: boolean | null
+  /** 未过时的具体原因（要能核查：文件名、编号） */
+  detail?: string
+}
+
+/**
+ * 发布前 4 项自检。前三项纯计算，第四项（预览可构建）判不了 ——
+ * 它要真跑 `npm run build`，只能在服务端做。这里返回 null，
+ * 界面上写「需在服务端跑」，**不写成通过**（那正是 v5.2 说的「只查了一项却显示全绿」）。
+ */
+export function selfChecks(req: Requirement | undefined, nodes: PlanNodeRevision[], tickets: TicketVM[]): SelfCheck[] {
+  const acIds = (req?.acceptance ?? []).map((a) => a.id)
+  const covered = new Set<string>()
+  for (const n of nodes) for (const id of n.covers_ac ?? []) covered.add(id)
+  const orphans = acIds.filter((id) => !covered.has(id))
+  // 「每张票有验法」看的是**票**（NodeRevision.Verify 或已物化 Task.Verify 任一声明即可）
+  const noVerify = nodes.filter((n, i) => !n.verify && !tickets[i]?.verify)
+  const cycle = findCycle(nodes)
+  return [
+    {
+      key: 'ac',
+      label: `${acIds.length} 条标准都有票覆盖`,
+      ok: acIds.length > 0 && orphans.length === 0,
+      detail: acIds.length === 0 ? '需求还没有验收标准' : orphans.length ? `${orphans.length} 条无人认领：${orphans.slice(0, 4).join(' / ')}` : undefined,
+    },
+    { key: 'dag', label: '依赖无环', ok: cycle === null, detail: cycle ? `环：${cycle.join(' → ')}` : undefined },
+    {
+      key: 'verify',
+      label: '每张票有验法',
+      ok: nodes.length > 0 && noVerify.length === 0,
+      detail: noVerify.length ? `${noVerify.length} 张没写验法：${noVerify.slice(0, 3).map((n) => n.title).join(' / ')}` : undefined,
+    },
+    { key: 'preview', label: '预览可构建', ok: null, detail: '需要在服务端跑构建，本页判不了' },
+  ]
+}
+
+export function selfCheckBlockers(list: SelfCheck[]): SelfCheck[] {
+  return list.filter((c) => c.ok === false)
+}
+
+/** 返回环路径，无环返回 null（DFS 三色标记） */
+export function findCycle(nodes: PlanNodeRevision[]): string[] | null {
+  const ids = new Set(nodes.map((n) => n.node_id))
+  const edges = new Map<string, string[]>()
+  for (const n of nodes) edges.set(n.node_id, (n.depends_on_nodes ?? []).filter((d) => ids.has(d)))
+  const WHITE = 0
+  const GRAY = 1
+  const BLACK = 2
+  const color = new Map<string, number>()
+  for (const id of ids) color.set(id, WHITE)
+  const stack: string[] = []
+
+  const visit = (id: string): string[] | null => {
+    color.set(id, GRAY)
+    stack.push(id)
+    for (const next of edges.get(id) ?? []) {
+      const c = color.get(next) ?? WHITE
+      if (c === GRAY) {
+        const at = stack.indexOf(next)
+        return [...stack.slice(at), next]
+      }
+      if (c === WHITE) {
+        const found = visit(next)
+        if (found) return found
+      }
+    }
+    stack.pop()
+    color.set(id, BLACK)
+    return null
+  }
+
+  for (const id of ids) {
+    if ((color.get(id) ?? WHITE) === WHITE) {
+      const found = visit(id)
+      if (found) return found
+    }
+  }
+  return null
+}
+
+// ---------------------------------------------------------------- 交付四态
+
+export interface DeliveryVM {
+  taskDone: number
+  taskTotal: number
+  /** 验收：有几条 AC（有票覆盖的那些）拿到 green */
+  acGreen: number
+  acTotal: number
+  merge: 'merged' | 'none'
+  publish: 'published' | 'none'
+}
+
+export function delivery(tickets: TicketVM[], rows: AcRowVM[]): DeliveryVM {
+  const c = ticketCounts(tickets)
+  const relevant = rows.filter((r) => r.covering.length > 0)
+  return {
+    taskDone: c.done,
+    taskTotal: c.total,
+    acGreen: relevant.filter((r) => r.outcome?.state === 'green').length,
+    acTotal: relevant.length,
+    merge: 'none',
+    publish: 'none',
+  }
+}
+
+// ---------------------------------------------------------------- 杂项
+
+export function uniq<T>(list: T[]): T[] {
+  return Array.from(new Set(list))
+}
+
+/** 把秒数写成「11 分钟」「1 小时 4 分」 */
+export function humanDuration(sec: number | undefined): string {
+  if (!sec || sec <= 0) return ''
+  if (sec < 60) return `${Math.round(sec)} 秒`
+  const m = Math.round(sec / 60)
+  if (m < 60) return `${m} 分钟`
+  const h = Math.floor(m / 60)
+  return `${h} 小时 ${m % 60} 分`
+}
+
+/** 相对时间：刚刚 / 3 分钟前 / 2 小时前 */
+export function relTime(iso: string | undefined, now = Date.now()): string {
+  if (!iso) return ''
+  const t = Date.parse(iso)
+  if (!Number.isFinite(t)) return ''
+  const diff = Math.max(0, now - t)
+  const m = Math.round(diff / 60000)
+  if (m < 1) return '刚刚'
+  if (m < 60) return `${m} 分钟前`
+  const h = Math.round(m / 60)
+  if (h < 24) return `${h} 小时前`
+  return `${Math.round(h / 24)} 天前`
+}

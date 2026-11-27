@@ -1,10 +1,11 @@
-# PE 统一轨 Autopilot（UI 定案稿 · 待确认）
+# PE 统一轨 Autopilot（入口 / 升格 · 仍有效）
 
 | 字段 | 值 |
 |---|---|
-| 状态 | **入口/升格 UI 已落地**（PE 统一轨 runner / 需求页换轨仍待施工） |
-| 日期 | 2026-11-23 |
-| 线框 | [ui-mock-pe-autopilot.html](ui-mock-pe-autopilot.html) |
+| 状态 | **入口/升格 UI 已落地**；**需求页 Auto 推进交互见 v2**（手填面板待撕） |
+| 日期 | 2026-11-23（入口）；Auto 推进补丁 2026-11-26 |
+| 线框 | [ui-mock-pe-autopilot.html](ui-mock-pe-autopilot.html)（v2） |
+| **Auto 推进交互** | **[pe-auto-advance-ui.md](pe-auto-advance-ui.md)** ← 需求页怎么自动切章 / 预览 / Run |
 | 相关 | ADR-0023、ADR-0021 Promote、[plan-engineering.md](plan-engineering.md)、[workflow-execution-efficiency.md](workflow-execution-efficiency.md) |
 | 用户拍板 | **统一轨**：合并 Plan Engineering 手填 + Agent 拆分 |
 | 会话拍板 | 阶段**门禁**拆开；规划默认**一条会话**；按阶段换 Agent **非主路径** |
@@ -12,7 +13,9 @@
 
 ## 0. 一句话
 
-短意图走**新建任务 → 会话打磨**；人点「升格」进 PE。已有材料走**新建需求**直进 PE。PE：阶段自动推进 → 门禁空则 Publish+物化 → 节点按依赖 Start；**决策收件箱空可离开**。
+短意图走**新建任务 → 会话打磨**；人点「升格」进 PE。已有材料走**新建需求**直进 PE。  
+PE：**章（非票）**自动推进 → 决策收件箱空可离开 → Publish **预览**后物化 → 按依赖 Start。  
+细则与屏流以 [pe-auto-advance-ui.md](pe-auto-advance-ui.md) 为准；本文只钉入口/升格。
 
 ## 1. 人介入白名单
 
@@ -49,7 +52,7 @@
 | 项 | V1 |
 |---|---|
 | 新建任务 | 一句话 OK → 会话；打磨 = 既有 SessionPage |
-| 新建需求 | 标题+cwd；说明\|AC **至少一侧非空**；创建并启动 PE；旁注去新建任务 |
+| 新建需求 | 标题+cwd 即可；说明\|AC **推荐非空**（空则 Intent 全量转正，见 [pe-auto-advance-ui.md](pe-auto-advance-ui.md) §2.1a）；创建并启动 PE；旁注去新建任务 |
 | 升格 CTA | 短路径且未挂需求时头部次要（桌面 ghost / 移动标题旁文字）；**不** sticky；「够用」= 人点 |
 | 轻确认 | 可编辑标题/说明/AC → 一键确认（非五步说明书） |
 | 升格动作 | 建需求 + Promote 挂靠 + **停写**打磨 Task + Intent 种子过门 + 进 PE |
@@ -87,15 +90,16 @@
 
 ## 5. 确认后施工顺序
 
-1. 线框 OK（本文件 + html）
-2. 会话升格 CTA + 轻确认 + Promote/种子/停写
+1. **Auto 推进线框 / 交互定案 OK**（[pe-auto-advance-ui.md](pe-auto-advance-ui.md) + html v2）← 当前卡点
+2. 会话升格 CTA + 轻确认 + Promote/种子/停写（若有缺口补齐）
 3. 新建需求材料门禁文案与校验
-4. `pe` stage runner（单会话 + 门禁；升格路径跳过空 Intent）
-5. 需求页统一轨组件
-6. Publish 自动物化 + 根 Start；决策卡 API；真机 e2e
+4. `pe` stage runner（单会话 + 章过门；升格跳过空 Intent）
+5. 需求页统一轨：撕掉手填主路径；接决策收件箱 + Publish 预览
+6. 物化后按依赖自动 Start；合入 `req/*` 系统代执行；启动前体检；真机 e2e
 
 ## 6. 非目标（本期）
 
 - 旧数据迁移；削弱 L3；多智能体编排炫技
 - 按 PE 阶段绑不同 Agent 主路径 UI
 - 自动从任务升格；合并仪表盘双入口
+- 主路径保留「加节点 / prompt=标题」手填（仅高级调试）

@@ -138,6 +138,8 @@ export interface PlanNodeRevision {
   depends_on_nodes?: string[]
   agent?: string
   model?: string
+  /** 本票的验收方式；空 = 未声明（自检第 3 项查它） */
+  verify?: string
 }
 
 export interface PlanDraft {
@@ -169,5 +171,6 @@ export interface PlanView {
   draft: PlanDraft
   execution_pin?: ExecutionPin | null
   revisions?: PlanRevision[]
-  publish_blocked?: string[]
+  /** Go 的 nil slice 会序列化成 null：没有阻断时字段存在但值为 null，不是缺失 */
+  publish_blocked?: string[] | null
 }

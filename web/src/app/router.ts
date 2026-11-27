@@ -58,6 +58,10 @@ const routes: RouteRecordRaw[] = [
     component: () => import('@/pages/NewRequirementPage.vue'),
     props: (route) => ({ initialProjectPath: newTaskProjectOf(route.query.project) }),
   },
+  // PE 自动推进（v5.2 原型）的新视图：与旧的 /requirements/:id 并存。
+  // 为什么并存而不是直接替换：旧页承载拆票/提案/阻断那一整套，替换要单独一轮；
+  // 新视图先只读 + 少量真实动作（回答待定、确认改动点、验收），可随时对比退回。
+  { path: '/requirements/:id/auto', component: () => import('@/pages/RequirementAutoPage.vue') },
   { path: '/requirements/:id', component: () => import('@/pages/RequirementPage.vue') },
   // 没有 /approvals：SPEC §2.1 已定「无独立审批中心」。
   // 旧链接（飞书历史消息 / 浏览器书签）仍要能落到一个有意义的地方，

@@ -1,0 +1,259 @@
+<script setup lang="ts">
+// 会话视图：四章是**同一条会话**的四段，不换页。
+//
+// 原型 cv0/cv1/cv2/eng 是一屏一张截图，实现时合成一条流：
+// 已过的章在上（压暗），当前章在焦点位置，后面的章还没出现。
+// 过门条只在「上一章已过」时出现 —— 那是「改要回到这一章」的唯一提示。
+import { computed, nextTick, ref, watch } from 'vue'
+import ApArtifactRail from './components/ApArtifactRail.vue'
+import ApAskDock from './components/ApAskDock.vue'
+import ApComposer from './components/ApComposer.vue'
+import ApDecidedFolds from './components/ApDecidedFolds.vue'
+import ApGate from './components/ApGate.vue'
+import ApMsg from './components/ApMsg.vue'
+import ChapterBusiness from './components/ChapterBusiness.vue'
+import ChapterEngineering from './components/ChapterEngineering.vue'
+import ChapterIntent from './components/ChapterIntent.vue'
+import ChapterSolution from './components/ChapterSolution.vue'
+import type { ApArtifactItem, ApChip, ApOption } from './types'
+import type {
+  AcCounts,
+  AcRowVM,
+  AssertionVM,
+  ChangePointVM,
+  ChapterKey,
+  SelfCheck,
+  StageKey,
+  TicketVM,
+} from './vm'
+import { CHAPTERS, chapterDef } from './vm'
+
+const props = defineProps<{
+  stage: StageKey
+  /** 需求正文：会话的第一条永远是「你刚提交需求」，它不该被重述一遍 */
+  reqBody?: string
+  assertions: AssertionVM[]
+  acRows: AcRowVM[]
+  acCounts: AcCounts
+  groupSummary: string
+  changePoints: ChangePointVM[]
+  tickets: TicketVM[]
+  checks: SelfCheck[]
+  blockers: SelfCheck[]
+  /** 后端门禁给的阻断项（PublishBlockers），原样展示 */
+  publishBlocked?: string[]
+  starting: boolean
+}>()
+
+const emit = defineEmits<{
+  /** 回答一条待定：把 open_question 落成 decision */
+  answer: [question: AssertionVM, choice: string, choiceLabel: string]
+  /** 自由输入：作为一条新的 assumption 落库（规划会话载体的最小可用替代） */
+  send: [text: string]
+  start: []
+  /** 把 agent 填的默认（assumption）记作已接受 —— 否则后端门不开 */
+  acceptDefaults: []
+  openDoc: []
+  openTickets: []
+}>()
+
+const order: ChapterKey[] = ['intent', 'business', 'solution', 'engineering']
+const curIndex = computed(() => {
+  if (props.stage === 'publish') return order.length
+  return Math.max(0, order.indexOf(props.stage as ChapterKey))
+})
+
+interface Block {
+  key: ChapterKey
+  passed: boolean
+  gateLabel?: string
+  text: string
+}
+
+const blocks = computed<Block[]>(() => {
+  const out: Block[] = []
+  const last = Math.min(curIndex.value, order.length - 1)
+  for (let i = 0; i <= last; i++) {
+    const key = order[i]
+    const passed = i < curIndex.value
+    out.push({
+      key,
+      passed,
+      gateLabel: i > 0 && out[i - 1]?.passed !== false ? gateLabel(order[i - 1]) : undefined,
+      text: chapterText(key),
+    })
+  }
+  return out
+})
+
+function gateLabel(prev: ChapterKey): string {
+  const d = chapterDef(prev)
+  if (prev === 'intent') return `Intent 通过 · ${props.assertions.length} 条理解`
+  if (prev === 'business') {
+    const pend = props.acCounts.pending
+    return `Business 通过 · ${props.acCounts.all} 条标准${pend ? ` · 还有 ${pend} 条待定` : ''}`
+  }
+  if (prev === 'solution') return `Solution 通过`
+  return `${d.label} 通过`
+}
+
+function chapterText(key: ChapterKey): string {
+  if (key === 'intent') {
+    const guest = props.assertions.filter((a) => a.state === 'defaulted').length
+    return guest
+      ? `先说我的理解，你看哪句不对。其中 ${guest} 条是我替你定的，单独标着。`
+      : '先说我的理解，你看哪句不对。读完需求再问你，不用从零描述一遍。'
+  }
+  if (key === 'business') {
+    return `按改动点分组，一共 ${props.acCounts.all} 条验收标准。整份落在 requirement.md，不在会话里展开；这里只问会影响拆票的那几条。`
+  }
+  if (key === 'solution') {
+    return '方案这一章：系统影响面与已定取舍。真有取舍才给你两条路，没有就直说没有。'
+  }
+  const n = props.tickets.length
+  return n
+    ? `拆成 ${props.changePoints.length} 个改动点、${n} 张票。确认后会话就分叉，每票一条独立会话，所以要你点头。`
+    : '还没有拆出票。计划里没有节点时，这一章不会让你确认。'
+}
+
+/** 当前要答的那一条：第一张 open_question */
+const ask = computed<AssertionVM | undefined>(() => props.assertions.find((a) => a.state === 'open'))
+
+/** 已定的决策（折成一行用）。system_fact 不进：那是事实不是决策 */
+const decided = computed(() => props.assertions.filter((a) => a.state === 'decided' && a.kind !== 'system_fact'))
+
+const askOptions: ApOption[] = [  { key: 'A', label: '就按这个来', why: '定下来，继续往下走' },
+  { key: 'B', label: '有偏差，我改', why: '在下面说哪句不对，我只改那一条' },
+  { key: 'C', label: '还有别的约束', why: '补完重列一次，多约 5 分钟', ghost: true },
+]
+
+function onPick(key: string) {
+  if (!ask.value) return
+  const opt = askOptions.find((o) => o.key === key)
+  emit('answer', ask.value, key, opt?.label ?? key)
+}
+
+/* 吸底区会盖住上文：切章后要滚到底，焦点卡才落在吸底区上方。
+   停在顶部等于把刚收到的那张卡藏在吸底区下面（v5 验收卡整张不可见就是这么来的）。 */
+const thr = ref<HTMLElement>()
+function toBottom() {
+  nextTick(() => {
+    const el = thr.value
+    if (el) el.scrollTop = el.scrollHeight
+  })
+}
+watch(() => [props.stage, ask.value?.id, props.changePoints.length], toBottom, { immediate: true })
+
+/** 右侧产物：只列这一章与已冻结的那些 */
+const artifacts = computed<ApArtifactItem[]>(() => {
+  const out: ApArtifactItem[] = []
+  const cur = curIndex.value
+  for (let i = 0; i < CHAPTERS.length; i++) {
+    const c = CHAPTERS[i]
+    if (i < cur) out.push({ name: c.doc, meta: '已冻结 · 改要回到这一章', state: 'frozen' as const })
+    else if (i === cur) out.push({ name: c.doc, meta: curMeta(c.key), state: 'draft' as const })
+    else out.push({ name: c.doc, meta: '未生成 · 过门后开始', state: 'next' as const })
+  }
+  return out
+})
+
+function curMeta(key: ChapterKey): string {
+  if (key === 'intent') return `${props.assertions.length} 条理解${ask.value ? ' · 1 个待定' : ' · 未过门'}`
+  if (key === 'business') {
+    return `${props.acCounts.all} 条 · ${props.acCounts.ok} 已定 · ${props.acCounts.defaulted} 按默认`
+  }
+  if (key === 'solution') return '取舍与系统影响面'
+  return `${props.changePoints.length} 个改动点 · ${props.tickets.length} 张票`
+}
+
+// 输入框的占位文案与 chips 随章变化 —— chips 是「当前上下文能说的三句话」，不是快捷菜单。
+const composerPlaceholder = computed(() => {
+  if (ask.value) return `回 ${ask.value.id}，或直接说你的要求…`
+  if (props.stage === 'engineering') return '改哪一组，或直接说「第 3 组拆成 3 张」…'
+  if (props.stage === 'solution') return '选一条路，或者说「先给我看影响面」…'
+  if (props.stage === 'business') return '回某一条标准，或直接说标准要改成什么…'
+  return '先说你已经确定的约束，我会一起考虑…'
+})
+
+const composerChips = computed<ApChip[]>(() => {
+  if (props.stage === 'engineering') {
+    return [{ label: '@ 改动点 1', fill: '@ 改动点 1 ' }, { label: '拆细一点' }, { label: '可以开始' }]
+  }
+  if (props.stage === 'solution') return [{ label: '先说代价' }, { label: '都可以' }]
+  if (props.stage === 'business') {
+    const p = props.acRows.find((r) => r.state === 'pending')
+    return p ? [{ label: `@ ${p.id}`, fill: `@ ${p.id} ` }, { label: '按默认就行' }] : [{ label: '按默认就行' }]
+  }
+  return [{ label: '@ 第 1 条', fill: '@ 第 1 条 ' }, { label: '这次不做什么', fill: '这次不做：' }]
+})
+</script>
+
+<template>
+  <div class="conv">
+    <div ref="thr" class="cvthr">
+      <ApMsg v-if="reqBody" me dim who="你" name="你" :meta="['刚提交需求']">
+        <div class="cvbub">{{ reqBody }}</div>
+      </ApMsg>
+
+      <template v-for="(b, i) in blocks" :key="b.key">
+        <ApGate v-if="b.gateLabel" :label="b.gateLabel" />
+        <ApMsg
+          :who="b.key === 'engineering' && blockers.length ? '!' : 'P'"
+          :name="b.key === 'engineering' && blockers.length ? '不能开始' : 'pieqi'"
+          :meta="[`${chapterDef(b.key).label} · 第 1 轮`]"
+          :chip="b.passed ? undefined : '刚刚'"
+          :dim="b.passed"
+          :focus="!b.passed && i === curIndex"
+        >
+          <template v-if="b.passed">
+            {{ b.text }}
+            <!-- 已答的决策只留一行：40 个决策之后还能翻回「当时为什么这么定」 -->
+            <ApDecidedFolds v-if="i === curIndex - 1" :assertions="decided" />
+          </template>
+          <template v-else>
+            {{ b.text }}
+            <ChapterIntent v-if="b.key === 'intent'" :assertions="assertions" />
+            <ChapterBusiness
+              v-else-if="b.key === 'business'"
+              :rows="acRows"
+              :counts="acCounts"
+              :group-summary="groupSummary"
+              :open-doc="() => emit('openDoc')"
+            />
+            <ChapterSolution v-else-if="b.key === 'solution'" :assertions="assertions" />
+            <ChapterEngineering
+              v-else
+              :change-points="changePoints"
+              :checks="checks"
+              :blockers="blockers"
+              :publish-blocked="publishBlocked"
+              :starting="starting"
+              @start="emit('start')"
+              @back="emit('openDoc')"
+              @accept-defaults="emit('acceptDefaults')"
+            />
+          </template>
+        </ApMsg>
+      </template>
+
+      <ApAskDock
+        v-if="ask"
+        :tag="`待你回答 · ${ask.id}`"
+        :question="ask.text"
+        :options="askOptions"
+        :hints="['点一下即发出，不用再按「确定」', '发错在输入框上方撤销']"
+        @pick="onPick"
+      />
+    </div>
+
+    <ApArtifactRail title="本章产物" :items="artifacts" note="会话可以很长，过门只认这几份文档里的内容。" />
+  </div>
+
+  <!-- 输入框是**唯一入口**：不设补充模式，没有第二个框、没有抽屉。
+       chips 随章变化 —— 它是「当前上下文能说的三句话」，不是快捷菜单。 -->
+  <ApComposer
+    :placeholder="composerPlaceholder"
+    :chips="composerChips"
+    @send="(t) => emit('send', t)"
+  />
+</template>
