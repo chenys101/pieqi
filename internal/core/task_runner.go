@@ -2156,6 +2156,15 @@ func (tr *TaskRunner) completeTask(taskID, output string) {
 		t.FinishedAt = &now
 	})
 	tr.notifyFinished(updated, "✅ 任务完成")
+	// 起草 AC 的会话是纯编排会话：交出一份 AC 草案就结束了，没有续问价值。
+	//
+	// 但它会一直占着项目并发槽（MaxConcurrentPerProject）直到 reaper 空闲回收 ——
+	// 而紧接着要起的「自动重跑拆分」在同一项目下，会卡在 sem acquire 上无限等待：
+	// 日志里只有一句 open: before sem acquire，任务停在 pending，用户看到的是
+	// 「拆分又不动了」。所以这里主动关掉，把槽让给下一环。
+	if IsAcceptanceDraftTask(updated) && tr.agentMgr != nil {
+		_ = tr.agentMgr.CloseWithReason(taskID, agent.SessionCloseOther)
+	}
 	// 长路径回流：Fix 完成建重验；重验完成 Resolve Issue（须在调度前，以便新 planned 被拉起）。
 	if tr.requirements != nil {
 		tr.requirements.OnTaskCompleted(updated)
@@ -2233,6 +2242,11 @@ func (tr *TaskRunner) failTask(taskID, errMsg string) {
 		Text: "任务失败：" + truncateErr(errMsg)})
 	tr.logger.Error("task failed", zap.String("task", taskID), zap.String("err", errMsg))
 	tr.notifyFinished(updated, "❌ 任务失败: "+errMsg)
+	// 起草 AC 失败也要让出并发槽：失败会话同样挂在 sessions 里等 reaper，
+	// 占满 MaxConcurrentPerProject 之后，下一次「起草 / 拆分」会静默停在 pending。
+	if IsAcceptanceDraftTask(updated) && tr.agentMgr != nil {
+		_ = tr.agentMgr.CloseWithReason(taskID, agent.SessionCloseOther)
+	}
 	// 长路径：test 失败回流 Issue（与 completeTask 的 OnTaskCompleted 对称）。
 	if tr.requirements != nil {
 		tr.requirements.OnTaskFailed(updated)

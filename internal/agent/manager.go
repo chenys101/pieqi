@@ -177,7 +177,24 @@ func (m *AgentManager) Open(ctx context.Context, taskID, projectID string, cfg S
 	// 取项目并发槽（MaxConcurrent<=0 时 sem=nil，acquire/release 为 no-op）。
 	sem := m.projectSem(projectID)
 	m.logger.Debug("open: before sem acquire", zap.String("task", taskID), zap.String("project", projectID))
-	sem.acquire()
+	if sem != nil {
+		// 排队超过 20s 打一条 warn：槽被闲置会话占满时，这里会无限等，
+		// 任务停在 pending 且日志里只有一句 before sem acquire ——
+		// 现象是「点了没反应」，而原因根本不在调用方。
+		done := make(chan struct{})
+		go func() {
+			select {
+			case <-time.After(20 * time.Second):
+				m.logger.Warn("agent concurrency slot busy; session queued",
+					zap.String("task", taskID),
+					zap.String("project", projectID),
+					zap.Int("max_concurrent", m.cfg.MaxConcurrent))
+			case <-done:
+			}
+		}()
+		sem.acquire()
+		close(done)
+	}
 	m.logger.Debug("open: sem acquired", zap.String("task", taskID), zap.String("project", projectID))
 
 	att, err := m.createAdapterWithFallback(ctx, cfg)
