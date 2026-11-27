@@ -83,13 +83,14 @@ describe('新建需求材料门禁与入口分立', () => {
     document.body.innerHTML = ''
   })
 
-  it('空表单主按钮是「创建需求并启动 PE」且因缺材料禁用', async () => {
+  it('空表单主按钮是「创建需求」且因缺材料禁用', async () => {
     const { host, app } = mount(NewRequirementPage)
     await Promise.resolve()
     await Promise.resolve()
     const btn = host.querySelector('[data-testid="new-requirement-submit"]') as HTMLButtonElement
     expect(btn, '缺少 sticky 创建按钮').not.toBeNull()
-    expect(btn.textContent?.trim()).toBe('创建需求并启动 PE')
+    // 文案刻意不再承诺「启动 PE」：点下去只建需求 + 跳详情页，启动是下一步的事
+    expect(btn.textContent?.trim()).toBe('创建需求')
     expect(btn.disabled).toBe(true)
     // 空表优先拦标题；材料门禁在有标题+cwd 后才会冒出
     expect(host.querySelector('[data-testid="new-requirement-block-reason"]')?.textContent).toContain('标题')

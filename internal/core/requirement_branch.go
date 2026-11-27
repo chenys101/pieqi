@@ -18,7 +18,10 @@ func promptHasReqContext(prompt string) bool {
 		strings.Contains(prompt, reqContextMarkerLegacy)
 }
 
-// IntegrationBranchName 需求集成分支名：req/<id前8位>（去连字符）。
+// IntegrationBranchName 需求分支名（合入目标）：feature/<id前8位>（去连字符）。
+//
+// 命名规范：feature/<小写·短横线>。人填的分支按规范走（如 feature/bot-create-flow），
+// 系统兜底只能拿到 id，所以生成 feature/<id8> —— 同前缀，环境里一眼能看出是需求分支。
 func IntegrationBranchName(requirementID string) string {
 	id := strings.ReplaceAll(strings.TrimSpace(requirementID), "-", "")
 	if len(id) > 8 {
@@ -27,7 +30,7 @@ func IntegrationBranchName(requirementID string) string {
 	if id == "" {
 		id = "unknown"
 	}
-	return "req/" + strings.ToLower(id)
+	return "feature/" + strings.ToLower(id)
 }
 
 // EnsureIntegrationBranch 若分支不存在则从仓库默认基线（resolveBaseRef）拉出。

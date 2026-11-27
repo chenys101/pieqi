@@ -15,7 +15,7 @@ import (
 
 func TestIntegrationBranchName(t *testing.T) {
 	got := IntegrationBranchName("0c2a7cb4-f118-43d2-8f07-e17de10ae426")
-	if got != "req/0c2a7cb4" {
+	if got != "feature/0c2a7cb4" {
 		t.Fatalf("got %q", got)
 	}
 }

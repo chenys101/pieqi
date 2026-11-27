@@ -123,7 +123,7 @@ func TestAPI_ConfirmInjectsDoD_AndTestNeedsDepends(t *testing.T) {
 	if conf.Requirement == nil || conf.Requirement.IntegrationBranch == "" {
 		t.Fatalf("confirm should set integration_branch: %+v", conf.Requirement)
 	}
-	if !strings.HasPrefix(conf.Requirement.IntegrationBranch, "req/") {
+	if !strings.HasPrefix(conf.Requirement.IntegrationBranch, "feature/") {
 		t.Fatalf("branch=%q", conf.Requirement.IntegrationBranch)
 	}
 	var sawBE, sawTE bool
