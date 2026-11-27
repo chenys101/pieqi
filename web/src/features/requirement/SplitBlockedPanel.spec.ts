@@ -14,6 +14,7 @@ function mount(props: Record<string, unknown>, on: Record<string, (...a: unknown
         ...props,
         onSave: on.save,
         onDiscard: on.discard,
+        onDraft: on.draft,
       }),
   })
   app.mount(host)
@@ -156,6 +157,51 @@ describe('SplitBlockedPanel · blocked 模式的回答入口', () => {
     const { host, unmount } = mount({ mode: 'gate', candidateBranch: 'feat/x', body: '旧说明' })
     await nextTick()
     expect(host.querySelector('[data-testid="split-polish-answers"]')).toBeNull()
+    unmount()
+  })
+})
+
+// 零 AC 时「保存并重新拆分」是灰的 —— 如果界面上没有第二条路，
+// 用户就只能自己一行行敲 AC，这就是「补 AC 卡住」的实际体感。
+describe('SplitBlockedPanel · 让 Agent 起草 AC', () => {
+  it('AC 空时给起草入口，点了 emit draft', async () => {
+    const draft = vi.fn()
+    const { host, unmount } = mount(
+      { mode: 'acceptance', integrationBranch: 'feature/20261127/x', body: '旧说明', acceptance: [] },
+      { draft },
+    )
+    await nextTick()
+    const btn = host.querySelector('[data-testid="split-polish-draft-ac"]') as HTMLButtonElement
+    expect(btn, '没有 AC 时必须给起草入口').not.toBeNull()
+    expect(btn.disabled).toBe(false)
+    btn.click()
+    await nextTick()
+    expect(draft).toHaveBeenCalledTimes(1)
+    unmount()
+  })
+
+  it('起草中按钮禁用并显示进度', async () => {
+    const { host, unmount } = mount({
+      mode: 'acceptance',
+      integrationBranch: 'feature/20261127/x',
+      acceptance: [],
+      drafting: true,
+    })
+    await nextTick()
+    const btn = host.querySelector('[data-testid="split-polish-draft-ac"]') as HTMLButtonElement
+    expect(btn.disabled).toBe(true)
+    expect(btn.textContent).toContain('起草中')
+    unmount()
+  })
+
+  it('已有 AC 时不再出现起草入口', async () => {
+    const { host, unmount } = mount({
+      mode: 'acceptance',
+      integrationBranch: 'feature/20261127/x',
+      acceptance: [{ id: 'AC-1', text: '登录成功' }],
+    })
+    await nextTick()
+    expect(host.querySelector('[data-testid="split-polish-draft-ac"]')).toBeNull()
     unmount()
   })
 })

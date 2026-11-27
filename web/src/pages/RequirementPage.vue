@@ -97,8 +97,16 @@ watch(
 
 const isSplitSuggestTitle = (title: string) =>
   title.startsWith('[split]') || title.startsWith('[pieqi-split]')
-/** 全部非拆分会话任务（含已废弃 cancelled） */
-const workTasks = computed(() => store.tasks.filter((t) => !isSplitSuggestTitle(t.title)))
+/**
+ * 「起草 AC」会话（后端 title 前缀 [ac]）。
+ *
+ * 它和拆分会话一样是**编排用的**会话，不是这条需求要交付的工作票 ——
+ * 混进任务列表会让「有 3 个任务」看起来像已经拆过了。
+ */
+const isAcceptanceDraftTitle = (title: string) => title.startsWith('[ac]')
+const isMetaTaskTitle = (title: string) => isSplitSuggestTitle(title) || isAcceptanceDraftTitle(title)
+/** 全部非编排会话任务（含已废弃 cancelled） */
+const workTasks = computed(() => store.tasks.filter((t) => !isMetaTaskTitle(t.title)))
 /** 当前有效任务图（覆盖确认后旧票为 cancelled，不进主列表） */
 const activeWorkTasks = computed(() => workTasks.value.filter((t) => t.status !== 'cancelled'))
 const abandonedWorkTasks = computed(() => workTasks.value.filter((t) => t.status === 'cancelled'))
@@ -111,6 +119,18 @@ const suggestTasks = computed(() => store.tasks.filter((t) => isSplitSuggestTitl
 const suggestRunning = computed(() =>
   suggestTasks.value.some((t) => t.status === 'pending' || t.status === 'running' || t.status === 'waiting_input'),
 )
+/** 起草 AC 的会话是否在跑（它跑完会自动写回 AC 并重跑拆分）。 */
+const drafting = ref(false)
+const draftTasks = computed(() => store.tasks.filter((t) => isAcceptanceDraftTitle(t.title)))
+const draftRunning = computed(
+  () =>
+    drafting.value ||
+    draftTasks.value.some(
+      (t) => t.status === 'pending' || t.status === 'running' || t.status === 'waiting_input',
+    ),
+)
+/** 编排会话在跑（拆分 / 起草 AC）—— 轮询与「无进展」判据都以它为准。 */
+const metaRunning = computed(() => suggestRunning.value || draftRunning.value)
 /**
  * 一条可核对的 AC 都没有。与后端同判据（有 id 且未 deferred）：
  * 零 AC 时拆票是 fail-closed 的，界面上必须先给补写的地方，
@@ -124,7 +144,7 @@ const showGate = computed(
     gateOpen.value ||
     ((!store.current?.integration_branch || missingAcceptance.value) &&
       outcomeKind.value === 'none' &&
-      !suggestRunning.value &&
+      !metaRunning.value &&
       !suggesting.value),
 )
 const showBlocked = computed(() => outcomeKind.value === 'blocked' && !!block.value)
@@ -227,6 +247,20 @@ const acColor: Record<string, string> = {
   deferred: 'text-muted',
 }
 
+/**
+ * AC id → 来源（human / agent）。
+ *
+ * 用 store.current 而不是 outcome：ACOutcome 只带状态，不带来源；
+ * 而「这条是不是 Agent 起草的」直接影响人怎么读它，必须显示。
+ */
+const acSourceByID = computed(() => {
+  const m = new Map<string, string>()
+  for (const a of store.current?.acceptance ?? []) {
+    m.set(a.id, a.source || '')
+  }
+  return m
+})
+
 async function applySuggestOutcome() {
   if (!id.value) return
   const outcome = await api.getSuggestOutcome(id.value)
@@ -259,9 +293,10 @@ function startPoll() {
   pollTimer = setInterval(async () => {
     await reload({ soft: true })
     const hasOutcome = outcomeKind.value === 'proposal' || outcomeKind.value === 'blocked'
-    if (hasOutcome || !suggestRunning.value) {
+    // 起草 AC 也是编排的一环：它跑完会自动写回 AC 并重拆，中途停轮询就看不到结果。
+    if (hasOutcome || !metaRunning.value) {
       suggesting.value = false
-      if (hasOutcome || !suggestRunning.value) stopPoll()
+      if (hasOutcome || !metaRunning.value) stopPoll()
     }
   }, 2500)
 }
@@ -310,6 +345,32 @@ async function runSuggest() {
     notify.error(e instanceof Error ? e.message : '启动拆分失败')
   } finally {
     busy.value = false
+  }
+}
+
+/**
+ * 让 Agent 起草 AC。
+ *
+ * 拆分被「零 AC」拦住时，后端已经自动起草过一次（有上限）。这里是人看着结果
+ * 再点一次的路：起草完 AC 会写回需求（source=agent），并自动重跑拆分。
+ * 所以点完只需轮询，不需要再手动点「重新拆分」。
+ */
+async function runDraftAcceptance() {
+  if (draftRunning.value) return
+  drafting.value = true
+  try {
+    const res = await api.draftAcceptance(id.value, {
+      agent: suggestAgent.value || undefined,
+      model: suggestModel.value || undefined,
+    })
+    notify.success('Agent 正在起草验收标准；写完会自动重跑拆分')
+    suggestTaskId.value = res.task?.id || suggestTaskId.value
+    await reload()
+    startPoll()
+  } catch (e) {
+    notify.error(e instanceof Error ? e.message : '启动 AC 起草失败')
+  } finally {
+    drafting.value = false
   }
 }
 
@@ -784,7 +845,9 @@ onUnmounted(stopPoll)
               :body="store.current.body"
               :acceptance="store.current.acceptance"
               :busy="busy"
+              :drafting="draftRunning"
               @save="onPolishSave"
+              @draft="runDraftAcceptance"
             />
             <SplitBlockedPanel
               v-else-if="showBlocked"
@@ -795,8 +858,10 @@ onUnmounted(stopPoll)
               :body="store.current.body"
               :acceptance="store.current.acceptance"
               :busy="busy"
+              :drafting="draftRunning"
               @save="onPolishSave"
               @discard="discardProposal"
+              @draft="runDraftAcceptance"
             />
             <template v-else-if="showProposal">
               <p
@@ -855,6 +920,11 @@ onUnmounted(stopPoll)
                 class="flex flex-wrap items-center gap-2 rounded-md border border-border px-2.5 py-2 text-sm"
               >
                 <span class="font-mono text-[11px] text-muted">{{ ac.id }}</span>
+                <span
+                  v-if="acSourceByID.get(ac.id) === 'agent'"
+                  class="rounded border border-warning/40 px-1 py-px text-[10px] text-warning"
+                  title="这条验收标准是 Agent 根据需求与仓库现状起草的，确认前请过一遍"
+                >Agent 起草</span>
                 <span class="min-w-0 flex-1">{{ ac.text }}</span>
                 <span class="text-[11px] font-medium" :class="acColor[ac.state]">{{ ac.state }}</span>
                 <span
@@ -870,7 +940,10 @@ onUnmounted(stopPoll)
                 </template>
               </li>
             </ul>
-            <p v-else class="text-xs text-muted">零 AC（挂靠容器）</p>
+            <p v-else class="text-xs text-muted">
+              还没有验收标准。零 AC 时拆分是关着的（票的 covers_ac 会全部悬空）——
+              上面让 Agent 起草一份，或手工写一条再拆。
+            </p>
           </section>
 
           <!-- Tasks -->

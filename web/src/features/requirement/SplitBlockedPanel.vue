@@ -29,11 +29,15 @@ const props = defineProps<{
   body?: string
   acceptance?: AcceptanceItem[]
   busy?: boolean
+  /** 起草 AC 的会话正在跑 */
+  drafting?: boolean
 }>()
 
 const emit = defineEmits<{
   save: [payload: { integration_branch: string; body: string; acceptance: AcceptanceItem[]; resuggest: boolean }]
   discard: []
+  /** 让 Agent 根据需求与仓库事实起草 AC 草案（后端写回后会自动重跑拆分） */
+  draft: []
 }>()
 
 const branch = ref('')
@@ -266,6 +270,10 @@ function onSave(resuggest: boolean) {
       <template v-if="mode === 'blocked' && !answers.trim()">
         回答上面的问题也算补充，但 AC 是硬前置。
       </template>
+      <span class="text-text-secondary">
+        不想自己写就点「让 Agent 起草 AC」—— 它按需求说明与仓库已有行为起草，写完会标成
+        「Agent 起草」，你过一遍再拆。
+      </span>
     </p>
 
     <div class="flex flex-wrap gap-2 pt-0.5">
@@ -277,6 +285,20 @@ function onSave(resuggest: boolean) {
         @click="onSave(true)"
       >
         保存并重新拆分
+      </Button>
+      <!-- 没有 AC 时给一条不用手写的路：让 Agent 读需求 + 仓库已有事实起草，
+           写回后自动重跑拆分。自动链路只跑一次，这里是人工再点。
+           放在「保存并重新拆分」右边而不是主按钮位：主按钮表达的是「我填好了」，
+           而这里是「我不想自己填」—— 两种意图互斥，不能让后者顶掉前者。 -->
+      <Button
+        v-if="!acText.trim()"
+        variant="secondary"
+        size="sm"
+        data-testid="split-polish-draft-ac"
+        :disabled="busy || drafting || !branch.trim()"
+        @click="emit('draft')"
+      >
+        {{ drafting ? '起草中…' : '让 Agent 起草 AC' }}
       </Button>
       <Button variant="ghost" size="sm" :disabled="busy || !branch.trim()" @click="onSave(false)">
         仅保存

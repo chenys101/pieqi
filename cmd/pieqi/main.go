@@ -572,6 +572,9 @@ func main() {
 		// Collaboration Plane：与 Task 同库（ADR-0022），禁止另开连接。
 		reqStore := core.NewRequirementStore(store.Backend())
 		reqStore.SetTaskStore(store) // confirm 落地 planned Task
+		// 自动起草 AC / 自动重跑拆分要能自己把会话跑起来：注入启动能力，
+		// 否则「补齐 → 重拆」还要人手点两下，自动推进只走半程。
+		reqStore.SetLauncher(runner.Start)
 		// 流程包：内置 embed + <dataRoot>/workflows 覆盖；默认来自 settings。
 		wfDefault := settingsStore.Get().DefaultWorkflowID
 		wfReg, wfErr := workflow.NewRegistry(filepath.Join(dataRoot, "workflows"), wfDefault)

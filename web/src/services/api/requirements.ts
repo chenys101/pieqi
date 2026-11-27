@@ -122,6 +122,25 @@ export async function discardProposal(id: string): Promise<void> {
   await request(`/requirements/${encodeURIComponent(id)}/suggest-outcome`, { method: 'DELETE' })
 }
 
+/**
+ * 让 Agent 起草验收标准（AC）。
+ *
+ * 零 AC 时拆分被后端 fail-closed 拦住，自动链路只跑一次；这里是人工再点的入口。
+ * 起草完成后 AC 会写回需求（source=agent），并自动重跑拆分。
+ */
+export async function draftAcceptance(
+  id: string,
+  opts?: { agent?: string; model?: string },
+): Promise<{ task: { id: string; status: string }; message?: string }> {
+  const body: { agent?: string; model?: string } = {}
+  if (opts?.agent) body.agent = opts.agent
+  if (opts?.model) body.model = opts.model
+  return request(`/requirements/${encodeURIComponent(id)}/acceptance/draft`, {
+    method: 'POST',
+    body,
+  })
+}
+
 export async function expandRequirement(
   id: string,
   nodes: ProposedTaskNode[],

@@ -428,6 +428,9 @@ func (s *RequirementStore) tryIngestSplitSuggestFromTask(t *model.Task) {
 						return true
 					})
 				}
+				// 门关上了不等于活干完了：AC 缺失是可自动补的那类缺失，
+				// 光把门关上、等人工一行行敲 AC，就是这里原本的死锁。
+				s.autoDraftAcceptanceQuiet(r, t)
 				return
 			}
 		}
@@ -447,6 +450,10 @@ func (s *RequirementStore) tryIngestSplitSuggestFromTask(t *model.Task) {
 			appendReqEvent(req, model.ReqEventStatus, "split suggest blocked: "+parsed.Block.Summary, string(snap), now)
 			return true
 		})
+		// agent 自己说「缺 acceptance」时同样接自动起草。
+		if r, ok := s.Get(t.RequirementID); ok {
+			s.autoDraftAcceptanceQuiet(r, t)
+		}
 		return
 	}
 	p, _ := s.GetProposal(t.RequirementID)

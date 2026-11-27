@@ -21,6 +21,8 @@ export interface AcceptanceItem {
   deferred?: boolean
   human_result?: string
   evidence_ref?: string
+  /** 谁写的：human | agent（Agent 起草的草案，等人过一眼）。 */
+  source?: string
 }
 
 export interface Issue {
@@ -58,6 +60,11 @@ export interface Requirement {
   workflow_version?: string
   status: RequirementStatus
   acceptance?: AcceptanceItem[]
+  /**
+   * 自动起草 AC 已用次数。后端上限 1（防「起草→仍零 AC→再起草」自喂循环），
+   * 用完之后界面只留人工触发的按钮。
+   */
+  acceptance_draft_tries?: number
   issues?: Issue[]
   graph_version: number
   created_at: string

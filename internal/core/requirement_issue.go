@@ -277,6 +277,10 @@ func (s *RequirementStore) OnTaskCompleted(t *model.Task) {
 		s.tryIngestSplitSuggestFromTask(t)
 		return
 	}
+	if IsAcceptanceDraftTask(t) {
+		s.tryIngestAcceptanceDraftFromTask(t)
+		return
+	}
 	s.mu.Lock()
 	ts := s.tasks
 	s.mu.Unlock()

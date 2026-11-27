@@ -103,6 +103,13 @@ type Requirement struct {
 	SolutionIdea       string             `json:"solution_idea,omitempty"`
 	// Path 执行路径 S0/S1/S2；空 = 历史需求，按 S2 行为兼容。
 	Path ExecutionPath `json:"path,omitempty"`
+	// AcceptanceDraftTries 自动起草 AC 的已用次数。
+	//
+	// 防环：拆分被「零 AC」拦下 → 自动起 [ac] 会话起草 → 起草成功再自动重拆。
+	// 若这次起草仍写不出可用 AC，重拆还会被同一道门拦住，于是又想起草 —— 没有上限
+	// 就是一个自己喂自己的循环，每圈烧一次 Agent 会话。所以只自动跑有限次，之后
+	// 停在 blocked 上等人（人随时可以手动点「让 Agent 起草」）。
+	AcceptanceDraftTries int `json:"acceptance_draft_tries,omitempty"`
 	// WorkflowID / WorkflowVersion 创建时钉死的流程包；跑中不可偷换。
 	WorkflowID      string `json:"workflow_id,omitempty"`
 	WorkflowVersion string `json:"workflow_version,omitempty"`
@@ -127,7 +134,19 @@ type AcceptanceItem struct {
 	HumanResult string `json:"human_result,omitempty"`
 	// EvidenceRef 命令 + 退出码 + 摘要/日志路径（agent 写，人可改）。P0 人验 pass 也算证据。
 	EvidenceRef string `json:"evidence_ref,omitempty"`
+	// Source 谁写的："" / "human" / "agent"。
+	//
+	// 为什么要记：AC 是「怎样算完成」的判据。Agent 起草的 AC 与人工写下的 AC 混在一个
+	// 列表里、没有任何区分，等于把「验收标准是谁定的」这件事悄悄抹掉 —— 门禁照样放行，
+	// 但人再也分不清哪几条是自己认过的。
+	Source string `json:"source,omitempty"`
 }
+
+// AC 来源取值（AcceptanceItem.Source）。
+const (
+	ACSourceHuman = "human"
+	ACSourceAgent = "agent"
+)
 
 // IssueSeverity 缺陷严重度；回流分流依据（ADR-0021）。
 type IssueSeverity string

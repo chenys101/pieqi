@@ -174,6 +174,38 @@ func (s *Server) promoteRequirement(c *gin.Context) {
 	c.JSON(http.StatusOK, task)
 }
 
+// draftRequirementAcceptance POST /api/requirements/:id/acceptance/draft
+// 手动拉起「起草验收标准」会话（自动链路只跑一次，人可随时再点）。
+func (s *Server) draftRequirementAcceptance(c *gin.Context) {
+	if s.requirements == nil || s.runner == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "requirements not wired"})
+		return
+	}
+	var body struct {
+		Agent string `json:"agent"`
+		Model string `json:"model"`
+	}
+	_ = c.ShouldBindJSON(&body)
+	agentName, err := s.resolveAgent(strings.TrimSpace(body.Agent))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	task, err := s.requirements.StartAcceptanceDraft(c.Param("id"), agentName, strings.TrimSpace(body.Model))
+	if err != nil {
+		status := http.StatusBadRequest
+		if strings.Contains(err.Error(), "not found") {
+			status = http.StatusNotFound
+		}
+		c.JSON(status, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusAccepted, gin.H{
+		"task":    task,
+		"message": "acceptance draft running; AC 写回需求后会自动重跑拆分",
+	})
+}
+
 // suggestRequirementSplit POST /api/requirements/:id/suggest
 // 拉起 agent 拆分会话；完成后自动写入暂存提案（GET .../proposal），人确认后再 confirm。
 func (s *Server) suggestRequirementSplit(c *gin.Context) {

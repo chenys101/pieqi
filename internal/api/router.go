@@ -227,6 +227,7 @@ func (s *Server) Register(r gin.IRouter) {
 		api.DELETE("/requirements/:id/suggest-outcome", s.deleteRequirementSuggestOutcome)
 		api.POST("/requirements/:id/confirm", s.confirmRequirement)
 		api.POST("/requirements/:id/suggest", s.suggestRequirementSplit)
+		api.POST("/requirements/:id/acceptance/draft", s.draftRequirementAcceptance)
 		api.POST("/requirements/:id/expand", s.expandRequirement)
 		api.POST("/requirements/:id/promote", s.promoteRequirement)
 		// Plan Engineering（ADR-0023）

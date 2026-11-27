@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -23,6 +24,9 @@ type RequirementStore struct {
 	proposals map[string]*model.SplitProposal // requirementID → 暂存提案（不落盘）
 	blocks    map[string]*model.SplitBlock    // requirementID → blocked 打磨（不落盘；与 proposal 互斥）
 	workflows *workflow.Registry              // 流程包；nil = 拆分/DoD 走内置硬编码回落
+	// launch 启动会话（Runner.Start）；nil = 只建 Task 不跑（测试/未接线）。
+	// 自动起草 AC 要能自己把链子走完，否则「补 AC → 重拆」还得人手点两下。
+	launch func(ctx context.Context, t *model.Task)
 }
 
 // NewRequirementStore 包装已打开的 Store（通常来自 TaskStore.Backend()）。
