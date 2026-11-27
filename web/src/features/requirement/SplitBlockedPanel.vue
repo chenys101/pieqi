@@ -13,6 +13,7 @@ import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import Textarea from '@/components/ui/Textarea.vue'
 import type { AcceptanceItem, SplitBlock } from '@/types/requirement'
+import { branchPlaceholder } from '@/utils/branch'
 
 const props = defineProps<{
   /** gate = 入口缺分支；blocked = agent 判定不能拆 */
@@ -34,6 +35,9 @@ const emit = defineEmits<{
 const branch = ref('')
 const acText = ref('')
 const bodyText = ref('')
+
+/** 输入框示例带真实日期，和新建页同一套格式 */
+const branchExample = branchPlaceholder()
 
 /** 已填字段的「改」状态：默认折叠，点了才展开 */
 const editing = ref({ branch: false, ac: false, body: false })
@@ -163,12 +167,12 @@ function onSave(resuggest: boolean) {
           v-model="branch"
           size="sm"
           class="font-mono text-[12px]"
-          placeholder="feature/bot-create-flow"
+          :placeholder="branchExample"
           data-testid="split-polish-branch"
           :disabled="busy"
         />
         <span class="block text-[11px] text-muted">
-          规范 <code class="font-mono text-[10.5px]">feature/&lt;小写·短横线&gt;</code>；
+          规范 <code class="font-mono text-[10.5px]">feature/&lt;年月日&gt;/&lt;小写·短横线&gt;</code>；
           不存在时系统会从主干创建。名字拼错会留下脏分支，提交前看清。
         </span>
       </label>

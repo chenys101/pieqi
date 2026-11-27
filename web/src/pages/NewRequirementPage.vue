@@ -22,6 +22,7 @@ import { getSettings } from '@/services/api/settings'
 import { listWorkflows, type WorkflowSummary } from '@/services/api/workflows'
 import { useNotificationStore } from '@/stores/notification'
 import type { ExecutionPath } from '@/types/requirement'
+import { branchName, branchPlaceholder } from '@/utils/branch'
 import { ApiError } from '@/services/api/client'
 
 const props = withDefaults(defineProps<{ initialProjectPath?: string }>(), { initialProjectPath: '' })
@@ -72,8 +73,8 @@ const pathSummary = computed(() => {
 const projectLabel = computed(() => projectPath.value.trim())
 
 /**
- * 需求分支按标题派生，规范 `feature/<小写·短横线>`。
- * 中文标题剥完往往只剩一两个英文词（「Bot 创建流程重构」→ feature/bot），
+ * 需求分支按标题派生，规范 `feature/<年月日>/<小写·短横线>`。
+ * 中文标题剥完往往只剩一两个英文词（「Bot 创建流程重构」→ bot），
  * 既没信息量又多半重名 —— 这种宁可留空，让 placeholder 提示手写。
  */
 function slugify(s: string): string {
@@ -88,10 +89,8 @@ function slugify(s: string): string {
   if (/[\u4e00-\u9fa5]/.test(s) && slug.split('-').filter(Boolean).length <= 1) return ''
   return slug
 }
-const branchSuggestion = computed(() => {
-  const s = slugify(title.value)
-  return s ? `feature/${s}` : ''
-})
+const branchSuggestion = computed(() => branchName(slugify(title.value)))
+const branchExample = branchPlaceholder()
 
 // 只在「还空着 / 仍是上次自动填的值」时跟随标题，手写过就不再动
 watch(branchSuggestion, (next, prev) => {
@@ -364,15 +363,15 @@ async function submit() {
                   v-model="integrationBranch"
                   size="sm"
                   class="font-mono text-[12px]"
-                  placeholder="feature/bot-create-flow"
+                  :placeholder="branchExample"
                   data-testid="new-requirement-branch"
                   @input="branchTouched = true"
                 />
                 <span class="block text-[11px] text-muted">
-                  规范 <code class="font-mono text-[10.5px]">feature/&lt;小写·短横线&gt;</code>。
+                  规范 <code class="font-mono text-[10.5px]">feature/&lt;年月日&gt;/&lt;小写·短横线&gt;</code>。
                   <template v-if="integrationBranch.trim()">已按标题填好，可改；分支不存在时系统会从主干自动创建。</template>
                   <template v-else>中文标题没法自动转分支名，请手写；留空则落地时按
-                    <code class="font-mono text-[10.5px]">feature/&lt;需求id8&gt;</code> 生成。</template>
+                    <code class="font-mono text-[10.5px]">feature/&lt;年月日&gt;/&lt;需求id8&gt;</code> 生成。</template>
                 </span>
               </label>
 

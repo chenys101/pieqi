@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"pieqi/internal/core"
 	"pieqi/internal/model"
@@ -54,10 +55,11 @@ func TestAPI_PatchIntegrationBranch_CreatesWhenMissing(t *testing.T) {
 	}
 }
 
-// 系统兜底生成的分支名走同一规范：feature/<id8>。
+// 系统兜底生成的分支名走同一规范：feature/<年月日>/<id8>。
 func TestIntegrationBranchNameUsesFeaturePrefix(t *testing.T) {
 	got := core.IntegrationBranchName("5450ab88-dddc-4377-b3b2-9aa4785bafa0")
-	if got != "feature/5450ab88" {
-		t.Fatalf("got %q", got)
+	want := "feature/" + time.Now().Format("20060102") + "/5450ab88"
+	if got != want {
+		t.Fatalf("got %q want %q", got, want)
 	}
 }

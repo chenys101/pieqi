@@ -13,7 +13,7 @@
 ## 交付模型
 
 ```text
-Confirm 拆分 → 从默认基线拉「需求分支」req/<id8>，写入 Requirement.integration_branch
+Confirm 拆分 → 从默认基线拉「需求分支」feature/<年月日>/<id8>，写入 Requirement.integration_branch
 实现票 Start → worktree 以该分支为 BaseRef；prompt 追加需求上下文（含合入目标）
 实现票 → **仅单元测试** → merge → 需求分支（本票才算交付）
 依赖齐 → test 票：按需求分支编译，**另起隔离实例**做功能测试

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"pieqi/internal/model"
 
@@ -15,8 +16,13 @@ import (
 
 func TestIntegrationBranchName(t *testing.T) {
 	got := IntegrationBranchName("0c2a7cb4-f118-43d2-8f07-e17de10ae426")
-	if got != "feature/0c2a7cb4" {
-		t.Fatalf("got %q", got)
+	want := "feature/" + time.Now().Format("20060102") + "/0c2a7cb4"
+	if got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+	// 兜底名是系统自己开分支用的，日期那段必须是纯数字，否则 git ref 会含糊
+	if _, err := exec.Command("git", "check-ref-format", "--branch", got).Output(); err != nil {
+		t.Fatalf("%q is not a valid branch name: %v", got, err)
 	}
 }
 

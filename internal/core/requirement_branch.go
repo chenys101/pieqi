@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"pieqi/internal/model"
 )
@@ -18,10 +19,12 @@ func promptHasReqContext(prompt string) bool {
 		strings.Contains(prompt, reqContextMarkerLegacy)
 }
 
-// IntegrationBranchName 需求分支名（合入目标）：feature/<id前8位>（去连字符）。
+// IntegrationBranchName 需求分支名（合入目标）：feature/<年月日>/<id前8位>。
 //
-// 命名规范：feature/<小写·短横线>。人填的分支按规范走（如 feature/bot-create-flow），
-// 系统兜底只能拿到 id，所以生成 feature/<id8> —— 同前缀，环境里一眼能看出是需求分支。
+// 命名规范：feature/<年月日>/<小写·短横线>，例如 feature/20261127/bot-create-flow。
+// 中间那段日期是分支开出来的日子：同名 slug 隔天不会撞在一起（天天建同名需求是常态），
+// 也能一眼看出这条分支放了多久。
+// 系统兜底只能拿到 id，所以末段用 id8 —— 前缀一致，环境里一眼能看出是需求分支。
 func IntegrationBranchName(requirementID string) string {
 	id := strings.ReplaceAll(strings.TrimSpace(requirementID), "-", "")
 	if len(id) > 8 {
@@ -30,7 +33,7 @@ func IntegrationBranchName(requirementID string) string {
 	if id == "" {
 		id = "unknown"
 	}
-	return "feature/" + strings.ToLower(id)
+	return "feature/" + time.Now().Format("20060102") + "/" + strings.ToLower(id)
 }
 
 // EnsureIntegrationBranch 若分支不存在则从仓库默认基线（resolveBaseRef）拉出。

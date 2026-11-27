@@ -37,7 +37,7 @@ export interface Requirement {
   body?: string
   project_id?: string
   project_path: string
-  /** 需求分支（合入目标）：规范 feature/<小写·短横线>，未填时后端生成 feature/<id8> */
+  /** 需求分支（合入目标）：规范 feature/<年月日>/<小写·短横线>，未填时后端生成 feature/<年月日>/<id8> */
   integration_branch?: string
   /** s0 | s1 | s2 */
   path?: ExecutionPath

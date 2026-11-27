@@ -2,22 +2,29 @@
 
 ## 一句话
 
-需求分支 = `feature/<小写·短横线>`，例如 `feature/bot-create-flow`。
+需求分支 = `feature/<年月日>/<小写·短横线>`，例如 `feature/20261127/bot-create-flow`。
 
 `integration_branch` 字段记的就是它。语义是**这张需求的合入目标**：每张票的 worktree 以它为
 base，干完 merge 回来，**不直接推 main**（`FormatRequirementExecContext` 会把这句写进票的 prompt）。
+
+## 中间那段日期是干吗的
+
+它是分支**开出来的日子**（本地时区，`YYYYMMDD`），不是需求里的事务日期：
+
+- **防撞**：`bot-create-flow` 这种名字第二天还会再建一次，没有日期就只能靠人工加后缀；
+- **可读 / 可清**：一条分支放了几天、哪天的活儿，看名字就知道，清理时不用回头查库。
 
 ## 三层落地
 
 | 位置 | 行为 |
 |---|---|
-| 新建需求页「高级 → 需求分支」 | 按标题自动派生（`Bot Create Flow Revamp` → `feature/bot-create-flow-revamp`），可手改；一旦手改就不再跟随标题 |
-| 入口闸（还没登记分支时拦住拆分） | placeholder 给同一个例子，提示名字拼错会留下脏分支 |
-| 后端兜底 `IntegrationBranchName` | 没填时生成 `feature/<需求id前8位>`，如 `feature/5450ab88` |
+| 新建需求页「高级 → 需求分支」 | 按标题自动派生（`Bot Create Flow Revamp` → `feature/20261127/bot-create-flow-revamp`），可手改；一旦手改就不再跟随标题 |
+| 入口闸（还没登记分支时拦住拆分） | placeholder 给同一格式的真实例子，提示名字拼错会留下脏分支 |
+| 后端兜底 `IntegrationBranchName` | 没填时生成 `feature/<年月日>/<需求id前8位>`，如 `feature/20261127/5450ab88` |
 
 ## 中文标题为什么留空
 
-`Bot 创建流程重构` 剥完只剩 `bot`，`feature/bot` 既没信息量又几乎必然重名。
+`Bot 创建流程重构` 剥完只剩 `bot`，`feature/20261127/bot` 既没信息量又几乎必然重名。
 所以派生规则是：标题含中文且剥出来只有一段 → **不派生**，界面提示「中文标题没法自动转分支名，请手写」。
 
 ## 分支不存在会自动建
@@ -28,15 +35,17 @@ base，干完 merge 回来，**不直接推 main**（`FormatRequirementExecConte
 - `PATCH /api/requirements/:id` 带 `integration_branch`
 - 落地 `planned` 票时（原有行为）
 
+多段名（`feature/20261127/bot-create-flow`）git 会自己补齐中间目录，不需要手工建 `feature/20261127`。
 非法 ref 名（含空格、中文等）仍然 400，**不会**在仓库里留下拼错的脏分支。
 
 ## 旧数据不迁移
 
-历史上自动生成的是 `req/<id8>`（如 `req/5450ab88`）。这些值已经写在需求记录里，也建了真实分支，
-**保持原样**；只有「没填过分支」的需求才会走新的 `feature/` 兜底。改前缀只影响以后。
+历史上自动生成过 `req/<id8>`（如 `req/5450ab88`）和 `feature/<id8>`。这些值已经写在需求记录里、
+也建了真实分支，**保持原样**；只有「没填过分支」的需求才会走新的 `feature/<年月日>/` 兜底。改前缀只影响以后。
 
 ## 约定
 
-- 小写，分隔用 `-`，不用 `_`、不用中文、不用空格的简写（`feature/botCreate` → `feature/bot-create`）
+- 小写，分隔用 `-`，不用 `_`、不用中文、不用空格的简写（`feature/20261127/botCreate` → `feature/20261127/bot-create`）
+- 日期段只写数字 `YYYYMMDD`（`2026-11-27` 里带 `-` 会让分支名多两级，也难念）
 - 一个需求一条分支；同一件事不要登记多条需求（会各拿一条分支，评审/AC 对不上）
 - 主干上的改动最后仍然是人来决定什么时候合，本工具只负责把票汇到需求分支

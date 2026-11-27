@@ -55,8 +55,8 @@ type Requirement struct {
 	Issues       []Issue           `json:"issues,omitempty"`
 	Events       []RequirementEvent `json:"events,omitempty"`
 	GraphVersion int               `json:"graph_version"`
-	// IntegrationBranch 需求分支（合入目标）：规范 feature/<小写·短横线>；
-	// 未手填时系统生成 feature/<id8> 并从默认基线拉出。
+	// IntegrationBranch 需求分支（合入目标）：规范 feature/<年月日>/<小写·短横线>；
+	// 未手填时系统生成 feature/<年月日>/<id8> 并从默认基线拉出。
 	// 各实现/test 票 worktree 以此为 base；合入目标也是它，不是 main。
 	IntegrationBranch string `json:"integration_branch,omitempty"`
 	// Path 执行路径 S0/S1/S2；空 = 历史需求，按 S2 行为兼容。

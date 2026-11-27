@@ -115,7 +115,7 @@ func (s *Server) patchRequirement(c *gin.Context) {
 			return
 		}
 		if !core.GitRefExists(context.Background(), cur.ProjectPath, br) {
-			// 分支规范是 feature/<小写·短横线>，登记即视为「允许系统开这个分支」：
+			// 分支规范是 feature/<年月日>/<小写·短横线>，登记即视为「允许系统开这个分支」：
 			// 不存在就从默认基线拉一个（和物化时同一个函数），
 			// 否则用户必须先开终端建分支才能填这一栏 —— 复杂度只是被挪走了，没消失。
 			if err := core.EnsureIntegrationBranch(context.Background(), cur.ProjectPath, br); err != nil {
