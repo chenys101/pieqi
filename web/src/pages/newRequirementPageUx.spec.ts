@@ -19,13 +19,17 @@ vi.mock('@/services/api/settings', () => ({
 
 vi.mock('@/services/api/workflows', () => ({
   listWorkflows: vi.fn(async () => ({
-    workflows: [{ id: 's1-plan-serial', label: 'S1', version: '1', is_default: true }],
+    workflows: [
+      { id: 's1-plan-serial', label: 'S1 · plan then serial', version: '1', is_default: true },
+      { id: 's2-dag', label: 'S2 · requirement DAG', version: '1' },
+    ],
     default_id: 's1-plan-serial',
   })),
 }))
 
 vi.mock('@/services/api/requirements', () => ({
-  createRequirement: vi.fn(),
+  createRequirement: vi.fn(async () => ({ id: 'new-id' })),
+  patchRequirement: vi.fn(async () => ({})),
 }))
 
 const RouterLinkStub = {
@@ -157,6 +161,86 @@ describe('C1：实现方式三选一（建需求只问当场知道的事）', ()
     type(host, 'new-requirement-solution-idea', '复用现成 webhook 客户端')
     await settle()
     expect(submit.disabled).toBe(false)
+
+    app.unmount()
+  })
+})
+
+describe('流程包：自动判在包上，path 由包反推', () => {
+  beforeEach(() => {
+    isMobile.value = false
+    document.body.innerHTML = ''
+  })
+  afterEach(() => {
+    document.body.innerHTML = ''
+    vi.clearAllMocks()
+  })
+
+  async function settle() {
+    for (let i = 0; i < 6; i++) await Promise.resolve()
+  }
+
+  function type(host: HTMLElement, testid: string, value: string) {
+    const el = host.querySelector(`[data-testid="${testid}"]`) as HTMLInputElement | HTMLTextAreaElement
+    el.value = value
+    el.dispatchEvent(new Event('input'))
+  }
+
+  /** Select 的 data-testid 落在组件根 div 上，真正的 <select> 在里面 */
+  function selectOf(host: HTMLElement): HTMLSelectElement {
+    return host.querySelector('[data-testid="new-requirement-workflow"] select') as HTMLSelectElement
+  }
+
+  it('默认用设置里的包；AC≥5 升到 S2 包；手动指定后不再跟随', async () => {
+    const { host, app } = mount(NewRequirementPage)
+    await settle()
+
+    expect(selectOf(host), '流程包必须能改，不能只能去设置页改全局默认').not.toBeNull()
+    expect(selectOf(host).value).toBe('s1-plan-serial')
+
+    // S0 是短路径 Task 的包，不该出现在需求里
+    const ids = [...selectOf(host).options].map((o) => o.value)
+    expect(ids).not.toContain('s0-single')
+
+    type(host, 'new-requirement-ac', ['a', 'b', 'c', 'd', 'e'].join('\n'))
+    await settle()
+    expect(selectOf(host).value, 'AC≥5 应该换包，而不是只写个 path 标签').toBe('s2-dag')
+    expect(host.querySelector('[data-testid="new-requirement-advanced-summary"]')?.textContent).toContain('s2-dag')
+    expect(host.querySelector('[data-testid="new-requirement-auto-note"]')?.textContent).toContain('AC ≥5')
+
+    // 手动改回 S1 后，材料再怎么变都不该被启发式覆盖
+    selectOf(host).value = 's1-plan-serial'
+    selectOf(host).dispatchEvent(new Event('change'))
+    await settle()
+    type(host, 'new-requirement-title', '多仓前后端联动改造')
+    await settle()
+    expect(selectOf(host).value, '手改过就别再跟人抢').toBe('s1-plan-serial')
+    expect(host.querySelector('[data-testid="new-requirement-auto-note"]')?.textContent).toContain('已手动指定')
+
+    app.unmount()
+  })
+
+  it('提交时 path 与包一致（不允许出现 path=s2 但包是 s1）', async () => {
+    const { createRequirement } = await import('@/services/api/requirements')
+    const { host, app } = mount(NewRequirementPage)
+    await settle()
+
+    type(host, 'new-requirement-title', 'Bot 创建流程')
+    type(host, 'new-requirement-project', 'D://repo')
+    type(host, 'new-requirement-ac', ['a', 'b', 'c', 'd', 'e'].join('\n'))
+    await settle()
+
+    const submit = host.querySelector('[data-testid="new-requirement-submit"]') as HTMLButtonElement
+    expect(submit.disabled).toBe(false)
+    submit.click()
+    await settle()
+
+    const arg = (createRequirement as unknown as { mock: { calls: unknown[][] } }).mock.calls[0][0] as {
+      path: string
+      workflow_id: string
+    }
+    expect(arg.workflow_id).toBe('s2-dag')
+    expect(arg.path, 'path 必须由包反推，两者不能各判一份').toBe('s2')
 
     app.unmount()
   })

@@ -180,6 +180,10 @@ func (s *Server) patchRequirement(c *gin.Context) {
 				r.WorkflowVersion = ver
 				if req.Path != nil {
 					r.Path = *req.Path
+				} else {
+					// 只改包没带 path：path 必须跟着包走，否则详情页改一次包
+					// 就会造出「path=s1 但包是 s2-dag」的记录。
+					r.Path = core.PathForPack(wid)
 				}
 				if req.Title != nil {
 					r.Title = strings.TrimSpace(*req.Title)

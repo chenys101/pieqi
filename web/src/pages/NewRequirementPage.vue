@@ -3,11 +3,16 @@
 //
 // 交互取舍：**把不同时间点才能答的问题拆开**。
 //   「叫什么 / 在哪做 / 怎样算完成 / 实现方式你有没有想法」是**此刻**就能答的 —— 摆在主路径上；
-//   「走 S1 还是 S2 / 用哪个流程包」要的是「这条需求多大、几个人干」，此刻根本不存在，
-//   摆上来只会让所有人点默认值 —— 那不是选择，是噪音。所以它们退成自动判 + 一行说明。
+//   「用哪个流程包」要的是「这条需求多大、几个人干」，此刻基本不存在，所以主路径不问，
+//   退到「高级」里给一个自动选好的值 + 可覆盖的下拉。
 //   真正需要对比方案的时刻在 Solution 章（那时调研结果在手，用户才有资格拍）。
 //
-// 分支仍留在「高级」（有默认值、可覆盖），折叠标题上给当前生效值摘要，信息不丢、注意力不抢。
+// ★ 一个容易搞反的地方：**流程包才是行为开关**（开几个角色、要不要并行、门禁多严），
+//   `Requirement.Path`（s1/s2）只是个给列表页看的角标，后端除了 `== ""` 兜底和
+//   `!= s0` 分支之外没人读它。所以自动判必须判在**包**上，path 由包反推 ——
+//   否则会出现「界面写 S2 协作平面、实际跑 s1-plan-serial」的自相矛盾数据。
+//
+// 分支与流程包都在「高级」（有默认值、可覆盖），折叠标题上给当前生效值摘要，信息不丢、注意力不抢。
 // 分支在这里填会顺带 PATCH 一次：填了分支，详情页那块橙色「先登记合入分支」就不会再出现
 // —— 同一件事不问第二遍。PATCH 失败不阻塞创建（需求已经建成，去详情页补即可）。
 import { computed, onMounted, ref, watch } from 'vue'
@@ -15,11 +20,12 @@ import { useRouter } from 'vue-router'
 import ContentColumn from '@/components/layout/ContentColumn.vue'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
+import Select from '@/components/ui/Select.vue'
 import Textarea from '@/components/ui/Textarea.vue'
 import { useResponsive } from '@/composables/useResponsive'
 import { createRequirement, patchRequirement } from '@/services/api/requirements'
 import { getSettings } from '@/services/api/settings'
-import { listWorkflows } from '@/services/api/workflows'
+import { listWorkflows, type WorkflowSummary } from '@/services/api/workflows'
 import { useNotificationStore } from '@/stores/notification'
 import type { ExecutionPath, SolutionPreference } from '@/types/requirement'
 import { branchName, branchPlaceholder } from '@/utils/branch'
@@ -39,8 +45,13 @@ const submitting = ref(false)
 /** 项目路径默认以只读一行呈现；点「更换」才变成输入框 */
 const projectEditing = ref(false)
 
-const path = ref<ExecutionPath>('s1')
 const workflowId = ref('')
+/** 可用流程包（去掉 S0：S0 是短路径 Task，入口在 /tasks/new，不该从需求里开出） */
+const packs = ref<WorkflowSummary[]>([])
+/** 设置页给的默认包 —— 材料轻时沿用它，重时才会被启发式升上去 */
+const defaultPackId = ref('')
+/** 人改过包就停掉自动跟随：别跟人抢控件 */
+const packTouched = ref(false)
 const integrationBranch = ref('')
 /** 人改过分支就停掉自动派生 —— 别跟人抢输入框 */
 const branchTouched = ref(false)
@@ -78,9 +89,30 @@ const hasMaterial = computed(() => !!(body.value.trim() || acText.value.trim()))
 
 /** 高级折叠标题上的「当前生效值」摘要：不展开也知道自己在用什么 */
 const branchUnset = computed(() => !integrationBranch.value.trim())
-/** 路径不再让人选，但仍要让人看得见「这条需求会怎么跑」 */
-const pathLabel = computed(() => (path.value === 's2' ? 'S2 协作平面' : 'S1 轻量'))
-const autoSummary = computed(() => `自动：${pathLabel.value}`)
+
+/** 下拉里只留 S1/S2 系包；S0 走「新建任务」，不是需求 */
+const packOptions = computed(() => packs.value.filter((p) => !/^s0/i.test(p.id.trim())))
+
+/** 当前生效的包对象（拿 label 用）。为空时说明还在加载，摘要别写死 */
+const currentPack = computed(() => packs.value.find((p) => p.id === workflowId.value))
+
+/**
+ * path 由包反推，不独立取值 —— 唯一真相是 workflowId。
+ * 两处都写一份的话，迟早出现「包是 s1、角标是 S2」的组合（我上一版就踩了）。
+ */
+const path = computed<ExecutionPath>(() =>
+  /^s2/i.test(workflowId.value.trim()) ? 's2' : 's1',
+)
+
+/** 摘要给的是包名，不是「S2 协作平面」这种好听但看不出实际用哪套流程的说法 */
+const packLabel = computed(() => {
+  const p = currentPack.value
+  if (p) return `${p.label} @${p.version}`
+  return workflowId.value || '加载中…'
+})
+const autoSummary = computed(() =>
+  packTouched.value ? `流程包：${workflowId.value || '未选'}` : `自动：${workflowId.value || '未选'}`,
+)
 
 const projectLabel = computed(() => projectPath.value.trim())
 
@@ -120,15 +152,37 @@ const newTaskQuery = computed(() => {
   return s ? `/tasks/new?${s}` : '/tasks/new'
 })
 
+/** 按 id 前缀找包：注册表允许自定义包，不能写死 s2-dag 这个字面量 */
+function packByPrefix(prefix: 's1' | 's2'): string {
+  return packs.value.find((p) => p.id.trim().toLowerCase().startsWith(prefix))?.id ?? ''
+}
+
+/**
+ * 自动选包。判据只用**能数出来**的东西：AC 条数、是否出现多仓/前后端字样。
+ *
+ * 这条规则不精确，但它可核对 —— 比「按规模自动判」那种需要尚不存在的数据的说法诚实。
+ * 材料重时升到 S2 系包；材料轻时回到设置里的默认包。注意这不是「只升不降」：
+ * 用户把 AC 从 5 条删到 3 条，包回落也是对的反馈。真正要守的是**设置默认不被降级**
+ * —— 如果默认包本身就是 S2 系，材料轻时它还是 S2（下面第一个 else-if 就是它）。
+ */
 function recomputeHeuristic() {
-  const lines = acLines.value
+  if (packTouched.value) return
   const multi =
     /多模块|多仓|前后端|frontend|backend|微服务/i.test(body.value) ||
     /多模块|多仓/.test(title.value)
-  // 路径不问人了，但**不能没有**：S2 会多开几个角色、多几条并行语义。
-  // 所以还是按可见的材料量自动判 —— 这也是规格里「按规模自动判」在当前没有
-  // 规模估算引擎时的诚实实现：判据是能数出来的东西（AC 条数 / 多仓字样），不是猜。
-  path.value = lines.length >= 5 || multi ? 's2' : 's1'
+  const heavy = acLines.value.length >= 5 || multi
+  if (heavy) {
+    workflowId.value = packByPrefix('s2') || defaultPackId.value || workflowId.value
+  } else if (defaultPackId.value) {
+    workflowId.value = defaultPackId.value
+  } else if (!workflowId.value) {
+    workflowId.value = packByPrefix('s1') || packs.value[0]?.id || ''
+  }
+}
+
+function onPickPack(v: string) {
+  packTouched.value = true
+  workflowId.value = v
 }
 
 watch([acText, body, title], () => recomputeHeuristic())
@@ -137,14 +191,18 @@ onMounted(async () => {
   recomputeHeuristic()
   try {
     const [s, wf] = await Promise.all([getSettings(), listWorkflows()])
+    packs.value = wf.workflows
+    // 设置 > 注册表默认 > is_default 标记。前两个都可能空，所以三级兜底。
+    defaultPackId.value =
+      s.default_workflow_id || wf.default_id || wf.workflows.find((w) => w.is_default)?.id || ''
     if (!projectPath.value && s.default_project_path) {
       projectPath.value = s.default_project_path
     }
-    // 流程包仍要钉一个（创建时定版本，跑中不可换）；只是不再摆在这一步让人挑
-    workflowId.value =
-      s.default_workflow_id || wf.default_id || wf.workflows.find((w) => w.is_default)?.id || 's1-plan-serial'
+    // 包列表到位后再跑一次：第一次调用时 packs 还是空的，只能拿到空值
+    if (!workflowId.value) workflowId.value = defaultPackId.value
+    recomputeHeuristic()
   } catch {
-    /* 缺省空路径：提交时校验挡住 */
+    /* 拉不到设置/注册表也不阻塞：workflow_id 留空，后端按注册表默认包兜底 */
   }
 })
 
@@ -205,9 +263,9 @@ async function submit() {
       body: body.value.trim(),
       project_path: projectPath.value.trim(),
       acceptance: acceptance.length ? acceptance : undefined,
-      // 路径与流程包不再让人选，但照旧提交：自动判出来的值也要落库，
-      // 否则「不问」就变成「没值」，后端只能按历史兼容行为瞎猜。
-      path: path.value === 's2' ? 's2' : 's1',
+      // path 由 workflowId 反推（见上面的 computed）：两者必须同源，
+      // 否则库里会出现「path=s2 但包是 s1-plan-serial」这种自相矛盾的行。
+      path: path.value,
       workflow_id: workflowId.value || undefined,
       solution_preference: solutionPref.value,
       solution_idea: solutionPref.value === 'user_idea' ? solutionIdea.value.trim() : undefined,
@@ -442,14 +500,38 @@ async function submit() {
                 </span>
               </label>
 
-              <!-- 执行路径与流程包不再让人选：它们需要「这条需求多大、要几个人」这种
-                   此刻还不存在的知识。收起成一行说明，值照旧落库（见 submit）。 -->
-              <p class="text-[11px] leading-relaxed text-muted" data-testid="new-requirement-auto-note">
-                执行路径与流程包按材料自动定（当前 <span class="text-text-secondary">{{ pathLabel }}</span>，
-                判据是 AC 条数与是否多仓），这一步不用做技术选型；要换到
-                <RouterLink class="text-accent underline-offset-2 hover:underline" to="/settings">设置</RouterLink>
-                改默认流程包。
-              </p>
+              <!-- 流程包：主路径不问（此刻答不出「这条需求多大」），但**必须能改**。
+                   它是真正的行为开关（角色数 / 并行 / 门禁），判错了不能只能去设置页改全局默认。 -->
+              <label class="block space-y-1.5">
+                <span class="text-[11.5px] text-text-secondary">
+                  流程包<span class="text-muted">（决定开几个角色、要不要并行、门禁多严）</span>
+                </span>
+                <Select
+                  :model-value="workflowId"
+                  size="sm"
+                  aria-label="流程包"
+                  data-testid="new-requirement-workflow"
+                  @update:model-value="onPickPack"
+                >
+                  <option v-for="p in packOptions" :key="p.id" :value="p.id">
+                    {{ p.label }} @{{ p.version }}
+                  </option>
+                </Select>
+                <span
+                  class="block text-[11px] leading-relaxed text-muted"
+                  data-testid="new-requirement-auto-note"
+                >
+                  <template v-if="packTouched">
+                    已手动指定 <code class="font-mono text-[10.5px]">{{ workflowId }}</code>，
+                    不再随材料变化。
+                  </template>
+                  <template v-else>
+                    按材料自动选：AC ≥5 条或出现「多仓 / 前后端」升到 S2 包，否则用
+                    <RouterLink class="text-accent underline-offset-2 hover:underline" to="/settings">设置</RouterLink>
+                    里的默认包（当前 {{ packLabel }}）。判错就在上面直接改。
+                  </template>
+                </span>
+              </label>
             </div>
           </details>
 

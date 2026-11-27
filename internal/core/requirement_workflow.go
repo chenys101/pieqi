@@ -30,6 +30,24 @@ func (s *RequirementStore) WorkflowRegistry() *workflow.Registry {
 	return s.workflows
 }
 
+// PathForPack 由流程包 id 反推执行路径标签。
+//
+// 为什么要反推而不是各自存：`Requirement.Path` 只是个给列表页看的角标，
+// 后端除「空值兜底」和「S0 不钉包」之外没人按它分流；真正决定角色数、并行与门禁的
+// 是 workflow_id。两处各判一份，迟早出现「path=s2 但包是 s1-plan-serial」的记录 ——
+// 界面写着协作平面、实际跑串行。所以**包是唯一真相**，path 跟着它走。
+func PathForPack(packID string) model.ExecutionPath {
+	id := strings.ToLower(strings.TrimSpace(packID))
+	switch {
+	case strings.HasPrefix(id, "s2"):
+		return model.PathS2
+	case strings.HasPrefix(id, "s0"):
+		return model.PathS0
+	default:
+		return model.PathS1
+	}
+}
+
 // PackFor 解析需求钉死的流程包；历史空 workflow_id → s2-dag。
 func (s *RequirementStore) PackFor(r *model.Requirement) (*workflow.Pack, error) {
 	reg := s.WorkflowRegistry()

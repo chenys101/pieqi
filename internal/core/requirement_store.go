@@ -75,6 +75,9 @@ func (s *RequirementStore) Create(r *model.Requirement) (*model.Requirement, err
 			}
 			r.WorkflowID = p.ID
 			r.WorkflowVersion = p.EffectiveVersion()
+			// path 跟着包对齐（见 PathForPack）：调用方显式传的值只在能对上包时才有意义，
+			// 对不上就是以包为准 —— 别让库里留下两个互相矛盾的字段。
+			r.Path = PathForPack(r.WorkflowID)
 		}
 	} else {
 		r.WorkflowID = ""
