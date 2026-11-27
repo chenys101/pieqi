@@ -13,11 +13,15 @@ import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import Textarea from '@/components/ui/Textarea.vue'
 import type { AcceptanceItem, SplitBlock } from '@/types/requirement'
+import { acceptanceToLines, parseAcceptanceLines } from '@/utils/acceptance'
 import { branchPlaceholder } from '@/utils/branch'
 
 const props = defineProps<{
-  /** gate = 入口缺分支；blocked = agent 判定不能拆 */
-  mode: 'gate' | 'blocked'
+  /**
+   * gate = 入口缺分支；blocked = agent 判定不能拆；
+   * acceptance = 分支已登记但没有可核对的 AC（票的 covers_ac 会悬空，后端 fail-closed）。
+   */
+  mode: 'gate' | 'blocked' | 'acceptance'
   block?: SplitBlock | null
   /** 409 返回的 candidate_branch */
   candidateBranch?: string
@@ -53,21 +57,6 @@ const branchExample = branchPlaceholder()
 /** 已填字段的「改」状态：默认折叠，点了才展开 */
 const editing = ref({ branch: false, ac: false, body: false })
 
-function acToText(items?: AcceptanceItem[]) {
-  return (items || [])
-    .filter((a) => !a.deferred && (a.text || '').trim())
-    .map((a) => a.text.trim())
-    .join('\n')
-}
-
-function textToAcceptance(raw: string): AcceptanceItem[] {
-  return raw
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .map((text, i) => ({ id: `ac${i + 1}`, text, verifiable: true }))
-}
-
 watch(
   () =>
     [
@@ -80,7 +69,7 @@ watch(
     ] as const,
   () => {
     branch.value = (props.integrationBranch || props.candidateBranch || '').trim()
-    acText.value = acToText(props.acceptance)
+    acText.value = acceptanceToLines(props.acceptance)
     bodyText.value = props.body || ''
     answers.value = ''
     editing.value = { branch: false, ac: false, body: false }
@@ -91,10 +80,10 @@ watch(
 /** 后端已登记的分支才算「已填」—— 预填的候选分支仍需人确认 */
 const branchFilled = computed(() => !!(props.integrationBranch || '').trim())
 const bodyFilled = computed(() => !!(props.body || '').trim())
-const acFilled = computed(() => !!acToText(props.acceptance).trim())
+const acFilled = computed(() => !!acceptanceToLines(props.acceptance).trim())
 
 const bodyLines = computed(() => (props.body || '').split('\n').filter((l) => l.trim()).length)
-const acCount = computed(() => acToText(props.acceptance).split('\n').filter(Boolean).length)
+const acCount = computed(() => acceptanceToLines(props.acceptance).split('\n').filter(Boolean).length)
 
 /** gate 模式还缺几项：分支 + 「说明与 AC 两侧都空」 */
 const missingCount = computed(() => {
@@ -106,11 +95,18 @@ const missingCount = computed(() => {
 
 const title = computed(() => {
   if (props.mode === 'blocked') return '还不能拆'
+  // 跟着输入框走：填了 AC 还顶一句「还不能拆」，按钮却是亮的，读起来像坏了
+  if (props.mode === 'acceptance') return acText.value.trim() ? '补上 AC 就能拆' : '还不能拆：没有验收标准'
   return missingCount.value > 0 ? `还差 ${missingCount.value} 项就能开拆` : '可以开拆了'
 })
 
 const summary = computed(() => {
   if (props.mode === 'blocked') return props.block?.summary || '需求不够明确，不能硬拆'
+  if (props.mode === 'acceptance') {
+    return acText.value.trim()
+      ? '保存后这些 AC 会写进需求，票的 covers_ac 才有落点。想让票里的引用对得上，就保留原来的 AC-ID。'
+      : '拆出来的票用 covers_ac 按 AC id 引用验收标准。这条需求一条 AC 都没有，拆了也全是悬空引用 —— 先补 AC，再拆。'
+  }
   return '不登记分支就开拆，Agent 会自己猜「当前分支」—— 闸门先把它拦住。'
 })
 
@@ -125,7 +121,7 @@ function onSave(resuggest: boolean) {
     integration_branch: branch.value.trim(),
     // 没有原说明时别留一个空段开头（agent 读到空白段落会当成「用户没说」）
     body: extra ? (base ? `${base}\n\n## 对拆分问题的回答\n${extra}` : `## 对拆分问题的回答\n${extra}`) : bodyText.value,
-    acceptance: textToAcceptance(acText.value),
+    acceptance: parseAcceptanceLines(acText.value),
     resuggest,
   })
 }
@@ -241,30 +237,35 @@ function onSave(resuggest: boolean) {
         <Textarea
           v-model="acText"
           :rows="3"
-          placeholder="刷新失败统一跳登录"
+          :placeholder="mode === 'blocked' ? 'AC-0A-01: 刷新失败统一跳登录（Done=未登录时断言落到 /login）' : '刷新失败统一跳登录'"
           data-testid="split-polish-ac"
           :disabled="busy"
         />
-        <span v-if="!acFilled" class="block text-[11px] text-muted">
+        <span v-if="!acText.trim()" class="block text-[11px] text-muted">
           <template v-if="mode === 'blocked'">
-            一条 AC 都没有时，Agent 常常直接拒绝拆分 —— 它没法判断「怎样算完成」。
-            至少写一条带 Done= 的，比反复点「重新拆分」有用。
+            没有 AC 就不许拆：票的 covers_ac 引用的是 AC id，需求一条 AC 都没有时，
+            这些引用全是悬空的（会指向别处文档里的编号）。写「AC-ID: 文本（Done=…）」，
+            想让 id 对得上就保留原来的编号。
           </template>
-          <template v-else>不写也能拆，但 Agent 多半会反过来问你「怎样算完成」。</template>
+          <template v-else>
+            拆票前必须至少一条 AC：票的 covers_ac 按 AC id 引用，没有 AC 就没有验收依据。
+          </template>
         </span>
       </label>
     </div>
 
-    <!-- 什么都没补就点「重新拆分」= 同一份输入问第二遍，agent 只会给同一个结论。
-         与其让用户对着没变化的界面等，不如把这件事写在按钮旁边。
-         注意判据是**本地输入**（acText/answers），不是 acFilled ——
-         后者只表示「需求上已存着 AC」，用来控制折叠，不跟输入框联动。 -->
+    <!-- 零 AC 现在是真的拆不了（后端 fail-closed）。按钮灰掉之后必须把原因写在旁边，
+         否则又是一次「点了没反应」。判据用本地 acText，不是 acFilled ——
+         后者表示「需求上已存着 AC」，用来控制折叠，不跟输入框联动。 -->
     <p
-      v-if="mode === 'blocked' && !acText.trim() && !answers.trim()"
+      v-if="!acText.trim()"
       class="text-[11px] leading-relaxed text-warning"
       data-testid="split-polish-nudge"
     >
-      现在什么都没补：不填 AC、也不回答上面几条的话，再拆一次结论不会变。
+      还没有 AC，现在拆不了：至少写一条（可保留原来的 AC-ID），否则票的 covers_ac 全是悬空引用。
+      <template v-if="mode === 'blocked' && !answers.trim()">
+        回答上面的问题也算补充，但 AC 是硬前置。
+      </template>
     </p>
 
     <div class="flex flex-wrap gap-2 pt-0.5">
@@ -272,7 +273,7 @@ function onSave(resuggest: boolean) {
         variant="primary"
         size="sm"
         data-testid="split-polish-save-resuggest"
-        :disabled="busy || !branch.trim()"
+        :disabled="busy || !branch.trim() || !acText.trim()"
         @click="onSave(true)"
       >
         保存并重新拆分

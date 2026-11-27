@@ -28,6 +28,7 @@ import { getSettings } from '@/services/api/settings'
 import { listWorkflows, type WorkflowSummary } from '@/services/api/workflows'
 import { useNotificationStore } from '@/stores/notification'
 import type { ExecutionPath, SolutionPreference } from '@/types/requirement'
+import { parseAcceptanceLines } from '@/utils/acceptance'
 import { branchName, branchPlaceholder } from '@/utils/branch'
 import { ApiError } from '@/services/api/client'
 
@@ -253,11 +254,7 @@ async function submit() {
   submitting.value = true
   dupExisting.value = null
   try {
-    const acceptance = acLines.value.map((text, i) => ({
-      id: `ac${i + 1}`,
-      text,
-      verifiable: true,
-    }))
+    const acceptance = parseAcceptanceLines(acText.value)
     const r = await createRequirement({
       title: title.value.trim(),
       body: body.value.trim(),

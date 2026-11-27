@@ -111,10 +111,21 @@ const suggestTasks = computed(() => store.tasks.filter((t) => isSplitSuggestTitl
 const suggestRunning = computed(() =>
   suggestTasks.value.some((t) => t.status === 'pending' || t.status === 'running' || t.status === 'waiting_input'),
 )
+/**
+ * 一条可核对的 AC 都没有。与后端同判据（有 id 且未 deferred）：
+ * 零 AC 时拆票是 fail-closed 的，界面上必须先给补写的地方，
+ * 否则用户只能点「让 Agent 拆分」，等几分钟换来一句「先补 AC」。
+ */
+const missingAcceptance = computed(
+  () => !(store.current?.acceptance || []).some((a) => !a.deferred && (a.id || '').trim()),
+)
 const showGate = computed(
   () =>
     gateOpen.value ||
-    (!store.current?.integration_branch && outcomeKind.value === 'none' && !suggestRunning.value && !suggesting.value),
+    ((!store.current?.integration_branch || missingAcceptance.value) &&
+      outcomeKind.value === 'none' &&
+      !suggestRunning.value &&
+      !suggesting.value),
 )
 const showBlocked = computed(() => outcomeKind.value === 'blocked' && !!block.value)
 const showProposal = computed(() => outcomeKind.value === 'proposal' && !!proposal.value?.nodes?.length)
@@ -742,7 +753,8 @@ onUnmounted(stopPoll)
                 class="ml-auto shrink-0"
                 size="sm"
                 variant="primary"
-                :disabled="busy || suggesting || suggestRunning || !suggestAgent"
+                :disabled="busy || suggesting || suggestRunning || !suggestAgent || missingAcceptance"
+                :title="missingAcceptance ? '先补一条验收标准：零 AC 时拆出来的票 covers_ac 全是悬空引用' : ''"
                 @click="runSuggest"
               >
                 {{ suggestRunning || suggesting ? '拆分中…' : showProposal || showBlocked ? '重新生成建议' : '让 Agent 拆分' }}
@@ -766,7 +778,7 @@ onUnmounted(stopPoll)
             </p>
             <SplitBlockedPanel
               v-if="showGate && !showBlocked"
-              mode="gate"
+              :mode="!store.current.integration_branch || gateOpen ? 'gate' : 'acceptance'"
               :candidate-branch="candidateBranch || store.current.integration_branch"
               :integration-branch="store.current.integration_branch"
               :body="store.current.body"

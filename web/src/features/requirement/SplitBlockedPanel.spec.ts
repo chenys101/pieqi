@@ -83,19 +83,46 @@ describe('SplitBlockedPanel · blocked 模式的回答入口', () => {
     missing: ['acceptance', 'scope'],
   }
 
-  it('有问题就必须有输入框，且「什么都没补」要提前说清', async () => {
+  it('有问题就必须有输入框；AC 空时「重新拆分」禁用且写明原因', async () => {
     const { host, unmount } = mount({ mode: 'blocked', block, integrationBranch: 'feature/20261127/x', body: '旧说明' })
     await nextTick()
 
     expect(host.querySelector('[data-testid="split-polish-answers"]')).not.toBeNull()
     expect(host.querySelector('[data-testid="split-polish-nudge"]')).not.toBeNull()
 
-    // 填一条 AC 后提示就该消失（不是死文案）
+    // 零 AC 现在后端是 fail-closed（票的 covers_ac 没有落点），按钮必须先灰掉
+    const resplit = host.querySelector('[data-testid="split-polish-save-resuggest"]') as HTMLButtonElement
+    expect(resplit.disabled, '没有 AC 不该能重新拆分').toBe(true)
+
+    // 仅保存不跑 agent，不该被 AC 拦住 —— 用户可能只想先把回答存下来
+    const saveOnly = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('仅保存'))
+    expect((saveOnly as HTMLButtonElement).disabled, '仅保存不该被 AC 拦').toBe(false)
+
+    // 填一条 AC 后提示就该消失、按钮转可用（不是死文案）
     const ac = host.querySelector('[data-testid="split-polish-ac"]') as HTMLTextAreaElement
-    ac.value = '冻结结论落地：v0.3 已冻结'
+    ac.value = 'AC-0A-01: 冻结结论落地（Done=v0.3 已冻结）'
     ac.dispatchEvent(new Event('input'))
     await nextTick()
     expect(host.querySelector('[data-testid="split-polish-nudge"]')).toBeNull()
+    expect(resplit.disabled).toBe(false)
+    unmount()
+  })
+
+  it('手写的 AC-ID 不许被界面改成 ac1（否则票的 covers_ac 永远对不上）', async () => {
+    const save = vi.fn()
+    const { host, unmount } = mount({ mode: 'gate', candidateBranch: 'feat/x', body: '旧说明' }, { save })
+    await nextTick()
+
+    const ac = host.querySelector('[data-testid="split-polish-ac"]') as HTMLTextAreaElement
+    ac.value = ['AC-0A-01: 复权因子版本化', 'AC-F1: 冻结结论落库'].join('\n')
+    ac.dispatchEvent(new Event('input'))
+    await nextTick()
+
+    ;(host.querySelector('[data-testid="split-polish-save-resuggest"]') as HTMLButtonElement).click()
+    await nextTick()
+
+    const payload = save.mock.calls[0][0] as { acceptance: Array<{ id: string }> }
+    expect(payload.acceptance.map((a) => a.id)).toEqual(['AC-0A-01', 'AC-F1'])
     unmount()
   })
 
@@ -107,6 +134,9 @@ describe('SplitBlockedPanel · blocked 模式的回答入口', () => {
     )
     await nextTick()
 
+    const ac = host.querySelector('[data-testid="split-polish-ac"]') as HTMLTextAreaElement
+    ac.value = 'AC-0A-01: 冻结结论落地'
+    ac.dispatchEvent(new Event('input'))
     const answers = host.querySelector('[data-testid="split-polish-answers"]') as HTMLTextAreaElement
     answers.value = '1. AC 见下\n2. 直接冻结'
     answers.dispatchEvent(new Event('input'))

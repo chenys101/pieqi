@@ -414,6 +414,24 @@ func (s *RequirementStore) tryIngestSplitSuggestFromTask(t *model.Task) {
 		})
 		return
 	}
+	// 零 AC 时不进 proposal：票的 covers_ac 会变成一串悬空引用（指向别处文档里的 AC 编号）。
+	// 必须转成 blocked 而不是让 ValidateSplitProposal 悄悄拒掉 —— 后者用户只看到
+	// 「拆分跑完、什么都没出现」，以为界面又坏了，而不是「我少写了验收标准」。
+	if parsed.Kind == SuggestParseProposal {
+		if r, ok := s.Get(t.RequirementID); ok {
+			if blk := zeroAcceptanceBlock(r, parsed.Nodes); blk != nil {
+				now := time.Now()
+				if _, perr := s.PutBlock(t.RequirementID, blk); perr == nil {
+					snap, _ := json.Marshal(blk)
+					_, _ = s.Update(t.RequirementID, func(req *model.Requirement) bool {
+						appendReqEvent(req, model.ReqEventStatus, "split suggest blocked: "+blk.Summary, string(snap), now)
+						return true
+					})
+				}
+				return
+			}
+		}
+	}
 	err = s.IngestSuggestOutcome(t.RequirementID, parsed)
 	now := time.Now()
 	if err != nil {
@@ -441,6 +459,39 @@ func (s *RequirementStore) tryIngestSplitSuggestFromTask(t *model.Task) {
 		appendReqEvent(req, model.ReqEventStatus, fmt.Sprintf("split suggest ready (%d nodes)", n), string(snap), now)
 		return true
 	})
+}
+
+// zeroAcceptanceBlock 需求没有可核对 AC 时，把 agent 的 proposal 换成「还不能拆」。
+//
+// 与 ErrAcceptanceRequired 同一条判据，区别在语气与信息量：这里是给人看的 ——
+// 要说清 agent 引用了多少条、哪些 AC（那些 id 通常来自别处已有的规划文档），
+// 以及补 AC 时怎么让 id 对得上（保留原 AC-ID，否则票的 covers_ac 还是悬空）。
+func zeroAcceptanceBlock(r *model.Requirement, nodes []model.ProposedTaskNode) *model.SplitBlock {
+	if r == nil || hasActiveAcceptance(r.Acceptance) {
+		return nil
+	}
+	e := acceptanceRequiredErr(r.Acceptance, nodes)
+	reasons := make([]string, 0, 3)
+	switch {
+	case e.Total > 0:
+		reasons = append(reasons, fmt.Sprintf(
+			"提案引用了 %d 条 AC（%s…），但这条需求一条验收标准都没有 —— 覆盖无从核对，票落地后每条 covers_ac 都是悬空引用。",
+			e.Total, strings.Join(previewIDs(e.Cited, 8), "、")))
+	case e.AllDeferred:
+		reasons = append(reasons, fmt.Sprintf("现有 %d 条 AC 全部标了 deferred，等于没有可核对的标准。", len(r.Acceptance)))
+	default:
+		reasons = append(reasons, "提案没有说明覆盖了哪些 AC，需求本身也没有 AC —— 拆出来的票没法验收。")
+	}
+	reasons = append(reasons, "AC 清单是 Business 章的产物，也是拆票的前置：它空着就拆，等于把「怎样算完成」交给 agent 现编。")
+	return &model.SplitBlock{
+		Summary: "这条需求还没有可核对的验收标准，先补 AC 再拆",
+		Reasons: reasons,
+		Questions: []string{
+			"把验收标准按「AC-ID: 文本（Done=可执行检查）」一行一条填进下面的「验收 AC」。",
+			"如果这些 AC 已经在别的需求/分支的文档里写好了，整段粘过来并保留原 AC-ID —— 票的 covers_ac 就是按这些 id 引用的，改名就对不上。",
+		},
+		Missing: []string{"acceptance"},
+	}
 }
 
 // ensureProposalCoversAC 把仍未覆盖的未 deferred AC 挂到最后一个节点（fail-open 补全，避免 agent 漏标导致整单作废）。

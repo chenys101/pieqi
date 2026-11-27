@@ -16,6 +16,7 @@ import { getSettings } from '@/services/api/settings'
 import { useNotificationStore } from '@/stores/notification'
 import { useTaskStore } from '@/stores/task'
 import type { Task } from '@/types/task'
+import { parseAcceptanceLines } from '@/utils/acceptance'
 import { isTerminalStatus } from '@/types/task'
 
 const props = defineProps<{ open: boolean; task: Task }>()
@@ -68,15 +69,7 @@ async function confirm() {
     } catch {
       /* 无默认包也可建 */
     }
-    const lines = acText.value
-      .split('\n')
-      .map((l) => l.trim())
-      .filter(Boolean)
-    const acceptance = lines.map((text, i) => ({
-      id: `ac${i + 1}`,
-      text,
-      verifiable: true,
-    }))
+    const acceptance = parseAcceptanceLines(acText.value)
     const req = await createRequirement({
       title: title.value.trim(),
       body: body.value.trim(),
