@@ -26,7 +26,7 @@ import type {
   StageKey,
   TicketVM,
 } from './vm'
-import { CHAPTERS, chapterDef } from './vm'
+import { CHAPTERS, chapterDef, nextChapter } from './vm'
 
 const props = defineProps<{
   stage: StageKey
@@ -51,10 +51,14 @@ const emit = defineEmits<{
   /** 自由输入：作为一条新的 assumption 落库（规划会话载体的最小可用替代） */
   send: [text: string]
   start: []
+  /** 过门：把 draft.stage 推到下一章（后端没有 runner，只能人点头） */
+  advance: []
   /** 把 agent 填的默认（assumption）记作已接受 —— 否则后端门不开 */
   acceptDefaults: []
   openDoc: []
   openTickets: []
+  /** 去旧版需求页（本页不能编辑需求正文/AC，需要时给出口） */
+  openLegacy: []
 }>()
 
 const order: ChapterKey[] = ['intent', 'business', 'solution', 'engineering']
@@ -115,6 +119,31 @@ function chapterText(key: ChapterKey): string {
     ? `拆成 ${props.changePoints.length} 个改动点、${n} 张票。确认后会话就分叉，每票一条独立会话，所以要你点头。`
     : '还没有拆出票。计划里没有节点时，这一章不会让你确认。'
 }
+
+/**
+ * 过门。
+ *
+ * 原型里过门是 runner 自己做的（内容写完就切章）。后端没有 runner，所以这一版
+ * 只能由人点：把 `draft.stage` 写到下一章。**这不是装饰按钮** —— 不点就永远停在
+ * 当前章（`currentStage` 只在 assertions/nodes 刚出现时能推一次）。
+ * runner 落地后删掉这块，改回自动切章。
+ */
+const nextLabel = computed(() => {
+  const n = props.stage === 'publish' ? null : nextChapter(props.stage)
+  return n ? `进入 ${chapterDef(n).label}` : ''
+})
+/**
+ * 过不了门的原因。**只看本章自己的条件**：
+ * 自检四项是 Engineering 章的事（那一章走「确认改动点」，不过门），
+ * 放到这里会让 Intent / Business 章莫名其妙显示「还有没过项」。
+ */
+const advanceBlocked = computed(() => {
+  if (!nextLabel.value) return ''
+  if (props.stage === 'intent' && props.assertions.length === 0) return '这一章还没有一条理解：先在下面写一句'
+  if (props.stage === 'business' && props.acCounts.all === 0) return '还没有验收标准：AC 只能去旧版补，本页不编辑需求'
+  return ''
+})
+const canAdvance = computed(() => !!nextLabel.value && !advanceBlocked.value && !props.starting)
 
 /** 当前要答的那一条：第一张 open_question */
 const ask = computed<AssertionVM | undefined>(() => props.assertions.find((a) => a.state === 'open'))
@@ -232,6 +261,21 @@ const composerChips = computed<ApChip[]>(() => {
               @back="emit('openDoc')"
               @accept-defaults="emit('acceptDefaults')"
             />
+            <!-- 过门：人点头才切章（后端没有 runner，见脚本里的注释） -->
+            <div v-if="canAdvance" class="nextgate">
+              <span class="q">{{ '这一章没问题？' }}</span>
+              <button class="btn primary" type="button" :disabled="starting" @click="emit('advance')">
+                {{ nextLabel }}
+              </button>
+              <span class="why">过门后这一章冻结，要改得回到这一章</span>
+            </div>
+            <div v-else-if="advanceBlocked" class="nextgate quiet">
+              <span class="why">{{ advanceBlocked }}</span>
+              <!-- 只有「缺 AC」这一种要在别处补：Intent 空的出口是下面的输入框，别重复放链接 -->
+              <button v-if="stage === 'business'" class="link" type="button" @click="emit('openLegacy')">
+                去旧版
+              </button>
+            </div>
           </template>
         </ApMsg>
       </template>

@@ -79,15 +79,32 @@ export function stageIndex(s: StageKey): number {
 }
 
 /**
- * 当前章。`Stage` 目前是自由串、没有推进机制（后端缺口，见 `bes`），
- * 所以当 stage 还没写过时，**按已有数据推导**它走到了哪：
- *   有 nodes → 已到 Engineering；有 assertions → 已到 Business；否则 Intent。
- * 为什么敢推：这三样都是 agent 真写进去的结构，不是前端猜的。
+ * 下一章。
+ *
+ * 到 Engineering 就停：那一章的推进是「确认改动点」（publish + 物化），不是过门。
+ * 所以 solution → engineering 给按钮，engineering / publish 返回 `null`（本页不给）。
+ */
+export function nextChapter(s: StageKey): ChapterKey | null {
+  if (s === 'engineering' || s === 'publish') return null
+  const next = CHAPTERS[stageIndex(s) + 1]
+  return next ? next.key : null
+}
+
+/**
+ * 当前章。`Stage` 目前是自由串、没有推进机制（后端缺口，见 `bes`）。
+ *
+ * 判据分两种，别混：
+ *   · **明确写过 stage**（非空串）→ 就信它。`intent` 也是写过，不能当成「没写」——
+ *     否则用户在 Intent 里写第一条断言，章就自己跳到 Business，他刚写的那句立刻
+ *     被折进「已过章」里看不见了。
+ *   · stage 是空串（agent 只写了内容没写 stage）→ 按已有数据推导：
+ *     有 nodes → Engineering；有 assertions → Business；否则 Intent。
+ *     为什么敢推：这两样都是真写进去的结构，不是前端猜的。
  */
 export function currentStage(draft: PlanDraft | undefined): StageKey {
   if (!draft) return 'intent'
-  const declared = normalizeStage(draft.stage)
-  if (declared !== 'intent') return declared
+  const raw = (draft.stage ?? '').trim()
+  if (raw !== '') return normalizeStage(raw)
   if ((draft.nodes?.length ?? 0) > 0) return 'engineering'
   if ((draft.assertions?.length ?? 0) > 0) return 'business'
   return 'intent'

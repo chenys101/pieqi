@@ -30,9 +30,11 @@ import {
   buildChangePoints,
   buildStages,
   buildTickets,
+  chapterDef,
   currentStage,
   delivery,
   groupAcceptance,
+  nextChapter,
   relTime,
   selfCheckBlockers,
   selfChecks,
@@ -135,6 +137,15 @@ const started = computed(() => {
   return Number.isFinite(t) && t > 0
 })
 
+/**
+ * 空规划：断言与节点都是空的。
+ *
+ * 这一版**没有生成引擎**（后端没有规划会话载体，agent 写完 draft 才轮到这里展示），
+ * 所以空需求进来必然停在空 Intent 章。界面必须自己说清楚，并给一条真能走的路
+ * （去旧版手工加节点/断言，或在下面手写一句），否则就是死路。
+ */
+const emptyPlan = computed(() => (draft.value?.assertions?.length ?? 0) === 0 && (draft.value?.nodes?.length ?? 0) === 0)
+
 const currentTicket = computed(() => {
   const tid = String(route.query.t || '')
   if (!tid) return undefined
@@ -226,6 +237,28 @@ async function startPlan() {
     notify.success('已开始规划：agent 写入第一条理解后会出现在会话里')
   } catch (e) {
     notify.error(e instanceof Error ? e.message : '开始失败')
+  } finally {
+    busy.value = false
+  }
+}
+
+/**
+ * 过门：把 `draft.stage` 写到下一章。
+ *
+ * 后端没有 runner，过门只能人点头 —— 不点就永远停在这一章（`currentStage` 只在
+ * assertions/nodes 刚出现时能推一次）。这是**临时的桥**：runner 落地后删掉，
+ * 改回自动切章。写的是真实字段，不是前端状态。
+ */
+async function advanceStage() {
+  const next = nextChapter(stage.value)
+  if (!next) return
+  busy.value = true
+  try {
+    await api.savePlanDraft(id.value, { ...currentDraftBody({}), stage: next })
+    await load()
+    notify.success(`已过门：${chapterDef(next).label}`)
+  } catch (e) {
+    notify.error(e instanceof Error ? e.message : '过门失败')
   } finally {
     busy.value = false
   }
@@ -394,6 +427,18 @@ const tabs = computed(() => {
       </template>
 
       <template v-else>
+        <!-- 空规划：这一版没有生成引擎，空需求进来只会停在空 Intent 章。
+             必须自己说清楚并给出路，否则就是死路（用户会以为「卡住了」）。 -->
+        <div v-if="emptyPlan" class="sb note" data-role="empty-plan">
+          <span class="dot" />
+          <span>
+            这条需求还没有任何规划内容。<b>这一版不会自己生成</b>（后端还没有规划会话载体）：由旧版让
+            Agent 拆分或手工加节点/断言，写进 draft 后这里才有东西可看；也可以直接在下面输入框写一句，
+            会作为一条假设记进来。
+          </span>
+          <span class="sp"><button class="link" type="button" @click="backToRequirement">去旧版规划</button></span>
+        </div>
+
         <ApStageBar :items="stages" />
         <div class="cvtabs">
           <button
@@ -428,9 +473,11 @@ const tabs = computed(() => {
           @answer="answer"
           @send="sendText"
           @start="confirmAndStart"
+          @advance="advanceStage"
           @accept-defaults="acceptDefaults"
           @open-doc="go('doc')"
           @open-tickets="go('tickets')"
+          @open-legacy="backToRequirement"
         />
 
         <DocView

@@ -1958,3 +1958,48 @@ table.ac code,
   border-radius: 4px;
   padding: 1px 5px;
 }
+
+/* ---- 过门条（人点头才切章；runner 落地后删） ------------------------------ */
+.ap .nextgate {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding: 9px 11px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--surface-muted);
+}
+.ap .nextgate .q {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.ap .nextgate .why {
+  font-size: 11.5px;
+  color: var(--text3);
+}
+.ap .nextgate.quiet {
+  background: transparent;
+  border-style: dashed;
+}
+
+/* ---- 空规划横幅：说明性文字，别用 .sb.you（那是「等你回答」的强提示） ---- */
+.sb.note {
+  align-items: flex-start;
+  line-height: 1.65;
+  background: var(--warn-bg);
+  border-bottom-color: var(--warn-border);
+}
+.sb.note .dot {
+  background: var(--warning);
+  margin-top: 6px;
+}
+.sb.note b {
+  color: var(--text);
+}
+.sb.note .sp {
+  flex: none;
+  margin-left: auto;
+}
