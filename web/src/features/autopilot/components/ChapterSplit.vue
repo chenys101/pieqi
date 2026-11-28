@@ -78,7 +78,7 @@ function blkTitle(text: string): string {
         </template>
       </div>
       <p style="margin: 0 0 10px; font-size: 12px; color: var(--text2); line-height: 1.6">
-        确认后票按依赖开跑，每票一条独立会话，<b>这条会话转只读</b>；标准冻结，改标准要回 Business
+        确认后票按依赖开跑，每票一条独立会话，<b>这条会话转只读</b>；标准冻结，改标准要回 Requirement
         重过门，且只影响没启动的票。
       </p>
       <!-- 后端门禁：前端那三项自检算不出来，必须原样列出来，
@@ -102,7 +102,7 @@ function blkTitle(text: string): string {
         <button v-if="hasUnacceptedAssumption" class="btn ghost" type="button" @click="emit('acceptDefaults')">
           接受这些默认
         </button>
-        <button class="btn ghost" type="button" @click="emit('back')">回去改 Solution</button>
+        <button class="btn ghost" type="button" @click="emit('back')">回去改 Design</button>
         <span v-if="allBlockers.length" style="font-size: 11.5px; color: var(--text3)">
           还有 {{ allBlockers.length }} 项没过：{{ allBlockers[0].label }}
         </span>

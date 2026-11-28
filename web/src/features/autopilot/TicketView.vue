@@ -139,8 +139,8 @@ const prereqText = computed(() =>
               <ApOptions
                 :options="[
                   { key: 'A', label: '标准不改，补一张票', why: '把漏的方案补上，已发布的标准一个字不动', recommended: true },
-                  { key: 'B', label: '标准写宽了，回 Business 改', why: '要重过一次 Business 门 · 只影响没启动的票' },
-                  { key: 'C', label: '两个都动', why: '重过 Business 门，且本票重跑' },
+                  { key: 'B', label: '标准写宽了，回 Requirement 改', why: '要重过一次 Requirement 门 · 只影响没启动的票' },
+                  { key: 'C', label: '两个都动', why: '重过 Requirement 门，且本票重跑' },
                 ]"
                 @pick="(k) => emit('resolveFail', k as 'A' | 'B' | 'C')"
               />

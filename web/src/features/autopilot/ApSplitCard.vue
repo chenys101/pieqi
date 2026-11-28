@@ -15,7 +15,7 @@ import SplitBlockedPanel from '@/features/requirement/SplitBlockedPanel.vue'
 import type { AcceptanceItem, ProposedTaskNode, SplitBlock } from '@/types/requirement'
 import type { AgentModelDto } from '@/types/api'
 
-type SplitPhase = 'idle' | 'gate' | 'blocked' | 'proposal' | 'running'
+type SplitPhase = 'idle' | 'gate' | 'blocked' | 'proposal' | 'running' | 'planned'
 
 const props = defineProps<{
   phase: SplitPhase
@@ -45,6 +45,14 @@ const props = defineProps<{
    * 不是"正在拆"。这两种情况在界面上必须分开说：前者在等人，干等下去不会自行推进。
    */
   awaiting?: string
+  /**
+   * 已经生成好的执行节点数 / 其中的票总数（SSDD 第 4 章：tasks.md → nodes）。
+   *
+   * 为什么要单独传：这些节点进的是 PlanDraft，不进 `suggest` 那份内存提案
+   * （重启即丢）。只认提案的话，9 个节点躺在 draft 里，卡片仍然说「还没拆」。
+   */
+  plannedNodes?: number
+  plannedTickets?: number
 }>()
 
 const emit = defineEmits<{
@@ -59,9 +67,13 @@ const emit = defineEmits<{
   /** 去需求文档补 AC */
   editAcceptance: []
   openSession: [taskId: string]
+  /** 去任务 tab 看已生成的执行节点 */
+  openTickets: []
 }>()
 
 const headRight = () => {
+  if (props.phase === 'planned')
+    return `${props.plannedNodes ?? 0} 个节点 · ${props.plannedTickets ?? 0} 张票`
   if (props.phase === 'proposal') return `${props.nodes.length} 张待确认`
   if (props.phase === 'running') return props.awaiting ? '等你批准' : '进行中'
   if (props.phase === 'blocked') return '被拦住'
@@ -165,6 +177,26 @@ const idleHint = (): string => {
         @discard="emit('discard')"
         @draft="emit('draft')"
       />
+    </template>
+
+    <!-- 5. 已有执行节点（tasks.md 生成，或发布前的 draft）：这条链不经过内存提案 -->
+    <template v-else-if="phase === 'planned'">
+      <p style="margin: 0 0 10px; font-size: 12.5px; color: var(--text2); line-height: 1.6">
+        已按 <code>tasks.md</code> 生成
+        <b style="color: var(--text)">{{ plannedNodes ?? 0 }} 个执行节点 · {{ plannedTickets ?? 0 }} 张票</b>。
+        节点是一次执行，票是其中的工作量 —— 票各自挂着自己的 covers_ac 与验法，验收时按票核。
+      </p>
+      <div class="splrow">
+        <button class="btn primary" type="button" :disabled="busy" @click="emit('openTickets')">
+          去任务 tab 看节点
+        </button>
+        <button class="btn text" type="button" :disabled="busy" @click="emit('suggest')">
+          重新拆（整表替换）
+        </button>
+      </div>
+      <p style="margin: 8px 0 0; font-size: 11.5px; color: var(--text3); line-height: 1.6">
+        还缺角色的节点在任务 tab 行右侧选；发布自检在页面底部。
+      </p>
     </template>
 
     <!-- 4. 有提案 -->

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { buildPlanTrace } from './vm'
-import type { RequirementEvent } from '@/types/requirement'
+import { buildPlanTrace, selfChecks } from './vm'
+import type { PlanNodeRevision, Requirement, RequirementEvent } from '@/types/requirement'
 
 function ev(seq: number, text: string, type = 'status'): RequirementEvent {
   return { seq, type, text, at: `2026-11-27T2${seq}:00:00+08:00` }
@@ -47,5 +47,43 @@ describe('buildPlanTrace', () => {
   it('按 seq 排序：事件流顺序即事实顺序', () => {
     const list = buildPlanTrace([ev(3, 'split suggest ready (2 nodes)'), ev(1, 'created')])
     expect(list.map((x) => x.seq)).toEqual([1, 3])
+  })
+})
+
+describe('selfChecks', () => {
+  const req = { acceptance: [{ id: 'AC-1.1' }, { id: 'AC-1.2' }] } as unknown as Requirement
+  const node = (over: Partial<PlanNodeRevision>): PlanNodeRevision => ({
+    node_id: 'N1',
+    title: '冻结基线',
+    covers_ac: ['AC-1.1', 'AC-1.2'],
+    ...over,
+  })
+
+  // 回归：SSDD 的验法挂在**票**上，节点 verify 是空的。只看节点会把这 16 张票
+  // 全判成「没写验法」，自检永远红着 —— 2026-11-28 任务页就是这个假红灯。
+  it('节点内的票都有验法 → 该项通过（节点自身 verify 为空不算缺）', () => {
+    const nodes = [
+      node({
+        tickets: [
+          { id: 'TK-01', verify: 'go test ./internal/tdx -run Baseline' },
+          { id: 'TK-02', verify: '看日志无 ERROR' },
+        ],
+      }),
+    ]
+    const c = selfChecks(req, nodes, []).find((x) => x.key === 'verify')!
+    expect(c.ok).toBe(true)
+  })
+
+  it('节点内有一张票没写验法 → 不过，并指出是哪个节点', () => {
+    const nodes = [node({ tickets: [{ id: 'TK-01', verify: 'a' }, { id: 'TK-02' }] })]
+    const c = selfChecks(req, nodes, []).find((x) => x.key === 'verify')!
+    expect(c.ok).toBe(false)
+    expect(c.detail).toContain('冻结基线')
+  })
+
+  it('老数据（无 tickets）仍然看节点自己的 verify', () => {
+    const ok = selfChecks(req, [node({ verify: '人验' })], []).find((x) => x.key === 'verify')!
+    const bad = selfChecks(req, [node({})], []).find((x) => x.key === 'verify')!
+    expect([ok.ok, bad.ok]).toEqual([true, false])
   })
 })

@@ -686,8 +686,17 @@ export function selfChecks(req: Requirement | undefined, nodes: PlanNodeRevision
   const covered = new Set<string>()
   for (const n of nodes) for (const id of n.covers_ac ?? []) covered.add(id)
   const orphans = acIds.filter((id) => !covered.has(id))
-  // 「每张票有验法」看的是**票**（NodeRevision.Verify 或已物化 Task.Verify 任一声明即可）
-  const noVerify = nodes.filter((n, i) => !n.verify && !tickets[i]?.verify)
+  // 「每张票有验法」看的是**票**，判据有三处，任一有就算声明：
+  //   1. 节点自身的 verify（老数据：一节点一票）
+  //   2. 已物化 Task 的 verify
+  //   3. 节点内的票（SSDD：一节点多票，验法挂在票上）
+  // 漏第 3 条会把「16 张票都写了验法」判成「9 张没写验法」—— 因为节点 verify 是空的。
+  const noVerify = nodes.filter((n, i) => {
+    if (n.verify || tickets[i]?.verify) return false
+    const inner = n.tickets ?? []
+    if (inner.length) return inner.some((t) => !(t.verify ?? '').trim())
+    return true
+  })
   const cycle = findCycle(nodes)
   return [
     {

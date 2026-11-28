@@ -407,11 +407,17 @@ const activeWorkTasks = computed(() => workTasks.value.filter((t) => t.status !=
 // 与旧页同一套语义（同一个后端），四态互斥：gate / blocked / proposal / idle，
 // 外加「正在跑」。少一个状态，界面上就会在某个时刻没有出口。
 
-type SplitPhase = 'idle' | 'gate' | 'blocked' | 'proposal' | 'running'
+// planned ＝ 执行节点已经在 draft 里（SSDD 第 4 章走的是文档 → import-tasks 这条链，
+// 不经过内存提案）。少了这一态，9 个节点躺在 draft 里，卡片还说「还没拆」。
+type SplitPhase = 'idle' | 'gate' | 'blocked' | 'proposal' | 'running' | 'planned'
 const proposalNodes = computed(() => suggest.value?.proposal?.nodes ?? [])
 const block = computed(() => suggest.value?.block)
 const suggestTasks = computed(() => tasks.value.filter((t) => isSplitSuggestTitle(t.title)))
 const draftTasks = computed(() => tasks.value.filter((t) => isAcceptanceDraftTitle(t.title)))
+/** 执行节点里的票总数：与章节条、任务 tab、行内小字同一口径（16 张票别写成 9） */
+const draftTicketCount = computed(() =>
+  (draft.value?.nodes ?? []).reduce((n, x) => n + (x.tickets?.length ?? 0), 0),
+)
 const RUNNING = ['pending', 'running', 'waiting_input']
 const suggestRunning = computed(() => suggestTasks.value.some((t) => RUNNING.includes(t.status)))
 const draftRunning = computed(() => drafting.value || draftTasks.value.some((t) => RUNNING.includes(t.status)))
@@ -429,6 +435,9 @@ const splitPhase = computed<SplitPhase>(() => {
   if (suggest.value?.kind === 'blocked') return 'blocked'
   if (suggest.value?.kind === 'proposal' && proposalNodes.value.length) return 'proposal'
   if (suggesting.value || metaRunning.value) return 'running'
+  // 已经有执行节点＝拆过了。这是既成事实，不能被「重拆才需要的前置」（合入分支、AC）
+  // 盖成 gate —— 用户看到「缺分支」会以为白拆了一遍。
+  if ((draft.value?.nodes?.length ?? 0) > 0) return 'planned'
   if (!req.value?.integration_branch || missingAcceptance.value) return 'gate'
   return 'idle'
 })
@@ -1253,6 +1262,8 @@ const tabs = computed(() => {
               :has-tasks="willReplaceOnConfirm"
               :session-id="splitSessionId"
               :awaiting="splitAwaiting"
+              :planned-nodes="draft?.nodes?.length || 0"
+              :planned-tickets="draftTicketCount"
               @suggest="runSuggest"
               @draft="runDraftAcceptance"
               @save="onPolishSave"
@@ -1260,6 +1271,7 @@ const tabs = computed(() => {
               @confirm="openEditor(proposalNodes)"
               @edit-acceptance="go('doc')"
               @open-session="openSession"
+              @open-tickets="go('tickets')"
             />
           </template>
         </SessionView>
