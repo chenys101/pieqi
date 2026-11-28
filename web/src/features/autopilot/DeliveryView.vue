@@ -39,6 +39,21 @@ const severity = ref<'blocker' | 'major' | 'minor'>('major')
 const missing = computed(() => props.outcome?.missing_evidence ?? [])
 const openIssues = computed(() => props.issues.filter((i) => i.status !== 'resolved'))
 
+/**
+ * 验收计数：**以后端总账为准**，不用 `delivery.acTotal`。
+ *
+ * `delivery()` 的分母是"被票覆盖的 AC"，没有票时是 0；而下面「缺证据的 N 条」
+ * 来自后端 `missing_evidence`，算的是全部非 deferred 的 AC。两个口径混用会出现
+ * 「验收 0 / 0 已验」配「缺证据的 8 条」这种自相矛盾的画面（2026-11-28 在正式
+ * 环境实测到）。deferred 是显式豁免，不进分母 —— 否则永远到不了 100%。
+ */
+const counts = computed(() => {
+  const acc = props.outcome?.acceptance
+  if (!acc?.length) return { green: props.delivery.acGreen, total: props.delivery.acTotal }
+  const live = acc.filter((a) => a.state !== 'deferred')
+  return { green: live.filter((a) => a.state === 'green').length, total: live.length }
+})
+
 /** 关单被什么挡住。空串 = 可以关。原因写在按钮左边，不放 tooltip */
 const doneBlocked = computed(() => {
   if (props.finished) return ''
@@ -67,7 +82,7 @@ function submitIssue() {
     <!-- 结论条：一眼看到「离关单还差什么」 -->
     <div class="sum" :class="finished ? 'ok' : ''">
       <b>{{ finished ? '已关单' : doneBlocked }}</b>
-      <span class="si">验收 {{ delivery.acGreen }} / {{ delivery.acTotal }} 已验 · 票 {{ delivery.taskDone }} / {{ delivery.taskTotal }} 完成</span>
+      <span class="si">验收 {{ counts.green }} / {{ counts.total }} 已验 · 票 {{ delivery.taskDone }} / {{ delivery.taskTotal }} 完成</span>
       <span class="sp">
         <button class="link" type="button" @click="emit('openDoc')">逐条人验 →</button>
       </span>
@@ -84,7 +99,7 @@ function submitIssue() {
         <div class="pb">
           <div class="kv">
             <span class="k">有检查的标准</span>
-            <span class="v">{{ delivery.acGreen }} / {{ delivery.acTotal }}</span>
+            <span class="v">{{ counts.green }} / {{ counts.total }}</span>
           </div>
           <div v-if="missing.length" class="miss">
             <div class="mh">缺证据的 {{ missing.length }} 条</div>
@@ -93,7 +108,7 @@ function submitIssue() {
             </ul>
             <p class="hint">证据由票的执行结果带出（命令 + 退出码 + 摘要）。缺了就补跑那一票，或人验直接给结论。</p>
           </div>
-          <div v-else-if="delivery.acTotal" class="fine">每条有检查的标准都有证据。</div>
+          <div v-else-if="counts.total" class="fine">每条有检查的标准都有证据。</div>
           <div class="row">
             <button class="btn primary" type="button" :disabled="busy || finished || !!doneBlocked" @click="emit('markDone')">
               {{ finished ? '已关单' : busy ? '处理中…' : '标记完成' }}

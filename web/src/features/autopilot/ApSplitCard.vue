@@ -40,6 +40,11 @@ const props = defineProps<{
   hasTasks: boolean
   /** 编排会话（拆分 / 起草）的 task id，running 时给「看会话」 */
   sessionId?: string
+  /**
+   * 编排会话此刻的待审批动作（摘要）。有值 = agent 停在一个要人批准的调用上，
+   * 不是"正在拆"。这两种情况在界面上必须分开说：前者在等人，干等下去不会自行推进。
+   */
+  awaiting?: string
 }>()
 
 const emit = defineEmits<{
@@ -58,9 +63,24 @@ const emit = defineEmits<{
 
 const headRight = () => {
   if (props.phase === 'proposal') return `${props.nodes.length} 张待确认`
-  if (props.phase === 'running') return '进行中'
+  if (props.phase === 'running') return props.awaiting ? '等你批准' : '进行中'
   if (props.phase === 'blocked') return '被拦住'
   return '还没拆'
+}
+
+/**
+ * idle 分支的一句话提醒。
+ *
+ * 这里**不能**写死「零 AC 时拆不了」：能走到 idle 就说明合入分支和 AC 都齐了
+ * （零 AC 走的是 gate / acceptance 那一支）。文案与实际条件相反时，用户会以为
+ * 自己还有东西没填 —— 2026-11-28 在正式环境上就是这个错误：8 条 AC 的需求下面
+ * 挂着「零 AC 时拆不了」。
+ */
+const idleHint = (): string => {
+  if (!props.modelsLoaded && props.agent) return '模型列表拉取中，先不选也能拆（用 agent 默认）。'
+  const n = props.acceptance?.length ?? 0
+  if (!n) return '零 AC 时拆不了：票的 covers_ac 会全是悬空引用。先写标准，或让 Agent 起草。'
+  return `票的 covers_ac 会指向这 ${n} 条标准；拆完你点头才会真的开跑。`
 }
 </script>
 
@@ -104,8 +124,7 @@ const headRight = () => {
         </button>
       </div>
       <p style="margin: 8px 0 0; font-size: 11.5px; color: var(--text3); line-height: 1.6">
-        <template v-if="!modelsLoaded && agent">模型列表拉取中，先不选也能拆（用 agent 默认）。</template>
-        <template v-else>零 AC 时拆不了：票的 covers_ac 会全是悬空引用。先写标准，或让 Agent 起草。</template>
+        {{ idleHint() }}
         <button class="link" type="button" style="margin-left: 6px" @click="emit('editAcceptance')">
           看验收标准
         </button>
@@ -114,7 +133,15 @@ const headRight = () => {
 
     <!-- 2. 进行中 -->
     <template v-else-if="phase === 'running'">
-      <p style="margin: 0; font-size: 12.5px; color: var(--text2); display: flex; align-items: center; gap: 8px">
+      <!-- 在等人 ≠ 在干活：agent 停在一个要批准的调用上时，转圈文案会让人白等 -->
+      <p v-if="awaiting" style="margin: 0; font-size: 12.5px; color: var(--text2); line-height: 1.6">
+        <b style="color: var(--text)">等你批准。</b>
+        拆分会话停在「{{ awaiting }}」上，批了才继续往下拆。
+        <button v-if="sessionId" class="link" type="button" @click="emit('openSession', sessionId)">
+          去会话批一下 →
+        </button>
+      </p>
+      <p v-else style="margin: 0; font-size: 12.5px; color: var(--text2); display: flex; align-items: center; gap: 8px">
         <span class="spin" />
         {{ drafting ? 'Agent 正在起草验收标准，写完会自动重跑拆分…' : 'Agent 正在拆分，完成后提案出现在这里' }}
         <button v-if="sessionId" class="link" type="button" style="margin-left: auto" @click="emit('openSession', sessionId)">

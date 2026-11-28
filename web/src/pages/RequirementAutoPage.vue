@@ -316,9 +316,37 @@ const splitPhase = computed<SplitPhase>(() => {
   if (!req.value?.integration_branch || missingAcceptance.value) return 'gate'
   return 'idle'
 })
-const splitSessionId = computed(
-  () => suggestTaskId.value || suggestTasks.value[0]?.id || draftTasks.value[0]?.id || '',
-)
+/**
+ * 「看会话 →」该指向哪一条编排会话。
+ *
+ * ⚠️ 不能取 `suggestTasks[0]`：`getTasks` 返回的是**按项目分组**的列表，组内按
+ * updated_at 倒序，但组与组之间是追加拼接的；一条需求下面可能堆着十几条历史上
+ * 跑过的 `[split]` 会话（这条需求就有 8 条），`[0]` 命中的是"第一个分组里最新的"，
+ * 可能根本不是刚刚这次。症状：卡片说"正在拆分"、「看会话」却跳到上周的会话。
+ * 所以按 createdAt 取真正最新的一条。
+ */
+const newestMetaTask = computed(() => {
+  const all = [...suggestTasks.value, ...draftTasks.value]
+  if (!all.length) return null
+  return all.reduce((best, t) =>
+    (Date.parse(t.createdAt) || 0) > (Date.parse(best.createdAt) || 0) ? t : best,
+  )
+})
+const splitSessionId = computed(() => suggestTaskId.value || newestMetaTask.value?.id || '')
+
+/**
+ * 编排会话停在待审批上时，把摘要透给拆票卡。
+ *
+ * `waiting_input` 常见于拆分 agent 要跑一条需要批准的只读命令：这时它**不会自己
+ * 推进**，干等着转圈就是白等。文案必须说清"在等你"，并给一个去会话的出口。
+ */
+const splitAwaiting = computed(() => {
+  const id = splitSessionId.value
+  if (!id) return ''
+  const t = tasks.value.find((x) => x.id === id)
+  if (!t || t.status !== 'waiting_input') return ''
+  return t.decision?.summary?.trim() || t.decision?.tool || '一个待批准的动作'
+})
 
 const tickets = computed(() => buildTickets(nodes.value, workTasks.value))
 const changePoints = computed(() => buildChangePoints(tickets.value))
@@ -1006,7 +1034,6 @@ const tabs = computed(() => {
           @open-doc="go('doc')"
           @open-tickets="go('tickets')"
           @open-session="openSession"
-          @confirm-proposal="openEditor(proposalNodes)"
         >
           <template #split>
             <ApSplitCard
@@ -1027,6 +1054,7 @@ const tabs = computed(() => {
               :drafting="draftRunning"
               :has-tasks="willReplaceOnConfirm"
               :session-id="splitSessionId"
+              :awaiting="splitAwaiting"
               @suggest="runSuggest"
               @draft="runDraftAcceptance"
               @save="onPolishSave"

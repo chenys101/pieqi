@@ -81,7 +81,6 @@ const emit = defineEmits<{
   /** 打开某条编排会话（拆分 / AC 起草）的原文 */
   openSession: [taskId: string]
   /** 打开泳道编辑器确认这批提案（继承形态从「这次拿到了什么」直接给出口） */
-  confirmProposal: []
 }>()
 
 const order: ChapterKey[] = ['intent', 'business', 'solution', 'engineering']
@@ -290,7 +289,6 @@ const composerChips = computed<ApChip[]>(() => {
           :agent-ac-count="inherited.agentAcCount"
           @open-session="(id: string) => emit('openSession', id)"
           @open-doc="emit('openDoc')"
-          @confirm="emit('confirmProposal')"
         />
       </ApMsg>
 
@@ -372,7 +370,8 @@ const composerChips = computed<ApChip[]>(() => {
       />
     </div>
 
-    <ApArtifactRail title="本章产物" :items="artifacts" note="会话可以很长，过门只认这几份文档里的内容。" />
+    <!-- 空白需求没有四章，产物条跟着藏起来：不然页面上会多出「intent.md 0 条理解 · 未过门」这种空壳 -->
+    <ApArtifactRail v-if="!blank" title="本章产物" :items="artifacts" note="会话可以很长，过门只认这几份文档里的内容。" />
   </div>
 
   <!-- 输入框是**唯一入口**：不设补充模式，没有第二个框、没有抽屉。

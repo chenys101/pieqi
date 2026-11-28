@@ -26,8 +26,6 @@ const emit = defineEmits<{
   openSession: [taskId: string]
   /** 看标准原文（需求文档 tab；本页不跳走） */
   openDoc: []
-  /** 打开泳道编辑器确认这批提案 */
-  confirm: []
 }>()
 
 const SHOW_TICKETS = 4
@@ -83,11 +81,9 @@ const SHOW_TICKETS = 4
       </div>
     </div>
     <template #foot>
-      <!-- 提案在最上面这一段就要给出口：记录有 15 行，动作藏在最下面等于没有 -->
-      <button v-if="proposalTitles.length" class="link" type="button" data-testid="inherited-confirm" @click="emit('confirm')">
-        逐张看并确认这批票 →
-      </button>
-      <button class="link" type="button" style="margin-left: 12px" @click="emit('openDoc')">看每条标准 →</button>
+      <!-- 出票入口**只有一个**：拆票卡（就在这张卡下面）。这里不再放「逐张看并确认」，
+           否则同屏两个一模一样的按钮 —— 用户得猜它们有没有区别（2026-11-28 实测同屏两份）。 -->
+      <button class="link" type="button" @click="emit('openDoc')">看每条标准 →</button>
     </template>
   </ApCard>
 </template>

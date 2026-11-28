@@ -526,7 +526,10 @@ function onConfirm() {
       </template>
     </section>
 
-    <div class="flex flex-wrap gap-2 pt-1">
+    <!-- 主按钮钉在滚动区底部：7 张票时它在 1800px 处，视口 768 高 —— 不钉住就等于
+         把"唯一能出票的按钮"藏在最下面（实测 top=1842，得滚 1000+ 才看得到）。
+         底部同色背景 + 上边框：滚动到底时下面的票不会被按钮压住看不出来。 -->
+    <div class="sticky bottom-0 z-10 flex flex-wrap gap-2 border-t border-border bg-surface pb-1 pt-2">
       <Button variant="primary" :disabled="busy || !draft.length" @click="onConfirm">
         {{ confirmLabel || '落地为 planned' }}
       </Button>
