@@ -65,6 +65,20 @@ func TestParseRequirementACs_ContinuationLine(t *testing.T) {
 	}
 }
 
+// TestParseRequirementACs_StripsInlineMarkdown AC 在界面是纯文本列表，
+// 反引号与星号会原样显示成噪音（真机截图里一条 AC 里挂三对反引号）。
+func TestParseRequirementACs_StripsInlineMarkdown(t *testing.T) {
+	md := "### UC-1 冻结\n\n- **AC-1.1** 打开 `docs/plans/data-hub.md`，且 **不宣称** 已验收，见 [方案](http://x/y)。\n"
+	got := ParseRequirementACs(md)
+	if len(got) != 1 {
+		t.Fatalf("%+v", got)
+	}
+	want := "打开 docs/plans/data-hub.md，且 不宣称 已验收，见 方案。"
+	if got[0].Text != want {
+		t.Fatalf("剥离结果\n got: %q\nwant: %q", got[0].Text, want)
+	}
+}
+
 // TestParseRequirementACs_NoUC 没有 UC 标题时也要返回（UseCase 空由调用方暴露）。
 func TestParseRequirementACs_NoUC(t *testing.T) {
 	got := ParseRequirementACs("- **AC-1.1** 游离的一条。\n")

@@ -25,6 +25,27 @@ var ucHeadingRe = regexp.MustCompile(`^###\s+(UC-\d+)\s*(.*)$`)
 // acLineRe 匹配 `- **AC-1.1** 文本`。
 var acLineRe = regexp.MustCompile(`^[-*]\s+\*\*(AC-\d+\.\d+)\*\*\s*(.*)$`)
 
+// 行内 markdown 标记：AC 在界面上是**纯文本列表**，反引号和星号原样显示会变成
+// `docs/plans/x.md`、**不宣称** 这种噪音（截图里一片反引号）。语义靠文字本身表达，
+// 不靠这几个符号 —— 所以导入时剥掉，而不是让前端去渲染 markdown。
+var (
+	inlineBoldRe = regexp.MustCompile(`\*\*(.+?)\*\*`)
+	inlineUndRe  = regexp.MustCompile(`__(.+?)__`)
+	inlineCodeRe = regexp.MustCompile("`([^`]*)`")
+	inlineLinkRe = regexp.MustCompile(`\[([^\]]+)\]\([^)]+\)`)
+)
+
+func stripInlineMarkdown(s string) string {
+	s = inlineBoldRe.ReplaceAllString(s, "$1")
+	s = inlineUndRe.ReplaceAllString(s, "$1")
+	s = inlineCodeRe.ReplaceAllString(s, "$1")
+	s = inlineLinkRe.ReplaceAllString(s, "$1")
+	// 包裹式（`**x**`）处理完还剩落单的标记，直接去掉，不留在正文里。
+	s = strings.ReplaceAll(s, "**", "")
+	s = strings.ReplaceAll(s, "`", "")
+	return strings.TrimSpace(s)
+}
+
 // ParsedAC 从 requirement.md 解析出的一条 AC。
 type ParsedAC struct {
 	ID      string
@@ -49,7 +70,7 @@ func ParseRequirementACs(md string) []ParsedAC {
 		if cur == nil {
 			return
 		}
-		cur.Text = strings.TrimSpace(cur.Text)
+		cur.Text = stripInlineMarkdown(strings.TrimSpace(cur.Text))
 		out = append(out, *cur)
 		cur = nil
 	}
