@@ -29,6 +29,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   save: [items: AcceptanceItem[]]
   verify: [acId: string, pass: boolean]
+  /** 从 requirement.md 重新导入 AC（第 2 章的产物是文档，系统列表要靠它落地） */
+  importDoc: []
 }>()
 
 type Filter = 'all' | AcState
@@ -179,6 +181,14 @@ defineExpose({ done })
         {{ counts.defaulted }} 按默认 · {{ counts.pending }} 待你定
       </span>
       <span v-if="canEdit && !editing">
+        <button
+          class="link"
+          type="button"
+          data-testid="ac-import"
+          :disabled="busy"
+          title="把 requirement.md 里的 AC-n.m 合并进这个列表（只改文本与所属用例，不动人验结论与证据）"
+          @click="emit('importDoc')"
+        >从文档导入</button>
         <button class="link" type="button" data-testid="ac-edit" @click="startEdit">编辑标准</button>
       </span>
     </div>

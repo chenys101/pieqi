@@ -843,6 +843,36 @@ async function saveAcceptance(items: AcceptanceItem[]) {
   }
 }
 
+// 第 2 章的产物是 requirement.md，但拆票 covers_ac、验收分母、交付 tab 都读系统里的
+// Acceptance 列表 —— 文档 31 条而库里 0 条时，界面显示「零 AC」、拆票 fail-closed。
+// 这个入口就是那条落地通道；只合并「文本 + 所属 UC」，人验结论与证据原样保留。
+async function importAcceptance() {
+  busy.value = true
+  try {
+    const r = await api.importAcceptanceFromDoc(id.value)
+    await load({ soft: true })
+    const parts = [`新增 ${r.added} 条`, `更新 ${r.updated} 条`]
+    if (r.unchanged) parts.push(`未变 ${r.unchanged} 条`)
+    notify.success(`已按 requirement.md 对齐验收标准：${parts.join('、')}`)
+    if (r.orphans?.length) {
+      notify.push(
+        `有 ${r.orphans.length} 条在文档里已不存在（${r.orphans.slice(0, 3).join('、')}${r.orphans.length > 3 ? '…' : ''}），先用「编辑标准」核对再决定删不删`,
+        'info',
+      )
+    }
+    if (r.no_uc?.length) {
+      notify.push(
+        `${r.no_uc.length} 条 AC 没挂 UseCase：${r.no_uc.slice(0, 3).join('、')}，第 3 章逐条覆盖时会缺分组`,
+        'info',
+      )
+    }
+  } catch (e) {
+    notify.error(e instanceof Error ? e.message : '从文档导入失败')
+  } finally {
+    busy.value = false
+  }
+}
+
 async function verifyAC(acId: string, pass: boolean) {
   busy.value = true
   try {
@@ -1199,6 +1229,7 @@ const tabs = computed(() => {
           :on-back="() => go('session')"
           @save="saveAcceptance"
           @verify="verifyAC"
+          @import-doc="importAcceptance"
         />
 
         <TicketsView

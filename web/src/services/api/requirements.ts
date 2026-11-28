@@ -292,6 +292,36 @@ export async function getPlanDocs(id: string): Promise<PlanDocsResult> {
   return request<PlanDocsResult>(`/requirements/${encodeURIComponent(id)}/docs`)
 }
 
+/** 从 requirement.md 导入 AC 的结果。 */
+export interface AcImportResult {
+  added: number
+  updated: number
+  unchanged: number
+  removed: number
+  total: number
+  /** 库里有、文档里没有的 id（prune=false 时不会删，交给人决定） */
+  orphans?: string[]
+  /** 文档里没有挂 UseCase 的 AC */
+  no_uc?: string[]
+}
+
+/**
+ * 把 requirement.md 里的 `AC-n.m` 合并进系统 AC 列表。
+ *
+ * 不走整表 PATCH：那条路会把 Deferred / 人验结论 / 证据一起覆盖掉，
+ * 而这些都是验收期产生的事实。这里只更新「文本 + 所属 UC」两列。
+ */
+export async function importAcceptanceFromDoc(
+  id: string,
+  opts?: { prune?: boolean },
+): Promise<AcImportResult> {
+  const data = await request<{ result: AcImportResult }>(
+    `/requirements/${encodeURIComponent(id)}/acceptance/import`,
+    { method: 'POST', body: { prune: !!opts?.prune } },
+  )
+  return data.result
+}
+
 /** 读一份文档全文（markdown 原文）。 */
 export async function getPlanDoc(id: string, name: string): Promise<string> {
   return requestText(

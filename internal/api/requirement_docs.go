@@ -57,9 +57,47 @@ func (s *Server) postRequirementSession(c *gin.Context) {
 				return
 			}
 			resumed = true
+			// ResumeRich 改的是 store 里的副本，上面那个 task 快照还停在 failed/completed。
+			// 原样返回前端会先闪一下「失败」再跳成 running，所以重读一次。
+			if s.store != nil {
+				if fresh, ok := s.store.Get(task.ID); ok {
+					task = fresh
+				}
+			}
 		}
 	}
 	c.JSON(http.StatusOK, gin.H{"task": task, "resumed": resumed})
+}
+
+// importRequirementAcceptance POST /api/requirements/:id/acceptance/import
+//
+// 把 requirement.md 里的 `AC-n.m` 合并进需求的验收标准列表。
+//
+// 为什么要这个接口：第 2 章的产物是文档，但拆票（covers_ac）、验收分母、交付 tab
+// 全都读系统里的 `Acceptance`。文档写了 31 条而库里 0 条时，界面是「零 AC」，
+// 拆票 fail-closed 直接拒绝 —— 第 2 章写得再细也走不到第 4 章。
+//
+// body 的 prune 默认 false：库里有、文档里没有的会作为 orphan 返回，不删。
+// 那些可能已被某张票 covers_ac 引用，删掉就是断链，由人决定。
+func (s *Server) importRequirementAcceptance(c *gin.Context) {
+	if s.requirements == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "requirements not wired"})
+		return
+	}
+	var body struct {
+		Prune bool `json:"prune"`
+	}
+	_ = c.ShouldBindJSON(&body)
+	res, err := s.requirements.ImportAcceptanceFromDoc(c.Param("id"), body.Prune)
+	if err != nil {
+		status := http.StatusBadRequest
+		if strings.Contains(err.Error(), "not found") {
+			status = http.StatusNotFound
+		}
+		c.JSON(status, gin.H{"error": err.Error(), "result": res})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"result": res})
 }
 
 // getRequirementDocs GET /api/requirements/:id/docs
