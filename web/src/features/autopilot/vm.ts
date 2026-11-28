@@ -17,6 +17,7 @@ import type {
   PlanAssertion,
   PlanDraft,
   PlanNodeRevision,
+  PlanTicket,
   Requirement,
   RequirementEvent,
   RequirementOutcome,
@@ -172,6 +173,13 @@ function stageNote(key: ChapterKey, state: StageState, input: StageBarInput): st
   if (state === 'cur' && round) return `第 ${round} 轮`
   if (state === 'todo' && key === 'design') return '方案与验法'
   if (state === 'todo' && key === 'split') return '票与执行图'
+  // Split 章的收敛物有两个数：节点数是**执行单位**，票数才是**工作量**。
+  // 只报节点（9 个）会把 16 张票说没了 —— 这正是 SSDD 与旧拆分的差别。
+  if (key === 'split') {
+    const nodes2 = input.nodes ?? []
+    const inner = nodes2.reduce((n, x) => n + (x.tickets?.length ?? 0), 0)
+    if (inner) return `${nodes2.length} 个节点 · ${inner} 张票`
+  }
   const n = countOf(key, input)
   if (n > 0) return `${n} ${chapterDef(key).artifact}`
   return undefined
@@ -476,6 +484,14 @@ export interface TicketVM {
   /** 票的原始 prompt（票会话「这票的输入」用） */
   prompt: string
   agent?: string
+  /**
+   * 这个执行节点里包含的票（SSDD Split 章：多票合成一个节点）。
+   *
+   * 为什么行本身仍叫「票」：一个节点 = 一次执行 = 一个 Task，界面上一直是「一行一票」。
+   * tickets 非空时行是**节点**，说话要改成「N 个节点 · M 张票」，否则 16 张票写成
+   * 「9 张票」就是坏账（数不出来）。
+   */
+  tickets?: PlanTicket[]
 }
 
 export interface ChangePointVM {
@@ -542,6 +558,7 @@ export function buildTickets(nodes: PlanNodeRevision[], tasks: Task[]): TicketVM
       durationSec: durationOf(last),
       prompt: n.prompt || n.title,
       agent: n.agent || last?.agent || undefined,
+      tickets: n.tickets ?? [],
     })
   }
   // 有 task 但计划里没有对应 node（计划改过 / 老数据）：仍然要能看见，不能吞掉

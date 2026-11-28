@@ -50,15 +50,30 @@ const emit = defineEmits<{
   importTasks: []
 }>()
 
+/** 节点内票的总数（SSDD Split 章：多票合成一个节点；老数据为 0） */
+const ticketSum = computed(() => props.tickets.reduce((n, t) => n + (t.tickets?.length ?? 0), 0))
+/**
+ * 一行一票还是一行一节点，要看数据：节点带 tickets 时行是**执行节点**，
+ * 说「9 张票」就把 16 张票说没了（16 张票塞进 9 个节点）。
+ */
+const unit = computed(() =>
+  ticketSum.value
+    ? `${props.counts.total} 个节点 · ${ticketSum.value} 张票`
+    : `${props.counts.total} 张票`,
+)
+/** 量词跟着行的身份走：行是节点就说「9 个」，是票才说「9 张」 */
+const q = computed(() => (ticketSum.value ? '个' : '张'))
+
 const sumbarText = computed(() => {
   const c = props.counts
-  const parts = [`${c.total} 张票`]
-  if (c.wait) parts.push(`${c.wait} 张等你`)
-  if (c.run) parts.push(`${c.run} 张在跑`)
-  if (c.done) parts.push(`${c.done} 张完成`)
-  if (c.queue - c.planned > 0) parts.push(`${c.queue - c.planned} 张排队`)
-  if (c.planned) parts.push(`${c.planned} 张还没开始`)
-  if (c.bad) parts.push(`${c.bad} 张失败`)
+  const n = q.value
+  const parts = [unit.value]
+  if (c.wait) parts.push(`${c.wait} ${n}等你`)
+  if (c.run) parts.push(`${c.run} ${n}在跑`)
+  if (c.done) parts.push(`${c.done} ${n}完成`)
+  if (c.queue - c.planned > 0) parts.push(`${c.queue - c.planned} ${n}排队`)
+  if (c.planned) parts.push(`${c.planned} ${n}还没开始`)
+  if (c.bad) parts.push(`${c.bad} ${n}失败`)
   return parts.join(' · ')
 })
 
@@ -70,7 +85,7 @@ const allDone = computed(() => props.counts.total > 0 && props.counts.done === p
     <!-- 汇总条：完成态换成绿色结论 -->
     <div v-if="finished || allDone" class="sumbar" style="background: var(--ok-bg); border-bottom-color: var(--ok-border)">
       <span style="width: 7px; height: 7px; border-radius: 50%; background: var(--success); flex: none" />
-      <b style="color: var(--success)">{{ counts.total }} 张票全部完成 · 验收待确认</b>
+      <b style="color: var(--success)">{{ unit }}全部完成 · 验收待确认</b>
       <span v-if="delivery.acTotal" class="si">{{ delivery.acGreen }} / {{ delivery.acTotal }} 条标准有检查</span>
       <span class="sp"><button class="link" style="font-size: 11.5px" type="button" @click="onOpenPlan">规划记录</button></span>
     </div>
@@ -165,6 +180,7 @@ const allDone = computed(() => props.counts.total > 0 && props.counts.done === p
           <span class="tn">
             {{ ticketLabel(t) }}
             <small>
+              <template v-if="t.tickets && t.tickets.length">含 {{ t.tickets.length }} 票（{{ t.tickets.map((x) => x.id).join(' / ') }}）· </template>
               <template v-if="t.coversAC.length">覆盖 {{ t.coversAC.slice(0, 3).join(' / ') }} · </template>
               <template v-if="t.files !== undefined">改 {{ t.files }} 个文件 · </template>
               <template v-if="t.durationSec">{{ humanDuration(t.durationSec) }} · </template>

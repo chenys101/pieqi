@@ -281,6 +281,12 @@ function curMeta(key: ChapterKey): string {
     return `${head}${props.acCounts.all} 条 · ${props.acCounts.ok} 已定 · ${props.acCounts.defaulted} 按默认`
   }
   if (key === 'design') return '方案、取舍与每条 AC 的验法'
+  // 一行一节点还是一行一票看数据：节点带 tickets 时是「9 个节点 · 16 张票」，
+  // 只报节点数会把票数说没了（16 张票塞进 9 个节点，数不出来）。
+  const innerTickets = props.tickets.reduce((n, t) => n + (t.tickets?.length ?? 0), 0)
+  if (innerTickets) {
+    return `${props.tickets.length} 个节点 · ${innerTickets} 张票`
+  }
   return `${props.changePoints.length} 个改动点 · ${props.tickets.length} 张票`
 }
 
