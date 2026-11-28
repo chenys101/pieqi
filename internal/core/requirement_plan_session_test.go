@@ -1,0 +1,88 @@
+package core
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"pieqi/internal/model"
+)
+
+// writePlanDoc 在需求的规划文档目录里落一份文档（测试用）。
+func writePlanDoc(t *testing.T, req *model.Requirement, name, body string) {
+	t.Helper()
+	dir := filepath.Join(req.ProjectPath, filepath.FromSlash(PlanDocsDir(req.ID)))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestPlanContinuePrompt_PointsAtFirstMissingChapter 续跑指令必须按**落盘事实**指向下一章。
+//
+// 这条测试守的是一个具体事故：第 1 章因 agent 配额耗尽跑成 failed，intent.md 已落盘
+// 但 requirement.md 没有。此时点「继续」若只复用会话不续问，接口 200 而会话不动；
+// 若把开场 prompt 重发一遍，又会让 agent 从第 1 章重写。正确行为＝续问一句「进第 2 章」。
+func TestPlanContinuePrompt_PointsAtFirstMissingChapter(t *testing.T) {
+	ts := newTestTaskStore(t)
+	rs := NewRequirementStore(ts.Backend())
+	req, err := rs.Create(&model.Requirement{Title: "pe", ProjectPath: gitProjectPath(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writePlanDoc(t, req, "intent.md", "# Intent\n\n正文\n")
+
+	prompt, err := rs.PlanContinuePrompt(req.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"已落盘：intent.md（4 行）",
+		"未生成：requirement.md、design.md、tasks.md",
+		"现在进入第 2 章 Requirement · 规划需求",
+		"`requirement.md`",
+		"不要从第 1 章重来",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("prompt 缺少 %q\n---\n%s", want, prompt)
+		}
+	}
+	// 只该指向一章：把第 3、4 章也说成「现在进入」就等于让它连写三份。
+	if strings.Contains(prompt, "现在进入第 3 章") || strings.Contains(prompt, "现在进入第 4 章") {
+		t.Fatalf("prompt 指了多章\n---\n%s", prompt)
+	}
+}
+
+// TestPlanContinuePrompt_AllDone 四章都落盘时不该再「进入某章」。
+func TestPlanContinuePrompt_AllDone(t *testing.T) {
+	ts := newTestTaskStore(t)
+	rs := NewRequirementStore(ts.Backend())
+	req, err := rs.Create(&model.Requirement{Title: "pe", ProjectPath: gitProjectPath(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range PlanDocNames {
+		writePlanDoc(t, req, name, "# "+name+"\n")
+	}
+
+	prompt, err := rs.PlanContinuePrompt(req.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(prompt, "现在进入第") {
+		t.Fatalf("四章齐了还在指章\n---\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "四份文档都已落盘") {
+		t.Fatalf("prompt 未说明四章齐\n---\n%s", prompt)
+	}
+}
+
+// TestPlanChapterNames_AlignedWithDocs 章名与文档名必须等长，否则续跑指令会越界或错章。
+func TestPlanChapterNames_AlignedWithDocs(t *testing.T) {
+	if len(planChapterNames) != len(PlanDocNames) {
+		t.Fatalf("章名 %d 个，文档 %d 份", len(planChapterNames), len(PlanDocNames))
+	}
+}

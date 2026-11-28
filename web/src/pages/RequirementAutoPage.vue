@@ -136,11 +136,16 @@ async function startPlan() {
   if (planBusy.value) return
   planBusy.value = true
   try {
-    const { task } = await api.ensurePlanSession(id.value, {
+    const { task, resumed } = await api.ensurePlanSession(id.value, {
       agent: splitAgent.value || undefined,
       model: splitModel.value || undefined,
     })
     await load()
+    if (resumed) {
+      // 复用已结束的旧会话（上次跑失败/跑完就断了）：后端已按落盘事实续问下一章，
+      // 这里说清楚，不然用户会以为点开的是一条死会话。
+      notify.success('接着上次的会话推进下一章')
+    }
     openSession(task.id)
   } catch (e) {
     notify.error(e instanceof Error ? e.message : '主会话没开起来')

@@ -54,6 +54,15 @@ const planCharterMarker = "<!-- charter: ssdd-1 -->"
 // Split（票与执行图）。口径见 docs/notes/ssdd-chapters.md —— 改章名/改产物先改那份。
 var PlanDocNames = []string{"intent.md", "requirement.md", "design.md", "tasks.md"}
 
+// planChapterNames 四章的人读名，与 PlanDocNames **下标一一对应**。
+// 续跑指令靠它告诉 agent「现在该进第几章」，两处加章节必须同一个 diff 里改。
+var planChapterNames = []string{
+	"Intent · 需求对齐",
+	"Requirement · 规划需求",
+	"Design · 设计",
+	"Split · 拆票与执行图",
+}
+
 // PlanDocsDir 规划文档的目录（相对项目根）。
 //
 // 放 .pieqi/requirements/<id8>/ 与 preview 同一套约定：不污染仓库、不进 git，
@@ -136,6 +145,51 @@ func (s *RequirementStore) StartPlanSession(requirementID, agentName, modelName 
 		return true
 	})
 	return got, nil
+}
+
+// PlanContinuePrompt 复用一个**已结束**的规划会话时，续问那一轮的输入。
+//
+// 为什么不是「把任务改回 pending 再 Start」：Start 会把开场 prompt 当本轮输入重发一遍，
+// agent 于是从第 1 章重新走 —— 已定稿的文档被推倒重写，用户看到的是「怎么又从头问」。
+// 续跑必须是**续问**（ResumeRich）：会话上下文还在，只需要补一句「现在到哪一章」。
+//
+// 为什么必须先读文档再拼这句：章的进度只能以**落盘事实**为准。会话里 agent 可能自称
+// 「第 2 章写完了」但文件没落地（中断、配额耗尽都这样），按它的自述续跑会跳过一章。
+func (s *RequirementStore) PlanContinuePrompt(requirementID string) (string, error) {
+	docs, err := s.ReadPlanDocs(requirementID)
+	if err != nil {
+		return "", err
+	}
+	var done, missing []string
+	next := -1
+	for i, d := range docs {
+		if d.Exists {
+			done = append(done, fmt.Sprintf("%s（%d 行）", d.Name, d.Lines))
+			continue
+		}
+		missing = append(missing, d.Name)
+		if next < 0 && i < len(planChapterNames) {
+			next = i
+		}
+	}
+
+	var b strings.Builder
+	b.WriteString("继续按章程推进，**不要从第 1 章重来**。\n\n")
+	if len(done) > 0 {
+		b.WriteString("已落盘：" + strings.Join(done, "、") + "\n")
+	}
+	if len(missing) > 0 {
+		b.WriteString("未生成：" + strings.Join(missing, "、") + "\n")
+	}
+	if next >= 0 {
+		b.WriteString(fmt.Sprintf("\n现在进入第 %d 章 %s，产物是 `%s`。\n",
+			next+1, planChapterNames[next], docs[next].Name))
+		b.WriteString("先把前一章已定稿的文档**重新读一遍**（不要凭记忆），再把这一章的内容写到文件里；")
+		b.WriteString("写完回一句「已写入 xxx.md（N 行）」，然后停下等我确认，不要连着往下写下一章。\n")
+	} else {
+		b.WriteString("\n四份文档都已落盘。按我接下来的指令继续（改某一章 / 补遗漏 / 进入执行阶段）。\n")
+	}
+	return b.String(), nil
 }
 
 // buildPlanSessionPrompt 规划会话的开场 prompt。

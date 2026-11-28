@@ -268,20 +268,23 @@ export interface PlanDocsResult {
 /**
  * 打开这条需求的规划会话（主会话）。
  *
- * 后端建或复用 `[plan]` 会话，所以连点不会建出两条。返回的任务直接可跳 /tasks/:id。
+ * 后端建或复用 `[plan]` 会话，所以连点不会建出两条。
+ * `resumed=true` 表示复用的是**已结束**的旧会话（比如上次配额耗尽跑失败的那条）：
+ * 后端已经替我们续问了一句「现在进第 N 章」，界面据此给个不同的提示，
+ * 否则用户会以为「上次失败的会话又被点开了、什么都没发生」。
  */
 export async function ensurePlanSession(
   id: string,
   opts?: { agent?: string; model?: string },
-): Promise<{ task: Task }> {
+): Promise<{ task: Task; resumed: boolean }> {
   const body: { agent?: string; model?: string } = {}
   if (opts?.agent) body.agent = opts.agent
   if (opts?.model) body.model = opts.model
-  const data = await request<{ task: TaskDto }>(`/requirements/${encodeURIComponent(id)}/session`, {
-    method: 'POST',
-    body,
-  })
-  return { task: adaptTask(data.task) }
+  const data = await request<{ task: TaskDto; resumed?: boolean }>(
+    `/requirements/${encodeURIComponent(id)}/session`,
+    { method: 'POST', body },
+  )
+  return { task: adaptTask(data.task), resumed: !!data.resumed }
 }
 
 /** 四份规划文档的落盘状态。 */

@@ -39,10 +39,27 @@ func (s *Server) postRequirementSession(c *gin.Context) {
 		c.JSON(status, gin.H{"error": err.Error()})
 		return
 	}
-	if task.Status == model.TaskPending {
+	// 三种情况分开处理，别混成一个「返回 200 完事」：
+	//   - pending：新建出来的，正常 Start；
+	//   - running / waiting_input：已经在跑或在等批，什么都不做（重复 Start 会撞死任务）；
+	//   - completed / failed：复用到的旧会话，必须**续问一句**才算真的「继续」——
+	//     只复用不续跑的话接口 200、会话一动不动，用户看到的就是「点了没反应」
+	//     （上次配额耗尽把第 1 章跑成 failed 就是这种状态）。
+	resumed := false
+	switch task.Status {
+	case model.TaskPending:
 		s.runner.Start(c.Request.Context(), task)
+	case model.TaskCompleted, model.TaskFailed:
+		prompt, perr := s.requirements.PlanContinuePrompt(task.RequirementID)
+		if perr == nil {
+			if rerr := s.runner.ResumeRich(task.ID, prompt, "", nil); rerr != nil {
+				c.JSON(http.StatusConflict, gin.H{"error": rerr.Error(), "task": task})
+				return
+			}
+			resumed = true
+		}
 	}
-	c.JSON(http.StatusOK, gin.H{"task": task})
+	c.JSON(http.StatusOK, gin.H{"task": task, "resumed": resumed})
 }
 
 // getRequirementDocs GET /api/requirements/:id/docs
