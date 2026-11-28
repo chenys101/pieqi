@@ -37,6 +37,11 @@ const selected = ref<string>('')
 /** 每组默认显示几条，其余折叠 */
 const PAGE = 5
 
+/** 用例数：分组标题的个数要能跟它对上，否则「3 个用例」下面只有 2 组就是坏账 */
+const ucCount = computed(
+  () => new Set((props.acceptance ?? []).map((a) => (a.usecase ?? '').trim()).filter(Boolean)).size,
+)
+
 const filters: { key: Filter; label: string; n: number }[] = [
   { key: 'all', label: '全部', n: 0 },
   { key: 'pending', label: '待你定', n: 0 },
@@ -170,7 +175,8 @@ defineExpose({ done })
       <span class="st2">{{ stateLabel }}</span>
       <button class="link" type="button" @click="onBack">← 回会话</button>
       <span class="sum">
-        {{ counts.all }} 条 · {{ counts.ok }} 已定 · {{ counts.defaulted }} 按默认 · {{ counts.pending }} 待你定
+        {{ counts.all }} 条<template v-if="ucCount"> · {{ ucCount }} 个用例</template> · {{ counts.ok }} 已定 ·
+        {{ counts.defaulted }} 按默认 · {{ counts.pending }} 待你定
       </span>
       <span v-if="canEdit && !editing">
         <button class="link" type="button" data-testid="ac-edit" @click="startEdit">编辑标准</button>
@@ -180,11 +186,13 @@ defineExpose({ done })
     <!-- 编辑态：整表逐条改。不加第二条输入路径（旧页的「补 AC」框只服务 gate 场景） -->
     <div v-if="editing" class="docbody" data-testid="ac-editor">
       <p class="ednote">
-        一条一行。编号留空会按 <code>AC-n</code> 自动补；手写的编号（如 <code>AC-0A-01</code>）原样保留。
+        一条一行。编号留空会按 <code>AC-n</code> 自动补；手写的编号（如 <code>AC-1.1</code>）原样保留。
+        第二格填所属 UserCase（编号或「UC-1 名称」都行），留空会归到「未归入 UserCase」。
         清空文本 = 删除那一条。
       </p>
       <div v-for="(a, i) in items" :key="i" class="edrow">
         <input v-model="a.id" class="edin id" placeholder="AC-n" aria-label="标准编号" />
+        <input v-model="a.usecase" class="edin uc" placeholder="UC-1" aria-label="所属 UseCase" />
         <textarea v-model="a.text" class="edin tx" rows="2" placeholder="这条标准要能核对：做什么 + 怎么算通过" />
         <button class="link edx" type="button" title="删除这条" @click="removeItem(i)">删除</button>
       </div>
@@ -306,10 +314,29 @@ defineExpose({ done })
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 11.5px;
 }
+.edin.uc {
+  width: 7rem;
+  flex: none;
+  font-size: 11.5px;
+}
 .edin.tx {
   flex: 1;
   min-width: 0;
   resize: vertical;
+}
+/* 窄屏：编号 + 用例挤成一行，正文换到下一行 —— 三格并排会把正文压到 60px 宽 */
+@media (max-width: 640px) {
+  .edrow {
+    flex-wrap: wrap;
+  }
+  .edin.tx {
+    flex-basis: 100%;
+    order: 3;
+  }
+  .edx {
+    order: 4;
+    margin-left: auto;
+  }
 }
 .edx {
   flex: none;

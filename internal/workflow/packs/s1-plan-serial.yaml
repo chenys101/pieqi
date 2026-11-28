@@ -7,9 +7,9 @@ tags: [few tickets, serial, no FE/BE split]
 # 同 S2：规划段按四章展开，执行段才是票。别再加回笼统的 Design 一步。
 ui_steps:
   - { id: intent, label: Intent, group: plan }
-  - { id: business, label: Business, group: plan }
-  - { id: solution, label: Solution, group: plan }
-  - { id: engineering, label: Engineering, group: plan }
+  - { id: requirement, label: Requirement, group: plan }
+  - { id: design, label: Design, group: plan }
+  - { id: split, label: Split, group: plan }
   - { id: implement, label: Implement, group: exec }
   - { id: verify, label: Verify, group: exec }
   - { id: outcome, label: Close, group: exec }

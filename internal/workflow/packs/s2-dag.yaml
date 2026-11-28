@@ -8,9 +8,9 @@ tags: [multi-ticket, limited parallel, audit]
 # 拆票」，和四章并列看起来像两套流程，所以按四章展开，不再保留笼统的 Design。
 ui_steps:
   - { id: intent, label: Intent, group: plan }
-  - { id: business, label: Business, group: plan }
-  - { id: solution, label: Solution, group: plan }
-  - { id: engineering, label: Engineering, group: plan }
+  - { id: requirement, label: Requirement, group: plan }
+  - { id: design, label: Design, group: plan }
+  - { id: split, label: Split, group: plan }
   - { id: implement, label: Implement, group: exec }
   - { id: verify, label: Verify, group: exec }
   - { id: outcome, label: Close, group: exec }

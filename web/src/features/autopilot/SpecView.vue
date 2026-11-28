@@ -115,7 +115,7 @@ const TABS = [
                 规划会话里的阶段，一个需求只有一组，各有一份 md 产物。
               </p>
               <p style="margin: 0; font-size: 12px; color: var(--text3); line-height: 1.7">
-                Intent / Business / Solution（含 System）/ Engineering<br />
+                Intent / Requirement / Design / Split（SSDD）<br />
                 Review 不占章：发布前的自检<br />
                 发布是动作，不是章
               </p>
@@ -127,19 +127,20 @@ const TABS = [
               </p>
               <p style="margin: 0; font-size: 12px; color: var(--text3); line-height: 1.7">
                 一个改动点 = 开发票 + 测试票<br />
-                把章名当票名（intent / business / system）是错的
+                多张票可以合成一个执行节点（DAG Node），依赖画在节点之间<br />
+                把章名当票名（intent / requirement / design）是错的
               </p>
             </div>
           </div>
 
-          <div class="card-h" style="margin-bottom: 8px">四章 ↔ SDD 对应</div>
+          <div class="card-h" style="margin-bottom: 8px">四章 ↔ SSDD 对应</div>
           <table class="ac" style="font-size: 12px; margin: 0">
-            <thead><tr><th style="width: 80px">PE 章</th><th style="width: 74px">SDD 段</th><th>文档</th><th style="width: 28%">会话里只剩</th></tr></thead>
+            <thead><tr><th style="width: 92px">PE 章</th><th style="width: 86px">SSDD 段</th><th>文档</th><th style="width: 26%">会话里只剩</th></tr></thead>
             <tbody>
-              <tr><td class="s">Intent</td><td>—（上游）</td><td>intent.md：问题陈述 + 成功判据，一段话、不编号</td><td>目标边界、明确不做什么</td></tr>
-              <tr><td class="s">Business</td><td>requirement</td><td>requirement.md：AC-01…AC-nn，分组 + 追溯矩阵</td><td>有歧义 / 高代价的那几条</td></tr>
-              <tr><td class="s">Solution</td><td>design</td><td>design.md：路线对比 + 取舍 + 影响面</td><td>路线选择、跨模块冲突</td></tr>
-              <tr><td class="s">Engineering</td><td>task</td><td>engineering.md：票 DAG + AC↔票覆盖矩阵</td><td>冻结确认、阻断项</td></tr>
+              <tr><td class="s">Intent</td><td>—（SDD 之前）</td><td>intent.md：业务原话 → 标准表述、业界对照、适配性、范围</td><td>该不该做、边界</td></tr>
+              <tr><td class="s">Requirement</td><td>requirement</td><td>requirement.md：UC-n + 每个 UC 下的 AC-n.m + 追溯矩阵</td><td>有歧义 / 高代价的那几条</td></tr>
+              <tr><td class="s">Design</td><td>design</td><td>design.md：方案对比 + 取舍 + 每条 AC 的验法 + 影响面</td><td>方案选择、跨模块冲突</td></tr>
+              <tr><td class="s">Split</td><td>task + DAG</td><td>tasks.md：票表 + 执行节点 + 依赖图 + AC↔票覆盖矩阵</td><td>冻结确认、阻断项</td></tr>
             </tbody>
           </table>
         </template>

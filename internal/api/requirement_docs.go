@@ -14,7 +14,7 @@ import (
 //
 // 打开（必要时创建）这条需求的**规划会话** —— 用户说的「主会话」。
 // 与 /suggest、/acceptance/draft 的区别：那两个是一次性编排会话，这个是一条可持续聊的
-// 主会话，四章（Intent → Business → Design → Engineering）都在这条会话里推进。
+// 主会话，四章（Intent → Requirement → Design → Split，SSDD）都在这条会话里推进。
 func (s *Server) postRequirementSession(c *gin.Context) {
 	if s.requirements == nil || s.runner == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "requirements not wired"})

@@ -213,11 +213,23 @@ const canChangePack = computed(() => !activeWorkTasks.value.some((t) => t.status
 /**
  * 步骤条按四章展开。
  *
- * 内置包原来有一步笼统的 `Design`，与需求页的四章（Intent / Business / Solution /
- * Engineering）并列，看起来像两套流程。规划段直接用章名，执行段才是票跑起来之后的事。
- * 老的自定义包没有 `group` 字段，按 id 兜底归组。
+ * 内置包原来有一步笼统的 `Design`，与需求页的四章并列，看起来像两套流程。
+ * 现在四章按 SSDD 叫 Intent / Requirement / Design / Split（见 docs/notes/ssdd-chapters.md），
+ * 规划段直接用章名，执行段才是票跑起来之后的事。
+ * 老的自定义包没有 `group` 字段，按 id 兜底归组；旧 id（business/solution/engineering）
+ * 也留着，免得历史包里那几步掉进执行段。
  */
-const PLAN_STEP_IDS = new Set(['intent', 'business', 'solution', 'engineering', 'design', 'system'])
+const PLAN_STEP_IDS = new Set([
+  'intent',
+  'requirement',
+  'design',
+  'split',
+  // 旧 id，只读兼容
+  'business',
+  'solution',
+  'engineering',
+  'system',
+])
 const packStepGroups = computed(() => {
   const steps = (packDetail.value?.ui_steps ?? []).map((s) => ({
     id: s.id,
@@ -229,7 +241,9 @@ const packStepGroups = computed(() => {
   const groups: { key: string; title: string; steps: { id: string; label: string }[] }[] = []
   if (plan.length) {
     // 规划段真是四章才敢这么写标题：老的自定义包还在用笼统的 design 一步
-    const chapters = plan.filter((s) => ['intent', 'business', 'solution', 'engineering'].includes(s.id))
+    const chapters = plan.filter((s) =>
+      ['intent', 'requirement', 'design', 'split'].includes(s.id),
+    )
     groups.push({ key: 'plan', title: chapters.length >= 3 ? '规划 · 需求页四章' : '规划', steps: plan })
   }
   if (exec.length) groups.push({ key: 'exec', title: '执行 · 票', steps: exec })
@@ -1174,7 +1188,7 @@ const tabs = computed(() => {
           :rows="acRowList"
           :counts="acStat"
           :groups="acGroups"
-          :state-label="stage === 'business' ? '起草中' : '已冻结'"
+          :state-label="stage === 'requirement' ? '起草中' : '已冻结'"
           :acceptance="req?.acceptance"
           :busy="busy"
           :on-back="() => go('session')"

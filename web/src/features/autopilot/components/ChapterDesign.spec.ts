@@ -1,12 +1,12 @@
 import { describe, expect, it, afterEach } from 'vitest'
 import { createApp, h } from 'vue'
-import ChapterSolution from './ChapterSolution.vue'
+import ChapterDesign from './ChapterDesign.vue'
 import type { AssertionVM } from '../vm'
 
 function mount(props: Record<string, unknown>) {
   const host = document.createElement('div')
   document.body.appendChild(host)
-  const app = createApp({ render: () => h(ChapterSolution, props) })
+  const app = createApp({ render: () => h(ChapterDesign, props) })
   app.mount(host)
   return { host, app }
 }

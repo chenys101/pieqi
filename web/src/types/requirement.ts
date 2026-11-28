@@ -17,6 +17,8 @@ export type SolutionPreference = 'auto' | 'user_idea' | 'force_compare'
 export interface AcceptanceItem {
   id: string
   text: string
+  /** 属于哪个 UserCase（`UC-1 导出对账单`）；旧需求没有这个字段 */
+  usecase?: string
   verifiable?: boolean
   deferred?: boolean
   human_result?: string

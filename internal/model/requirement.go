@@ -134,6 +134,15 @@ type AcceptanceItem struct {
 	HumanResult string `json:"human_result,omitempty"`
 	// EvidenceRef 命令 + 退出码 + 摘要/日志路径（agent 写，人可改）。P0 人验 pass 也算证据。
 	EvidenceRef string `json:"evidence_ref,omitempty"`
+	// UseCase 这条 AC 属于哪个用例（`UC-1 导出对账单` 这种「编号 + 名称」）。
+	//
+	// 为什么要挂来源：AC 是「谁会用到、什么时候触发」的产物。游离的 AC 在验收期
+	// 无法判断做得对不对 —— 单看一句话，谁也说不出该在哪个场景验。SSDD 里
+	// UserCase 是第 2 章的骨架，AC 只是它下面的叶子。
+	//
+	// 旧需求没有这个字段（空串）：界面按「票覆盖」降级分组，不假装有归属。
+	UseCase string `json:"usecase,omitempty"`
+
 	// Source 谁写的："" / "human" / "agent"。
 	//
 	// 为什么要记：AC 是「怎样算完成」的判据。Agent 起草的 AC 与人工写下的 AC 混在一个

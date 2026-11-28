@@ -25,7 +25,7 @@ import type { Task } from '@/types/task'
 
 // ---------------------------------------------------------------- 章节
 
-export type ChapterKey = 'intent' | 'business' | 'solution' | 'engineering'
+export type ChapterKey = 'intent' | 'requirement' | 'design' | 'split'
 export type StageKey = ChapterKey | 'publish'
 
 export interface ChapterDef {
@@ -33,17 +33,17 @@ export interface ChapterDef {
   label: string
   /** 本章落到哪份文档（渲染结果，不是数据源） */
   doc: string
-  /** 对应 SDD 的哪一段；Intent 是 requirement 的上游 */
+  /** 对应 SDD 的哪一段（SSDD = Intent + SDD + Split） */
   sdd: string
   /** 章抬头右侧的「收敛物」名词 */
   artifact: string
 }
 
 export const CHAPTERS: ChapterDef[] = [
-  { key: 'intent', label: 'Intent', doc: 'intent.md', sdd: '—（上游）', artifact: '理解' },
-  { key: 'business', label: 'Business', doc: 'requirement.md', sdd: 'requirement', artifact: '条验收标准' },
-  { key: 'solution', label: 'Solution', doc: 'design.md', sdd: 'design', artifact: '条路径' },
-  { key: 'engineering', label: 'Engineering', doc: 'engineering.md', sdd: 'task', artifact: '张票' },
+  { key: 'intent', label: 'Intent', doc: 'intent.md', sdd: '—（SSDD 新增：对齐诉求）', artifact: '条理解' },
+  { key: 'requirement', label: 'Requirement', doc: 'requirement.md', sdd: 'requirement', artifact: '条验收标准' },
+  { key: 'design', label: 'Design', doc: 'design.md', sdd: 'design', artifact: '条路径' },
+  { key: 'split', label: 'Split', doc: 'tasks.md', sdd: 'task + DAG（SSDD 新增：拆票）', artifact: '张票' },
 ]
 
 export function chapterDef(key: ChapterKey): ChapterDef {
@@ -60,12 +60,17 @@ export function chapterDef(key: ChapterKey): ChapterDef {
 export function normalizeStage(raw: string | undefined): StageKey {
   switch ((raw ?? '').trim().toLowerCase()) {
     case 'business':
-      return 'business'
+    case 'requirement':
+    case 'usecase':
+      return 'requirement'
     case 'system':
     case 'solution':
-      return 'solution'
+    case 'design':
+      return 'design'
     case 'engineering':
-      return 'engineering'
+    case 'task':
+    case 'split':
+      return 'split'
     case 'review':
     case 'publish':
       return 'publish'
@@ -82,11 +87,11 @@ export function stageIndex(s: StageKey): number {
 /**
  * 下一章。
  *
- * 到 Engineering 就停：那一章的推进是「确认改动点」（publish + 物化），不是过门。
- * 所以 solution → engineering 给按钮，engineering / publish 返回 `null`（本页不给）。
+ * 到 Split 就停：那一章的推进是「确认票与执行图」（publish + 物化），不是过门。
+ * 所以 design → split 给按钮，split / publish 返回 `null`（本页不给）。
  */
 export function nextChapter(s: StageKey): ChapterKey | null {
-  if (s === 'engineering' || s === 'publish') return null
+  if (s === 'split' || s === 'publish') return null
   const next = CHAPTERS[stageIndex(s) + 1]
   return next ? next.key : null
 }
@@ -99,15 +104,15 @@ export function nextChapter(s: StageKey): ChapterKey | null {
  *     否则用户在 Intent 里写第一条断言，章就自己跳到 Business，他刚写的那句立刻
  *     被折进「已过章」里看不见了。
  *   · stage 是空串（agent 只写了内容没写 stage）→ 按已有数据推导：
- *     有 nodes → Engineering；有 assertions → Business；否则 Intent。
+ *     有 nodes → Split；有 assertions → Requirement；否则 Intent。
  *     为什么敢推：这两样都是真写进去的结构，不是前端猜的。
  */
 export function currentStage(draft: PlanDraft | undefined): StageKey {
   if (!draft) return 'intent'
   const raw = (draft.stage ?? '').trim()
   if (raw !== '') return normalizeStage(raw)
-  if ((draft.nodes?.length ?? 0) > 0) return 'engineering'
-  if ((draft.assertions?.length ?? 0) > 0) return 'business'
+  if ((draft.nodes?.length ?? 0) > 0) return 'split'
+  if ((draft.assertions?.length ?? 0) > 0) return 'requirement'
   return 'intent'
 }
 
@@ -165,8 +170,8 @@ export function buildStages(input: StageBarInput): StageItem[] {
 function stageNote(key: ChapterKey, state: StageState, input: StageBarInput): string | undefined {
   const round = input.rounds?.[key]
   if (state === 'cur' && round) return `第 ${round} 轮`
-  if (state === 'todo' && key === 'solution') return '含系统影响'
-  if (state === 'todo' && key === 'engineering') return '确认改动点'
+  if (state === 'todo' && key === 'design') return '方案与验法'
+  if (state === 'todo' && key === 'split') return '票与执行图'
   const n = countOf(key, input)
   if (n > 0) return `${n} ${chapterDef(key).artifact}`
   return undefined
@@ -176,8 +181,8 @@ function countOf(key: ChapterKey, input: StageBarInput): number {
   const assertions = input.assertions ?? []
   const nodes = input.nodes ?? []
   if (key === 'intent') return assertions.filter((a) => a.kind === 'decision' || a.kind === 'assumption').length
-  if (key === 'business') return assertions.filter((a) => a.kind === 'open_question').length
-  if (key === 'engineering') return nodes.length
+  if (key === 'requirement') return assertions.filter((a) => a.kind === 'open_question').length
+  if (key === 'split') return nodes.length
   return 0
 }
 
@@ -239,6 +244,8 @@ export type AcState = 'ok' | 'defaulted' | 'pending' | 'bad'
 export interface AcRowVM {
   id: string
   text: string
+  /** 属于哪个 UserCase（`UC-1 导出对账单`）；旧需求为空 */
+  usecase?: string
   state: AcState
   verifiable: boolean
   /** 覆盖它的票（标题） */
@@ -280,6 +287,7 @@ export function acRows(
     return {
       id: it.id,
       text: it.text,
+      usecase: (it.usecase || '').trim(),
       state,
       verifiable: it.verifiable !== false,
       covering: uniq(coveringTasks.map((t) => t.title)),
@@ -301,14 +309,18 @@ export interface AcGroupVM {
 }
 
 /**
- * 文档面分组：**按覆盖它的改动点分组**，没有票覆盖的单独一组。
+ * 文档面分组。**两套口径，按数据有没有说话**：
  *
- * 为什么不用「会话 / 管理 / 迁移 / 非功能」那种业务分组：`AcceptanceItem`
- * 没有 group 字段（后端缺口），前端编一组分类就是造假。按改动点分组是
- * 设计文档自己要求的（「分组与票链同构，才可能双向反查」），而且完全由
- * `covers_ac` 算出来，点一下就落到票上。
+ * 1. 有 UseCase（SSDD 第 2 章的正常形态）→ 按用例分组。用例是需求章的骨架，
+ *    AC 只是它下面的叶子；按用例看才能回答「这个场景怎么算通过」。
+ * 2. 没有 UseCase（老需求，字段是后加的）→ 退回按覆盖它的改动点分组，
+ *    没有票覆盖的单独一组。这是设计文档自己要求的「分组与票链同构，才可能
+ *    双向反查」，完全由 `covers_ac` 算出来，点一下就落到票上。
+ *
+ * 不编第三套分类：给旧数据造「会话 / 管理 / 迁移」这种业务分组等于造假。
  */
 export function groupAcceptance(rows: AcRowVM[], changePoints: ChangePointVM[]): AcGroupVM[] {
+  if (rows.some((r) => !!r.usecase)) return groupByUsecase(rows)
   const byGroup = new Map<string, AcRowVM[]>()
   const orphan: AcRowVM[] = []
   for (const r of rows) {
@@ -344,6 +356,39 @@ export function groupAcceptance(rows: AcRowVM[], changePoints: ChangePointVM[]):
   }
   if (groups.length === 0 && rows.length > 0) {
     groups.push({ key: 'all', title: '验收标准', total: rows.length, rows })
+  }
+  return groups
+}
+
+/** 按 UserCase 分组：顺序＝AC 在文档里第一次出现的顺序，不重排。 */
+function groupByUsecase(rows: AcRowVM[]): AcGroupVM[] {
+  const order: string[] = []
+  const byUC = new Map<string, AcRowVM[]>()
+  const orphan: AcRowVM[] = []
+  for (const r of rows) {
+    const uc = (r.usecase || '').trim()
+    if (!uc) {
+      orphan.push(r)
+      continue
+    }
+    if (!byUC.has(uc)) {
+      byUC.set(uc, [])
+      order.push(uc)
+    }
+    byUC.get(uc)!.push(r)
+  }
+  const groups: AcGroupVM[] = order.map((uc) => {
+    const list = byUC.get(uc) ?? []
+    return { key: 'uc-' + uc, title: uc, total: list.length, rows: list }
+  })
+  if (orphan.length > 0) {
+    groups.push({
+      key: 'uc-none',
+      title: '未归入 UserCase',
+      total: orphan.length,
+      rows: orphan,
+      hint: '每条 AC 都该挂在某个用例下 —— 游离的 AC 在验收期说不清该在哪个场景验',
+    })
   }
   return groups
 }

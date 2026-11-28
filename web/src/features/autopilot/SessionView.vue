@@ -12,10 +12,10 @@ import ApDecidedFolds from './components/ApDecidedFolds.vue'
 import ApGate from './components/ApGate.vue'
 import ApInheritedPlan from './ApInheritedPlan.vue'
 import ApMsg from './components/ApMsg.vue'
-import ChapterBusiness from './components/ChapterBusiness.vue'
-import ChapterEngineering from './components/ChapterEngineering.vue'
+import ChapterDesign from './components/ChapterDesign.vue'
 import ChapterIntent from './components/ChapterIntent.vue'
-import ChapterSolution from './components/ChapterSolution.vue'
+import ChapterRequirement from './components/ChapterRequirement.vue'
+import ChapterSplit from './components/ChapterSplit.vue'
 import type { ApArtifactItem, ApChip, ApOption } from './types'
 import type {
   AcCounts,
@@ -100,7 +100,7 @@ const emit = defineEmits<{
   openDocFile: [name: string]
 }>()
 
-const order: ChapterKey[] = ['intent', 'business', 'solution', 'engineering']
+const order: ChapterKey[] = ['intent', 'requirement', 'design', 'split']
 
 /** 主会话状态一句话：在跑 / 等你批 / 上一轮结束可以接着聊 */
 const planStatus = computed(() => {
@@ -144,11 +144,11 @@ const blocks = computed<Block[]>(() => {
 function gateLabel(prev: ChapterKey): string {
   const d = chapterDef(prev)
   if (prev === 'intent') return `Intent 通过 · ${props.assertions.length} 条理解`
-  if (prev === 'business') {
+  if (prev === 'requirement') {
     const pend = props.acCounts.pending
-    return `Business 通过 · ${props.acCounts.all} 条标准${pend ? ` · 还有 ${pend} 条待定` : ''}`
+    return `Requirement 通过 · ${props.acCounts.all} 条标准${pend ? ` · 还有 ${pend} 条待定` : ''}`
   }
-  if (prev === 'solution') return `Solution 通过`
+  if (prev === 'design') return `Design 通过`
   return `${d.label} 通过`
 }
 
@@ -159,15 +159,15 @@ function chapterText(key: ChapterKey): string {
       ? `先说我的理解，你看哪句不对。其中 ${guest} 条是我替你定的，单独标着。`
       : '先说我的理解，你看哪句不对。读完需求再问你，不用从零描述一遍。'
   }
-  if (key === 'business') {
-    return `按改动点分组，一共 ${props.acCounts.all} 条验收标准。整份落在 requirement.md，不在会话里展开；这里只问会影响拆票的那几条。`
+  if (key === 'requirement') {
+    return `用例与验收标准：用例是骨架，一共 ${props.acCounts.all} 条标准挂在下面。整份落在 requirement.md，不在会话里展开；这里只问会影响产品行为的那几条。`
   }
-  if (key === 'solution') {
-    return '方案这一章：系统影响面与已定取舍。真有取舍才给你两条路，没有就直说没有。'
+  if (key === 'design') {
+    return '设计这一章：现状约束、方案与取舍、每条 AC 的验法。方案数由复杂度定，只有一条路就直说没得选。'
   }
   const n = props.tickets.length
   return n
-    ? `拆成 ${props.changePoints.length} 个改动点、${n} 张票。确认后会话就分叉，每票一条独立会话，所以要你点头。`
+    ? `拆成 ${props.changePoints.length} 个改动点、${n} 张票，再聚合成执行节点（多张票可以同一个节点跑）。确认后会话就分叉，所以要你点头。`
     : '还没有拆出票。计划里没有节点时，这一章不会让你确认。'
 }
 
@@ -191,7 +191,8 @@ const nextLabel = computed(() => {
 const advanceBlocked = computed(() => {
   if (!nextLabel.value) return ''
   if (props.stage === 'intent' && props.assertions.length === 0) return '这一章还没有一条理解：先在下面写一句'
-  if (props.stage === 'business' && props.acCounts.all === 0) return '还没有验收标准：去需求文档写一条（拆票必须有 AC）'
+  if (props.stage === 'requirement' && props.acCounts.all === 0)
+    return '还没有验收标准：先去需求文档把用例和它的 AC 写出来（拆票必须有 AC）'
   return ''
 })
 const canAdvance = computed(() => !!nextLabel.value && !advanceBlocked.value && !props.starting)
@@ -241,7 +242,7 @@ const artifacts = computed<ApArtifactItem[]>(() => {
     }))
   }
   // 继承来的规划：四章里只有 requirement.md 真的有内容（AC），
-  // 写「未生成」等于骗人；engineering.md 只有提案，写「已冻结」也是骗人。
+  // 写「未生成」等于骗人；tasks.md 只有提案，写「已冻结」也是骗人。
   const inh = props.inherited
   if (inh) {
     const all = props.acCounts.all
@@ -253,11 +254,11 @@ const artifacts = computed<ApArtifactItem[]>(() => {
       { name: 'design.md', meta: '未生成', state: 'next' as const },
       inh.proposalTitles.length
         ? {
-            name: 'engineering.md',
+            name: 'tasks.md',
             meta: `${inh.proposalTitles.length} 张票提案 · 待确认`,
             state: 'draft' as const,
           }
-        : { name: 'engineering.md', meta: '还没有票', state: 'next' as const },
+        : { name: 'tasks.md', meta: '还没有票', state: 'next' as const },
     ]
   }
   const out: ApArtifactItem[] = []
@@ -273,28 +274,31 @@ const artifacts = computed<ApArtifactItem[]>(() => {
 
 function curMeta(key: ChapterKey): string {
   if (key === 'intent') return `${props.assertions.length} 条理解${ask.value ? ' · 1 个待定' : ' · 未过门'}`
-  if (key === 'business') {
-    return `${props.acCounts.all} 条 · ${props.acCounts.ok} 已定 · ${props.acCounts.defaulted} 按默认`
+  if (key === 'requirement') {
+    // 用例数只从真数据算（老需求没有 usecase，就不显示这一段，不编）
+    const uc = new Set(props.acRows.map((r) => (r.usecase ?? '').trim()).filter(Boolean)).size
+    const head = uc ? `${uc} 个用例 · ` : ''
+    return `${head}${props.acCounts.all} 条 · ${props.acCounts.ok} 已定 · ${props.acCounts.defaulted} 按默认`
   }
-  if (key === 'solution') return '取舍与系统影响面'
+  if (key === 'design') return '方案、取舍与每条 AC 的验法'
   return `${props.changePoints.length} 个改动点 · ${props.tickets.length} 张票`
 }
 
 // 输入框的占位文案与 chips 随章变化 —— chips 是「当前上下文能说的三句话」，不是快捷菜单。
 const composerPlaceholder = computed(() => {
   if (ask.value) return `回 ${ask.value.id}，或直接说你的要求…`
-  if (props.stage === 'engineering') return '改哪一组，或直接说「第 3 组拆成 3 张」…'
-  if (props.stage === 'solution') return '选一条路，或者说「先给我看影响面」…'
-  if (props.stage === 'business') return '回某一条标准，或直接说标准要改成什么…'
+  if (props.stage === 'split') return '改哪一组，或直接说「第 3 组拆成 3 张」…'
+  if (props.stage === 'design') return '选一条路，或者说「先给我看影响面」…'
+  if (props.stage === 'requirement') return '回某一条标准，或直接说某个用例漏了什么…'
   return '先说你已经确定的约束，我会一起考虑…'
 })
 
 const composerChips = computed<ApChip[]>(() => {
-  if (props.stage === 'engineering') {
+  if (props.stage === 'split') {
     return [{ label: '@ 改动点 1', fill: '@ 改动点 1 ' }, { label: '拆细一点' }, { label: '可以开始' }]
   }
-  if (props.stage === 'solution') return [{ label: '先说代价' }, { label: '都可以' }]
-  if (props.stage === 'business') {
+  if (props.stage === 'design') return [{ label: '先说代价' }, { label: '都可以' }]
+  if (props.stage === 'requirement') {
     const p = props.acRows.find((r) => r.state === 'pending')
     return p ? [{ label: `@ ${p.id}`, fill: `@ ${p.id} ` }, { label: '按默认就行' }] : [{ label: '按默认就行' }]
   }
@@ -361,8 +365,8 @@ const composerChips = computed<ApChip[]>(() => {
       <template v-for="(b, i) in blocks" :key="b.key">
         <ApGate v-if="b.gateLabel" :label="b.gateLabel" />
         <ApMsg
-          :who="b.key === 'engineering' && blockers.length ? '!' : 'P'"
-          :name="b.key === 'engineering' && blockers.length ? '不能开始' : 'pieqi'"
+          :who="b.key === 'split' && blockers.length ? '!' : 'P'"
+          :name="b.key === 'split' && blockers.length ? '不能开始' : 'pieqi'"
           :meta="[`${chapterDef(b.key).label} · 第 1 轮`]"
           :chip="b.passed ? undefined : '刚刚'"
           :dim="b.passed"
@@ -376,20 +380,20 @@ const composerChips = computed<ApChip[]>(() => {
           <template v-else>
             {{ b.text }}
             <ChapterIntent v-if="b.key === 'intent'" :assertions="assertions" />
-            <ChapterBusiness
-              v-else-if="b.key === 'business'"
+            <ChapterRequirement
+              v-else-if="b.key === 'requirement'"
               :rows="acRows"
               :counts="acCounts"
               :group-summary="groupSummary"
               :open-doc="() => emit('openDoc')"
             />
-            <ChapterSolution
-              v-else-if="b.key === 'solution'"
+            <ChapterDesign
+              v-else-if="b.key === 'design'"
               :assertions="assertions"
               :preference="solutionPreference"
               :idea="solutionIdea"
             />
-            <ChapterEngineering
+            <ChapterSplit
               v-else
               :change-points="changePoints"
               :checks="checks"
@@ -411,7 +415,7 @@ const composerChips = computed<ApChip[]>(() => {
             <div v-else-if="advanceBlocked" class="nextgate quiet">
               <span class="why">{{ advanceBlocked }}</span>
               <!-- 缺 AC 的出口是需求文档（本页就能编辑，不再跳旧版） -->
-              <button v-if="stage === 'business'" class="link" type="button" @click="emit('openDoc')">
+              <button v-if="stage === 'requirement'" class="link" type="button" @click="emit('openDoc')">
                 去写标准
               </button>
             </div>

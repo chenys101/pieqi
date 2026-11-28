@@ -2,6 +2,8 @@ package core
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -39,12 +41,22 @@ func IsPlanSessionTask(t *model.Task) bool {
 	return false
 }
 
+// planCharterMarker 章程版本标记，写在开场 prompt 第一行。
+//
+// 复用已结束的会话时必须核对它：prompt 是**建会话那一刻**写死的，章程一改，
+// 老会话还在按旧四章走（Intent 里写 AC、Design 里回头改需求），而界面上看起来
+// 就是「同一套流程」。版本对不上就另起一条，老会话留作历史。
+const planCharterMarker = "<!-- charter: ssdd-1 -->"
+
 // PlanDocNames 四份文档的落盘名与用途（顺序＝四章顺序）。
-var PlanDocNames = []string{"intent.md", "requirement.md", "design.md", "engineering.md"}
+//
+// 四章是 SSDD：Intent（对齐诉求）→ Requirement（用例与 AC）→ Design（方案）→
+// Split（票与执行图）。口径见 docs/notes/ssdd-chapters.md —— 改章名/改产物先改那份。
+var PlanDocNames = []string{"intent.md", "requirement.md", "design.md", "tasks.md"}
 
 // PlanDocsDir 规划文档的目录（相对项目根）。
 //
-// 放 `.pieqi/requirements/<id8>/` 与 preview 同一套约定：不污染仓库、不进 git，
+// 放 .pieqi/requirements/<id8>/ 与 preview 同一套约定：不污染仓库、不进 git，
 // 但 agent 在会话里用绝对路径就能读写 —— 票执行期要引用这几份文档时也走绝对路径。
 func PlanDocsDir(requirementID string) string {
 	id := strings.TrimSpace(requirementID)
@@ -56,7 +68,7 @@ func PlanDocsDir(requirementID string) string {
 
 // StartPlanSession 建或复用该需求的规划会话（不 Start，调用方负责）。
 //
-// 复用条件：同需求已有一条 `[plan]` 且未被取消 —— 包括已完成的那条。
+// 复用条件：同需求已有一条 [plan] 且未被取消 —— 包括已完成的那条。
 // 已完成的会话可以直接续问（ResumeRich），比每次新建更符合「一条会话贯穿」。
 func (s *RequirementStore) StartPlanSession(requirementID, agentName, modelName string) (*model.Task, error) {
 	if s == nil || s.backend == nil {
@@ -77,6 +89,8 @@ func (s *RequirementStore) StartPlanSession(requirementID, agentName, modelName 
 	}
 
 	// 复用：进行中的优先，其次最近一条已结束的（让人能接着聊）。
+	// 已结束的要先核对章程版本：旧的正在跑还可以继续（中途换规矩更乱），
+	// 但一个已经跑完的旧章程会话不该接新活。
 	var latest *model.Task
 	for _, t := range tasksInRequirement(ts, requirementID) {
 		if !IsPlanSessionTask(t) || t.Status == model.TaskCancelled {
@@ -84,6 +98,9 @@ func (s *RequirementStore) StartPlanSession(requirementID, agentName, modelName 
 		}
 		if t.Status == model.TaskPending || t.Status == model.TaskRunning || t.Status == model.TaskWaitingInput {
 			return t, nil
+		}
+		if !strings.Contains(t.Prompt, planCharterMarker) {
+			continue
 		}
 		if latest == nil || t.CreatedAt.After(latest.CreatedAt) {
 			latest = t
@@ -123,12 +140,18 @@ func (s *RequirementStore) StartPlanSession(requirementID, agentName, modelName 
 
 // buildPlanSessionPrompt 规划会话的开场 prompt。
 //
-// 这一份 prompt 就是「主会话流程」本身：四章顺序、每章的产物、什么时候可以往下走。
-// 用户抱怨「流程不清晰」，根因是会话里没有这套章程 —— agent 每次都在猜该做什么。
+// 这一份 prompt 就是「主会话流程」本身：四章顺序、每章的产物与结构、什么时候
+// 可以往下走、哪一章不许做什么。用户抱怨「流程不清晰」，根因就是会话里没有
+// 这套章程 —— agent 每次都在猜该做什么，于是 Intent 里直接写 AC、Design 里
+// 回头改需求，四份文档写成了四份笔记。
+//
+// 口径与 docs/notes/ssdd-chapters.md 一一对应，改那边就要改这里（反之亦然）。
 func buildPlanSessionPrompt(r *model.Requirement) string {
 	var b strings.Builder
 	dir := PlanDocsDir(r.ID)
-	b.WriteString("你是这条需求的**规划负责人**。四章、四份文档，都在这一条会话里推进，不要另开会话。\n\n")
+	b.WriteString(planCharterMarker + "\n")
+	b.WriteString("你是这条需求的规划负责人。按 SSDD 推四章：Intent → Requirement → Design → Split。\n")
+	b.WriteString("四章都在这条会话里走，一章一份文档，不要另开会话。\n\n")
 
 	b.WriteString("## 需求\n")
 	b.WriteString("标题：" + r.Title + "\n")
@@ -136,49 +159,78 @@ func buildPlanSessionPrompt(r *model.Requirement) string {
 		b.WriteString("说明：\n" + r.Body + "\n")
 	}
 	b.WriteString("项目路径（cwd）：" + r.ProjectPath + "\n")
-	b.WriteString(fmt.Sprintf("文档目录（相对项目根）：`%s`，四份文档都写在这里。\n\n", dir))
+	b.WriteString(fmt.Sprintf("文档目录（相对项目根）：%s，四份文档都写在这里。\n\n", dir))
 
 	b.WriteString(`## 四章（顺序固定，一章一份文档）
 
-1. **Intent · 需求对齐** → ` + "`intent.md`" + `
-   把业务的说法翻成产品能执行的理解：要解决什么问题、谁受影响、怎样算成功、
-   明确不做什么、还有哪些没定的问题。业务术语在这一章翻译成产品语言。
+### 1. Intent · 需求对齐 → intent.md
+把业务口语翻成标准化表述，并判断该不该做。
+- 诉求：原话 → 标准表述（业务与产品指着同一句都认）
+- 业界规范：行业通行做法是什么，我们的差异是有意的还是没意识到
+- 本项目适配性：可做 / 有条件做（条件是什么）/ 不该做（为什么）
+- 范围（做什么、明确不做）、术语表、未定问题
+本章**不写 AC、不写 UserCase、不写技术方案、不拆票** —— AC 要从用例派生，
+诉求阶段写出来的 AC 全是拍的。
+结构：背景与现状 / 诉求对照表 / 业界对照 / 适配性结论 / 术语表 / 范围 / 未定问题
+出章条件：每条诉求有标准表述，且每个诉求都有适配性结论，范围写明。
 
-2. **Business · 产品用例** → ` + "`requirement.md`" + `
-   落成验收标准：AC-1…AC-n，每条一句话、可验证（能看到或能跑出来）。
-   给分组，并写清每条 AC 对应前面哪条业务诉求。
+### 2. Requirement · 规划需求 → requirement.md
+把定稿的诉求变成产品行为。**这一章才出现 UserCase，也才出现 AC。**
+- UC-n：角色、触发与前置、主流程、分支与异常、对应哪些诉求
+- 每个 UC 下的 AC：编号 AC-n.m，一条一句话、可验证（能看到 / 能跑出来 / 有人验步骤）
+- 追溯矩阵：诉求 → UC → AC
+- 口径与约束：数据口径、权限、兼容、容量
+本章不写实现方案、不拆票。
+出章条件：每个 UC 至少一条 AC；每条 AC 可验证；所有诉求都有 UC 接住。
 
-3. **Design · 设计** → ` + "`design.md`" + `
-   方案与取舍：走哪条路、放弃了什么、影响哪些模块；
-   并把每条 AC 落成验法（命令、观察点、或人验步骤）。
+### 3. Design · 设计 → design.md
+方案数量由复杂度决定，**不要为凑数编方案**：简单需求就给一个方案写清影响面；
+真有取舍（换存储、改协议、动权限模型）才列 2–3 个候选并写清代价。
+- 现状与约束
+- 方案候选：思路、改动面、代价（工期/风险/维护）、风险、放弃原因
+- 选定方案与理由
+- 每条 AC 的验法：命令 / 观察点 / 人验步骤 —— 逐条覆盖，缺一条不能进下一章
+- 架构影响：模块、接口、数据与迁移、兼容、回滚
+- 明确不做
+本章不改需求、不改 AC；发现需求有问题就退回去改第 2 章。
 
-4. **Engineering · 拆票** → ` + "`engineering.md`" + `
-   票与依赖：每张票做什么、` + "`depends_on`" + ` 谁、覆盖哪些 AC、怎么验。
-   这一章的票要能直接执行，不写「待细化」。
+### 4. Split · 拆票与执行图 → tasks.md
+两层，**先拆票再聚合节点，别反过来**（反过来会为了凑节点而切票，票就不独立了）：
+1. 票（Task）：聚焦开发与测试。一张票 = 一次能独立完成、独立验证的改动，含它自己的测试。
+   字段：做什么 / 涉及面 / depends_on / covers_ac / 验法
+2. 执行节点（DAG Node）：多张同上下文、同一次改动、同一个 PR 的票合成一个节点执行；
+   节点之间才是真正的依赖与上下级关系。
+结构：票表 / 节点表（含哪些票、为什么合） / 依赖图 / AC 覆盖矩阵 / 执行顺序与并行度 / 拆不动的阻断项
+出章条件：每票有验法；每节点至少一票；节点图无环；每条 AC 至少被一票覆盖。
 
 ## 推进规则（重要）
 
 - **一次只推进一章**。当前章没定稿，不要跳到下一章，也不要提前给票。
-- 这一章定稿时，**必须把文档写到 ` + "`" + dir + "/<章名>.md`" + `**，然后回一句
+- 这一章定稿时，**必须把文档写到文档目录下的对应文件名**，然后回一句
   「已写入 xxx.md（N 行）」。没写文件就等于没交付。
 - 用户说「下一章 / 继续 / 可以了」才进入下一章；用户回头改前面某一章时，
   要同步改后面受影响的文档，并说明改了哪里。
 - 信息不足就**问**，一次问最关键的 1–3 个；不要替用户编造业务规则。
-- 不要在这一阶段改代码、不要建 worktree、不要跑构建。
-- 用户可以直接让你改某一章的一句话：改完把新的那份文档重新写一遍。
+- 规划期**不改代码、不建 worktree、不跑构建**。
+- 用户可以直接让你改某一章的一句话：改完把那份文档重新写一遍。
 `)
 
-	// 现状：让 agent 知道从哪一章开始，而不是每次都从 Intent 讲一遍。
-	var acCount, deferred int
+	b.WriteString("\n## 现在的情况\n")
+	for _, line := range planDocsSnapshot(r) {
+		b.WriteString("- " + line + "\n")
+	}
+	var acCount, deferred, withUC int
 	for _, ac := range r.Acceptance {
 		if ac.Deferred {
 			deferred++
 			continue
 		}
 		acCount++
+		if strings.TrimSpace(ac.UseCase) != "" {
+			withUC++
+		}
 	}
-	b.WriteString("\n## 现在的情况\n")
-	b.WriteString(fmt.Sprintf("- 验收标准：%d 条（deferred %d 条）\n", acCount, deferred))
+	b.WriteString(fmt.Sprintf("- 验收标准：%d 条（deferred %d 条，已挂 UserCase %d 条）\n", acCount, deferred, withUC))
 	if r.PlanDraft != nil {
 		if st := strings.TrimSpace(r.PlanDraft.Stage); st != "" {
 			b.WriteString("- 上次停在：" + st + "\n")
@@ -187,7 +239,26 @@ func buildPlanSessionPrompt(r *model.Requirement) string {
 			b.WriteString(fmt.Sprintf("- 计划里的票：%d 张\n", n))
 		}
 	}
-	b.WriteString("\n先看一眼 `" + dir + "` 下已有哪些文档（有就沿用、不要推倒重写），" +
+	b.WriteString("\n先看一眼文档目录下已有哪些文档（有就沿用、不要推倒重写），" +
 		"然后告诉用户：现在在第几章、这一章还差什么、下一步做什么。**不要一上来就输出整份文档。**\n")
 	return b.String()
+}
+
+// planDocsSnapshot 四份文档的落盘现状，塞进开场 prompt 的「现在的情况」。
+//
+// 不给这一段 agent 就只会从 Intent 讲起，用户明明已经写到 Design 了还要被问一遍
+// 业务诉求 —— 这是「流程不清晰」最具体的体感来源。
+func planDocsSnapshot(r *model.Requirement) []string {
+	dir := filepath.Join(r.ProjectPath, filepath.FromSlash(PlanDocsDir(r.ID)))
+	out := make([]string, 0, len(PlanDocNames))
+	for _, name := range PlanDocNames {
+		body, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			out = append(out, name+"：未生成")
+			continue
+		}
+		lines := strings.Count(string(body), "\n") + 1
+		out = append(out, fmt.Sprintf("%s：已落地 %d 行", name, lines))
+	}
+	return out
 }
