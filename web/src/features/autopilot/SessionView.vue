@@ -152,6 +152,17 @@ function gateLabel(prev: ChapterKey): string {
   return `${d.label} 通过`
 }
 
+/**
+ * 拆票章的计数口径：一行是节点还是票，只看数据里节点带不带 tickets。
+ * 章节说明与文档卡片共用这一处 —— 两处各算一遍必然分叉（曾出现
+ * 「9 个改动点、11 张票」配「11 个节点 · 18 张票」）。
+ */
+const splitTally = computed(() => {
+  const inner = props.tickets.reduce((n, t) => n + (t.tickets?.length ?? 0), 0)
+  if (inner) return { unit: '个执行节点', count: props.tickets.length, tickets: inner }
+  return { unit: '个改动点', count: props.changePoints.length, tickets: props.tickets.length }
+})
+
 function chapterText(key: ChapterKey): string {
   if (key === 'intent') {
     const guest = props.assertions.filter((a) => a.state === 'defaulted').length
@@ -165,9 +176,9 @@ function chapterText(key: ChapterKey): string {
   if (key === 'design') {
     return '设计这一章：现状约束、方案与取舍、每条 AC 的验法。方案数由复杂度定，只有一条路就直说没得选。'
   }
-  const n = props.tickets.length
-  return n
-    ? `拆成 ${props.changePoints.length} 个改动点、${n} 张票，再聚合成执行节点（多张票可以同一个节点跑）。确认后会话就分叉，所以要你点头。`
+  const t = splitTally.value
+  return t.tickets
+    ? `拆成 ${t.count} ${t.unit}、${t.tickets} 张票${t.unit === '个执行节点' ? '（节点内的票可以同一次跑）' : '，再聚合成执行节点'}。确认后会话就分叉，所以要你点头。`
     : '还没有拆出票。计划里没有节点时，这一章不会让你确认。'
 }
 
@@ -281,13 +292,9 @@ function curMeta(key: ChapterKey): string {
     return `${head}${props.acCounts.all} 条 · ${props.acCounts.ok} 已定 · ${props.acCounts.defaulted} 按默认`
   }
   if (key === 'design') return '方案、取舍与每条 AC 的验法'
-  // 一行一节点还是一行一票看数据：节点带 tickets 时是「9 个节点 · 16 张票」，
-  // 只报节点数会把票数说没了（16 张票塞进 9 个节点，数不出来）。
-  const innerTickets = props.tickets.reduce((n, t) => n + (t.tickets?.length ?? 0), 0)
-  if (innerTickets) {
-    return `${props.tickets.length} 个节点 · ${innerTickets} 张票`
-  }
-  return `${props.changePoints.length} 个改动点 · ${props.tickets.length} 张票`
+  // 一行一节点还是一行一票看数据：只报节点数会把票数说没了。
+  const t = splitTally.value
+  return `${t.count} ${t.unit} · ${t.tickets} 张票`
 }
 
 // 输入框的占位文案与 chips 随章变化 —— chips 是「当前上下文能说的三句话」，不是快捷菜单。
