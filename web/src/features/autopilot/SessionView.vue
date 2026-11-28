@@ -64,6 +64,19 @@ const props = defineProps<{
    * 有值时只留需求正文 + 拆票卡 —— 下一步该做什么，一张卡说清楚。
    */
   blank?: boolean
+  /**
+   * 主会话（`[plan]`）。四章都该在这一条会话里推进。
+   *
+   * 没有它的时候界面只有四章模板，用户不知道该从哪开口 —— 这就是「流程不清晰」
+   * 的直接来源。所以这里给一个明确的入口，而不是让他猜。
+   */
+  planSession?: { id: string; status: string; title: string } | null
+  planBusy?: boolean
+  /**
+   * 四份文档的真实落盘状态（GET /docs）。有值时「本章产物」以它为准 ——
+   * 这是「这一章到底有没有文档」的唯一事实；没有时才退回按结构推算。
+   */
+  docs?: { name: string; exists: boolean; lines?: number; error?: string }[]
 }>()
 
 const emit = defineEmits<{
@@ -80,10 +93,26 @@ const emit = defineEmits<{
   openTickets: []
   /** 打开某条编排会话（拆分 / AC 起草）的原文 */
   openSession: [taskId: string]
-  /** 打开泳道编辑器确认这批提案（继承形态从「这次拿到了什么」直接给出口） */
+  /** 建/打开主会话（规划会话） */
+  startPlan: []
+  openPlan: [taskId: string]
+  /** 看某份文档全文 */
+  openDocFile: [name: string]
 }>()
 
 const order: ChapterKey[] = ['intent', 'business', 'solution', 'engineering']
+
+/** 主会话状态一句话：在跑 / 等你批 / 上一轮结束可以接着聊 */
+const planStatus = computed(() => {
+  const s = props.planSession?.status
+  if (!s) return ''
+  if (s === 'running' || s === 'pending') return '正在跑'
+  if (s === 'waiting_input') return '等你批一下'
+  if (s === 'completed') return '上一轮已结束，可以接着聊'
+  if (s === 'failed') return '上一轮失败了，可以重开'
+  if (s === 'cancelled') return '已取消'
+  return s
+})
 const curIndex = computed(() => {
   if (props.stage === 'publish') return order.length
   return Math.max(0, order.indexOf(props.stage as ChapterKey))
@@ -200,6 +229,17 @@ watch(() => [props.stage, ask.value?.id, props.changePoints.length], toBottom, {
 
 /** 右侧产物：只列这一章与已冻结的那些 */
 const artifacts = computed<ApArtifactItem[]>(() => {
+  // 有真实落盘状态就以它为准：四章到底有没有文档，只有文件系统说了算。
+  // 之前这里是按「章有没有过门」推算的，于是 intent.md / design.md 永远写「未生成」。
+  if (props.docs?.length) {
+    return props.docs.map((d) => ({
+      name: d.name,
+      meta: d.exists ? `${d.lines ?? 0} 行 · 已落地` : d.error ? `读不出来：${d.error}` : '未生成',
+      state: d.exists ? ('frozen' as const) : ('next' as const),
+      open: d.exists ? () => emit('openDocFile', d.name) : undefined,
+      openLabel: '看全文',
+    }))
+  }
   // 继承来的规划：四章里只有 requirement.md 真的有内容（AC），
   // 写「未生成」等于骗人；engineering.md 只有提案，写「已冻结」也是骗人。
   const inh = props.inherited
@@ -265,6 +305,30 @@ const composerChips = computed<ApChip[]>(() => {
 <template>
   <div class="conv">
     <div ref="thr" class="cvthr">
+      <!-- 主会话：四章都该在这一条会话里推进。没有它的时候，下面那四段模板
+           就是全部内容 —— 用户只能对着模板猜从哪开口。 -->
+      <div class="plancard">
+        <div class="pc-l">
+          <div class="pc-t">
+            主会话
+            <span v-if="planSession" class="pc-s">{{ planStatus }}</span>
+          </div>
+          <div class="pc-d">
+            <template v-if="planSession">
+              需求对齐 → 产品用例 → 设计 → 拆票，四份文档都在这条会话里落地。
+            </template>
+            <template v-else>
+              四章现在还没有内容。开一条主会话，从需求对齐开始，把四份文档逐份写出来。
+            </template>
+          </div>
+        </div>
+        <button v-if="planSession" class="btn primary" type="button" @click="emit('openPlan', planSession.id)">
+          打开主会话 →
+        </button>
+        <button v-else class="btn primary" type="button" :disabled="planBusy" @click="emit('startPlan')">
+          {{ planBusy ? '正在开…' : '开始规划' }}
+        </button>
+      </div>
       <ApMsg v-if="reqBody" me dim who="你" name="你" :meta="['刚提交需求']">
         <div class="cvbub">{{ reqBody }}</div>
       </ApMsg>

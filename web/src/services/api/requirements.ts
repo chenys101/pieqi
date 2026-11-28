@@ -1,4 +1,4 @@
-import { request } from './client'
+import { request, requestText } from './client'
 import type {
   AcceptanceItem,
   ConfirmResult,
@@ -241,4 +241,57 @@ export async function publishPlan(
       force: !!opts?.force,
     },
   })
+}
+
+// ---------------------------------------------------------------- 规划会话 + 四份文档
+
+/** 一份规划文档的落盘状态（不存在也是合法状态）。 */
+export interface PlanDoc {
+  name: string
+  rel_path: string
+  abs_path: string
+  exists: boolean
+  bytes?: number
+  lines?: number
+  updated_at?: string
+  excerpt?: string
+  error?: string
+}
+
+export interface PlanDocsResult {
+  dir: string
+  docs: PlanDoc[]
+  generated: number
+  total: number
+}
+
+/**
+ * 打开这条需求的规划会话（主会话）。
+ *
+ * 后端建或复用 `[plan]` 会话，所以连点不会建出两条。返回的任务直接可跳 /tasks/:id。
+ */
+export async function ensurePlanSession(
+  id: string,
+  opts?: { agent?: string; model?: string },
+): Promise<{ task: Task }> {
+  const body: { agent?: string; model?: string } = {}
+  if (opts?.agent) body.agent = opts.agent
+  if (opts?.model) body.model = opts.model
+  const data = await request<{ task: TaskDto }>(`/requirements/${encodeURIComponent(id)}/session`, {
+    method: 'POST',
+    body,
+  })
+  return { task: adaptTask(data.task) }
+}
+
+/** 四份规划文档的落盘状态。 */
+export async function getPlanDocs(id: string): Promise<PlanDocsResult> {
+  return request<PlanDocsResult>(`/requirements/${encodeURIComponent(id)}/docs`)
+}
+
+/** 读一份文档全文（markdown 原文）。 */
+export async function getPlanDoc(id: string, name: string): Promise<string> {
+  return requestText(
+    `/requirements/${encodeURIComponent(id)}/docs/${encodeURIComponent(name)}`,
+  )
 }

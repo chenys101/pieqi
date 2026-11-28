@@ -15,6 +15,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useNotificationStore } from '@/stores/notification'
 import { useAgentStore } from '@/stores/agent'
 import * as api from '@/services/api/requirements'
+import type { PlanDoc } from '@/services/api/requirements'
 import { ApiError } from '@/services/api/client'
 import Modal from '@/components/ui/Modal.vue'
 import type {
@@ -64,7 +65,7 @@ import {
   toAssertions,
   type AssertionVM,
 } from '@/features/autopilot/vm'
-import { isAcceptanceDraftTitle, isMetaTaskTitle, isSplitSuggestTitle } from '@/utils/metaTask'
+import { isAcceptanceDraftTitle, isMetaTaskTitle, isPlanSessionTitle, isSplitSuggestTitle } from '@/utils/metaTask'
 
 const route = useRoute()
 const router = useRouter()
@@ -81,6 +82,72 @@ const tasks = ref<Task[]>([])
 const loading = ref(true)
 const failed = ref('')
 const busy = ref(false)
+
+// ---------------------------------------------------------------- 主会话 / 四份文档
+//
+// 主会话（`[plan]`）是四章的载体：需求对齐 → 产品用例 → 设计 → 拆票。
+// 四份文档由会话写到 <项目>/.pieqi/requirements/<id8>/，这里只读落盘状态。
+// 没有主会话时界面只有四章模板 —— 那正是「流程不清晰」的来源，所以要给明确入口。
+
+const RUNNING_STATUS = ['pending', 'running', 'waiting_input']
+
+const planBusy = ref(false)
+const docs = ref<PlanDoc[]>([])
+const docsDir = ref('')
+
+const planTasks = computed(() => tasks.value.filter((t) => isPlanSessionTitle(t.title)))
+/** 进行中的优先，否则最近一条 —— 与后端 startPlanSession 的复用口径一致 */
+const planTask = computed(() => {
+  const live = planTasks.value.find((t) => RUNNING_STATUS.includes(t.status))
+  if (live) return live
+  const sorted = [...planTasks.value].sort(
+    (a, b) => (Date.parse(b.createdAt || '') || 0) - (Date.parse(a.createdAt || '') || 0),
+  )
+  return sorted[0] ?? null
+})
+
+async function refreshDocs() {
+  try {
+    const res = await api.getPlanDocs(id.value)
+    docs.value = res.docs
+    docsDir.value = res.dir
+  } catch {
+    docs.value = []
+  }
+}
+
+/** 四份文档的全文预览（markdown 原文，不做渲染 —— 免得半截语法显示成乱码） */
+const docPreview = ref<{ name: string; text: string } | null>(null)
+const docPreviewBusy = ref('')
+
+async function openDocFile(name: string) {
+  if (docPreviewBusy.value) return
+  docPreviewBusy.value = name
+  try {
+    docPreview.value = { name, text: await api.getPlanDoc(id.value, name) }
+  } catch (e) {
+    notify.error(e instanceof Error ? e.message : `读不到 ${name}`)
+  } finally {
+    docPreviewBusy.value = ''
+  }
+}
+
+async function startPlan() {
+  if (planBusy.value) return
+  planBusy.value = true
+  try {
+    const { task } = await api.ensurePlanSession(id.value, {
+      agent: splitAgent.value || undefined,
+      model: splitModel.value || undefined,
+    })
+    await load()
+    openSession(task.id)
+  } catch (e) {
+    notify.error(e instanceof Error ? e.message : '主会话没开起来')
+  } finally {
+    planBusy.value = false
+  }
+}
 
 // ---------------------------------------------------------------- 编排（拆票）状态
 //
@@ -253,6 +320,8 @@ async function load(opts?: { soft?: boolean }) {
     // 有结论就把入口闸关掉：闸只管「缺分支 / 缺 AC」这两种前置
     if (s?.kind === 'proposal' || s?.kind === 'blocked') gateOpen.value = false
     if (r.integration_branch) gateOpen.value = false
+    // 文档每次都刷（会话可能刚写完一章）；流程包与容量只在硬加载时拉
+    void refreshDocs()
     if (!soft) await Promise.all([refreshPack(), refreshCapacity()])
   } catch (e) {
     failed.value = e instanceof Error ? e.message : '加载失败'
@@ -1053,6 +1122,9 @@ const tabs = computed(() => {
           :inherited="inherited"
           :blank="blank"
           :starting="busy"
+          :plan-session="planTask ? { id: planTask.id, status: planTask.status, title: planTask.title } : null"
+          :plan-busy="planBusy"
+          :docs="docs"
           @answer="answer"
           @send="sendText"
           @start="confirmAndStart"
@@ -1061,6 +1133,9 @@ const tabs = computed(() => {
           @open-doc="go('doc')"
           @open-tickets="go('tickets')"
           @open-session="openSession"
+          @start-plan="startPlan"
+          @open-plan="openSession"
+          @open-doc-file="openDocFile"
         >
           <template #split>
             <ApSplitCard
@@ -1170,6 +1245,16 @@ const tabs = computed(() => {
           <button class="btn ghost" type="button" @click="go('tickets')">回任务列表</button>
         </div>
       </template>
+
+      <!-- 四份规划文档的全文：原文照贴，不做 markdown 渲染（半截语法会显示成乱码） -->
+      <Modal
+        :open="!!docPreview"
+        :title="docPreview?.name || '规划文档'"
+        max-width="max-w-3xl"
+        @close="docPreview = null"
+      >
+        <pre class="docpre">{{ docPreview?.text }}</pre>
+      </Modal>
 
       <!-- 流程包：显示 / 预览 DoD / 更换（票全 planned 时才允许换） -->
       <Modal :open="packOpen" title="流程包" max-width="max-w-2xl" @close="packOpen = false">
@@ -1294,6 +1379,19 @@ const tabs = computed(() => {
   font-size: 12px;
   line-height: 1.6;
 }
+/* 文档全文预览：原样显示，保留换行 */
+.docpre {
+  margin: 0;
+  max-height: 62vh;
+  overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: rgb(var(--color-text-secondary));
+}
+
 /* 流程包步骤：规划段用章名，执行段才是票，两段分开看 */
 .stepgrp {
   display: flex;

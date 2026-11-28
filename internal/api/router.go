@@ -228,6 +228,10 @@ func (s *Server) Register(r gin.IRouter) {
 		api.POST("/requirements/:id/confirm", s.confirmRequirement)
 		api.POST("/requirements/:id/suggest", s.suggestRequirementSplit)
 		api.POST("/requirements/:id/acceptance/draft", s.draftRequirementAcceptance)
+		// 规划会话（主会话）：四章都在这条会话里推进；四份文档落 .pieqi/requirements/<id8>/
+		api.POST("/requirements/:id/session", s.postRequirementSession)
+		api.GET("/requirements/:id/docs", s.getRequirementDocs)
+		api.GET("/requirements/:id/docs/:name", s.getRequirementDoc)
 		api.POST("/requirements/:id/expand", s.expandRequirement)
 		api.POST("/requirements/:id/promote", s.promoteRequirement)
 		// Plan Engineering（ADR-0023）
