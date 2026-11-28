@@ -30,7 +30,10 @@ var (
 // 期望的表格形状（列序固定，与 docs/notes/ssdd-chapters.md 第 4 章一致）：
 //
 //	| ID | 做什么 | 涉及面 | depends_on | covers_ac | 验法 |
-//	| Node | 包含票 | 为什么合 | 建议 PR 主题 |
+//	| Node | 包含票 | 为什么合 | 建议 PR 主题 | 角色 |
+//
+// 角色列可省：省了就按 PR 主题前缀与涉及面路径推断（guessNodeRole），
+// 推不出来才落到 backend。**不要按 `test:` 前缀判 test** —— 见 guessNodeRole。
 func ParseTasksDoc(md string) ([]model.NodeRevision, error) {
 	type ticket struct {
 		id, title, scope, verify string
@@ -41,7 +44,7 @@ func ParseTasksDoc(md string) ([]model.NodeRevision, error) {
 	var ticketOrder []string
 
 	type nodeRow struct {
-		id, tickets, why, pr string
+		id, tickets, why, pr, role string
 	}
 	var nodes []nodeRow
 
@@ -72,11 +75,15 @@ func ParseTasksDoc(md string) ([]model.NodeRevision, error) {
 		}
 		if m := nodeRowRe.FindStringSubmatch(line); m != nil {
 			cols := splitTableRow(line)
-			// cols: Node | 包含票 | 为什么合 | 建议 PR 主题
+			// cols: Node | 包含票 | 为什么合 | 建议 PR 主题 | 角色（可省）
 			if len(cols) < 4 {
-				return nil, fmt.Errorf("节点表行 %s 只有 %d 列，期望 4 列", m[1], len(cols))
+				return nil, fmt.Errorf("节点表行 %s 只有 %d 列，期望 4 列以上", m[1], len(cols))
 			}
-			nodes = append(nodes, nodeRow{id: m[1], tickets: cols[1], why: cols[2], pr: cols[3]})
+			row := nodeRow{id: m[1], tickets: cols[1], why: cols[2], pr: cols[3]}
+			if len(cols) >= 5 {
+				row.role = cols[4]
+			}
+			nodes = append(nodes, row)
 		}
 	}
 
@@ -95,10 +102,15 @@ func ParseTasksDoc(md string) ([]model.NodeRevision, error) {
 		if len(ids) == 0 {
 			return nil, fmt.Errorf("节点 %s 没写包含哪些票", n.id)
 		}
+		role, rerr := parseNodeRole(n.role)
+		if rerr != nil {
+			return nil, fmt.Errorf("节点 %s：%w", n.id, rerr)
+		}
 		rev := model.NodeRevision{
 			NodeID: n.id,
 			// 标题会出现在泳道和任务名里，反引号是文档排版用的，剥掉。
 			Title:   stripInlineMarkdown(strings.TrimSpace(n.pr)),
+			Role:    role,
 			Tickets: make([]model.PlanTicket, 0, len(ids)),
 		}
 		if rev.Title == "" {
@@ -143,6 +155,9 @@ func ParseTasksDoc(md string) ([]model.NodeRevision, error) {
 				promptB.WriteString("- 依赖：" + strings.Join(t.deps, ", ") + "\n")
 			}
 		}
+		if rev.Role == "" {
+			rev.Role = guessNodeRole(n.pr, rev.Tickets)
+		}
 		rev.CoversAC = cob
 		rev.Prompt = promptB.String()
 		out = append(out, rev)
@@ -182,6 +197,71 @@ func ParseTasksDoc(md string) ([]model.NodeRevision, error) {
 		return nil, fmt.Errorf("节点依赖成环：%s", strings.Join(cyc, " → "))
 	}
 	return out, nil
+}
+
+// parseNodeRole 读节点表的角色列。空 / — 表示文档没写（交给 guessNodeRole），
+// 写了但不在取值范围内就报错：静默当成 backend 会把「文档写错」藏成「派活错了」。
+func parseNodeRole(raw string) (model.TaskRole, error) {
+	s := strings.ToLower(stripInlineMarkdown(strings.TrimSpace(raw)))
+	if isDash(s) {
+		return "", nil
+	}
+	switch model.TaskRole(s) {
+	case model.RoleBackend, model.RoleFrontend, model.RoleTest, model.RoleDesign, model.RoleReview, model.RoleFix:
+		return model.TaskRole(s), nil
+	}
+	return "", fmt.Errorf("角色 %q 不在取值范围内（backend / frontend / test / design / review / fix）", strings.TrimSpace(raw))
+}
+
+// guessNodeRole 文档没写角色时的兜底：只用**文档里已有的事实**推，不猜业务。
+//
+// 顺序：
+//  1. PR 主题 `docs:` → review（这一节点就是文档/审计动作）
+//  2. 节点里每张票的涉及面都只碰文档 → review
+//  3. 涉及面含前端路径 → frontend
+//  4. 其余 → backend
+//
+// **不按 `test:` 前缀判 test**：PR 主题写 `test(...)` 不代表这节点是测试票，
+// 它常常是「带测试的实现票」（本需求 N5 的 TK-07/08 就是改 ingest/adapter）。
+// 判成 test 会让执行方以为不用改代码，也拿不到实现类 DoD 的 PR 证据要求。
+func guessNodeRole(pr string, ts []model.PlanTicket) model.TaskRole {
+	p := strings.ToLower(strings.TrimSpace(pr))
+	if strings.HasPrefix(p, "docs:") || strings.HasPrefix(p, "docs(") {
+		return model.RoleReview
+	}
+	if len(ts) > 0 {
+		allDocs := true
+		for _, t := range ts {
+			if !looksLikeDocScope(t.Scope) {
+				allDocs = false
+				break
+			}
+		}
+		if allDocs {
+			return model.RoleReview
+		}
+		for _, t := range ts {
+			s := strings.ToLower(t.Scope)
+			if strings.Contains(s, "web/") || strings.Contains(s, ".vue") || strings.Contains(s, ".tsx") {
+				return model.RoleFrontend
+			}
+		}
+	}
+	return model.RoleBackend
+}
+
+// looksLikeDocScope 涉及面是不是纯文档（出现代码/配置路径就不算）。
+func looksLikeDocScope(scope string) bool {
+	s := strings.ToLower(strings.TrimSpace(scope))
+	if s == "" {
+		return false
+	}
+	for _, code := range []string{"internal/", "cmd/", "pkg/", "web/", "configs/", "go.mod", "go.sum"} {
+		if strings.Contains(s, code) {
+			return false
+		}
+	}
+	return strings.Contains(s, "docs/") || strings.Contains(s, ".md") || strings.Contains(s, "文档")
 }
 
 // findNodeCycle 返回一个环（为空表示无环）。

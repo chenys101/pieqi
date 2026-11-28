@@ -135,3 +135,80 @@ func TestImportPlanDraftFromTasksDoc_KeepsAssertions(t *testing.T) {
 		}
 	}
 }
+
+// TestParseTasksDoc_NodeRole 节点表的角色列：写了就用，空就走推断，写错要报错。
+//
+// 为什么要这一列：角色是发布门禁的硬条件（`node N1: role required`），
+// 而 tasks.md 以前不带角色 ⇒ 导演的时候 9 个节点全红，只能人逐个猜着派，
+// 重导入一次就丢一次（2026-11-28 实际踩过：文档类被派成 design，
+// 看起来像第 3 章的设计重做了一遍）。
+func TestParseTasksDoc_NodeRole(t *testing.T) {
+	const md = `## 1. 票
+
+| ID | 做什么 | 涉及面 | depends_on | covers_ac | 验法 |
+|----|--------|--------|------------|-----------|------|
+| **TK-01** | 冻结方案文档 | ` + "`docs/plans/x.md`" + ` | — | AC-1.1 | 文首标已冻结 |
+| **TK-02** | 改 ingest 实现 | ` + "`internal/datahub/ingest`" + ` | TK-01 | AC-1.2 | go test 绿 |
+| **TK-03** | 前端选择器 | ` + "`web/src/pages/X.vue`" + ` | TK-02 | AC-1.3 | 点一下能选 |
+
+## 2. 执行节点
+
+| 节点 | 含哪些票 | 为什么合成 | 建议 PR 主题 | 角色 |
+|------|---------|-----------|-------------|------|
+| **N1** | TK-01 | 文档基线 | ` + "`docs: freeze plan`" + ` | review |
+| **N2** | TK-02 | 同一套夹具 | ` + "`test(datahub): boundary`" + ` | backend |
+| **N3** | TK-03 | 一个页面 | ` + "`feat(ui): picker`" + ` | |
+`
+	nodes, err := ParseTasksDoc(md)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]model.TaskRole{}
+	for _, n := range nodes {
+		got[n.NodeID] = n.Role
+	}
+	// N1 显式 review；N2 显式 backend（PR 主题写 test: 也不算测试票）；
+	// N3 空 → 按 web/ 路径推断 frontend。
+	want := map[string]model.TaskRole{"N1": model.RoleReview, "N2": model.RoleBackend, "N3": model.RoleFrontend}
+	for id, w := range want {
+		if got[id] != w {
+			t.Fatalf("%s 角色=%q 期望 %q（全量 %+v）", id, got[id], w, got)
+		}
+	}
+}
+
+// TestParseTasksDoc_GuessRole 没有角色列时按文档事实推断（老文档兼容）。
+func TestParseTasksDoc_GuessRole(t *testing.T) {
+	const md = `| ID | 做什么 | 涉及面 | depends_on | covers_ac | 验法 |
+|----|--------|--------|------------|-----------|------|
+| **TK-01** | 冻结方案 | ` + "`docs/plans/x.md`" + ` | — | AC-1.1 | 文首标已冻结 |
+| **TK-02** | 改实现 | ` + "`internal/datahub/ingest`" + ` | TK-01 | AC-1.2 | go test 绿 |
+
+| 节点 | 含哪些票 | 为什么合成 | 建议 PR 主题 |
+|------|---------|-----------|-------------|
+| **N1** | TK-01 | 文档基线 | ` + "`docs: freeze plan`" + ` |
+| **N2** | TK-02 | 实现 | ` + "`feat(datahub): ingest`" + ` |
+`
+	nodes, err := ParseTasksDoc(md)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nodes[0].Role != model.RoleReview || nodes[1].Role != model.RoleBackend {
+		t.Fatalf("推断结果 %q / %q", nodes[0].Role, nodes[1].Role)
+	}
+}
+
+// TestParseTasksDoc_BadRole 角色写错要报错，不能静默当 backend。
+func TestParseTasksDoc_BadRole(t *testing.T) {
+	const md = `| ID | 做什么 | 涉及面 | depends_on | covers_ac | 验法 |
+|----|--------|--------|------------|-----------|------|
+| **TK-01** | 做事 | x | — | AC-1.1 | 看 |
+
+| 节点 | 含哪些票 | 为什么合成 | 建议 PR 主题 | 角色 |
+|------|---------|-----------|-------------|------|
+| **N1** | TK-01 | 合成 | ` + "`feat: x`" + ` | 打杂 |
+`
+	if _, err := ParseTasksDoc(md); err == nil {
+		t.Fatal("非法角色应报错")
+	}
+}
