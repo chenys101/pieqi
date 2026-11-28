@@ -143,6 +143,33 @@ const capacity = ref<{ blocked: boolean; high_stakes_pending: number }>({ blocke
 /** 已开过的票不许换包（换了会与既有施工冲突） */
 const canChangePack = computed(() => !activeWorkTasks.value.some((t) => t.status !== 'planned'))
 
+/**
+ * 步骤条按四章展开。
+ *
+ * 内置包原来有一步笼统的 `Design`，与需求页的四章（Intent / Business / Solution /
+ * Engineering）并列，看起来像两套流程。规划段直接用章名，执行段才是票跑起来之后的事。
+ * 老的自定义包没有 `group` 字段，按 id 兜底归组。
+ */
+const PLAN_STEP_IDS = new Set(['intent', 'business', 'solution', 'engineering', 'design', 'system'])
+const packStepGroups = computed(() => {
+  const steps = (packDetail.value?.ui_steps ?? []).map((s) => ({
+    id: s.id,
+    label: s.label,
+    group: s.group || (PLAN_STEP_IDS.has(s.id) ? 'plan' : 'exec'),
+  }))
+  const plan = steps.filter((s) => s.group === 'plan')
+  const exec = steps.filter((s) => s.group !== 'plan')
+  const groups: { key: string; title: string; steps: { id: string; label: string }[] }[] = []
+  if (plan.length) {
+    // 规划段真是四章才敢这么写标题：老的自定义包还在用笼统的 design 一步
+    const chapters = plan.filter((s) => ['intent', 'business', 'solution', 'engineering'].includes(s.id))
+    groups.push({ key: 'plan', title: chapters.length >= 3 ? '规划 · 需求页四章' : '规划', steps: plan })
+  }
+  if (exec.length) groups.push({ key: 'exec', title: '执行 · 票', steps: exec })
+  // 只有一段时不摆小标题（S0 全是执行，加个「执行」反而像缺了半截）
+  return groups.length > 1 ? groups : groups.map((g) => ({ ...g, title: '' }))
+})
+
 async function refreshPack() {
   const wid = req.value?.workflow_id
   if (!wid) {
@@ -1153,12 +1180,15 @@ const tabs = computed(() => {
               {{ packDetail.short_label || packDetail.id }}
               <template v-if="req?.path"> · {{ req.path.toUpperCase() }}</template>
             </div>
-            <ol
-              v-if="packDetail.ui_steps?.length"
-              style="margin: 8px 0 0; padding-left: 18px; font-size: 12px; color: var(--text2); line-height: 1.8"
-            >
-              <li v-for="s in packDetail.ui_steps" :key="s.id">{{ s.label }}</li>
-            </ol>
+            <!-- 步骤条按四章展开：规划段就是页面上那四章，执行段才是票 -->
+            <div v-if="packStepGroups.length" class="stepgrp">
+              <div v-for="g in packStepGroups" :key="g.key">
+                <div v-if="g.title" class="stepgrp-h">{{ g.title }}</div>
+                <ol class="steps">
+                  <li v-for="s in g.steps" :key="s.id">{{ s.label }}</li>
+                </ol>
+              </div>
+            </div>
           </div>
           <p v-else style="margin: 0; color: var(--text3); font-size: 12px">这条需求没有绑定流程包（走内置默认）。</p>
 
@@ -1263,6 +1293,25 @@ const tabs = computed(() => {
   color: rgb(var(--color-warning));
   font-size: 12px;
   line-height: 1.6;
+}
+/* 流程包步骤：规划段用章名，执行段才是票，两段分开看 */
+.stepgrp {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0 0;
+}
+.stepgrp-h {
+  margin-bottom: 2px;
+  font-size: 11px;
+  color: rgb(var(--color-text-tertiary));
+}
+.steps {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: rgb(var(--color-text-secondary));
+  line-height: 1.8;
 }
 .dlg-hint {
   margin: 0;

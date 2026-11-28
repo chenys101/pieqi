@@ -5,8 +5,8 @@ short_label: S0
 description: "Prefer one implement ticket. Good for <=3 ACs and clear scope."
 tags: [fast, 1-2 tickets]
 ui_steps:
-  - { id: implement, label: Implement }
-  - { id: outcome, label: Close }
+  - { id: implement, label: Implement, group: exec }
+  - { id: outcome, label: Close, group: exec }
 gates:
   max_nodes: 2
   max_parallel_implement: 1

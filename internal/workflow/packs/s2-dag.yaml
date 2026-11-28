@@ -4,11 +4,16 @@ label: "S2 · requirement DAG"
 short_label: S2
 description: "Multi-ticket dependency graph; limited parallel. Higher cold-start and review cost."
 tags: [multi-ticket, limited parallel, audit]
+# 步骤条与需求页四章一一对应：原来的 `design` 一步同时盖住「理解 → 标准 → 方案 →
+# 拆票」，和四章并列看起来像两套流程，所以按四章展开，不再保留笼统的 Design。
 ui_steps:
-  - { id: design, label: Design }
-  - { id: implement, label: Implement }
-  - { id: verify, label: Verify }
-  - { id: outcome, label: Close }
+  - { id: intent, label: Intent, group: plan }
+  - { id: business, label: Business, group: plan }
+  - { id: solution, label: Solution, group: plan }
+  - { id: engineering, label: Engineering, group: plan }
+  - { id: implement, label: Implement, group: exec }
+  - { id: verify, label: Verify, group: exec }
+  - { id: outcome, label: Close, group: exec }
 gates:
   max_nodes: 12
   max_parallel_implement: 2

@@ -34,9 +34,14 @@ type Pack struct {
 }
 
 // UIStep 详情页步骤条。
+//
+// Group 用来把步骤分成「规划」与「执行」两段：规划段就是需求页的四章
+// （Intent → Business → Solution → Engineering），执行段是票跑起来之后。
+// 老的自定义包没有这个字段，前端按 id 兜底归组。
 type UIStep struct {
 	ID    string `yaml:"id" json:"id"`
 	Label string `yaml:"label" json:"label"`
+	Group string `yaml:"group" json:"group,omitempty"`
 }
 
 // Gates confirm / 关单相关策略（可配；安全硬边界仍在代码）。

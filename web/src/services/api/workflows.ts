@@ -12,6 +12,8 @@ export interface WorkflowGates {
 export interface WorkflowUIStep {
   id: string
   label: string
+  /** plan ＝ 需求页四章；exec ＝ 票。老的自定义包没有这个字段，前端按 id 兜底 */
+  group?: string
 }
 
 export interface WorkflowSummary {

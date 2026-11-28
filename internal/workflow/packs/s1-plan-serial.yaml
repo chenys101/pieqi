@@ -4,11 +4,15 @@ label: "S1 · plan then serial"
 short_label: S1
 description: "Optional design → 1–2 serial implement tickets → optional verify. No FE/BE hard split."
 tags: [few tickets, serial, no FE/BE split]
+# 同 S2：规划段按四章展开，执行段才是票。别再加回笼统的 Design 一步。
 ui_steps:
-  - { id: design, label: Design }
-  - { id: implement, label: Implement }
-  - { id: verify, label: Verify }
-  - { id: outcome, label: Close }
+  - { id: intent, label: Intent, group: plan }
+  - { id: business, label: Business, group: plan }
+  - { id: solution, label: Solution, group: plan }
+  - { id: engineering, label: Engineering, group: plan }
+  - { id: implement, label: Implement, group: exec }
+  - { id: verify, label: Verify, group: exec }
+  - { id: outcome, label: Close, group: exec }
 gates:
   max_nodes: 5
   max_parallel_implement: 1
