@@ -2051,3 +2051,16 @@ table.ac code,
   flex: none;
   margin-left: auto;
 }
+
+/* 节点角色下拉：任务行右侧，缺角色时替代「等前置完成」那一格。
+   12px 以内是为了不把行高撑开（行本身很密，撑开一次就得滚）。 */
+.rolesel {
+  font-size: 11px;
+  max-width: 130px;
+  padding: 2px 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg2, transparent);
+  color: var(--text2);
+  cursor: pointer;
+}

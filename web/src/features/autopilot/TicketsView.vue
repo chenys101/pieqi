@@ -48,7 +48,23 @@ const emit = defineEmits<{
   addTicket: []
   /** 按 tasks.md 生成执行节点（票 + 节点 + 节点依赖） */
   importTasks: []
+  /** 给节点派角色（文档推不出角色，发布门禁却硬性要求） */
+  setRole: [nodeId: string, role: string]
 }>()
+
+/** 派得出去的角色：其余（fix）属于执行期修正，不该在规划里选 */
+const ROLE_CHOICES = [
+  { value: 'backend', label: '开发（后端）' },
+  { value: 'frontend', label: '开发（前端）' },
+  { value: 'test', label: '测试' },
+  { value: 'design', label: '设计/文档' },
+  { value: 'review', label: '评审' },
+]
+
+function onRolePick(e: Event, nodeId: string) {
+  const v = (e.target as HTMLSelectElement).value
+  if (v) emit('setRole', nodeId, v)
+}
 
 /** 节点内票的总数（SSDD Split 章：多票合成一个节点；老数据为 0） */
 const ticketSum = computed(() => props.tickets.reduce((n, t) => n + (t.tickets?.length ?? 0), 0))
@@ -194,7 +210,14 @@ const allDone = computed(() => props.counts.total > 0 && props.counts.done === p
               <span class="an">同一张票 · {{ t.runs.length }} 次执行</span>
             </span>
           </span>
-          <span class="tm">{{ ticketAction(t.state) }}</span>
+          <span v-if="t.role" class="tm">{{ ticketAction(t.state) }}</span>
+          <!-- 角色是发布门禁的硬条件（node N1: role required），文档里推不出来，得人选 -->
+          <span v-else class="tm" @click.stop>
+            <select class="rolesel" @change="onRolePick($event, t.nodeId)">
+              <option value="">缺角色 · 选一个</option>
+              <option v-for="r in ROLE_CHOICES" :key="r.value" :value="r.value">{{ r.label }}</option>
+            </select>
+          </span>
           <button
             v-if="t.status === 'planned' && !t.agent && t.id"
             class="link"

@@ -59,6 +59,7 @@ import {
   groupAcceptance,
   nextChapter,
   relTime,
+  roleLabel,
   selfCheckBlockers,
   selfChecks,
   ticketCounts,
@@ -896,6 +897,29 @@ async function importTasks() {
   }
 }
 
+/**
+ * 给节点派角色。
+ *
+ * 发布门禁硬性要求每个节点有 role（`node N1: role required`），而 tasks.md 里
+ * 推不出角色 —— 一封文档说不清「这次改动归后端还是测试」。所以导入后必须留一个
+ * 人选的口子，否则 draft 永远发不出去。
+ */
+async function setNodeRole(nodeId: string, role: string) {
+  const nodes = (plan.value?.draft?.nodes ?? []).map((n) =>
+    n.node_id === nodeId ? { ...n, role } : n,
+  )
+  if (!nodes.some((n) => n.node_id === nodeId)) return
+  busy.value = true
+  try {
+    await patchDraft({ nodes })
+    notify.success(`${nodeId} 设为${roleLabel(role)}`)
+  } catch (e) {
+    notify.error(e instanceof Error ? e.message : '设角色失败')
+  } finally {
+    busy.value = false
+  }
+}
+
 async function verifyAC(acId: string, pass: boolean) {
   busy.value = true
   try {
@@ -1280,6 +1304,7 @@ const tabs = computed(() => {
           @add-ticket="adding = true"
           :can-import-tasks="canImportTasks"
           @import-tasks="importTasks"
+          @set-role="setNodeRole"
         />
 
         <DeliveryView
