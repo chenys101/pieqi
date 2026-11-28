@@ -37,6 +37,10 @@ func TestParseTasksDoc_RealShape(t *testing.T) {
 	if n1.NodeID != "N1" || len(n1.Tickets) != 1 || n1.Tickets[0].ID != "TK-01" {
 		t.Fatalf("N1=%+v", n1)
 	}
+	// 标题进泳道与任务名，文档排版用的反引号要剥掉
+	if n1.Title != "docs: freeze" {
+		t.Fatalf("节点标题没剥 markdown：%q", n1.Title)
+	}
 	if len(n1.DependsOnNodes) != 0 {
 		t.Fatalf("N1 不该有依赖：%v", n1.DependsOnNodes)
 	}

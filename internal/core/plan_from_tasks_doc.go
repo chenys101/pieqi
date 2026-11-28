@@ -97,7 +97,8 @@ func ParseTasksDoc(md string) ([]model.NodeRevision, error) {
 		}
 		rev := model.NodeRevision{
 			NodeID: n.id,
-			Title:  strings.TrimSpace(n.pr),
+			// 标题会出现在泳道和任务名里，反引号是文档排版用的，剥掉。
+			Title:   stripInlineMarkdown(strings.TrimSpace(n.pr)),
 			Tickets: make([]model.PlanTicket, 0, len(ids)),
 		}
 		if rev.Title == "" {
@@ -121,8 +122,8 @@ func ParseTasksDoc(md string) ([]model.NodeRevision, error) {
 			owner[tid] = n.id
 			rev.Tickets = append(rev.Tickets, model.PlanTicket{
 				ID:        t.id,
-				Title:     t.title,
-				Scope:     dashToEmpty(t.scope),
+				Title:     stripInlineMarkdown(t.title),
+				Scope:     stripInlineMarkdown(dashToEmpty(t.scope)),
 				CoversAC:  t.covers,
 				Verify:    t.verify,
 				DependsOn: t.deps,
