@@ -1,35 +1,50 @@
 <script setup lang="ts">
-// PE 自动推进（v5.2 原型）的实现入口。
+// PE 自动推进：**这一页就是需求页**（旧版表单页已删，别再加回去）。
 //
-// 这一版落在**新路由**上，不改旧的 RequirementPage：老的表单式路径照常可用，
-// 验收通过后再决定默认入口（旧页有拆票/提案/阻断那一整套，替换要单独一轮）。
+// 一条需求从「写下来」到「验收关单」都在这页走完：
+//   新建需求 → 让 Agent 拆分（提案）→ 逐张改/确认 → 票开跑 → 看会话 → 人验 → 关单。
 //
-// 数据全部走真实接口（requirement / plan / outcome / tasks）：
+// 数据全部走真实接口（requirement / plan / suggest-outcome / outcome / tasks）：
 //   · 会话里每一条都从 PlanDraft.assertions 渲染 —— 不编文案；
 //   · 回答一条待定 = 把 open_question 落成 decision 并 PUT 回 draft，门禁真的会变；
-//   · 确认改动点 = publish + materialize，票是真的 Task；
-//   · 后端还没有的（规划会话载体、轮次、改动点分组）→ 界面如实降级并标出来源，
-//     不补默认值。
+//   · 拆票走 suggest + confirm（能出票的只有这条链；draft 那条还没有生成引擎）；
+//   · 后端还没有的（规划会话载体、合并/发布端点）→ 界面如实降级并标出来源，不补默认值。
 import '@/features/autopilot/autopilot.css'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useNotificationStore } from '@/stores/notification'
+import { useAgentStore } from '@/stores/agent'
 import * as api from '@/services/api/requirements'
+import { ApiError } from '@/services/api/client'
+import Modal from '@/components/ui/Modal.vue'
 import type {
+  AcceptanceItem,
   PlanAssertion,
   PlanView,
+  ProposedTaskNode,
   Requirement,
   RequirementOutcome,
   SuggestOutcome,
 } from '@/types/requirement'
 import type { Task } from '@/types/task'
+import ApSplitCard from '@/features/autopilot/ApSplitCard.vue'
 import ApStageBar from '@/features/autopilot/components/ApStageBar.vue'
+import DeliveryView from '@/features/autopilot/DeliveryView.vue'
 import DocView from '@/features/autopilot/DocView.vue'
-import IdleView from '@/features/autopilot/IdleView.vue'
 import SessionView from '@/features/autopilot/SessionView.vue'
 import SpecView from '@/features/autopilot/SpecView.vue'
 import TicketsView from '@/features/autopilot/TicketsView.vue'
 import TicketView from '@/features/autopilot/TicketView.vue'
+import SplitProposalEditor from '@/features/requirement/SplitProposalEditor.vue'
+import PlannedStartPanel from '@/features/session/components/PlannedStartPanel.vue'
+import { newRequirementTarget } from '@/features/requirement/newRequirementTarget'
+import {
+  getReviewCapacity,
+  getWorkflow,
+  listWorkflows,
+  type WorkflowDetail,
+  type WorkflowSummary,
+} from '@/services/api/workflows'
 import {
   acCounts,
   acRows,
@@ -49,11 +64,12 @@ import {
   toAssertions,
   type AssertionVM,
 } from '@/features/autopilot/vm'
-import { isMetaTaskTitle } from '@/utils/metaTask'
+import { isAcceptanceDraftTitle, isMetaTaskTitle, isSplitSuggestTitle } from '@/utils/metaTask'
 
 const route = useRoute()
 const router = useRouter()
 const notify = useNotificationStore()
+const agentStore = useAgentStore()
 
 const id = computed(() => String(route.params.id || ''))
 const req = ref<Requirement>()
@@ -66,12 +82,119 @@ const loading = ref(true)
 const failed = ref('')
 const busy = ref(false)
 
+// ---------------------------------------------------------------- 编排（拆票）状态
+//
+// 这一组是旧页搬过来的：拆票是**唯一**能出票的链（suggest → 提案 → confirm），
+// 少一个状态，界面就会在某个时刻没有出口。
+
+/** 缺合入分支（后端 409）—— 由 SplitBlockedPanel 的 gate 态接管 */
+const gateOpen = ref(false)
+const candidateBranch = ref('')
+const suggestTaskId = ref('')
+const suggesting = ref(false)
+const drafting = ref(false)
+
+/** 拆分用的 agent / model（与新建任务同口径；空 model = agent 默认） */
+const splitAgent = ref('')
+const splitModel = ref('')
+const catalog = computed(() => agentStore.catalog)
+const splitModels = computed(() => agentStore.modelsOf(splitAgent.value))
+const splitModelsLoaded = computed(() => !!agentStore.modelsLoaded[splitAgent.value])
+
+watch(
+  splitAgent,
+  (a) => {
+    splitModel.value = ''
+    void agentStore.loadModels(a)
+  },
+  { immediate: true },
+)
+watch(
+  () => agentStore.defaultAgent,
+  (d) => {
+    if (!splitAgent.value && d) splitAgent.value = d
+  },
+  { immediate: true },
+)
+
+/** 泳道编辑器（复用旧页 SplitProposalEditor：改 agent/model、加票、删票、调依赖） */
+const editorOpen = ref(false)
+const editorNodes = ref<ProposedTaskNode[]>([])
+/** 手工补一票 */
+const adding = ref(false)
+const addTitle = ref('')
+const addPrompt = ref('')
+/** 缺 agent 的票：启动弹窗 */
+const startTarget = ref<Task | null>(null)
+/** 需求文档视图的编辑态开关（保存成功后要收起） */
+const docRef = ref<{ done: () => void }>()
+
+// ---------------------------------------------------------------- 流程包 / 审批容量
+//
+// 旧页有这两块，新版不能丢：
+//   · 流程包决定 DoD 与 max_nodes（拆票提示词也吃它），换包要重拆；
+//   · 审批容量满了以后**新实现票会被拦**，界面必须先说，别让人点了才发现。
+
+const packDetail = ref<WorkflowDetail | null>(null)
+const packList = ref<WorkflowSummary[]>([])
+const packOpen = ref(false)
+const packBusy = ref(false)
+const capacity = ref<{ blocked: boolean; high_stakes_pending: number }>({ blocked: false, high_stakes_pending: 0 })
+/** 已开过的票不许换包（换了会与既有施工冲突） */
+const canChangePack = computed(() => !activeWorkTasks.value.some((t) => t.status !== 'planned'))
+
+async function refreshPack() {
+  const wid = req.value?.workflow_id
+  if (!wid) {
+    packDetail.value = null
+    return
+  }
+  try {
+    packDetail.value = await getWorkflow(wid)
+  } catch {
+    packDetail.value = null
+  }
+}
+
+async function refreshCapacity() {
+  try {
+    capacity.value = await getReviewCapacity()
+  } catch {
+    /* 容量查不到不影响主链，别让它把整页打红 */
+  }
+}
+
+async function openPack() {
+  packOpen.value = true
+  await refreshPack()
+  try {
+    packList.value = (await listWorkflows()).workflows
+  } catch {
+    packList.value = []
+  }
+}
+
+async function changePack(wid: string) {
+  if (!canChangePack.value || wid === req.value?.workflow_id) return
+  packBusy.value = true
+  try {
+    await api.patchRequirement(id.value, { workflow_id: wid })
+    packOpen.value = false
+    await load()
+    notify.success('已更换流程包；请重新拆分（票会按新包重出）')
+  } catch (e) {
+    notify.error(e instanceof Error ? e.message : '换包失败')
+  } finally {
+    packBusy.value = false
+  }
+}
+
 // ---------------------------------------------------------------- 视图状态
 
-type ViewKey = 'session' | 'doc' | 'tickets' | 'ticket' | 'spec'
+type ViewKey = 'session' | 'doc' | 'tickets' | 'ticket' | 'delivery' | 'spec'
 const view = computed<ViewKey>(() => {
   const v = String(route.query.v || '')
-  if (v === 'doc' || v === 'tickets' || v === 'spec') return v
+  if (v === 'doc' || v === 'tickets' || v === 'spec' || v === 'delivery') return v
   if (route.query.t) return 'ticket'
   return 'session'
 })
@@ -82,8 +205,10 @@ function go(v: ViewKey, extra: Record<string, string> = {}) {
 
 // ---------------------------------------------------------------- 加载
 
-async function load() {
-  loading.value = true
+/** soft：轮询用 —— 不动 loading，否则每 2.5 秒整页闪一次 */
+async function load(opts?: { soft?: boolean }) {
+  const soft = !!opts?.soft
+  if (!soft) loading.value = true
   failed.value = ''
   try {
     const [r, p, o, s, ts] = await Promise.all([
@@ -98,15 +223,52 @@ async function load() {
     outcome.value = o
     suggest.value = s
     tasks.value = ts
+    // 有结论就把入口闸关掉：闸只管「缺分支 / 缺 AC」这两种前置
+    if (s?.kind === 'proposal' || s?.kind === 'blocked') gateOpen.value = false
+    if (r.integration_branch) gateOpen.value = false
+    if (!soft) await Promise.all([refreshPack(), refreshCapacity()])
   } catch (e) {
     failed.value = e instanceof Error ? e.message : '加载失败'
   } finally {
-    loading.value = false
+    if (!soft) loading.value = false
   }
 }
 
-onMounted(load)
-watch(id, load)
+let pollTimer: ReturnType<typeof setInterval> | null = null
+function stopPoll() {
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
+/**
+ * 编排在跑时轮询。
+ *
+ * 起草 AC 也算：它跑完会写回 AC 并**自动重跑拆分**，中途停轮询就看不到结果。
+ */
+function startPoll() {
+  stopPoll()
+  pollTimer = setInterval(async () => {
+    await load({ soft: true })
+    const hasOutcome = suggest.value?.kind === 'proposal' || suggest.value?.kind === 'blocked'
+    if (hasOutcome || !metaRunning.value) {
+      suggesting.value = false
+      stopPoll()
+    }
+  }, 2500)
+}
+
+onMounted(async () => {
+  await Promise.all([load(), agentStore.loadCatalog()])
+  if (suggestRunning.value || draftRunning.value) startPoll()
+})
+watch(id, async () => {
+  gateOpen.value = false
+  suggestTaskId.value = ''
+  editorOpen.value = false
+  await load()
+})
+onUnmounted(stopPoll)
 
 // ---------------------------------------------------------------- 派生
 
@@ -121,6 +283,43 @@ const assertions = computed(() => toAssertions(draft.value?.assertions))
  * —— 而实际上一个字的代码都还没写。判据与旧需求页共用 `utils/metaTask`。
  */
 const workTasks = computed(() => tasks.value.filter((t) => !isMetaTaskTitle(t.title)))
+/** 当前有效票（覆盖确认后旧票是 cancelled，不进主列表） */
+const activeWorkTasks = computed(() => workTasks.value.filter((t) => t.status !== 'cancelled'))
+
+// ---------------------------------------------------------------- 拆票状态机
+//
+// 与旧页同一套语义（同一个后端），四态互斥：gate / blocked / proposal / idle，
+// 外加「正在跑」。少一个状态，界面上就会在某个时刻没有出口。
+
+type SplitPhase = 'idle' | 'gate' | 'blocked' | 'proposal' | 'running'
+const proposalNodes = computed(() => suggest.value?.proposal?.nodes ?? [])
+const block = computed(() => suggest.value?.block)
+const suggestTasks = computed(() => tasks.value.filter((t) => isSplitSuggestTitle(t.title)))
+const draftTasks = computed(() => tasks.value.filter((t) => isAcceptanceDraftTitle(t.title)))
+const RUNNING = ['pending', 'running', 'waiting_input']
+const suggestRunning = computed(() => suggestTasks.value.some((t) => RUNNING.includes(t.status)))
+const draftRunning = computed(() => drafting.value || draftTasks.value.some((t) => RUNNING.includes(t.status)))
+/** 编排会话在跑（拆分 / 起草 AC）—— 轮询与「无进展」判据都以它为准 */
+const metaRunning = computed(() => suggestRunning.value || draftRunning.value)
+/** 一条可核对的 AC 都没有：零 AC 时拆票 fail-closed */
+const missingAcceptance = computed(
+  () => !(req.value?.acceptance ?? []).some((a) => !a.deferred && (a.id || '').trim()),
+)
+const gateMode = computed<'gate' | 'acceptance'>(() =>
+  !req.value?.integration_branch || gateOpen.value ? 'gate' : 'acceptance',
+)
+const splitPhase = computed<SplitPhase>(() => {
+  if (gateOpen.value) return 'gate'
+  if (suggest.value?.kind === 'blocked') return 'blocked'
+  if (suggest.value?.kind === 'proposal' && proposalNodes.value.length) return 'proposal'
+  if (suggesting.value || metaRunning.value) return 'running'
+  if (!req.value?.integration_branch || missingAcceptance.value) return 'gate'
+  return 'idle'
+})
+const splitSessionId = computed(
+  () => suggestTaskId.value || suggestTasks.value[0]?.id || draftTasks.value[0]?.id || '',
+)
+
 const tickets = computed(() => buildTickets(nodes.value, workTasks.value))
 const changePoints = computed(() => buildChangePoints(tickets.value))
 const counts = computed(() => ticketCounts(tickets.value))
@@ -147,22 +346,12 @@ const groupSummary = computed(() => {
   return '与票链同构：' + acGroups.value.map((g) => `${g.title}（${g.total}）`).join(' · ')
 })
 
-/** 规划是否已经开始：后端总有 draft，靠 stage / 内容 / updated_at 判 */
-const started = computed(() => {
-  const d = draft.value
-  if (!d) return false
-  if ((d.stage ?? '').trim() !== '') return true
-  if ((d.assertions?.length ?? 0) > 0 || (d.nodes?.length ?? 0) > 0) return true
-  const t = d.updated_at ? Date.parse(d.updated_at) : 0
-  return Number.isFinite(t) && t > 0
-})
-
 /**
  * 空规划：断言与节点都是空的。
  *
- * 这一版**没有生成引擎**（后端没有规划会话载体，agent 写完 draft 才轮到这里展示），
- * 所以空需求进来必然停在空 Intent 章。界面必须自己说清楚，并给一条真能走的路
- * （去旧版手工加节点/断言，或在下面手写一句），否则就是死路。
+ * `PlanDraft` 这一版**没有生成引擎**（后端没有规划会话载体），所以空需求进来
+ * 必然停在空 Intent 章。真正能出票的是拆票卡（suggest → 提案 → confirm），
+ * 界面必须把这件事说清并给出入口，否则就是死路。
  */
 const emptyPlan = computed(() => (draft.value?.assertions?.length ?? 0) === 0 && (draft.value?.nodes?.length ?? 0) === 0)
 
@@ -192,6 +381,22 @@ const inherited = computed(() => {
     agentAcCount: agentAcCount.value,
   }
 })
+
+/**
+ * 全新需求：连 AC 都是空的、也没票没提案。
+ *
+ * 判据**不看 `started`**：后端只要有一条 draft 记录就带 `updated_at`，那是「表存在」
+ * 不是「有内容」。空 draft 照样是空白需求，四章模板只会有四段空壳。
+ */
+const blank = computed(
+  () =>
+    (draft.value?.assertions?.length ?? 0) === 0 &&
+    (draft.value?.nodes?.length ?? 0) === 0 &&
+    !inherited.value &&
+    acStat.value.all === 0 &&
+    counts.value.total === 0 &&
+    proposalTitles.value.length === 0,
+)
 
 const currentTicket = computed(() => {
   const tid = String(route.query.t || '')
@@ -276,14 +481,271 @@ async function patchDraft(next: Partial<{ assertions: PlanAssertion[]; nodes: Pl
   return res
 }
 
-async function startPlan() {
+// ---------------------------------------------------------------- 拆票动作
+
+const willReplaceOnConfirm = computed(() => activeWorkTasks.value.length > 0)
+const hasProgressedWork = computed(() => activeWorkTasks.value.some((t) => t.status !== 'planned'))
+
+/** 让 Agent 拆分。缺分支 → 后端 409，转成 gate 面板（不弹 toast 了事）。 */
+async function runSuggest() {
+  if (willReplaceOnConfirm.value) {
+    const ok = window.confirm(
+      `重新拆分将覆盖当前 ${activeWorkTasks.value.length} 张票；确认提案后旧票会废弃。是否继续？`,
+    )
+    if (!ok) return
+  }
+  busy.value = true
+  suggesting.value = true
+  try {
+    const res = await api.suggestSplit(id.value, {
+      agent: splitAgent.value || undefined,
+      model: splitModel.value || undefined,
+    })
+    suggestTaskId.value = res.task?.id || ''
+    gateOpen.value = false
+    notify.success(willReplaceOnConfirm.value ? 'Agent 正在重新拆分；确认后覆盖并废弃旧票' : 'Agent 正在拆分需求…')
+    await load({ soft: true })
+    startPoll()
+  } catch (e) {
+    suggesting.value = false
+    if (e instanceof ApiError && e.status === 409 && e.body?.code === 'integration_branch_required') {
+      gateOpen.value = true
+      candidateBranch.value = String(e.body.candidate_branch || '')
+      notify.success('先登记合入分支再拆')
+      return
+    }
+    notify.error(e instanceof Error ? e.message : '启动拆分失败')
+  } finally {
+    busy.value = false
+  }
+}
+
+/**
+ * 让 Agent 起草 AC（人看着结果再点一次的路）。
+ *
+ * 自动链路只跑一次（后端上限），跑完停在 blocked 交回人工；这个按钮不受限。
+ * 起草完 AC 会写回需求并自动重跑拆分，所以点完只轮询，不用再点「重新拆分」。
+ */
+async function runDraftAcceptance() {
+  if (draftRunning.value) return
+  drafting.value = true
+  try {
+    const res = await api.draftAcceptance(id.value, {
+      agent: splitAgent.value || undefined,
+      model: splitModel.value || undefined,
+    })
+    notify.success('Agent 正在起草验收标准；写完会自动重跑拆分')
+    suggestTaskId.value = res.task?.id || suggestTaskId.value
+    await load({ soft: true })
+    startPoll()
+  } catch (e) {
+    notify.error(e instanceof Error ? e.message : '启动 AC 起草失败')
+  } finally {
+    drafting.value = false
+  }
+}
+
+async function onPolishSave(payload: {
+  integration_branch: string
+  body: string
+  acceptance: AcceptanceItem[]
+  resuggest: boolean
+}) {
   busy.value = true
   try {
-    await api.savePlanDraft(id.value, { stage: 'intent', assertions: [], nodes: [] })
-    await load()
-    notify.success('已开始规划：agent 写入第一条理解后会出现在会话里')
+    await api.patchRequirement(id.value, {
+      integration_branch: payload.integration_branch,
+      body: payload.body,
+      acceptance: payload.acceptance,
+    })
+    gateOpen.value = false
+    await load({ soft: true })
+    notify.success(payload.resuggest ? '已保存，开始重新拆分' : '已保存')
+    if (payload.resuggest) {
+      busy.value = false
+      await runSuggest()
+      return
+    }
   } catch (e) {
-    notify.error(e instanceof Error ? e.message : '开始失败')
+    notify.error(e instanceof Error ? e.message : '保存失败')
+  } finally {
+    busy.value = false
+  }
+}
+
+function openEditor(nodes: ProposedTaskNode[]) {
+  if (!nodes.length) return
+  editorNodes.value = nodes.map((n) => ({ ...n, depends_on: [...(n.depends_on || [])] }))
+  editorOpen.value = true
+}
+
+/**
+ * 确认提案：票真的落地成 planned Task。
+ *
+ * 有旧票时整表替换（replace）；旧票已经开跑则必须 force —— 那是破坏性动作，
+ * 二次确认留给用户，不在这里替他决定。
+ */
+async function confirmProposal(nodes?: ProposedTaskNode[]) {
+  const payload = nodes?.length ? nodes : proposalNodes.value
+  if (!payload.length) return
+  const replace = willReplaceOnConfirm.value
+  if (replace) {
+    const ok = window.confirm(`确认后将废弃现有 ${activeWorkTasks.value.length} 张票，并以本提案整表替换。是否继续？`)
+    if (!ok) return
+  }
+  let force = false
+  if (replace && hasProgressedWork.value) {
+    force = window.confirm('已有票开跑或完成。覆盖会废弃这些票（含未合入需求分支的施工）。确定强制覆盖？')
+    if (!force) return
+  }
+  busy.value = true
+  try {
+    let result
+    try {
+      result = await api.confirmRequirement(id.value, payload, { replace, force })
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 400 && String(e.message).includes('max_nodes')) {
+        if (!window.confirm(`${e.message}\n\n强制确认？`)) return
+        result = await api.confirmRequirement(id.value, payload, { replace, force: true })
+      } else {
+        throw e
+      }
+    }
+    editorOpen.value = false
+    editorNodes.value = []
+    suggest.value = undefined
+    await load()
+    go('tickets')
+    notify.success(
+      result.abandoned ? `已落地 ${result.tasks?.length ?? 0} 张票，废弃旧票 ${result.abandoned} 张` : '已生成 planned 票',
+    )
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : '确认失败'
+    notify.error(msg)
+    await load({ soft: true })
+  } finally {
+    busy.value = false
+  }
+}
+
+async function discardProposal() {
+  busy.value = true
+  try {
+    await api.discardProposal(id.value)
+    suggest.value = undefined
+    gateOpen.value = false
+    notify.success('已丢弃提案')
+  } catch (e) {
+    notify.error(e instanceof Error ? e.message : '丢弃失败')
+  } finally {
+    busy.value = false
+  }
+}
+
+/** 手工补一票：没有票时走 confirm，已有票时走 expand（追加，不覆盖）。 */
+async function addTicket() {
+  const prompt = addPrompt.value.trim()
+  if (!prompt) return
+  busy.value = true
+  try {
+    const payload: ProposedTaskNode[] = [
+      {
+        temp_id: 'n1',
+        title: addTitle.value.trim() || undefined,
+        prompt,
+        covers_ac: (req.value?.acceptance ?? []).filter((a) => !a.deferred).map((a) => a.id),
+      },
+    ]
+    if (activeWorkTasks.value.length > 0) await api.expandRequirement(id.value, payload)
+    else await api.confirmRequirement(id.value, payload)
+    addTitle.value = ''
+    addPrompt.value = ''
+    adding.value = false
+    await load()
+    notify.success('已补一张票')
+  } catch (e) {
+    notify.error(e instanceof Error ? e.message : '补票失败')
+  } finally {
+    busy.value = false
+  }
+}
+
+/** 缺 agent 的票 → 选 agent 后启动（与新建任务同一个面板） */
+function startTicket(ticket: { id: string }) {
+  const t = workTasks.value.find((x) => x.id === ticket.id)
+  if (!t) {
+    notify.error('这张票还没生成任务，等它启动后再试')
+    return
+  }
+  startTarget.value = t
+}
+async function onPlannedStarted() {
+  startTarget.value = null
+  await load({ soft: true })
+}
+
+// ---------------------------------------------------------------- 验收 / Issue
+
+async function saveAcceptance(items: AcceptanceItem[]) {
+  busy.value = true
+  try {
+    await api.patchRequirement(id.value, { acceptance: items })
+    await load({ soft: true })
+    docRef.value?.done()
+    notify.success(`验收标准已保存（${items.length} 条）`)
+  } catch (e) {
+    notify.error(e instanceof Error ? e.message : '保存失败')
+  } finally {
+    busy.value = false
+  }
+}
+
+async function verifyAC(acId: string, pass: boolean) {
+  busy.value = true
+  try {
+    await api.humanVerifyAC(id.value, acId, pass)
+    await load({ soft: true })
+    notify.success(pass ? `${acId} 记为人工通过` : `${acId} 记为人工不通过`)
+  } catch (e) {
+    notify.error(e instanceof Error ? e.message : '人验失败')
+  } finally {
+    busy.value = false
+  }
+}
+
+async function openIssue(payload: { title: string; severity: 'blocker' | 'major' | 'minor' }) {
+  busy.value = true
+  try {
+    await api.openIssue(id.value, { title: payload.title, severity: payload.severity })
+    await load({ soft: true })
+    notify.success('已开立 Issue')
+  } catch (e) {
+    notify.error(e instanceof Error ? e.message : '开立失败')
+  } finally {
+    busy.value = false
+  }
+}
+
+async function confirmFix(issueId: string) {
+  busy.value = true
+  try {
+    await api.confirmIssueFix(issueId)
+    await load({ soft: true })
+    notify.success('已派修')
+  } catch (e) {
+    notify.error(e instanceof Error ? e.message : '派修失败')
+  } finally {
+    busy.value = false
+  }
+}
+
+async function resolveIssue(issueId: string) {
+  busy.value = true
+  try {
+    await api.resolveIssue(issueId)
+    await load({ soft: true })
+  } catch (e) {
+    notify.error(e instanceof Error ? e.message : '解决失败')
   } finally {
     busy.value = false
   }
@@ -422,8 +884,14 @@ function openFullSession() {
   if (currentTask.value) router.push(`/sessions/${currentTask.value.id}`)
 }
 
+/** 回需求列表（这一页就是需求页，没有「旧版」可回） */
 function backToRequirement() {
-  router.push(`/requirements/${id.value}`)
+  router.push('/requirements')
+}
+
+/** 新建需求：带上当前需求的项目路径（ADR-0021：同一个仓库里继续加） */
+function newRequirement() {
+  router.push(newRequirementTarget(req.value?.project_path))
 }
 
 /** 规划记录里点「看会话」：那条会话（拆分 / AC 起草）自己的原文页 */
@@ -439,10 +907,12 @@ watch(
 onMounted(readSeen)
 
 const tabs = computed(() => {
+  const openIssues = (req.value?.issues ?? []).filter((i) => i.status !== 'resolved').length
   const list: { key: ViewKey; label: string; badge?: string }[] = [
     { key: 'session', label: '会话' },
     { key: 'doc', label: '需求文档', badge: acStat.value.all ? String(acStat.value.all) : undefined },
     { key: 'tickets', label: '任务', badge: counts.value.total ? String(counts.value.total) : undefined },
+    { key: 'delivery', label: '交付', badge: openIssues ? String(openIssues) : undefined },
     { key: 'spec', label: '说明' },
   ]
   return list
@@ -453,18 +923,23 @@ const tabs = computed(() => {
   <div class="ap">
     <div class="ap-shell">
       <div class="ap-top">
-        <button class="link" type="button" @click="backToRequirement">← 需求</button>
+        <button class="link" type="button" @click="backToRequirement">← 需求列表</button>
         <span class="ttl">{{ req?.title || '需求' }}</span>
         <span v-if="req?.project_path" class="sub">{{ req.project_path }}</span>
+        <span v-if="req?.integration_branch" class="sub" style="font-family: var(--font-mono, ui-monospace, monospace)">{{ req.integration_branch }}</span>
         <span class="sp">
-          <button class="link" type="button" @click="load">刷新</button>
+          <button v-if="req?.workflow_id" class="link" type="button" data-testid="auto-pack" @click="openPack">
+            流程包
+          </button>
+          <button class="link" type="button" data-testid="auto-new-requirement" @click="newRequirement">＋ 新建需求</button>
+          <button class="link" type="button" @click="load()">刷新</button>
           <button class="link" type="button" @click="go('spec')">说明</button>
         </span>
       </div>
 
       <div v-if="failed" class="sb bad">
         <span class="dot" />加载失败：{{ failed }}
-        <span class="sp"><button class="link" type="button" @click="load">重试</button></span>
+        <span class="sp"><button class="link" type="button" @click="load()">重试</button></span>
       </div>
 
       <template v-else-if="loading">
@@ -474,26 +949,21 @@ const tabs = computed(() => {
         </div>
       </template>
 
-      <template v-else-if="!started && req">
-        <IdleView :req="req" :starting="busy" @start="startPlan" @edit="backToRequirement" />
-      </template>
-
-      <template v-else>
-        <!-- 空规划：这一版没有生成引擎，空需求进来只会停在空 Intent 章。
-             必须自己说清楚并给出路，否则就是死路（用户会以为「卡住了」）。 -->
-        <div v-if="emptyPlan && !inherited" class="sb note" data-role="empty-plan">
+      <template v-else-if="req">
+        <!-- 空规划：不再让人「去旧版」。能出票的就是下面这张拆票卡，
+             这里只负责说清「为什么现在是空的」，别让人以为卡住了。
+             全新需求（blank）不显示：拆票卡已经把下一步说清了，再说一遍是噪音。 -->
+        <div v-if="emptyPlan && !inherited && !blank" class="sb note" data-role="empty-plan">
           <span class="dot" />
           <span>
-            这条需求还没有任何规划内容。<b>这一版不会自己生成</b>（后端还没有规划会话载体）：由旧版让
-            Agent 拆分或手工加节点/断言，写进 draft 后这里才有东西可看；也可以直接在下面输入框写一句，
-            会作为一条假设记进来。
+            这条需求还没有规划内容（没有断言、没有节点）。{{ acStat.all ? `已有 ${acStat.all} 条验收标准，` : '' }}
+            直接在会话末尾让 Agent 拆分，或去需求文档把标准写全。
           </span>
-          <span class="sp"><button class="link" type="button" @click="backToRequirement">去旧版规划</button></span>
         </div>
 
         <!-- 继承来的规划没有章可指：bar 会写「Intent 当前 · 0 条」，
              而实际上 8 条标准已定、7 张票待确认。宁可不出这条 bar。 -->
-        <ApStageBar v-if="!inherited" :items="stages" />
+        <ApStageBar v-if="!inherited && !blank" :items="stages" />
         <div class="cvtabs">
           <button
             v-for="t in tabs"
@@ -526,6 +996,7 @@ const tabs = computed(() => {
           :solution-preference="req?.solution_preference"
           :solution-idea="req?.solution_idea"
           :inherited="inherited"
+          :blank="blank"
           :starting="busy"
           @answer="answer"
           @send="sendText"
@@ -534,17 +1005,51 @@ const tabs = computed(() => {
           @accept-defaults="acceptDefaults"
           @open-doc="go('doc')"
           @open-tickets="go('tickets')"
-          @open-legacy="backToRequirement"
           @open-session="openSession"
-        />
+          @confirm-proposal="openEditor(proposalNodes)"
+        >
+          <template #split>
+            <ApSplitCard
+              v-model:agent="splitAgent"
+              v-model:model="splitModel"
+              :phase="splitPhase"
+              :gate-mode="gateMode"
+              :catalog="catalog"
+              :models="splitModels"
+              :models-loaded="splitModelsLoaded"
+              :busy="busy"
+              :nodes="proposalNodes"
+              :block="block"
+              :branch="req?.integration_branch || ''"
+              :candidate-branch="candidateBranch"
+              :body="req?.body || ''"
+              :acceptance="req?.acceptance"
+              :drafting="draftRunning"
+              :has-tasks="willReplaceOnConfirm"
+              :session-id="splitSessionId"
+              @suggest="runSuggest"
+              @draft="runDraftAcceptance"
+              @save="onPolishSave"
+              @discard="discardProposal"
+              @confirm="openEditor(proposalNodes)"
+              @edit-acceptance="go('doc')"
+              @open-session="openSession"
+            />
+          </template>
+        </SessionView>
 
         <DocView
           v-else-if="view === 'doc'"
+          ref="docRef"
           :rows="acRowList"
           :counts="acStat"
           :groups="acGroups"
           :state-label="stage === 'business' ? '起草中' : '已冻结'"
+          :acceptance="req?.acceptance"
+          :busy="busy"
           :on-back="() => go('session')"
+          @save="saveAcceptance"
+          @verify="verifyAC"
         />
 
         <TicketsView
@@ -565,8 +1070,29 @@ const tabs = computed(() => {
           }"
           :on-open-ticket="(t) => openTicket(t.nodeId)"
           :on-open-plan="() => go('session')"
-          @verify="verifyDone"
-          @merge="notify.push('合并入口在需求页的交付区，这里先不重复实现', 'info')"
+          @verify="go('delivery')"
+          @merge-help="go('delivery')"
+          @confirm-proposal="openEditor(proposalNodes)"
+          @start-ticket="startTicket"
+          @add-ticket="adding = true"
+        />
+
+        <DeliveryView
+          v-else-if="view === 'delivery'"
+          :delivery="deliveryVM"
+          :outcome="outcome"
+          :issues="req?.issues ?? []"
+          :branch="req?.integration_branch"
+          :project-path="req?.project_path"
+          :finished="req?.status === 'done'"
+          :busy="busy"
+          :capacity-blocked="capacity.blocked"
+          :capacity-count="capacity.high_stakes_pending"
+          @mark-done="verifyDone"
+          @open-issue="openIssue"
+          @confirm-fix="confirmFix"
+          @resolve="resolveIssue"
+          @open-doc="go('doc')"
         />
 
         <TicketView
@@ -589,6 +1115,175 @@ const tabs = computed(() => {
           <button class="btn ghost" type="button" @click="go('tickets')">回任务列表</button>
         </div>
       </template>
+
+      <!-- 流程包：显示 / 预览 DoD / 更换（票全 planned 时才允许换） -->
+      <Modal :open="packOpen" title="流程包" max-width="max-w-2xl" @close="packOpen = false">
+        <div style="display: flex; flex-direction: column; gap: 10px; font-size: 13px">
+          <div v-if="packDetail">
+            <div style="font-weight: 600">{{ packDetail.label }} @{{ packDetail.version }}</div>
+            <div style="font-size: 11.5px; color: var(--text3); margin-top: 2px">
+              {{ packDetail.short_label || packDetail.id }}
+              <template v-if="req?.path"> · {{ req.path.toUpperCase() }}</template>
+            </div>
+            <ol
+              v-if="packDetail.ui_steps?.length"
+              style="margin: 8px 0 0; padding-left: 18px; font-size: 12px; color: var(--text2); line-height: 1.8"
+            >
+              <li v-for="s in packDetail.ui_steps" :key="s.id">{{ s.label }}</li>
+            </ol>
+          </div>
+          <p v-else style="margin: 0; color: var(--text3); font-size: 12px">这条需求没有绑定流程包（走内置默认）。</p>
+
+          <p v-if="!canChangePack" class="dlg-warn">
+            已有开跑或完成的票：<b>禁止换包</b>，换了会与既有施工冲突。要换请新建一条对照需求。
+          </p>
+          <p v-else class="dlg-hint">换包后要重新拆分，票会按新包的 DoD 与节点上限重出。</p>
+
+          <div style="border-top: 1px solid rgb(var(--color-border-subtle)); padding-top: 8px">
+            <div style="font-size: 11px; color: var(--text3); margin-bottom: 6px">可选流程包</div>
+            <button
+              v-for="w in packList"
+              :key="w.id"
+              type="button"
+              class="dlg-pick"
+              :class="{ cur: w.id === req?.workflow_id }"
+              :disabled="!canChangePack || packBusy"
+              @click="changePack(w.id)"
+            >
+              <span>{{ w.label }} @{{ w.version }}</span>
+              <span v-if="w.id === req?.workflow_id" class="dlg-cur">当前</span>
+            </button>
+          </div>
+
+          <details v-if="packDetail?.dod_implement || packDetail?.dod_test">
+            <summary style="cursor: pointer; font-size: 11.5px; color: var(--text3)">预览 DoD</summary>
+            <pre class="dlg-pre">{{ (packDetail?.dod_implement || '') + '\n---\n' + (packDetail?.dod_test || '') }}</pre>
+          </details>
+        </div>
+      </Modal>
+
+      <!-- 泳道编辑器：复用旧页那一套（改 agent/model、加票删票、调依赖），两处用同一份 -->
+      <Modal :open="editorOpen" title="逐张看并确认" max-width="max-w-5xl" @close="editorOpen = false">
+        <SplitProposalEditor
+          :nodes="editorNodes"
+          :busy="busy"
+          :confirm-label="willReplaceOnConfirm ? '覆盖并落地（废弃旧票）' : '落地为 planned'"
+          @confirm="confirmProposal"
+          @discard="discardProposal"
+        />
+      </Modal>
+
+      <Modal :open="adding" title="手工补一票" max-width="max-w-lg" @close="adding = false">
+        <div style="display: flex; flex-direction: column; gap: 8px">
+          <input v-model="addTitle" class="dlg-in" placeholder="票标题（可选）" aria-label="票标题" />
+          <textarea v-model="addPrompt" class="dlg-in" rows="4" placeholder="这一票要 agent 做什么" aria-label="票内容" />
+          <p style="margin: 0; font-size: 11.5px; color: var(--text3); line-height: 1.6">
+            {{ activeWorkTasks.length ? `已有 ${activeWorkTasks.length} 张票：这次按追加（expand）落地，不会覆盖。` : '现在还没有票：这次会成为第一张 planned 票。' }}
+          </p>
+          <div style="display: flex; gap: 8px; justify-content: flex-end">
+            <button class="btn text" type="button" @click="adding = false">取消</button>
+            <button class="btn primary" type="button" :disabled="busy || !addPrompt.trim()" @click="addTicket">
+              {{ busy ? '落地中…' : '补一张票' }}
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        :open="!!startTarget"
+        :title="startTarget ? `启动：${startTarget.title}` : '启动'"
+        max-width="max-w-md"
+        @close="startTarget = null"
+      >
+        <PlannedStartPanel
+          v-if="startTarget"
+          :task-id="startTarget.id"
+          :agent="startTarget.agent"
+          :model="startTarget.model"
+          :docked="false"
+          @started="onPlannedStarted"
+        />
+      </Modal>
     </div>
   </div>
 </template>
+
+<style scoped>
+/* 弹窗里的输入框：与 ap 的控件同尺寸，不引 tailwind 的 form-input（两套粗细会打架） */
+.dlg-in {
+  width: 100%;
+  padding: 6px 9px;
+  border: 1px solid rgb(var(--color-border));
+  border-radius: 8px;
+  background: rgb(var(--color-surface));
+  color: rgb(var(--color-text));
+  font-size: 13px;
+  line-height: 1.6;
+  resize: vertical;
+}
+.dlg-in:focus {
+  outline: none;
+  border-color: rgb(var(--color-accent));
+  box-shadow: 0 0 0 3px rgb(var(--color-accent) / 0.12);
+}
+.dlg-warn {
+  margin: 0;
+  padding: 7px 10px;
+  border: 1px solid rgb(var(--color-warning) / 0.3);
+  border-radius: 8px;
+  background: rgb(var(--color-warning) / 0.08);
+  color: rgb(var(--color-warning));
+  font-size: 12px;
+  line-height: 1.6;
+}
+.dlg-hint {
+  margin: 0;
+  font-size: 11.5px;
+  color: rgb(var(--color-text-tertiary));
+  line-height: 1.6;
+}
+.dlg-pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  margin-bottom: 4px;
+  border: 1px solid rgb(var(--color-border));
+  border-radius: 8px;
+  background: rgb(var(--color-surface));
+  color: rgb(var(--color-text));
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.dlg-pick:hover:not(:disabled) {
+  border-color: rgb(var(--color-accent));
+  background: rgb(var(--color-accent) / 0.06);
+}
+.dlg-pick:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.dlg-pick.cur {
+  border-color: rgb(var(--color-accent));
+}
+.dlg-cur {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: rgb(var(--color-accent));
+}
+.dlg-pre {
+  max-height: 220px;
+  overflow: auto;
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border: 1px solid rgb(var(--color-border-subtle));
+  border-radius: 8px;
+  background: rgb(var(--color-surface-inset));
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+}
+</style>

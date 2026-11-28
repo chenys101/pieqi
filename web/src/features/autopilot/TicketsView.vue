@@ -29,7 +29,17 @@ const props = defineProps<{
   proposalCount?: number
 }>()
 
-const emit = defineEmits<{ verify: []; merge: [] }>()
+const emit = defineEmits<{
+  verify: []
+  /** 合并这一步按 D2 不新建后端能力：点开只给命令 */
+  mergeHelp: []
+  /** 打开泳道编辑器确认提案 */
+  confirmProposal: []
+  /** 缺 agent 的票：选 agent 后启动 */
+  startTicket: [ticket: TicketVM]
+  /** 手工补一票 */
+  addTicket: []
+}>()
 
 const sumbarText = computed(() => {
   const c = props.counts
@@ -123,22 +133,24 @@ const allDone = computed(() => props.counts.total > 0 && props.counts.done === p
         </div>
         <div class="row mt12">
           <button class="btn primary sm" type="button" @click="emit('verify')">验收通过</button>
-          <button class="btn ghost sm" type="button" :disabled="delivery.acGreen < delivery.acTotal" @click="emit('merge')">
+          <button class="btn ghost sm" type="button" :disabled="delivery.acGreen < delivery.acTotal" @click="emit('mergeHelp')">
             合并到 main
           </button>
-          <span style="font-size: 11.5px; color: var(--text3)">验收要你点头 · 合并等验收 · 发布最后一步</span>
+          <span style="font-size: 11.5px; color: var(--text3)">验收要你点头 · 合并给命令，不在界面上动 git</span>
         </div>
       </div>
 
       <div v-for="cp in changePoints" :key="cp.key" class="tgroup">
         <div class="tgh">{{ cp.title }}<span class="cnt">{{ cp.tickets.length }} 票</span></div>
-        <button
+        <div
           v-for="t in cp.tickets"
           :key="t.nodeId"
           class="trow"
           :class="{ wait: t.state === 'wait' }"
-          type="button"
+          role="button"
+          tabindex="0"
           @click="onOpenTicket(t)"
+          @keydown.enter="onOpenTicket(t)"
         >
           <span class="ts" :class="'ts-' + t.state">{{ ticketStateLabel(t) }}</span>
           <span class="tn">
@@ -158,17 +170,35 @@ const allDone = computed(() => props.counts.total > 0 && props.counts.done === p
             </span>
           </span>
           <span class="tm">{{ ticketAction(t.state) }}</span>
-        </button>
+          <button
+            v-if="t.status === 'planned' && !t.agent && t.id"
+            class="link"
+            type="button"
+            data-testid="ticket-missing-agent"
+            title="这张票还没选 agent，跑不起来"
+            @click.stop="emit('startTicket', t)"
+          >缺 agent</button>
+        </div>
       </div>
 
       <p v-if="!changePoints.length" class="empty-note">
         <template v-if="proposalCount">
-          还没有票：拆分会话给了 {{ proposalCount }} 张提案，确认后才变成票（本页只读，确认在旧版需求页）。
+          还没有票：拆分会话给了 {{ proposalCount }} 张提案，确认后才变成能跑的票。
+          <button class="link" type="button" style="margin-left: 4px" @click="emit('confirmProposal')">
+            逐张看并确认 →
+          </button>
         </template>
         <template v-else>
-          还没有票。确认改动点之后，这里会按「一个改动点 = 开发 + 测试」列出来。
+          还没有票。回「会话」让 Agent 拆分，或手工补一票。
         </template>
       </p>
+
+      <div class="row" style="padding: 12px 0 0">
+        <button class="btn ghost sm" type="button" @click="emit('addTicket')">+ 手工补一票</button>
+        <span style="font-size: 11.5px; color: var(--text3)">
+          补的是单张票（不进提案），已有票时按 expand 追加
+        </span>
+      </div>
 
       <div class="tfoot">列表只回答「到哪了 / 谁等你」。点一票进它自己的会话，那里才有为什么。</div>
     </div>

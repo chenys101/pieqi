@@ -24,7 +24,10 @@ defineProps<{
 
 const emit = defineEmits<{
   openSession: [taskId: string]
-  openLegacy: []
+  /** 看标准原文（需求文档 tab；本页不跳走） */
+  openDoc: []
+  /** 打开泳道编辑器确认这批提案 */
+  confirm: []
 }>()
 
 const SHOW_TICKETS = 4
@@ -80,9 +83,11 @@ const SHOW_TICKETS = 4
       </div>
     </div>
     <template #foot>
-      <button class="link" type="button" @click="emit('openLegacy')">
-        去旧版看标准原文 / 确认这批票 →
+      <!-- 提案在最上面这一段就要给出口：记录有 15 行，动作藏在最下面等于没有 -->
+      <button v-if="proposalTitles.length" class="link" type="button" data-testid="inherited-confirm" @click="emit('confirm')">
+        逐张看并确认这批票 →
       </button>
+      <button class="link" type="button" style="margin-left: 12px" @click="emit('openDoc')">看每条标准 →</button>
     </template>
   </ApCard>
 </template>

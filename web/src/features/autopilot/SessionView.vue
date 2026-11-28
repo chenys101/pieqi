@@ -57,6 +57,13 @@ const props = defineProps<{
     agentAcCount: number
   }
   starting: boolean
+  /**
+   * 全新需求：什么都没有（没断言、没 AC、没票、没提案）。
+   *
+   * 四章模板这时候只会是四段空壳（「先说我的理解… 0 项」），读起来像系统初始化失败。
+   * 有值时只留需求正文 + 拆票卡 —— 下一步该做什么，一张卡说清楚。
+   */
+  blank?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -71,10 +78,10 @@ const emit = defineEmits<{
   acceptDefaults: []
   openDoc: []
   openTickets: []
-  /** 去旧版需求页（本页不能编辑需求正文/AC，需要时给出口） */
-  openLegacy: []
   /** 打开某条编排会话（拆分 / AC 起草）的原文 */
   openSession: [taskId: string]
+  /** 打开泳道编辑器确认这批提案（继承形态从「这次拿到了什么」直接给出口） */
+  confirmProposal: []
 }>()
 
 const order: ChapterKey[] = ['intent', 'business', 'solution', 'engineering']
@@ -156,7 +163,7 @@ const nextLabel = computed(() => {
 const advanceBlocked = computed(() => {
   if (!nextLabel.value) return ''
   if (props.stage === 'intent' && props.assertions.length === 0) return '这一章还没有一条理解：先在下面写一句'
-  if (props.stage === 'business' && props.acCounts.all === 0) return '还没有验收标准：AC 只能去旧版补，本页不编辑需求'
+  if (props.stage === 'business' && props.acCounts.all === 0) return '还没有验收标准：去需求文档写一条（拆票必须有 AC）'
   return ''
 })
 const canAdvance = computed(() => !!nextLabel.value && !advanceBlocked.value && !props.starting)
@@ -200,7 +207,7 @@ const artifacts = computed<ApArtifactItem[]>(() => {
   if (inh) {
     const all = props.acCounts.all
     return [
-      { name: 'intent.md', meta: '未生成 · 旧路径没有这一章', state: 'next' as const },
+      { name: 'intent.md', meta: '未生成 · 拆分链路没有这一章', state: 'next' as const },
       all
         ? { name: 'requirement.md', meta: `${all} 条标准 · ${props.acCounts.ok} 已定`, state: 'frozen' as const }
         : { name: 'requirement.md', meta: '还没有标准', state: 'next' as const },
@@ -269,7 +276,7 @@ const composerChips = computed<ApChip[]>(() => {
         v-if="inherited"
         who="P"
         name="pieqi"
-        :meta="['规划记录 · 旧路径', '本页只读']"
+        :meta="['规划记录 · 拆分/起草会话产出', '可在本页确认与编辑']"
         chip="刚刚"
         focus
       >
@@ -282,11 +289,13 @@ const composerChips = computed<ApChip[]>(() => {
           :proposal-titles="inherited.proposalTitles"
           :agent-ac-count="inherited.agentAcCount"
           @open-session="(id: string) => emit('openSession', id)"
-          @open-legacy="emit('openLegacy')"
+          @open-doc="emit('openDoc')"
+          @confirm="emit('confirmProposal')"
         />
       </ApMsg>
 
       <template v-else>
+      <template v-if="!blank">
       <template v-for="(b, i) in blocks" :key="b.key">
         <ApGate v-if="b.gateLabel" :label="b.gateLabel" />
         <ApMsg
@@ -339,15 +348,19 @@ const composerChips = computed<ApChip[]>(() => {
             </div>
             <div v-else-if="advanceBlocked" class="nextgate quiet">
               <span class="why">{{ advanceBlocked }}</span>
-              <!-- 只有「缺 AC」这一种要在别处补：Intent 空的出口是下面的输入框，别重复放链接 -->
-              <button v-if="stage === 'business'" class="link" type="button" @click="emit('openLegacy')">
-                去旧版
+              <!-- 缺 AC 的出口是需求文档（本页就能编辑，不再跳旧版） -->
+              <button v-if="stage === 'business'" class="link" type="button" @click="emit('openDoc')">
+                去写标准
               </button>
             </div>
           </template>
         </ApMsg>
       </template>
       </template>
+      </template>
+
+      <!-- 拆票卡：唯一能出票的入口，跨章，所以放在流的末尾而不是某一章里 -->
+      <div v-if="$slots.split" style="padding: 2px 0 6px"><slot name="split" /></div>
 
       <ApAskDock
         v-if="ask"

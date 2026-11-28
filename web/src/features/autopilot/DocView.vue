@@ -1,11 +1,17 @@
 <script setup lang="ts">
-// 文档面：requirement.md 的渲染结果。
+// 文档面：requirement.md 的渲染结果 + **就地编辑**。
 //
 // 三条设计约束（v5 定案，别在这里省掉）：
 //   1. 默认只展开正在聊的那一组，其余折叠成一行 —— 几十条 AC 要能整体看见，不是逐条读。
 //   2. 「按默认」是**独立状态**，不能并进「已定」；否则那几条替用户填的默认永远没人复核。
 //   3. 筛选的数字必须能数出来：标签数 = 可见行 + 折叠行声明，两边对不上就是坏账。
+//
+// 这一版把编辑搬进来了（旧页是唯一能改 AC 的地方，新版不能只读）：
+//   · 编辑走**原始条目**（AcceptanceItem），不是渲染行 —— 行是推导出来的，
+//     deferred / source / verifiable 这些字段只在原始数据里有；
+//   · 人验过/拒按行给，调后端 humanVerifyAC，不走整表保存（那会覆盖掉别人刚写的证据）。
 import { computed, ref, watch } from 'vue'
+import type { AcceptanceItem } from '@/types/requirement'
 import type { AcCounts, AcGroupVM, AcRowVM, AcState } from './vm'
 
 const props = defineProps<{
@@ -15,6 +21,14 @@ const props = defineProps<{
   /** 起草中 / 已冻结 */
   stateLabel: string
   onBack: () => void
+  /** 原始验收条目（编辑用；缺省 = 不给编辑入口） */
+  acceptance?: AcceptanceItem[]
+  busy?: boolean
+}>()
+
+const emit = defineEmits<{
+  save: [items: AcceptanceItem[]]
+  verify: [acId: string, pass: boolean]
 }>()
 
 type Filter = 'all' | AcState
@@ -86,6 +100,67 @@ watch(() => props.groups, initOpen, { immediate: true })
 function pick(r: AcRowVM) {
   selected.value = selected.value === r.id ? '' : r.id
 }
+
+// ---------------------------------------------------------------- 编辑
+
+const canEdit = computed(() => !!props.acceptance)
+const editing = ref(false)
+const items = ref<AcceptanceItem[]>([])
+
+function startEdit() {
+  items.value = (props.acceptance ?? []).map((a) => ({ ...a }))
+  editing.value = true
+  selected.value = ''
+}
+
+function cancelEdit() {
+  editing.value = false
+  items.value = []
+}
+
+function addItem() {
+  items.value.push({ id: '', text: '', verifiable: true, source: 'human' })
+}
+
+function removeItem(i: number) {
+  items.value.splice(i, 1)
+}
+
+/**
+ * 保存整表。
+ *
+ * id 空的按位置补 `AC-n`：后端认「有 id 且未 deferred」才算一条可核对的标准，
+ * 留空等于白写。编号只在**这次提交内**唯一，不和已有条目撞（撞了后端会按同 id 合并，
+ * 那是覆盖而不是新增 —— 所以这里从现有最大编号往后排）。
+ */
+function save() {
+  const used = new Set<string>()
+  for (const a of props.acceptance ?? []) {
+    const id = (a.id || '').trim()
+    if (id) used.add(id)
+  }
+  let seq = 1
+  const out: AcceptanceItem[] = []
+  for (const a of items.value) {
+    const text = (a.text || '').trim()
+    if (!text) continue
+    let id = (a.id || '').trim()
+    if (!id) {
+      while (used.has(`AC-${seq}`)) seq += 1
+      id = `AC-${seq}`
+    }
+    used.add(id)
+    out.push({ ...a, id, text, source: a.source || 'human' })
+  }
+  emit('save', out)
+}
+
+/** 父组件保存成功后调这里收编辑态（数据回来了，不用自己猜） */
+function done() {
+  editing.value = false
+  items.value = []
+}
+defineExpose({ done })
 </script>
 
 <template>
@@ -97,65 +172,155 @@ function pick(r: AcRowVM) {
       <span class="sum">
         {{ counts.all }} 条 · {{ counts.ok }} 已定 · {{ counts.defaulted }} 按默认 · {{ counts.pending }} 待你定
       </span>
+      <span v-if="canEdit && !editing">
+        <button class="link" type="button" data-testid="ac-edit" @click="startEdit">编辑标准</button>
+      </span>
     </div>
 
-    <div class="docfilter">
-      <button
-        v-for="f in filterBar"
-        :key="f.key"
-        type="button"
-        :class="{ on: filter === f.key }"
-        @click="((filter = f.key), (selected = ''))"
-      >
-        {{ f.label }} {{ f.n }}
-      </button>
-    </div>
-
-    <div class="docbody">
-      <details v-for="g in groupViews" :key="g.key" class="docgrp" :open="isOpen(g)">
-        <summary @click.prevent="toggle(g)">
-          <span class="car">▶</span>{{ g.title
-          }}<span class="cnt2">{{ g.count }} 条{{ g.folded ? ` · 其中 ${g.folded} 条折叠` : '' }}</span>
-        </summary>
-
-        <template v-for="r in g.shown" :key="r.id">
-          <button class="acrow" :class="{ cur: r.state === 'pending' }" type="button" @click="pick(r)">
-            <span class="no">{{ r.id }}</span>
-            <span class="tx">{{ r.text }}</span>
-            <span class="stt" :class="r.state === 'pending' ? 'pend' : r.state === 'defaulted' ? 'def' : r.state === 'bad' ? 'bad' : 'ok'">
-              {{ LABEL[r.state] }}
-            </span>
-          </button>
-          <div v-if="selected === r.id" class="acdet">
-            <div class="lb3">原文</div>
-            <div>{{ r.text }}</div>
-            <div class="lb3" style="margin-top: 8px">验法</div>
-            <div v-if="r.verifiable">
-              有验法：由覆盖它的票声明（{{ r.covering.length }} 张）<template v-if="r.evidence">· 证据 <code>{{ r.evidence }}</code></template>
-            </div>
-            <div v-else class="miss">缺验法 —— 这条没人能验收。Engineering 的自检第 2 项会拦它。</div>
-            <div class="lb3" style="margin-top: 8px">覆盖它的票</div>
-            <div v-if="r.covering.length">{{ r.covering.join(' · ') }}</div>
-            <div v-else class="miss">无票覆盖 —— 计划里没人认领这条。</div>
-            <div class="row2">
-              <span v-if="r.groups.length" class="tick">{{ r.groups.join(' / ') }}</span>
-              <span v-if="r.outcome" class="tick">验收：{{ r.outcome.state }}</span>
-            </div>
-          </div>
-        </template>
-
-        <div v-if="g.folded > 0" class="acmore" style="padding: 6px 14px 6px 26px">
-          还有 {{ g.folded }} 条 · 同样是「{{ filter === 'all' ? '全部' : LABEL[filter as AcState] }}」，切换到「全部」可逐条看
-        </div>
-      </details>
-
-      <p v-if="groupViews.length === 0" class="docfoot">
-        {{ counts.all === 0 ? '需求还没有验收标准。Business 章的产物就是这份文档，agent 写进来之前它是空的。' : '当前筛选下没有条目。' }}
+    <!-- 编辑态：整表逐条改。不加第二条输入路径（旧页的「补 AC」框只服务 gate 场景） -->
+    <div v-if="editing" class="docbody" data-testid="ac-editor">
+      <p class="ednote">
+        一条一行。编号留空会按 <code>AC-n</code> 自动补；手写的编号（如 <code>AC-0A-01</code>）原样保留。
+        清空文本 = 删除那一条。
       </p>
-
-      <div class="docfoot">
-        点任意一条看原文与覆盖它的票 · 编号在票、验不过卡、确认卡里通用
+      <div v-for="(a, i) in items" :key="i" class="edrow">
+        <input v-model="a.id" class="edin id" placeholder="AC-n" aria-label="标准编号" />
+        <textarea v-model="a.text" class="edin tx" rows="2" placeholder="这条标准要能核对：做什么 + 怎么算通过" />
+        <button class="link edx" type="button" title="删除这条" @click="removeItem(i)">删除</button>
+      </div>
+      <div class="edact">
+        <button class="btn ghost sm" type="button" @click="addItem">+ 加一条</button>
+        <span style="flex: 1" />
+        <button class="btn text sm" type="button" :disabled="busy" @click="cancelEdit">取消</button>
+        <button class="btn primary sm" type="button" :disabled="busy" data-testid="ac-save" @click="save">
+          {{ busy ? '保存中…' : '保存标准' }}
+        </button>
       </div>
     </div>
+
+    <template v-else>
+      <div class="docfilter">
+        <button
+          v-for="f in filterBar"
+          :key="f.key"
+          type="button"
+          :class="{ on: filter === f.key }"
+          @click="((filter = f.key), (selected = ''))"
+        >
+          {{ f.label }} {{ f.n }}
+        </button>
+      </div>
+
+      <div class="docbody">
+        <details v-for="g in groupViews" :key="g.key" class="docgrp" :open="isOpen(g)">
+          <summary @click.prevent="toggle(g)">
+            <span class="car">▶</span>{{ g.title
+            }}<span class="cnt2">{{ g.count }} 条{{ g.folded ? ` · 其中 ${g.folded} 条折叠` : '' }}</span>
+          </summary>
+
+          <template v-for="r in g.shown" :key="r.id">
+            <button class="acrow" :class="{ cur: r.state === 'pending' }" type="button" @click="pick(r)">
+              <span class="no">{{ r.id }}</span>
+              <span class="tx">{{ r.text }}</span>
+              <span class="stt" :class="r.state === 'pending' ? 'pend' : r.state === 'defaulted' ? 'def' : r.state === 'bad' ? 'bad' : 'ok'">
+                {{ LABEL[r.state] }}
+              </span>
+            </button>
+            <div v-if="selected === r.id" class="acdet">
+              <div class="lb3">原文</div>
+              <div>{{ r.text }}</div>
+              <div class="lb3" style="margin-top: 8px">验法</div>
+              <div v-if="r.verifiable">
+                有验法：由覆盖它的票声明（{{ r.covering.length }} 张）<template v-if="r.evidence">· 证据 <code>{{ r.evidence }}</code></template>
+              </div>
+              <div v-else class="miss">缺验法 —— 这条没人能验收。Engineering 的自检第 2 项会拦它。</div>
+              <div class="lb3" style="margin-top: 8px">覆盖它的票</div>
+              <div v-if="r.covering.length">{{ r.covering.join(' · ') }}</div>
+              <div v-else class="miss">无票覆盖 —— 计划里没人认领这条。</div>
+              <div class="row2">
+                <span v-if="r.groups.length" class="tick">{{ r.groups.join(' / ') }}</span>
+                <span v-if="r.outcome" class="tick">验收：{{ r.outcome.state }}</span>
+              </div>
+              <!-- 人验：旧页有、新版不能缺（票跑完了，最后一句「这条我认」只能人给） -->
+              <div v-if="r.state !== 'ok' && r.state !== 'defaulted'" class="row2" style="gap: 10px; margin-top: 4px">
+                <button class="link" type="button" :disabled="busy" @click="emit('verify', r.id, true)">人验：过</button>
+                <button class="link warn" type="button" :disabled="busy" @click="emit('verify', r.id, false)">人验：不过</button>
+              </div>
+            </div>
+          </template>
+
+          <div v-if="g.folded > 0" class="acmore" style="padding: 6px 14px 6px 26px">
+            还有 {{ g.folded }} 条 · 同样是「{{ filter === 'all' ? '全部' : LABEL[filter as AcState] }}」，切换到「全部」可逐条看
+          </div>
+        </details>
+
+        <p v-if="groupViews.length === 0" class="docfoot">
+          {{ counts.all === 0 ? '需求还没有验收标准。拆票必须有 AC：写一条，或回会话让 Agent 起草。' : '当前筛选下没有条目。' }}
+        </p>
+
+        <div class="docfoot">
+          点任意一条看原文、覆盖它的票与人验按钮 · 编号在票、验不过卡、确认卡里通用
+        </div>
+      </div>
+    </template>
   </div>
 </template>
+
+<style scoped>
+.ednote {
+  margin: 0 0 10px;
+  padding: 8px 11px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--text2, #4b5563);
+  background: var(--surface-subtle, #f8f9fb);
+  border: 1px solid var(--border-subtle, #edeff3);
+  border-radius: 8px;
+}
+.ednote code {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: var(--inset, #eef0f4);
+}
+.edrow {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--border-subtle, #edeff3);
+}
+.edin {
+  border: 1px solid var(--border, #dfe3ea);
+  border-radius: 7px;
+  background: var(--surface, #fff);
+  color: var(--text, #111827);
+  font-size: 12.5px;
+  padding: 5px 8px;
+  line-height: 1.5;
+}
+.edin.id {
+  width: 6.5rem;
+  flex: none;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+}
+.edin.tx {
+  flex: 1;
+  min-width: 0;
+  resize: vertical;
+}
+.edx {
+  flex: none;
+  padding-top: 6px;
+  color: var(--error, #dc2626);
+  font-size: 11.5px;
+}
+.edact {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 0 4px;
+}
+</style>
