@@ -100,6 +100,38 @@ func (s *Server) importRequirementAcceptance(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"result": res})
 }
 
+// importPlanFromTasksDoc POST /api/requirements/:id/plan/import-tasks
+//
+// 把 tasks.md 的票表 + 节点表落成 PlanDraft（SSDD 第 4 章的产物进执行侧）。
+//
+// 不做自动物化：draft 要人先在泳道编辑器里看一眼（角色/agent 文档里推不出来），
+// 再走「发布 → 物化」两步。直接变任务会让一个写错列序的文档立刻派出一批活。
+func (s *Server) importPlanFromTasksDoc(c *gin.Context) {
+	if s.requirements == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "requirements not wired"})
+		return
+	}
+	draft, nodes, err := s.requirements.ImportPlanDraftFromTasksDoc(c.Param("id"))
+	if err != nil {
+		status := http.StatusBadRequest
+		if strings.Contains(err.Error(), "not found") {
+			status = http.StatusNotFound
+		}
+		c.JSON(status, gin.H{"error": err.Error()})
+		return
+	}
+	tickets := 0
+	for _, n := range nodes {
+		tickets += len(n.Tickets)
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"draft":    draft,
+		"nodes":    len(nodes),
+		"tickets":  tickets,
+		"blockers": core.PublishBlockers(draft),
+	})
+}
+
 // getRequirementDocs GET /api/requirements/:id/docs
 //
 // 四份规划文档的落盘状态。不存在不报错：前端要区分「未生成」与「生成失败」。

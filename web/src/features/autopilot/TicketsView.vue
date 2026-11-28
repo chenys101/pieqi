@@ -27,6 +27,13 @@ const props = defineProps<{
   onOpenPlan: () => void
   /** 拆分会话给出的票提案数（未确认 → 不进票列表）。0 = 没有提案 */
   proposalCount?: number
+  /**
+   * tasks.md 已落盘且还没生成节点时，给「按文档生成节点」入口。
+   *
+   * 为什么不总是显示：SSDD 第 4 章的产物是文档，第 1–3 章阶段点它会报
+   * 「tasks.md 不存在」，把一个还没到那一步的动作摆在眼前只会造成无效点击。
+   */
+  canImportTasks?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -39,6 +46,8 @@ const emit = defineEmits<{
   startTicket: [ticket: TicketVM]
   /** 手工补一票 */
   addTicket: []
+  /** 按 tasks.md 生成执行节点（票 + 节点 + 节点依赖） */
+  importTasks: []
 }>()
 
 const sumbarText = computed(() => {
@@ -186,6 +195,12 @@ const allDone = computed(() => props.counts.total > 0 && props.counts.done === p
           还没有票：拆分会话给了 {{ proposalCount }} 张提案，确认后才变成能跑的票。
           <button class="link" type="button" style="margin-left: 4px" @click="emit('confirmProposal')">
             逐张看并确认 →
+          </button>
+        </template>
+        <template v-else-if="canImportTasks">
+          还没有票。第 4 章已经把票和节点写进 <code>tasks.md</code> 了，按它生成执行节点即可。
+          <button class="link" type="button" data-testid="import-tasks" style="margin-left: 4px" @click="emit('importTasks')">
+            从 tasks.md 生成节点 →
           </button>
         </template>
         <template v-else>

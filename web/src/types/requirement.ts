@@ -172,11 +172,31 @@ export interface PlanAssertion {
   blocks_publish: boolean
 }
 
+/**
+ * 执行节点内的一张票（SSDD Split 章的「多票合成一个节点」）。
+ *
+ * 票不各自成节点：一次执行 / 一个 PR 往往覆盖几张相互咬合的票，拆开反而要
+ * 反复重建上下文。票保留自己的 covers_ac 与验法，验收时才能按票核。
+ */
+export interface PlanTicket {
+  id: string
+  title?: string
+  /** 涉及面（包 / 文件 / 配置） */
+  scope?: string
+  covers_ac?: string[]
+  /** 验法原文（命令 / 观察点 / 人验步骤），不是枚举 */
+  verify?: string
+  /** 依赖的其他票 id */
+  depends_on?: string[]
+}
+
 export interface PlanNodeRevision {
   node_id: string
   title: string
   role?: string
   prompt?: string
+  /** 这个节点里包含的票；空 = 老数据（一节点一票） */
+  tickets?: PlanTicket[]
   covers_ac?: string[]
   depends_on_nodes?: string[]
   agent?: string

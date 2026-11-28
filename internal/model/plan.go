@@ -12,7 +12,14 @@ const (
 )
 
 const (
-	PlanStageIntent      = "intent"
+	PlanStageIntent = "intent"
+	// SSDD 四章（2026-11-28 起）：Intent → Requirement → Design → Split。
+	// 口径见 docs/notes/ssdd-chapters.md；前端 vm.normalizeStage 把旧值映射过来。
+	PlanStageRequirement = "requirement"
+	PlanStageDesign      = "design"
+	PlanStageSplit       = "split"
+
+	// 旧四阶段名：历史草稿里存的是这几个值，读入时靠 normalizeStage 兼容，别删。
 	PlanStageBusiness    = "business"
 	PlanStageSystem      = "system"
 	PlanStageSolution    = "solution"
@@ -31,15 +38,41 @@ type PlanAssertion struct {
 }
 
 type NodeRevision struct {
-	NodeID         string     `json:"node_id"`
-	Title          string     `json:"title"`
-	Role           TaskRole   `json:"role,omitempty"`
-	Prompt         string     `json:"prompt,omitempty"`
-	CoversAC       []string   `json:"covers_ac,omitempty"`
-	DependsOnNodes []string   `json:"depends_on_nodes,omitempty"`
-	Agent          string     `json:"agent,omitempty"`
-	Model          string     `json:"model,omitempty"`
-	Verify         VerifyMode `json:"verify,omitempty"`
+	NodeID string   `json:"node_id"`
+	Title  string   `json:"title"`
+	Role   TaskRole `json:"role,omitempty"`
+	Prompt string   `json:"prompt,omitempty"`
+	// Tickets 这个执行节点里包含的票（SSDD Split 章的「多票合成一个节点」）。
+	//
+	// 为什么票不各自成一个节点：一次 agent 执行 / 一个 PR 往往覆盖几张相互咬合的票
+	// （同一次改动面、同一套测试夹具），拆成多个执行单位反而要来回重建上下文。
+	// 票仍保留自己的 covers_ac 与验法，是为了验收时能按票核 —— 只整节点打包验收，
+	// 出了问题没人说得清是哪张票没做到。
+	Tickets        []PlanTicket `json:"tickets,omitempty"`
+	CoversAC       []string     `json:"covers_ac,omitempty"`
+	DependsOnNodes []string     `json:"depends_on_nodes,omitempty"`
+	Agent          string       `json:"agent,omitempty"`
+	Model          string       `json:"model,omitempty"`
+	Verify         VerifyMode   `json:"verify,omitempty"`
+}
+
+// PlanTicket 执行节点内的一张票（开发 + 它自己的测试）。
+//
+// 与 ProposedTaskNode 的区别：那个是**独立成任务**的提案（一票一 Task）；这里挂在
+// 节点下面，随节点一起执行。两者不要混用 —— 混了就会出现「节点里的票也被物化成任务」，
+// 同一个改动被派两遍。
+type PlanTicket struct {
+	ID    string `json:"id"`
+	Title string `json:"title,omitempty"`
+	// Scope 涉及面（包/文件/配置），给执行节点指路用
+	Scope string `json:"scope,omitempty"`
+	// CoversAC 这张票覆盖的 AC 编号
+	CoversAC []string `json:"covers_ac,omitempty"`
+	// Verify 验法原文（命令 / 观察点 / 人验步骤）。这里是**文本**，
+	// 与 NodeRevision.Verify 的枚举不同：票的验法写的是具体怎么做，不是一个模式值。
+	Verify string `json:"verify,omitempty"`
+	// DependsOn 依赖的其他票 ID（同一次 tasks.md 内的 TK-n）
+	DependsOn []string `json:"depends_on,omitempty"`
 }
 
 type PlanDraft struct {

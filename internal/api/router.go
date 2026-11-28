@@ -243,6 +243,8 @@ func (s *Server) Register(r gin.IRouter) {
 		api.GET("/requirements/:id/plan/revisions", s.listRequirementPlanRevisions)
 		api.POST("/requirements/:id/plan/pin", s.pinRequirementPlan)
 		api.POST("/requirements/:id/plan/materialize", s.materializeRequirementPlan)
+		// tasks.md → PlanDraft（票 + 节点 + 节点依赖）；物化仍走 materialize 两步
+		api.POST("/requirements/:id/plan/import-tasks", s.importPlanFromTasksDoc)
 		api.POST("/requirements/:id/plan/changes", s.addRequirementPlanChange)
 		// P3：Outcome / Issue 回流
 		api.GET("/requirements/:id/outcome", s.getRequirementOutcome)

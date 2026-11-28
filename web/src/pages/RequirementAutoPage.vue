@@ -873,6 +873,29 @@ async function importAcceptance() {
   }
 }
 
+/** 第 4 章产物在、系统里还没有执行节点 —— 这时「按文档生成节点」才有意义 */
+const canImportTasks = computed(
+  () =>
+    docs.value.some((d) => d.name === 'tasks.md' && d.exists) &&
+    !(plan.value?.draft?.nodes?.length ?? 0),
+)
+
+async function importTasks() {
+  busy.value = true
+  try {
+    const r = await api.importPlanFromTasks(id.value)
+    await load()
+    notify.success(`已按 tasks.md 生成 ${r.nodes} 个执行节点、${r.tickets} 张票`)
+    if (r.blockers.length) {
+      notify.push(`发布成计划前还差：${r.blockers.slice(0, 2).join('；')}`, 'info')
+    }
+  } catch (e) {
+    notify.error(e instanceof Error ? e.message : '按 tasks.md 生成节点失败')
+  } finally {
+    busy.value = false
+  }
+}
+
 async function verifyAC(acId: string, pass: boolean) {
   busy.value = true
   try {
@@ -1255,6 +1278,8 @@ const tabs = computed(() => {
           @confirm-proposal="openEditor(proposalNodes)"
           @start-ticket="startTicket"
           @add-ticket="adding = true"
+          :can-import-tasks="canImportTasks"
+          @import-tasks="importTasks"
         />
 
         <DeliveryView

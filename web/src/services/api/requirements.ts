@@ -211,6 +211,22 @@ export async function getRequirementPlan(id: string): Promise<PlanView> {
   return request<PlanView>(`/requirements/${encodeURIComponent(id)}/plan`)
 }
 
+/**
+ * 把 tasks.md 的票表 + 节点表落成 PlanDraft（票聚合成执行节点）。
+ *
+ * 不动 assertions，也不自动物化：角色 / agent 文档里推不出来，得人在泳道编辑器里
+ * 过一眼再「发布 → 物化」。直接变任务会让一个列序写错的文档立刻派出一批活。
+ */
+export async function importPlanFromTasks(
+  id: string,
+): Promise<{ nodes: number; tickets: number; blockers: string[] }> {
+  const data = await request<{ nodes: number; tickets: number; blockers?: string[] }>(
+    `/requirements/${encodeURIComponent(id)}/plan/import-tasks`,
+    { method: 'POST', body: {} },
+  )
+  return { nodes: data.nodes, tickets: data.tickets, blockers: data.blockers ?? [] }
+}
+
 export async function savePlanDraft(
   id: string,
   draft: Partial<PlanDraft> & {
