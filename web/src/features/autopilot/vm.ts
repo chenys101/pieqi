@@ -513,17 +513,42 @@ const ROLE_LABEL: Record<string, string> = {
   other: '任务',
 }
 
-export function roleLabel(role: string | undefined, title?: string): string {
+export function roleLabel(role: string | undefined, docOnly = false): string {
   if (!role) return '任务'
   // review 同时覆盖「收尾审计」与「文档落笔」。判断已经在规划章做完，执行侧只剩落笔，
-  // 这时标成「评审」会让人以为又派了一次评审 —— 按 docs: 前缀分成「文档」。
-  if (role === 'review' && /^docs[:(]/.test((title ?? '').trim())) return '文档'
+  // 这时标「评审」会让人以为又派了一次评审 —— 判成「文档」的节点改标「文档」。
+  if (role === 'review' && docOnly) return '文档'
   return ROLE_LABEL[role] ?? role
+}
+
+/** 涉及面是不是只碰文档（与后端 looksLikeDocScope 同判据）。 */
+export function looksLikeDocScope(scope: string | undefined): boolean {
+  const s = (scope ?? '').toLowerCase().trim()
+  if (!s) return false
+  if (/internal\/|cmd\/|pkg\/|web\/|configs\/|go\.mod|go\.sum/.test(s)) return false
+  return s.includes('docs/') || s.includes('.md') || s.includes('文档')
+}
+
+/**
+ * 文档落笔节点：review + 标题 `docs:` + **节点内每张票都只碰文档**。
+ *
+ * 只看 docs: 前缀不够 —— 「p0-report + 回归终检」这类收尾审计节点也常写 docs:，
+ * 但它有一张票要动 go.mod，那是真的在审别人做的东西，该保留「评审」。
+ */
+export function isDocDrop(t: {
+  role?: string
+  title?: string
+  tickets?: { scope?: string }[]
+}): boolean {
+  if (t.role !== 'review') return false
+  if (!/^docs[:(]/.test((t.title ?? '').trim())) return false
+  const inner = t.tickets ?? []
+  return inner.length > 0 && inner.every((x) => looksLikeDocScope(x.scope))
 }
 
 /** 票标题的展示形：`开发 · 会话表单加选择器`（role 前缀 + 标题） */
 export function ticketLabel(t: TicketVM): string {
-  return `${roleLabel(t.role, t.title)} · ${t.title}`
+  return `${roleLabel(t.role, isDocDrop(t))} · ${t.title}`
 }
 
 export function buildTickets(nodes: PlanNodeRevision[], tasks: Task[]): TicketVM[] {

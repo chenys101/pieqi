@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildChangePoints, buildPlanTrace, roleLabel, selfChecks, ticketLabel } from './vm'
+import { buildChangePoints, buildPlanTrace, isDocDrop, roleLabel, selfChecks, ticketLabel } from './vm'
 import type { PlanNodeRevision, Requirement, RequirementEvent } from '@/types/requirement'
 
 function ev(seq: number, text: string, type = 'status'): RequirementEvent {
@@ -143,22 +143,44 @@ describe('buildChangePoints', () => {
 })
 
 // ---------------------------------------------------------------- 角色标签
-describe('roleLabel', () => {
+describe('isDocDrop / roleLabel', () => {
   // 回归：review 同时覆盖「收尾审计」和「文档落笔」。判断已经在规划章做完，
   // 执行侧只剩落笔，再标「评审」会让人以为又派了一次评审（用户当场就问过）。
-  it('docs: 前缀的 review 节点标「文档」', () => {
-    expect(roleLabel('review', 'docs: freeze data-hub v0.3')).toBe('文档')
-    expect(roleLabel('review', 'docs(p0): report')).toBe('文档')
+  const node = (title: string, scopes: string[]) =>
+    ({ role: 'review', title, tickets: scopes.map((scope) => ({ scope })) }) as never
+
+  it('docs: 且节点内每张票只碰文档 ⇒ 文档落笔', () => {
+    expect(isDocDrop(node('docs: freeze data-hub v0.3', ['docs/plans/data-hub.md；git 合入 x']))).toBe(true)
+    expect(roleLabel('review', true)).toBe('文档')
   })
-  it('收尾审计仍标「评审」', () => {
-    expect(roleLabel('review', 'feat: publish revision withdraw')).toBe('评审')
-    expect(roleLabel('backend', 'docs: x')).toBe('开发')
+
+  // 只看 docs: 前缀会误伤：N10 是「报告 + 回归终检」，写 docs: 但有一张票动 go.mod。
+  it('收尾审计节点（有票动 go.mod）仍是「评审」', () => {
+    const n10 = node('docs: p0-report and regression audit', [
+      'docs/acceptance/p0-report.md；引用实测',
+      'go.mod；配置/说明；三份文档抽查',
+    ])
+    expect(isDocDrop(n10)).toBe(false)
+    expect(roleLabel('review', false)).toBe('评审')
+  })
+
+  it('非 review 不受影响', () => {
+    expect(roleLabel('backend', true)).toBe('开发')
   })
 })
 
 describe('ticketLabel', () => {
-  it('文档落笔票在任务 tab 也标「文档」，不标「评审」', () => {
-    const t = { id: '', nodeId: 'N1', title: 'docs: freeze data-hub v0.3', role: 'review', state: 'queue', status: 'planned', coversAC: [], dependsOn: [], runs: [], prompt: '' } as never
-    expect(ticketLabel(t)).toBe('文档 · docs: freeze data-hub v0.3')
+  const tk = (nodeId: string, title: string, role: string, scopes: string[]) =>
+    ({ id: '', nodeId, title, role, state: 'queue', status: 'planned', coversAC: [], dependsOn: [], runs: [], prompt: '', tickets: scopes.map((scope) => ({ scope })) }) as never
+
+  it('文档落笔票在任务 tab 也标「文档」', () => {
+    expect(ticketLabel(tk('N1', 'docs: freeze data-hub v0.3', 'review', ['docs/plans/data-hub.md']))).toBe(
+      '文档 · docs: freeze data-hub v0.3',
+    )
+  })
+  it('收尾审计票仍标「评审」', () => {
+    expect(ticketLabel(tk('N10', 'docs: p0-report and regression audit', 'review', ['go.mod；docs/x.md']))).toBe(
+      '评审 · docs: p0-report and regression audit',
+    )
   })
 })
