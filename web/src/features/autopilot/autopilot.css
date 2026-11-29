@@ -289,6 +289,20 @@ html[data-theme='dark'] .ap {
 }
 /* 主会话入口：压在四章模板之上的一张卡。
    没有它时用户只能对着空模板猜从哪开口（「流程不清晰」的直接来源）。 */
+/* 主会话存在时的「旧四章视图」说明：明确哪套是主路径，避免两套说法并列 */
+.legacyhint {
+  margin: 10px 0 2px;
+  padding: 8px 11px;
+  font-size: 11.5px;
+  line-height: 1.65;
+  color: var(--text2);
+  background: var(--inset);
+  border: 1px dashed var(--border);
+  border-radius: 7px;
+}
+.legacyhint b {
+  color: var(--text);
+}
 .plancard {
   display: flex;
   align-items: center;

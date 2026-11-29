@@ -137,6 +137,71 @@ export interface RequirementOutcome {
   missing_evidence?: string[]
 }
 
+/** 需求分支相对基线的只读快照（交付段）。 */
+export interface RequirementGitStatus {
+  repo_path: string
+  branch: string
+  base: string
+  integration_branch: string
+  branch_exists: boolean
+  base_exists: boolean
+  merged: boolean
+  ahead: number
+  behind: number
+  on_base: boolean
+  dirty: boolean
+  dirty_files: number
+  untracked: number
+  worktrees: number
+  note?: string
+  error?: string
+}
+
+export interface RequirementMergeResult {
+  merged: boolean
+  already_merged: boolean
+  base: string
+  branch: string
+  commit?: string
+  conflicts?: string[]
+  message?: string
+}
+
+export interface RequirementCleanupItem {
+  task_id: string
+  title?: string
+  status?: string
+  worktree?: string
+  branch?: string
+  /** removed | would_remove | skipped */
+  action: string
+  reason?: string
+}
+
+export interface RequirementCleanupResult {
+  dry_run: boolean
+  items: RequirementCleanupItem[]
+  removed: number
+  skipped: number
+  freed_bytes: number
+  integration_branch?: string
+}
+
+export interface RequirementMetrics {
+  requirement_id: string
+  status: string
+  duration_sec: number
+  tickets: number
+  approvals: number
+  human_verifies: number
+  retries: number
+  acceptance_total: number
+  with_evidence: number
+  evidence_coverage: number
+  manual_fixes: number
+  failed_tickets: number
+}
+
 export interface ProposedTaskNode {
   temp_id: string
   title?: string

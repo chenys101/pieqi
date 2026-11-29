@@ -170,8 +170,12 @@ func TestIngestAcceptanceResults_KeepsHumanPass(t *testing.T) {
 	task := &model.Task{ID: "t4", RequirementID: req.ID, Role: model.RoleTest, WorktreePath: wt, CoversAC: []string{"AC-1.1"}}
 	rs.IngestAcceptanceResults(task)
 	r, _ := rs.Get(req.ID)
-	if r.Acceptance[0].HumanResult != "pass" || r.Acceptance[0].EvidenceRef != "" {
+	// 人验结论优先：机器结论不能覆盖它；人验的依据文本要留在证据里（P1 起 HumanVerify 会写）。
+	if r.Acceptance[0].HumanResult != "pass" || strings.Contains(r.Acceptance[0].EvidenceRef, "agent") {
 		t.Fatalf("人验已在场时不该被机器结论覆盖：%+v", r.Acceptance[0])
+	}
+	if !strings.Contains(r.Acceptance[0].EvidenceRef, "人看过") {
+		t.Fatalf("人验依据应落进证据：%+v", r.Acceptance[0])
 	}
 }
 

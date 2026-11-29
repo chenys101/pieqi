@@ -6,6 +6,10 @@ import type {
   PlanView,
   ProposedTaskNode,
   Requirement,
+  RequirementCleanupResult,
+  RequirementGitStatus,
+  RequirementMergeResult,
+  RequirementMetrics,
   RequirementOutcome,
   RepoPreflight,
   SolutionPreference,
@@ -189,6 +193,63 @@ export async function humanVerifyAC(
     `/requirements/${encodeURIComponent(requirementId)}/acceptance/${encodeURIComponent(acId)}/verify`,
     { method: 'POST', body: { pass, detail: detail ?? '' } },
   )
+}
+
+/**
+ * 批量人验：一次写多条结论，事件只留一行汇总。
+ *
+ * 逐条调 humanVerifyAC 也能跑通，但 30 条就是 30 次 Update + 30 条事件，
+ * 真事件会被挤没，而且人得点 30 次。
+ */
+export async function batchHumanVerifyAC(
+  requirementId: string,
+  items: Array<{ ac: string; pass: boolean; detail?: string }>,
+): Promise<{ requirement: Requirement; verified: number }> {
+  return request(`/requirements/${encodeURIComponent(requirementId)}/acceptance/verify`, {
+    method: 'POST',
+    body: { items },
+  })
+}
+
+/** 交付段的 git 状态（只读）：分支是否存在、是否已合入、领先/落后、工作区脏不脏。 */
+export async function getRequirementGit(id: string): Promise<RequirementGitStatus> {
+  return request<RequirementGitStatus>(`/requirements/${encodeURIComponent(id)}/git`)
+}
+
+/**
+ * 把需求分支合入基线（--no-ff）。
+ *
+ * 409 不是接口坏了：工作区脏 / 不在基线 / 合并冲突都会走到这里，
+ * 原因在 `body.result.message`（冲突文件在 `body.result.conflicts`）。
+ */
+export async function mergeRequirementBranch(
+  id: string,
+  opts?: { cleanup?: boolean },
+): Promise<{
+  result: RequirementMergeResult
+  git: RequirementGitStatus
+  requirement?: Requirement
+  cleanup?: RequirementCleanupResult
+}> {
+  return request(`/requirements/${encodeURIComponent(id)}/git/merge`, {
+    method: 'POST',
+    body: { cleanup: !!opts?.cleanup },
+  })
+}
+
+/** 回收 worktree / 分支；dryRun 缺省 true（后端也是这个默认）。 */
+export async function cleanupRequirementWorktrees(
+  id: string,
+  opts?: { dryRun?: boolean },
+): Promise<{ result: RequirementCleanupResult; requirement: Requirement }> {
+  return request(`/requirements/${encodeURIComponent(id)}/cleanup`, {
+    method: 'POST',
+    body: { dry_run: opts?.dryRun ?? true },
+  })
+}
+
+export async function getRequirementMetrics(id: string): Promise<RequirementMetrics> {
+  return request<RequirementMetrics>(`/requirements/${encodeURIComponent(id)}/metrics`)
 }
 
 /** 含 planned；服务端按 requirement_id 过滤（勿拉全库再筛）。 */

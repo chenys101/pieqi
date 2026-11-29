@@ -300,6 +300,9 @@ function curMeta(key: ChapterKey): string {
 // 输入框的占位文案与 chips 随章变化 —— chips 是「当前上下文能说的三句话」，不是快捷菜单。
 const composerPlaceholder = computed(() => {
   if (ask.value) return `回 ${ask.value.id}，或直接说你的要求…`
+  // 主会话在的时候，这里的输入不喂给 agent（只落成 assumption）——
+  // 不说明这一点，人会以为自己在跟主会话对话。
+  if (props.planSession) return '这里只记你的假设；要让 agent 动手，点上方「打开主会话 →」'
   if (props.stage === 'split') return '改哪一组，或直接说「第 3 组拆成 3 张」…'
   if (props.stage === 'design') return '选一条路，或者说「先给我看影响面」…'
   if (props.stage === 'requirement') return '回某一条标准，或直接说某个用例漏了什么…'
@@ -349,6 +352,14 @@ const composerChips = computed<ApChip[]>(() => {
       <ApMsg v-if="reqBody" me dim who="你" name="你" :meta="['刚提交需求']">
         <div class="cvbub">{{ reqBody }}</div>
       </ApMsg>
+
+      <!-- 口径：主会话在的时候，四章的唯一书写入口就是它。下面这套「断言 + 过门」是
+           主会话之前的历史路径 —— 两套都当主路径讲，人不知道该信哪一套。
+           这里保留它的展示（历史需求还要看断言与 AC），但明确标成只读、且不再提供过门。 -->
+      <div v-if="planSession" class="legacyhint">
+        四章由上面的主会话书写，系统只读它落盘的文档。
+        下面这段是旧的自绘四章（断言 / 过门），保留作历史记录，<b>在这里点「过门」不会推进主会话</b>。
+      </div>
 
       <!-- 继承来的规划：四章模板在这里只会是空壳（断言、节点都是空的），
            真正发生过的是拆分/起草会话。所以这一段换成事实记录，不装作在对话。 -->
@@ -417,15 +428,16 @@ const composerChips = computed<ApChip[]>(() => {
               @back="emit('openDoc')"
               @accept-defaults="emit('acceptDefaults')"
             />
-            <!-- 过门：人点头才切章（后端没有 runner，见脚本里的注释） -->
-            <div v-if="canAdvance" class="nextgate">
+            <!-- 过门：人点头才切章（后端没有 runner，见脚本里的注释）。
+                 主会话存在时不出现：它只改 draft.stage，推进不了主会话。 -->
+            <div v-if="canAdvance && !planSession" class="nextgate">
               <span class="q">{{ '这一章没问题？' }}</span>
               <button class="btn primary" type="button" :disabled="starting" @click="emit('advance')">
                 {{ nextLabel }}
               </button>
               <span class="why">过门后这一章冻结，要改得回到这一章</span>
             </div>
-            <div v-else-if="advanceBlocked" class="nextgate quiet">
+            <div v-else-if="advanceBlocked && !planSession" class="nextgate quiet">
               <span class="why">{{ advanceBlocked }}</span>
               <!-- 缺 AC 的出口是需求文档（本页就能编辑，不再跳旧版） -->
               <button v-if="stage === 'requirement'" class="link" type="button" @click="emit('openDoc')">

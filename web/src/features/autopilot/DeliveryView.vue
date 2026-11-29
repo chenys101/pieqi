@@ -1,14 +1,21 @@
 <script setup lang="ts">
 // 交付面：验收 → 关单 → 合并 → 发布。
 //
-// 这一段以前只在旧页零散存在（标记完成 + Issue），合并/发布是没有实现的占位按钮。
-// 现在集中成一页，并且按 D2 的定案**不假装能点**：
-//   · 合并 / 发布是 git 动作，后端没有端点，这里只给可复制的命令；
-//   · 验收与关单是真能力（humanVerifyAC / markRequirementDone），门禁原因原样写出来。
+// 合并/发布这一段现在有真状态了（P1）：后端给「分支在不在、合没合过、能不能合」，
+// 界面按状态给按钮或给原因，不再拿一段固定命令劝人合一个可能已经不存在的分支。
+//   · 合并受约束：脏工作区 / 不在基线 / 有冲突都不假装成功，原因原样展示；
+//   · 回收默认出清单，第二步才真删（删的是分支和目录，误删没有 undo）；
+//   · 人验支持批量，依据文本落进每条 AC 的证据。
 import { computed, ref } from 'vue'
 import ApCard from './components/ApCard.vue'
 import type { DeliveryVM } from './vm'
-import type { Issue, RequirementOutcome } from '@/types/requirement'
+import type {
+  Issue,
+  RequirementCleanupResult,
+  RequirementGitStatus,
+  RequirementMetrics,
+  RequirementOutcome,
+} from '@/types/requirement'
 
 const props = defineProps<{
   delivery: DeliveryVM
@@ -22,6 +29,13 @@ const props = defineProps<{
   /** 全局高风险审批待处理满了：新实现票会被拦（设计/只读仍可开） */
   capacityBlocked?: boolean
   capacityCount?: number
+  /** 交付段 git 状态（只读快照） */
+  git?: RequirementGitStatus | null
+  /** 执行度量（复盘用） */
+  metrics?: RequirementMetrics | null
+  /** 回收预演结果（dry run） */
+  cleanupPlan?: RequirementCleanupResult | null
+  cleanupBusy?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -31,6 +45,11 @@ const emit = defineEmits<{
   resolve: [issueId: string]
   /** 去需求文档逐条人验 */
   openDoc: []
+  /** 合入基线；cleanup=合完顺手回收已合入的 worktree */
+  merge: [cleanup: boolean]
+  previewCleanup: []
+  runCleanup: []
+  batchVerify: [items: Array<{ ac: string; pass: boolean; detail: string }>]
 }>()
 
 const title = ref('')
@@ -85,7 +104,89 @@ const doneBlocked = computed(() => {
 
 const mergeCmd = computed(() => {
   const b = props.branch || '<需求分支>'
-  return `git checkout main\ngit merge --no-ff ${b}\ngit push`
+  return `git checkout ${props.git?.base || 'main'}\ngit merge --no-ff ${b}\ngit push`
+})
+
+// ---------------------------------------------------------------- 批量人验
+
+const selected = ref<Set<string>>(new Set())
+const note = ref('')
+
+const allSelected = computed(
+  () => missing.value.length > 0 && selected.value.size === missing.value.length,
+)
+
+function toggle(id: string) {
+  const s = selected.value
+  if (s.has(id)) s.delete(id)
+  else s.add(id)
+}
+
+function selectAll() {
+  selected.value = allSelected.value ? new Set() : new Set(missing.value)
+}
+
+/**
+ * 批量提交：只提交**被选中的缺证据项**。
+ *
+ * 不提供「全部通过」的隐式含义 —— 选中的就是人看过并认可的，没选的不动。
+ * 依据文本写进每条 AC 的 evidence_ref，交付页以后能直接看到「凭什么判过」。
+ */
+function submitBatch(pass: boolean) {
+  const items = missingRows.value
+    .filter((r) => selected.value.has(r.id))
+    .map((r) => ({ ac: r.id, pass, detail: note.value.trim() }))
+  if (!items.length) return
+  emit('batchVerify', items)
+  selected.value = new Set()
+  note.value = ''
+}
+
+// ---------------------------------------------------------------- 合并 / 回收
+
+const mergeCleanup = ref(false)
+
+const gitState = computed(() => props.git ?? null)
+const gitBlocked = computed(() => {
+  const g = gitState.value
+  if (!g || g.error) return g?.error || '仓库状态还没读出来'
+  if (!g.branch_exists) return '需求分支已不存在（已删除或从未创建）'
+  if (g.merged) return ''
+  if (g.dirty) return `工作区有 ${g.dirty_files} 处未提交改动，先提交或 stash`
+  if (!g.on_base) return `当前在 ${g.branch}，先切到 ${g.base} 再合入`
+  return ''
+})
+const canMerge = computed(() => !!gitState.value && !gitState.value.error && !gitBlocked.value)
+
+const wouldRemove = computed(
+  () => (props.cleanupPlan?.items ?? []).filter((i) => i.action === 'would_remove'),
+)
+const cleanupSkipped = computed(
+  () => (props.cleanupPlan?.items ?? []).filter((i) => i.action === 'skipped'),
+)
+
+function humanDuration(sec: number): string {
+  if (!sec || sec < 0) return '—'
+  const h = Math.floor(sec / 3600)
+  const m = Math.round((sec % 3600) / 60)
+  if (h > 0) return `${h} 小时 ${m} 分`
+  if (m > 0) return `${m} 分钟`
+  return `${sec} 秒`
+}
+
+const metricChips = computed(() => {
+  const m = props.metrics
+  if (!m) return []
+  return [
+    { k: '耗时', v: humanDuration(m.duration_sec) },
+    { k: '人工介入', v: `${m.approvals} 次审批 · ${m.human_verifies} 次人验` },
+    { k: '重试', v: `${m.retries} 次` },
+    {
+      k: '证据覆盖',
+      v: `${Math.round((m.evidence_coverage ?? 0) * 100)}%（${m.with_evidence}/${m.acceptance_total}）`,
+    },
+    { k: '人工修复', v: `${m.manual_fixes} 条 Issue` },
+  ]
 })
 
 function submitIssue() {
@@ -107,6 +208,11 @@ function submitIssue() {
       </span>
     </div>
 
+    <!-- 度量：这轮跑多久、人被打扰几次、证据覆盖多少。复盘看数，不靠回忆 -->
+    <div v-if="metricChips.length" class="metrics" aria-label="执行度量">
+      <span v-for="c in metricChips" :key="c.k" class="mc"><i>{{ c.k }}</i>{{ c.v }}</span>
+    </div>
+
     <!-- 审批容量：满了以后新实现票开不了，先说，别让人点了才发现 -->
     <div v-if="capacityBlocked" class="capwarn" role="alert">
       <b>审不过来：</b>全局高风险审批待处理 ≥ 2（当前 {{ capacityCount ?? 2 }}）。
@@ -122,8 +228,37 @@ function submitIssue() {
           </div>
           <div v-if="missing.length" class="miss">
             <div class="mh">缺证据的 {{ missing.length }} 条</div>
+            <div class="hv">
+              <div class="hvtop">
+                <button class="link" type="button" @click="selectAll">
+                  {{ allSelected ? '取消全选' : `全选 ${missing.length} 条` }}
+                </button>
+                <span class="hvsel">已选 {{ selected.size }}</span>
+              </div>
+              <input
+                v-model="note"
+                class="in"
+                placeholder="验收依据（可选，会写进每条 AC 的证据）"
+                aria-label="验收依据"
+              />
+              <div class="row">
+                <button class="btn ghost" type="button" :disabled="busy || !selected.size" @click="submitBatch(true)">
+                  批量通过
+                </button>
+                <button class="btn ghost" type="button" :disabled="busy || !selected.size" @click="submitBatch(false)">
+                  批量不通过
+                </button>
+              </div>
+            </div>
             <ul>
               <li v-for="m in visibleMissing" :key="m.id">
+                <input
+                  type="checkbox"
+                  class="cb"
+                  :checked="selected.has(m.id)"
+                  :aria-label="`选择 ${m.id}`"
+                  @change="toggle(m.id)"
+                />
                 <span class="mid">{{ m.id }}</span>
                 <span class="mtx" :title="m.text">{{ m.text || '（需求文档里没有这一条的正文）' }}</span>
               </li>
@@ -147,19 +282,86 @@ function submitIssue() {
         </div>
       </ApCard>
 
-      <ApCard title="合并与发布" header-right="命令行" subline="后端没有 git 端点：合并与部署在这里只给命令，不在界面上动仓库。">
+      <ApCard
+        title="合并与发布"
+        :header-right="gitState?.merged ? '已合入' : canMerge ? '可合入' : '不能合'"
+        :tone="gitState?.merged ? 'ok' : canMerge ? 'ok' : 'hot'"
+        subline="合并是真动作（受约束）；推送远端仍要你自己来 —— 本机没有凭据上下文。"
+      >
         <div class="pb">
-          <div class="kv">
-            <span class="k">需求分支</span>
-            <span class="v mono">{{ branch || '还没登记' }}</span>
-          </div>
-          <p class="hint">
-            票面 completed ≠ 已进 main。验收通过后，把需求分支合回 main（或用你自己的 PR 流程）：
-          </p>
-          <pre class="cmd">{{ mergeCmd }}</pre>
-          <p class="hint">
-            发布就是部署这一步：本机按你自己的发布流程重编 + 重启，界面不代劳。
-          </p>
+          <p v-if="!gitState" class="hint">正在读仓库状态…</p>
+          <template v-else>
+            <div class="kv">
+              <span class="k">当前分支</span>
+              <span class="v mono">{{ gitState.branch || '（未知）' }}</span>
+            </div>
+            <div class="kv">
+              <span class="k">基线</span>
+              <span class="v mono">{{ gitState.base || '（未解析）' }}</span>
+            </div>
+            <div class="kv">
+              <span class="k">需求分支</span>
+              <span class="v mono">{{ branch || '还没登记' }}</span>
+            </div>
+            <div class="kv">
+              <span class="k">状态</span>
+              <span class="v">{{ gitState.note }}</span>
+            </div>
+            <p v-if="gitState.untracked" class="warnline">
+              仓库有 {{ gitState.untracked }} 个未跟踪文件：若与合入目标同名会被挡住（合并会回滚并报出来）。
+            </p>
+
+            <div v-if="gitState.merged" class="fine">
+              已在 {{ gitState.base }} 里，没有待合内容 —— 不需要再执行合并命令。
+            </div>
+            <template v-else>
+              <p v-if="gitBlocked" class="why">{{ gitBlocked }}</p>
+              <div class="row">
+                <button
+                  class="btn primary"
+                  type="button"
+                  :disabled="busy || !canMerge"
+                  @click="emit('merge', mergeCleanup)"
+                >
+                  一键合入 {{ gitState.base }}
+                </button>
+                <label class="chk">
+                  <input v-model="mergeCleanup" type="checkbox" :disabled="busy" />
+                  合完后回收已合入的 worktree
+                </label>
+              </div>
+              <p class="hint">
+                有冲突会自动 <code>merge --abort</code> 并列出冲突文件，不留半合入状态。
+                不在基线/工作区脏时不替你切分支、不替你 stash。
+              </p>
+              <details class="cmddet">
+                <summary>想手动合</summary>
+                <pre class="cmd">{{ mergeCmd }}</pre>
+              </details>
+            </template>
+
+            <div class="cln">
+              <div class="row">
+                <button class="btn ghost" type="button" :disabled="busy || cleanupBusy" @click="emit('previewCleanup')">
+                  {{ cleanupBusy ? '检查中…' : '预览可清理的 worktree / 分支' }}
+                </button>
+                <span class="why">只清理「已收尾 + 无未提交改动 + 分支已全合入」的那些</span>
+              </div>
+              <div v-if="cleanupPlan" class="clnlist">
+                <div v-if="wouldRemove.length" class="clnrow ready">
+                  <span>可清理 {{ wouldRemove.length }} 个：{{ wouldRemove.map((i) => i.title || i.task_id).join('、') }}</span>
+                  <button class="btn primary" type="button" :disabled="busy || cleanupBusy" @click="emit('runCleanup')">
+                    确认清理
+                  </button>
+                </div>
+                <div v-else class="clnrow">没有可清理的（都还有未合入提交或未提交改动）。</div>
+                <div v-for="i in cleanupSkipped" :key="i.task_id" class="clnrow skip">
+                  <span class="mono">{{ i.title || i.task_id }}</span>
+                  <span>{{ i.reason }}</span>
+                </div>
+              </div>
+            </div>
+          </template>
         </div>
       </ApCard>
 
@@ -411,5 +613,104 @@ function submitIssue() {
 }
 .in.sel {
   flex: 0 0 6.5rem;
+}
+/* 度量条：五个数一行，窄屏自动折行 */
+.metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface);
+  font-size: 11.5px;
+  color: var(--text2);
+}
+.metrics .mc i {
+  font-style: normal;
+  color: var(--text3);
+  margin-right: 5px;
+}
+/* 批量人验区 */
+.hv {
+  margin: 0 0 8px;
+  padding: 8px 9px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.hvtop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.hvsel {
+  font-size: 11px;
+  color: var(--text3);
+}
+.hv .in {
+  width: 100%;
+  margin-bottom: 7px;
+  box-sizing: border-box;
+}
+.cb {
+  flex: none;
+  margin: 0;
+}
+.warnline {
+  margin: 0 0 8px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--warning);
+}
+.chk {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text3);
+}
+.cmddet {
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--text3);
+}
+.cmddet summary {
+  cursor: pointer;
+}
+.cln {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+.clnlist {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+.clnrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--inset);
+  color: var(--text2);
+}
+.clnrow.ready {
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--text);
+}
+.clnrow.ready > span {
+  flex: 1;
+  min-width: 12rem;
+}
+.clnrow.skip {
+  color: var(--text3);
+  font-size: 11.5px;
 }
 </style>

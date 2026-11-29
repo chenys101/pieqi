@@ -24,6 +24,9 @@ import type {
   PlanView,
   ProposedTaskNode,
   Requirement,
+  RequirementCleanupResult,
+  RequirementGitStatus,
+  RequirementMetrics,
   RequirementOutcome,
   SuggestOutcome,
 } from '@/types/requirement'
@@ -213,6 +216,101 @@ const packList = ref<WorkflowSummary[]>([])
 const packOpen = ref(false)
 const packBusy = ref(false)
 const capacity = ref<{ blocked: boolean; high_stakes_pending: number }>({ blocked: false, high_stakes_pending: 0 })
+
+// ---------------------------------------------------------------- 交付段（git / 回收 / 度量）
+//
+// 这三块只在「交付」视图里用得到，按视图懒拉：git 状态每次要跑几条 git 命令，
+// 2.5 秒一次的软刷新里没必要每次都跑。
+const gitStatus = ref<RequirementGitStatus | null>(null)
+const metrics = ref<RequirementMetrics | null>(null)
+const cleanupPlan = ref<RequirementCleanupResult | null>(null)
+const cleanupBusy = ref(false)
+
+async function refreshGit() {
+  if (!req.value) return
+  const [g, m] = await Promise.all([
+    api.getRequirementGit(id.value).catch(() => null),
+    api.getRequirementMetrics(id.value).catch(() => null),
+  ])
+  gitStatus.value = g
+  metrics.value = m
+}
+
+async function mergeBranch(cleanup: boolean) {
+  busy.value = true
+  try {
+    const r = await api.mergeRequirementBranch(id.value, { cleanup })
+    gitStatus.value = r.git
+    if (r.requirement) req.value = r.requirement
+    if (r.result.already_merged) {
+      notify.push(r.result.message || '已经合过了，无需再合', 'info')
+    } else {
+      const cleaned = r.cleanup?.removed ? `，顺带清理 ${r.cleanup.removed} 个 worktree` : ''
+      notify.success(`已合入 ${r.result.base}（${r.result.commit}）${cleaned}`)
+    }
+    if (r.cleanup) cleanupPlan.value = r.cleanup
+    await load({ soft: true })
+  } catch (e) {
+    // 409 = 仓库现在不能合（脏工作区/不在基线/冲突），原因在 result.message。
+    const body = e instanceof ApiError ? (e.body as { result?: { message?: string } } | undefined) : undefined
+    const msg = body?.result?.message || (e instanceof Error ? e.message : '合并失败')
+    notify.error(msg)
+    await refreshGit()
+  } finally {
+    busy.value = false
+  }
+}
+
+/** 先出清单：默认不删任何东西。 */
+async function previewCleanup() {
+  cleanupBusy.value = true
+  try {
+    const r = await api.cleanupRequirementWorktrees(id.value, { dryRun: true })
+    cleanupPlan.value = r.result
+    if (!r.result.items.length) notify.push('没有需要清理的 worktree / 分支', 'info')
+  } catch (e) {
+    notify.error(e instanceof Error ? e.message : '检查失败')
+  } finally {
+    cleanupBusy.value = false
+  }
+}
+
+/** 第二步才真删（清单已经给人看过）。 */
+async function runCleanup() {
+  cleanupBusy.value = true
+  try {
+    const r = await api.cleanupRequirementWorktrees(id.value, { dryRun: false })
+    cleanupPlan.value = r.result
+    req.value = r.requirement
+    notify.success(
+      r.result.removed
+        ? `已清理 ${r.result.removed} 个（跳过 ${r.result.skipped} 个）`
+        : '没有可清理的',
+    )
+    await refreshGit()
+  } catch (e) {
+    notify.error(e instanceof Error ? e.message : '清理失败')
+  } finally {
+    cleanupBusy.value = false
+  }
+}
+
+async function batchVerify(items: Array<{ ac: string; pass: boolean; detail: string }>) {
+  busy.value = true
+  try {
+    await api.batchHumanVerifyAC(id.value, items)
+    const fails = items.filter((i) => !i.pass).length
+    notify.success(
+      fails ? `已记 ${items.length} 条人验（${fails} 条不通过，已开 Issue）` : `已记 ${items.length} 条人验通过`,
+    )
+    await load({ soft: true })
+    await refreshGit()
+  } catch (e) {
+    notify.error(e instanceof Error ? e.message : '批量人验失败')
+  } finally {
+    busy.value = false
+  }
+}
 /** 已开过的票不许换包（换了会与既有施工冲突） */
 const canChangePack = computed(() => !activeWorkTasks.value.some((t) => t.status !== 'planned'))
 
@@ -342,6 +440,8 @@ async function load(opts?: { soft?: boolean }) {
     if (r.integration_branch) gateOpen.value = false
     // 文档每次都刷（会话可能刚写完一章）；流程包与容量只在硬加载时拉
     void refreshDocs()
+    // 交付视图要 git 状态与度量（只在这个视图拉，避免每 2.5 秒软刷新都跑 git）
+    if (view.value === 'delivery') void refreshGit()
     if (!soft) await Promise.all([refreshPack(), refreshCapacity()])
   } catch (e) {
     failed.value = e instanceof Error ? e.message : '加载失败'
@@ -1384,11 +1484,19 @@ const tabs = computed(() => {
           :busy="busy"
           :capacity-blocked="capacity.blocked"
           :capacity-count="capacity.high_stakes_pending"
+          :git="gitStatus"
+          :metrics="metrics"
+          :cleanup-plan="cleanupPlan"
+          :cleanup-busy="cleanupBusy"
           @mark-done="verifyDone"
           @open-issue="openIssue"
           @confirm-fix="confirmFix"
           @resolve="resolveIssue"
           @open-doc="go('doc')"
+          @merge="mergeBranch"
+          @preview-cleanup="previewCleanup"
+          @run-cleanup="runCleanup"
+          @batch-verify="batchVerify"
         />
 
         <TicketView

@@ -223,6 +223,10 @@ func (s *RequirementStore) HumanVerify(requirementID, acID string, pass bool, de
 				continue
 			}
 			req.Acceptance[i].HumanResult = result
+			// 人验的「为什么」也是证据：只留 pass/fail，下一个人看交付页只能重跑一遍。
+			if d := strings.TrimSpace(detail); d != "" {
+				req.Acceptance[i].EvidenceRef = mergeHumanEvidence(req.Acceptance[i].EvidenceRef, d)
+			}
 			appendReqEvent(req, model.ReqEventStatus, "human verify "+acID+"="+result, detail, now)
 			return true
 		}
@@ -245,6 +249,121 @@ func (s *RequirementStore) HumanVerify(requirementID, acID string, pass bool, de
 		Severity: model.SeverityMajor,
 		CoversAC: []string{acID},
 	})
+}
+
+// HumanVerifyItem 一条人验结论。Detail 是「凭什么这么判」，落 EvidenceRef。
+type HumanVerifyItem struct {
+	AC     string `json:"ac"`
+	Pass   bool   `json:"pass"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// HumanVerifyBatch 批量写人验结论：一次 Update、一条汇总事件。
+//
+// 逐条点 30 次的体验问题不只是「点得累」：每次 Update 都刷一条事件，
+// 30 条人验把真正的事件流冲干净。这里一次写完，事件只留一行汇总，fail 的再逐条开 Issue。
+func (s *RequirementStore) HumanVerifyBatch(requirementID string, items []HumanVerifyItem) (*model.Requirement, error) {
+	if s == nil {
+		return nil, fmt.Errorf("requirement store not wired")
+	}
+	if len(items) == 0 {
+		return nil, fmt.Errorf("items required")
+	}
+	r0, ok := s.Get(requirementID)
+	if !ok {
+		return nil, fmt.Errorf("requirement not found: %s", requirementID)
+	}
+	if r0.Status == model.RequirementCancelled {
+		return nil, fmt.Errorf("requirement is %s", r0.Status)
+	}
+	known := make(map[string]bool, len(r0.Acceptance))
+	for _, ac := range r0.Acceptance {
+		known[ac.ID] = true
+	}
+	seen := make(map[string]bool, len(items))
+	var unknown []string
+	for _, it := range items {
+		id := strings.TrimSpace(it.AC)
+		if id == "" || !known[id] {
+			unknown = append(unknown, it.AC)
+			continue
+		}
+		if seen[id] {
+			return nil, fmt.Errorf("duplicate ac in batch: %s", id)
+		}
+		seen[id] = true
+	}
+	if len(unknown) > 0 {
+		return nil, fmt.Errorf("acceptance not found: %s", strings.Join(unknown, ", "))
+	}
+	// done 之后再判 fail 会写进结论却开不了 Issue（OpenIssue 拒绝已关单需求），
+	// 那就是「判了但没人修」——直接拒绝，让用户先撤回需求状态。
+	if r0.Status == model.RequirementDone {
+		for _, it := range items {
+			if !it.Pass {
+				return nil, fmt.Errorf("requirement is done; reopen it before recording a failure")
+			}
+		}
+	}
+
+	now := time.Now()
+	var failed []HumanVerifyItem
+	_, err := s.Update(requirementID, func(req *model.Requirement) bool {
+		nPass, nFail := 0, 0
+		for i := range req.Acceptance {
+			for _, it := range items {
+				if req.Acceptance[i].ID != strings.TrimSpace(it.AC) {
+					continue
+				}
+				if it.Pass {
+					req.Acceptance[i].HumanResult = "pass"
+					nPass++
+				} else {
+					req.Acceptance[i].HumanResult = "fail"
+					nFail++
+					failed = append(failed, it)
+				}
+				if d := strings.TrimSpace(it.Detail); d != "" {
+					req.Acceptance[i].EvidenceRef = mergeHumanEvidence(req.Acceptance[i].EvidenceRef, d)
+				}
+			}
+		}
+		appendReqEvent(req, model.ReqEventStatus,
+			fmt.Sprintf("human verify %d 条：pass %d / fail %d", len(items), nPass, nFail), "", now)
+		return true
+	})
+	if err != nil {
+		return nil, err
+	}
+	// OpenIssue 自己会 Update：必须在上面那次 Update 之外做（RWMutex 不可重入）。
+	for _, it := range failed {
+		detail := strings.TrimSpace(it.Detail)
+		title := "AC " + it.AC + " human verify failed"
+		if detail != "" {
+			title = truncateRunes(detail, 60)
+		}
+		_, _ = s.OpenIssue(requirementID, model.Issue{
+			Title:    title,
+			Detail:   detail,
+			Severity: model.SeverityMajor,
+			CoversAC: []string{it.AC},
+		})
+	}
+	r, _ := s.Get(requirementID)
+	return r, nil
+}
+
+// mergeHumanEvidence 把人的一句结论追加进证据，幂等（同一条不重复追加）。
+func mergeHumanEvidence(existing, detail string) string {
+	line := "人验：" + strings.TrimSpace(detail)
+	existing = strings.TrimSpace(existing)
+	if existing == "" {
+		return line
+	}
+	if strings.Contains(existing, line) {
+		return existing
+	}
+	return existing + "\n" + line
 }
 
 // MarkDone 全部 AC 绿且无开放 Issue 时收口需求。
@@ -519,4 +638,18 @@ func (s *RequirementStore) FindRequirementIDForIssue(issueID string) (string, bo
 		}
 	}
 	return "", false
+}
+
+// RecordEvent 从 API 层记一条需求事件（合并 / 回收这类动作用）。
+//
+// 这些动作不改需求的业务字段，但改了仓库的状态 —— 不记事件的话，
+// 事后翻事件流只能看到「票都完成了」，看不到「谁在什么时候把它合进 main」。
+func (s *RequirementStore) RecordEvent(requirementID string, typ model.RequirementEventType, text, payload string) (*model.Requirement, error) {
+	if s == nil {
+		return nil, fmt.Errorf("requirement store not wired")
+	}
+	return s.Update(requirementID, func(req *model.Requirement) bool {
+		appendReqEvent(req, typ, text, payload, time.Now())
+		return true
+	})
 }

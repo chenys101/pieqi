@@ -258,6 +258,12 @@ func (s *Server) Register(r gin.IRouter) {
 		api.GET("/requirements/:id/issues", s.listRequirementIssues)
 		api.POST("/requirements/:id/issues", s.openRequirementIssue)
 		api.POST("/requirements/:id/acceptance/:acId/verify", s.humanVerifyAC)
+		// 批量人验 + 交付段 git 能力（P1）：状态只读，合并受约束，回收默认 dry-run。
+		api.POST("/requirements/:id/acceptance/verify", s.batchHumanVerifyAC)
+		api.GET("/requirements/:id/git", s.getRequirementGit)
+		api.POST("/requirements/:id/git/merge", s.mergeRequirementGit)
+		api.POST("/requirements/:id/cleanup", s.cleanupRequirementWorktrees)
+		api.GET("/requirements/:id/metrics", s.getRequirementMetrics)
 		api.POST("/issues/:id/confirm-fix", s.confirmIssueFix)
 		api.POST("/issues/:id/resolve", s.resolveIssue)
 
