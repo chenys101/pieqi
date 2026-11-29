@@ -100,6 +100,22 @@ func (s *Server) importRequirementAcceptance(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"result": res})
 }
 
+// ingestRequirementAcceptanceResults POST /api/requirements/:id/acceptance/ingest
+//
+// 重扫该需求下已完成的 test 票，把 worktree 里的 .pieqi/acceptance.json 读回 AC 证据。
+//
+// 为什么要有手动入口：自动回填只在 OnTaskCompleted 当场做（worktree 之后可能被回收）。
+// 机制上线前跑完的票、或当时 agent 没交文件的情况，重取只能靠重跑整张票——代价太大。
+// 这个端点不改任何文档、不派任务，只是重新读一份 agent 自己写的结论。
+func (s *Server) ingestRequirementAcceptanceResults(c *gin.Context) {
+	if s.requirements == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "requirements not wired"})
+		return
+	}
+	applied, scanned := s.requirements.IngestAcceptanceResultsForRequirement(c.Param("id"))
+	c.JSON(http.StatusOK, gin.H{"applied": applied, "scanned_tasks": scanned})
+}
+
 // importPlanFromTasksDoc POST /api/requirements/:id/plan/import-tasks
 //
 // 把 tasks.md 的票表 + 节点表落成 PlanDraft（SSDD 第 4 章的产物进执行侧）。

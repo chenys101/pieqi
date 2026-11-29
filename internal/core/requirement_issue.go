@@ -281,6 +281,10 @@ func (s *RequirementStore) OnTaskCompleted(t *model.Task) {
 		s.tryIngestAcceptanceDraftFromTask(t)
 		return
 	}
+	// test 票交的逐条结论 → AC 证据（验收闸唯一的自动来源）。
+	// 必须在这里做：结论文件在 worktree 里，任务收尾后 worktree 可能被回收。
+	s.IngestAcceptanceResults(t)
+
 	s.mu.Lock()
 	ts := s.tasks
 	s.mu.Unlock()

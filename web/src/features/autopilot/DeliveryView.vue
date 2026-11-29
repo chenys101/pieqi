@@ -40,6 +40,25 @@ const missing = computed(() => props.outcome?.missing_evidence ?? [])
 const openIssues = computed(() => props.issues.filter((i) => i.status !== 'resolved'))
 
 /**
+ * 缺证据的 AC 要带正文，不能只有编号。
+ *
+ * 2026-11-29 实测：一条需求 30 条 AC 全 pending，这里渲染成 30 个裸编号竖排，
+ * 卡片被撑成一堵墙 —— 看得见"缺 30 条"，却看不出缺的是哪 30 件事，人验无从下手。
+ * 正文来自 outcome.acceptance（同一份总账），不额外请求。
+ */
+const acText = computed(() => {
+  const m = new Map<string, string>()
+  for (const a of props.outcome?.acceptance ?? []) m.set(a.id, a.text ?? '')
+  return m
+})
+const PREVIEW = 6
+const expanded = ref(false)
+const missingRows = computed(() => missing.value.map((id) => ({ id, text: acText.value.get(id) ?? '' })))
+const visibleMissing = computed(() =>
+  expanded.value ? missingRows.value : missingRows.value.slice(0, PREVIEW),
+)
+
+/**
  * 验收计数：**以后端总账为准**，不用 `delivery.acTotal`。
  *
  * `delivery()` 的分母是"被票覆盖的 AC"，没有票时是 0；而下面「缺证据的 N 条」
@@ -104,9 +123,18 @@ function submitIssue() {
           <div v-if="missing.length" class="miss">
             <div class="mh">缺证据的 {{ missing.length }} 条</div>
             <ul>
-              <li v-for="(m, i) in missing" :key="i">{{ m }}</li>
+              <li v-for="m in visibleMissing" :key="m.id">
+                <span class="mid">{{ m.id }}</span>
+                <span class="mtx" :title="m.text">{{ m.text || '（需求文档里没有这一条的正文）' }}</span>
+              </li>
             </ul>
-            <p class="hint">证据由票的执行结果带出（命令 + 退出码 + 摘要）。缺了就补跑那一票，或人验直接给结论。</p>
+            <button v-if="missingRows.length > PREVIEW" class="link more" type="button" @click="expanded = !expanded">
+              {{ expanded ? '收起' : `展开其余 ${missingRows.length - PREVIEW} 条` }}
+            </button>
+            <p class="hint">
+              test 票完成时交一份逐条结论（worktree 内 <code>.pieqi/acceptance.json</code>：AC + 结论 + 命令/退出码/关键数字），
+              系统按它给 AC 落证据。没交或结论为空 ⇒ 停在这里；补跑那一票，或人验直接给结论。
+            </p>
           </div>
           <div v-else-if="counts.total" class="fine">每条有检查的标准都有证据。</div>
           <div class="row">
@@ -254,10 +282,35 @@ function submitIssue() {
 }
 .miss ul {
   margin: 0;
-  padding-left: 18px;
+  padding-left: 0;
+  list-style: none;
   font-size: 12px;
   color: var(--text2);
   line-height: 1.7;
+}
+.miss li {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+}
+.miss .mid {
+  flex: none;
+  width: 68px;
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  color: var(--text3, var(--text2));
+}
+.miss .mtx {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.miss .more {
+  margin: 2px 0 0;
+  font-size: 11.5px;
 }
 .fine {
   margin: 0 0 10px;

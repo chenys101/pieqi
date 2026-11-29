@@ -27,6 +27,10 @@ const deliveryDoDTest = `
 2. 功能测试：检出需求分支 → 编译 → **另起该项目自己的隔离运行环境**验收（端口/配置/数据目录由目标项目决定；勿占用该项目现网实例）。
 3. 本票不做「只跑单测就报完成」；发现缺陷应让任务 failed。报告须含「总评：FAIL」（系统据此标 failed 并开 Issue），禁止只写 FAIL 却标 completed。
 4. 不要用缩短审批超时、自动 approve 冒充修测试失败。
+5. **逐条交结论（系统的验收证据只认这一份）**：完成前在 worktree 根写 .pieqi/acceptance.json，
+   形如 {"acceptance":[{"ac":"AC-2.1","pass":true,"evidence":"go test ./... -run TestT01 -> ok 0.809s; filled=5000 fail_rate=0"}]}。
+   只写本票 covers_ac 内的条目；pass 必须带证据（命令 + 退出码 + 关键数字），空证据的 pass 会被系统丢弃；
+   不过的写 pass:false，系统据此开 blocker Issue 并进自愈链。这个文件不要 git add、不要合进需求分支。
 `
 
 // AppendDeliveryDoD 按角色在 prompt 末尾追加交付纪律（已含标记则不重复）。
