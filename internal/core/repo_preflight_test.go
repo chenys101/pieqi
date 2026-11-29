@@ -81,7 +81,7 @@ func TestRepoPreflight_UntrackedIsWarnNotBlocker(t *testing.T) {
 		t.Fatalf("未跟踪只是 warn，不该判不就绪：%+v", pf.Checks)
 	}
 	probs := strings.Join(pf.Problems(), "；")
-	if !strings.Contains(probs, "基线可能没提交") {
+	if !strings.Contains(probs, "未跟踪文件") {
 		t.Fatalf("应提示未跟踪文件：%s", probs)
 	}
 	if strings.Contains(probs, "[阻塞]") {

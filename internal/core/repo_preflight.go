@@ -60,10 +60,10 @@ func RunRepoPreflight(projectPath string) *model.RepoPreflight {
 		lines := nonEmptyLines(out)
 		c := model.RepoCheck{Key: "untracked", Label: "未跟踪文件", Level: "warn", OK: len(lines) == 0}
 		if len(lines) > 0 {
-			c.Detail = strconv.Itoa(len(lines)) + " 个（基线可能没提交，合分支时会被挡）"
-			if len(lines) > 0 {
-				c.Detail += "，例如 " + strings.Join(firstN(lines, 3), "、")
-			}
+			// detail 会被单独当作一句话读（事件流 / 界面横幅），所以自带主语，
+			// 不能只写 "1 个" —— 看不出是未跟踪 1 个什么东西。
+			c.Detail = strconv.Itoa(len(lines)) + " 个未跟踪文件（基线可能没提交，合分支时会被挡）"
+			c.Detail += "，例如 " + strings.Join(firstN(lines, 3), "、")
 		}
 		add(c)
 	}
