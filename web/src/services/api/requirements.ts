@@ -241,6 +241,44 @@ export async function savePlanDraft(
   })
 }
 
+/** 「确认并开始」的一步结果（publish / materialize / assign_agent / start）。 */
+export interface PlanStartStep {
+  key: string
+  label: string
+  ok: boolean
+  skipped?: boolean
+  detail?: string
+}
+
+export interface PlanStartResult {
+  revision?: unknown
+  materialize?: ConfirmResult
+  steps: PlanStartStep[]
+  started?: number
+  tasks?: unknown[]
+  already_started?: boolean
+}
+
+/**
+ * 「确认并开始」的唯一入口：发布（节点没变则沿用）→ 物化 → 补 agent → 启动。
+ *
+ * 为什么要一个端点：这四步原来散在四个调用点，任何一步静默失败，界面看上去都是
+ * 「点了没反应」。现在逐步回报，卡在哪一步能从 steps 里直接看到。
+ * 失败时 ApiError.body.steps 里同样带已完成的步骤。
+ */
+export async function startPlan(
+  id: string,
+  opts?: { force?: boolean; actor?: string },
+): Promise<PlanStartResult> {
+  const q = new URLSearchParams()
+  if (opts?.force) q.set('force', '1')
+  const qs = q.toString()
+  return request<PlanStartResult>(
+    `/requirements/${encodeURIComponent(id)}/plan/start${qs ? `?${qs}` : ''}`,
+    { method: 'POST', body: { actor: opts?.actor ?? '', force: !!opts?.force } },
+  )
+}
+
 export async function publishPlan(
   id: string,
   opts?: { materialize?: boolean; force?: boolean; actor?: string },

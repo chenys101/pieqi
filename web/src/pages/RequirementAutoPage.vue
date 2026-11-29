@@ -1069,17 +1069,31 @@ async function sendText(text: string) {
   }
 }
 
-/** 确认改动点：publish + materialize。票是真的 Task。 */
+/** 确认改动点：publish → 物化 → 补 agent → 启动。一步一个结果，卡在哪直接说。 */
 async function confirmAndStart() {
   busy.value = true
   try {
-    await api.publishPlan(id.value, { materialize: true, actor: 'you' })
+    const res = await api.startPlan(id.value, { actor: 'you' })
     await load()
+    if (res.already_started) {
+      go('tickets')
+      notify.success('票已经在执行，没有重复生成')
+      return
+    }
+    const bad = res.steps?.find((s) => !s.ok)
+    if (bad) {
+      notify.error(`${bad.label}失败：${bad.detail ?? '原因未知'}`)
+      return
+    }
     go('tickets')
-    notify.success('已确认，票按依赖开始排队')
+    const n = res.started ?? 0
+    notify.success(n > 0 ? `已确认，${n} 张票开始执行，其余按依赖排队` : '已确认，票已生成（等依赖满足后自动接上）')
   } catch (e) {
     const msg = e instanceof Error ? e.message : '确认失败'
-    notify.error(msg)
+    // 服务端在错误体里带回已完成的步骤，用它说清卡在哪一步
+    const steps = (e as { body?: { steps?: { label: string; ok: boolean; detail?: string }[] } }).body?.steps
+    const bad = steps?.find((s) => !s.ok)
+    notify.error(bad ? `${bad.label}失败：${bad.detail ?? msg}` : msg)
     await load()
   } finally {
     busy.value = false

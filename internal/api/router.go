@@ -242,6 +242,8 @@ func (s *Server) Register(r gin.IRouter) {
 		api.GET("/requirements/:id/plan", s.getRequirementPlan)
 		api.PUT("/requirements/:id/plan/draft", s.putRequirementPlanDraft)
 		api.POST("/requirements/:id/plan/publish", s.publishRequirementPlan)
+		// 「确认并开始」的唯一入口：发布 → 物化 → 补 agent → 启动，逐步回报卡在哪
+		api.POST("/requirements/:id/plan/start", s.startRequirementPlan)
 		api.GET("/requirements/:id/plan/revisions", s.listRequirementPlanRevisions)
 		api.POST("/requirements/:id/plan/pin", s.pinRequirementPlan)
 		api.POST("/requirements/:id/plan/materialize", s.materializeRequirementPlan)
