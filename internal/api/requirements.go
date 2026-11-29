@@ -118,14 +118,21 @@ func (s *Server) createRequirement(c *gin.Context) {
 }
 
 // appendPreflightEvent 把体检结论写进需求事件（只在有问题时记，全绿不吵）。
+//
+// 幂等：结论与上一条事件一致就不再写 —— 「重新体检」按钮点几次就会刷几条
+// 一模一样的事件，把真正发生过的事挤出事件流。
 func appendPreflightEvent(r *model.Requirement, pf *model.RepoPreflight) {
 	if r == nil || pf == nil || len(pf.Problems()) == 0 {
+		return
+	}
+	text := core.RepoPreflightEventText(pf)
+	if n := len(r.Events); n > 0 && r.Events[n-1].Text == text {
 		return
 	}
 	r.Events = append(r.Events, model.RequirementEvent{
 		Seq:  len(r.Events) + 1,
 		Type: model.ReqEventStatus,
-		Text: core.RepoPreflightEventText(pf),
+		Text: text,
 		At:   time.Now(),
 	})
 }
