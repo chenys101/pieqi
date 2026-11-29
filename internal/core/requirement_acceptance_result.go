@@ -120,15 +120,17 @@ func collectAcceptanceResults(t *model.Task) []AcceptanceResultItem {
 	return ParseAcceptanceResultsFromOutput(t.Output)
 }
 
-// IngestAcceptanceResults 把一张 test 票的逐条结论回填到需求验收项，返回写入条数。
+// IngestAcceptanceResults 把一张非实现票的逐条结论回填到需求验收项，返回写入条数。
 //
-// 只认 test 角色：实现票「自己验自己」是主张不是证据（ADR-0021 §3.5 的同一判据）。
+// 只认非实现角色（test / review / design）：实现票「自己验自己」是主张不是证据
+// （ADR-0021 §3.5 的同一判据）。文档落笔票与评审票不同 —— 它们的产物就是文档，
+// 验法是 grep/对照，产物即证据，所以和 test 票共用一条通道。
 // 幂等：同一条 AC 重复交同样的证据只写一次；人验已 pass 的 AC 不被覆盖。
 func (s *RequirementStore) IngestAcceptanceResults(t *model.Task) int {
 	if s == nil || t == nil || strings.TrimSpace(t.RequirementID) == "" {
 		return 0
 	}
-	if t.Role != model.RoleTest {
+	if isImplementRole(t.Role) {
 		return 0
 	}
 	items := collectAcceptanceResults(t)
@@ -218,7 +220,7 @@ func (s *RequirementStore) IngestAcceptanceResultsForRequirement(requirementID s
 	}
 	for _, id := range s.WorkTaskIDs(requirementID) {
 		t, ok := ts.Get(id)
-		if !ok || t == nil || t.Role != model.RoleTest || t.Status != model.TaskCompleted {
+		if !ok || t == nil || isImplementRole(t.Role) || t.Status != model.TaskCompleted {
 			continue
 		}
 		scanned++

@@ -104,6 +104,35 @@ func TestIngestAcceptanceResults_NonTestRoleIgnored(t *testing.T) {
 	}
 }
 
+// 文档/评审票必须能交自己的 AC（AC-1.x 这类「文首有没有某字样」的验法）。
+// 曾经的判定是「只认 RoleTest」⇒ 每条需求的第 1、2 章 AC 永远拿不到证据。
+func TestIngestAcceptanceResults_ReviewRoleAccepted(t *testing.T) {
+	rs, req := newEvidenceTestStore(t)
+	wt := t.TempDir()
+	writeAcceptanceFile(t, wt, `{"acceptance":[{"ac":"AC-1.1","pass":true,"evidence":"grep -c 待评审 -> 0"}]}`)
+	task := &model.Task{
+		ID: "t5", RequirementID: req.ID, Role: model.RoleReview,
+		WorktreePath: wt, CoversAC: []string{"AC-1.1"},
+	}
+	if got := rs.IngestAcceptanceResults(task); got != 1 {
+		t.Fatalf("review 票的产物即证据，applied=%d want 1", got)
+	}
+	r, _ := rs.Get(req.ID)
+	if r.Acceptance[0].EvidenceRef == "" {
+		t.Fatal("review 票的证据应写进 AC-1.1")
+	}
+}
+
+func TestDeliveryDoD_ReviewTicketRequiresAcceptanceFile(t *testing.T) {
+	p := AppendDeliveryDoD(model.RoleReview, "冻结基线")
+	if !strings.Contains(p, AcceptanceResultRel) {
+		t.Fatal("review 票也必须交逐条结论，否则第 1/2 章的 AC 永远 pending")
+	}
+	if !strings.Contains(p, "不要 git add") {
+		t.Fatal("必须写明结论文件不入库（否则会出现在需求分支的 diff 里）")
+	}
+}
+
 func TestIngestAcceptanceResults_FailOpensIssue(t *testing.T) {
 	rs, req := newEvidenceTestStore(t)
 	wt := t.TempDir()

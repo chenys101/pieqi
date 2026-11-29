@@ -33,6 +33,23 @@ const deliveryDoDTest = `
    不过的写 pass:false，系统据此开 blocker Issue 并进自愈链。这个文件不要 git add、不要合进需求分支。
 `
 
+// deliveryDoDReview 文档落笔/评审票的交付纪律。
+//
+// 这类票（SSDD 第 2 章的评审落笔、第 1 章的基线冻结）产出就是文档本身，验法全是
+// 「grep 文首有没有某个字样」「§3 有没有两张表」这类可机器判定的检查 —— 但它产出的
+// AC（AC-1.x）如果只留给人验，每条需求都会留下几条永远拿不到证据的标准。
+// 所以它和 test 票共用同一份逐条结论文档：产物即证据，不存在「自己验自己」。
+const deliveryDoDReview = `
+
+## 交付纪律（文档/评审票 · 必须遵守）
+
+1. 改动直接落在本需求的集成分支（需求分支），不要只停在 worktree。
+2. **逐条交结论**：完成前在 worktree 根写 .pieqi/acceptance.json，形如
+   {"acceptance":[{"ac":"AC-1.1","pass":true,"evidence":"grep -c 待评审 docs/plans/data-hub.md -> 0; 文首含 v0.3 已冻结"}]}。
+   只写本票 covers_ac 内的条目；evidence 写你实际做的检查（命令/搜索 + 结果），不是「已按方案修改」这种自述。
+   不过的写 pass:false，系统据此开 blocker Issue。这个文件不要 git add、不要合进需求分支。
+`
+
 // AppendDeliveryDoD 按角色在 prompt 末尾追加交付纪律（已含标记则不重复）。
 func AppendDeliveryDoD(role model.TaskRole, prompt string) string {
 	return AppendDeliveryDoDFrom(role, prompt, deliveryDoDImplement, deliveryDoDTest)
@@ -65,7 +82,9 @@ func AppendDeliveryDoDFrom(role model.TaskRole, prompt, dodImplement, dodTest st
 	switch role {
 	case model.RoleTest:
 		return prompt + test
-	case model.RoleDesign, model.RoleReview:
+	case model.RoleReview:
+		return prompt + deliveryDoDReview
+	case model.RoleDesign:
 		return prompt
 	default:
 		return prompt + impl
