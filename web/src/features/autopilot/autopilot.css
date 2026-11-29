@@ -2077,3 +2077,12 @@ table.ac code,
 .sb.warn .dot {
   background: var(--warning);
 }
+
+/* 窄屏下别把「重新体检」压成竖排单字：按钮不收缩、文字不换行，
+   让体检文案自己折行（它本来就是一句话）。 */
+.sb.warn .sp {
+  flex-shrink: 0;
+}
+.sb.warn .link {
+  white-space: nowrap;
+}
