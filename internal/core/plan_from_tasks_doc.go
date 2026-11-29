@@ -25,6 +25,18 @@ var (
 	ticketIDRe  = regexp.MustCompile(`TK-\d+`)
 )
 
+// 判断类 / 落笔类动词，用来拦「把评审既有文档写成执行票」。
+//
+// 只对**纯文档类票**生效（涉及面全是文档），且只在判断动词出现在落笔动词之前
+// （或压根没有落笔动词）时拦 —— 判断「本次实现产物」是该做的事（test / 收尾票），
+// 那类票的涉及面写的是代码或产出物路径，不走这条规则。
+var (
+	// 名词化的「评审」不算判断动作：评审结论 / 评审意见 / 评审记录 / 评审会。
+	judgeNounRe   = regexp.MustCompile(`评审(结论|意见|记录|会)|评估结论`)
+	judgingVerbRe = regexp.MustCompile(`评审|评估|审核|核定|是否合理|合理性|能否开工|能不能开工`)
+	writingVerbRe = regexp.MustCompile(`落笔|写出|写入|写进|更新|改为|改成|改到|合入|提交|归档`)
+)
+
 // ParseTasksDoc 把 tasks.md 解析成执行节点列表。
 //
 // 期望的表格形状（列序固定，与 docs/notes/ssdd-chapters.md 第 4 章一致）：
@@ -92,6 +104,24 @@ func ParseTasksDoc(md string) ([]model.NodeRevision, error) {
 	}
 	if len(nodes) == 0 {
 		return nil, fmt.Errorf("tasks.md 里没找到节点表：期望 `| **N1** | TK-01 | 为什么合 | PR 主题 |`")
+	}
+
+	// 判断类工作不能拆成执行票：判断对象在规划期就已存在（既有方案 / 文档 / 设计稿）时，
+	// 结论是后续所有 AC 与票的前提 —— 排进 DAG 首位等于契约未定先拆票；一旦判出
+	// 「方案要改」，下游票全部作废重拆。而 review 不进自愈链，判错也没人知道。
+	for _, id := range ticketOrder {
+		t := tickets[id]
+		if !looksLikeDocScope(t.scope) {
+			continue
+		}
+		if why := judgingWorkReason(t.title); why != "" {
+			return nil, fmt.Errorf(
+				"票 %s 是「判断既有文档」的活（%s），不能拆成执行票。\n"+
+					"判断一件规划期已存在的文档 / 方案是否合理，必须在第 1–3 章做完"+
+					"（结论写进 requirement.md 的评审结论），执行票对文档只做「落笔 + 合入」。\n"+
+					"若这张票判断的是本次执行产物（实现结果 / 验收报告），把涉及面写成产出物路径，不要写被评审的文档",
+				id, why)
+		}
 	}
 
 	// 票 → 节点（一张票只能属于一个节点，否则同一改动会被派两遍）
@@ -248,6 +278,23 @@ func guessNodeRole(pr string, ts []model.PlanTicket) model.TaskRole {
 		}
 	}
 	return model.RoleBackend
+}
+
+// judgingWorkReason 判断这张纯文档票是不是在「评一份已存在的文档」。
+// 返回空串表示放行；非空是给用户看的理由片段。
+//
+// 判据：剥掉名词化的「评审结论」后，判断动词出现在落笔动词**之前**（或压根没有落笔动词）。
+// 反例（放行）：「按评审结论更新 docs/x.md 并合入」—— 落笔动词在前，判断只是引用。
+func judgingWorkReason(title string) string {
+	s := judgeNounRe.ReplaceAllString(title, "")
+	j := judgingVerbRe.FindStringIndex(s)
+	if j == nil {
+		return ""
+	}
+	if w := writingVerbRe.FindStringIndex(s); w != nil && w[0] < j[0] {
+		return ""
+	}
+	return "票面：「" + strings.TrimSpace(s) + "」"
 }
 
 // looksLikeDocScope 涉及面是不是纯文档（出现代码/配置路径就不算）。

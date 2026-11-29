@@ -109,3 +109,21 @@ func TestPlanCharter_RequiresTestTicket(t *testing.T) {
 		t.Fatal("章程又退回到「一张票含它自己的测试」——那会把 test 票结构性删掉")
 	}
 }
+
+// TestPlanCharter_ForbidsJudgingTicket 章程要把「评审既有文档」挡在执行层之外。
+//
+// 守的是这次的口径错误：需求本身就是「评审 data-hub v0.3」，第 2 章只写了
+// 「每项有对照结论」这条 AC 就往下拆票，结论被当成 DAG 第一张执行票。
+func TestPlanCharter_ForbidsJudgingTicket(t *testing.T) {
+	p := buildPlanSessionPrompt(&model.Requirement{ID: "r1", Title: "t"})
+	for _, want := range []string{
+		"禁止把「判断」写成票",
+		"结论是**规划产物**",
+		"执行票对文档只能做**落笔 + 合入**",
+		"诉求对象", // 第 1 章就要判「这份文档能否当基线」
+	} {
+		if !strings.Contains(p, want) {
+			t.Fatalf("章程少了 %q\n---\n%s", want, p)
+		}
+	}
+}

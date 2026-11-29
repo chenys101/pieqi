@@ -212,3 +212,60 @@ func TestParseTasksDoc_BadRole(t *testing.T) {
 		t.Fatal("非法角色应报错")
 	}
 }
+
+// TestParseTasksDoc_RejectsJudgingTicket 判断既有文档的活不能拆成执行票。
+//
+// 守的是这次的真实退化：需求「评审 data-hub v0.3」，第 2 章只写了
+// 「D0–D21 每项有对照结论」这条 AC，结论本身没产出，被整包拆成 DAG 的第一张票
+// （对照 D0–D21 评审并冻结方案，角色 review）。于是：结论是所有 AC 的前提，
+// 却在 10 张票拆完之后才产出；一旦判出「方案要改」，下游票全部作废重拆。
+func TestParseTasksDoc_RejectsJudgingTicket(t *testing.T) {
+	doc := `
+| ID | 做什么 | 涉及面 | depends_on | covers_ac | 验法 |
+|----|--------|--------|------------|-----------|------|
+| **TK-01** | 对照 D0–D21 评审并冻结 ` + "`docs/plans/data-hub.md`" + ` | ` + "`docs/plans/data-hub.md`" + ` | — | AC-1.1 | 文首无「待评审」 |
+
+| Node | 包含票 | 为什么合 | 建议 PR 主题 | 角色 |
+|------|--------|----------|--------------|------|
+| **N1** | TK-01 | 纯文档 | ` + "`docs: freeze`" + ` | review |
+`
+	_, err := ParseTasksDoc(doc)
+	if err == nil {
+		t.Fatal("把「评审既有文档」拆成执行票，导入应当失败")
+	}
+	if !strings.Contains(err.Error(), "判断既有文档") {
+		t.Fatalf("错误信息没说清原因：%v", err)
+	}
+}
+
+// TestParseTasksDoc_AllowsWritingDocTicket 落笔票放行：判断只是被引用（名词），不是本票的活。
+func TestParseTasksDoc_AllowsWritingDocTicket(t *testing.T) {
+	doc := `
+| ID | 做什么 | 涉及面 | depends_on | covers_ac | 验法 |
+|----|--------|--------|------------|-----------|------|
+| **TK-01** | 按评审结论把 D14/D2 两条限制写进方案未决项并合入 | ` + "`docs/plans/data-hub.md`" + ` | — | AC-1.1 | 目标分支可检出且含 U9/U10 |
+
+| Node | 包含票 | 为什么合 | 建议 PR 主题 | 角色 |
+|------|--------|----------|--------------|------|
+| **N1** | TK-01 | 纯文档 | ` + "`docs: freeze`" + ` | review |
+`
+	if _, err := ParseTasksDoc(doc); err != nil {
+		t.Fatalf("落笔票不该被拦：%v", err)
+	}
+}
+
+// TestParseTasksDoc_AllowsJudgeOfImpl 判断「本次执行产物」是正当的（涉及面是代码/产出物），不拦。
+func TestParseTasksDoc_AllowsJudgeOfImpl(t *testing.T) {
+	doc := `
+| ID | 做什么 | 涉及面 | depends_on | covers_ac | 验法 |
+|----|--------|--------|------------|-----------|------|
+| **TK-01** | 评估 ` + "`internal/ingest`" + ` 的幂等实现并补测试 | ` + "`internal/ingest`" + ` | — | AC-3.1 | 定向 go test |
+
+| Node | 包含票 | 为什么合 | 建议 PR 主题 | 角色 |
+|------|--------|----------|--------------|------|
+| **N1** | TK-01 | 同一改动 | ` + "`fix: ingest`" + ` | backend |
+`
+	if _, err := ParseTasksDoc(doc); err != nil {
+		t.Fatalf("判断实现产物不该被拦：%v", err)
+	}
+}
