@@ -269,7 +269,8 @@ function submitIssue() {
             <p class="hint">
               非实现票（test / review / design）在自己报告的「逐条验收」表里写
               <code>| AC-2.1 | PASS | 命令 -&gt; 结果 |</code>，系统直接解析这张表落证据；
-              也可以交 <code>.pieqi/acceptance.json</code>。都没交 ⇒ 停在这里，补跑那一票或人验给结论。
+              也可以交 <code>.pieqi/acceptance.json</code>。都没交 ⇒ 停在这里：
+              在上面选中给人验结论（依据会写进证据），或补跑那一票。
             </p>
           </div>
           <div v-else-if="counts.total" class="fine">每条有检查的标准都有证据。</div>
@@ -449,6 +450,13 @@ function submitIssue() {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+/* 卡片按内容撑开，别被 flex 压扁。
+   2026-11-29 实测：加了批量人验区之后「验收与关单」卡超出视口，flex 默认
+   shrink 把三张卡一起压缩，卡内 overflow 裁掉了列表和大半个「一键合入」按钮 ——
+   页面看着像布局坏了，滚动条却在卡片外面（`.wrap` 内部滚动）。 */
+.wrap > * {
+  flex: 0 0 auto;
 }
 .pb {
   padding: 10px 11px 11px;
