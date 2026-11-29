@@ -132,8 +132,9 @@ function submitIssue() {
               {{ expanded ? '收起' : `展开其余 ${missingRows.length - PREVIEW} 条` }}
             </button>
             <p class="hint">
-              test 票完成时交一份逐条结论（worktree 内 <code>.pieqi/acceptance.json</code>：AC + 结论 + 命令/退出码/关键数字），
-              系统按它给 AC 落证据。没交或结论为空 ⇒ 停在这里；补跑那一票，或人验直接给结论。
+              非实现票（test / review / design）在自己报告的「逐条验收」表里写
+              <code>| AC-2.1 | PASS | 命令 -&gt; 结果 |</code>，系统直接解析这张表落证据；
+              也可以交 <code>.pieqi/acceptance.json</code>。都没交 ⇒ 停在这里，补跑那一票或人验给结论。
             </p>
           </div>
           <div v-else-if="counts.total" class="fine">每条有检查的标准都有证据。</div>

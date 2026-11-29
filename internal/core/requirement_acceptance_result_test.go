@@ -123,13 +123,22 @@ func TestIngestAcceptanceResults_ReviewRoleAccepted(t *testing.T) {
 	}
 }
 
-func TestDeliveryDoD_ReviewTicketRequiresAcceptanceFile(t *testing.T) {
+// TestDeliveryDoD_ReviewTicketRequiresConclusionTable 非实现票的交付纪律要写清「交在哪、怎么写」。
+//
+// P0-3 起不再要求第二份产物：结论表写进票自己的报告，系统解析那张表。
+// 但 AC 编号必须出现在**首行首列**、结论列必须是 PASS/FAIL —— 解析器只认这个形状，
+// 纪律里不写清楚，agent 就会写成「T01 已过」的散文，然后一条都进不了系统。
+func TestDeliveryDoD_ReviewTicketRequiresConclusionTable(t *testing.T) {
 	p := AppendDeliveryDoD(model.RoleReview, "冻结基线")
-	if !strings.Contains(p, AcceptanceResultRel) {
-		t.Fatal("review 票也必须交逐条结论，否则第 1/2 章的 AC 永远 pending")
+	if !strings.Contains(p, "AC-1.1") || !strings.Contains(p, "PASS") {
+		t.Fatal("review 票必须给出结论表的三列写法，否则第 1/2 章的 AC 永远 pending")
 	}
-	if !strings.Contains(p, "不要 git add") {
-		t.Fatal("必须写明结论文件不入库（否则会出现在需求分支的 diff 里）")
+	if !strings.Contains(p, "covers_ac") {
+		t.Fatal("必须写明只写本票 covers_ac 内的条目")
+	}
+	test := AppendDeliveryDoD(model.RoleTest, "跑验收")
+	if !strings.Contains(test, "AC-2.1") || !strings.Contains(test, "PASS") {
+		t.Fatal("test 票同样按报告表格交结论")
 	}
 }
 
@@ -184,5 +193,84 @@ func TestDeliveryDoD_TestTicketRequiresAcceptanceFile(t *testing.T) {
 	}
 	if strings.Contains(AppendDeliveryDoD(model.RoleBackend, "写代码"), AcceptanceResultRel) {
 		t.Fatal("实现票不该被要求交验收结论（自己验自己不是证据）")
+	}
+}
+
+// TestParseAcceptanceTable_ReadsReportTable 报告里的结论表本身就是证据（P0-3）。
+//
+// 守的是「同一件事写两遍」：以前 test 票要交 p0-report.md（给人看）+
+// .pieqi/acceptance.json（给机器看），两份必然漂移。表就是契约，解析它即可。
+func TestParseAcceptanceTable_ReadsReportTable(t *testing.T) {
+	md := `## 逐条验收
+
+| AC | 结论 | 证据 |
+|----|------|------|
+| AC-2.1 | PASS | go test ./internal/datahub/acceptance -run TestT01 -> ok 0.809s; filled=5000 |
+| **AC-2.2** | FAIL | TestT02 断点续传少 3 行 |
+| AC-2.3 | 见备注 | 结论列不是判定词，应跳过 |
+| 备注 | PASS | 首列不是 AC 编号，应跳过 |
+
+补充说明：T03 也过了（散文不算）。
+`
+	items := ParseAcceptanceTable(md)
+	if len(items) != 2 {
+		t.Fatalf("items=%d want 2: %+v", len(items), items)
+	}
+	if items[0].AC != "AC-2.1" || !items[0].Pass || !strings.Contains(items[0].Evidence, "filled=5000") {
+		t.Fatalf("第一行解析错：%+v", items[0])
+	}
+	if items[1].AC != "AC-2.2" || items[1].Pass {
+		t.Fatalf("加粗的 FAIL 行要认得：%+v", items[1])
+	}
+}
+
+// TestParseAcceptanceReport_PicksRichestFile 多份文件都有结论表时取条数最多的那份。
+func TestParseAcceptanceReport_PicksRichestFile(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "docs", "acceptance")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	draft := "| AC-2.1 | PASS | 草稿 |\n"
+	final := "| AC-2.1 | PASS | 终验 1 |\n| AC-2.2 | PASS | 终验 2 |\n"
+	if err := os.WriteFile(filepath.Join(dir, "draft.md"), []byte(draft), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "p0-report.md"), []byte(final), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	items := ParseAcceptanceReport(root)
+	if len(items) != 2 {
+		t.Fatalf("items=%d want 2（应取终验报告）: %+v", len(items), items)
+	}
+	if !strings.Contains(items[0].Evidence, "终验 1") {
+		t.Fatalf("取错了文件：%+v", items[0])
+	}
+}
+
+// TestIngestAcceptanceResults_FromReportTable 端到端：只写报告、不写 json 也能回填。
+func TestIngestAcceptanceResults_FromReportTable(t *testing.T) {
+	rs, req := newEvidenceTestStore(t)
+	wt := t.TempDir()
+	dir := filepath.Join(wt, "docs", "acceptance")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := "| AC | 结论 | 证据 |\n|---|---|---|\n| AC-1.1 | PASS | grep -c 待评审 -> 0 |\n| AC-1.2 | PASS | 文首含 v0.3 已冻结 |\n"
+	if err := os.WriteFile(filepath.Join(dir, "report.md"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	task := &model.Task{
+		ID: "t9", RequirementID: req.ID, Role: model.RoleReview, Status: model.TaskCompleted,
+		WorktreePath: wt, CoversAC: []string{"AC-1.1", "AC-1.2"},
+	}
+	if got := rs.IngestAcceptanceResults(task); got != 2 {
+		t.Fatalf("applied=%d want 2（报告表格应被解析）", got)
+	}
+	got, _ := rs.Get(req.ID)
+	for _, ac := range got.Acceptance {
+		if ac.EvidenceRef == "" {
+			t.Fatalf("%s 没拿到证据", ac.ID)
+		}
 	}
 }

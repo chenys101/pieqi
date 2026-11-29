@@ -27,10 +27,12 @@ const deliveryDoDTest = `
 2. 功能测试：检出需求分支 → 编译 → **另起该项目自己的隔离运行环境**验收（端口/配置/数据目录由目标项目决定；勿占用该项目现网实例）。
 3. 本票不做「只跑单测就报完成」；发现缺陷应让任务 failed。报告须含「总评：FAIL」（系统据此标 failed 并开 Issue），禁止只写 FAIL 却标 completed。
 4. 不要用缩短审批超时、自动 approve 冒充修测试失败。
-5. **逐条交结论（系统的验收证据只认这一份）**：完成前在 worktree 根写 .pieqi/acceptance.json，
-   形如 {"acceptance":[{"ac":"AC-2.1","pass":true,"evidence":"go test ./... -run TestT01 -> ok 0.809s; filled=5000 fail_rate=0"}]}。
-   只写本票 covers_ac 内的条目；pass 必须带证据（命令 + 退出码 + 关键数字），空证据的 pass 会被系统丢弃；
-   不过的写 pass:false，系统据此开 blocker Issue 并进自愈链。这个文件不要 git add、不要合进需求分支。
+5. **逐条交结论 —— 写进你自己的报告，不要再造第二份产物**：报告的「逐条验收」表用固定三列
+   | AC-2.1 | PASS | go test ./x -run TestT01 -> ok 0.809s; filled=5000 fail_rate=0 |
+   第一列 AC-n.m、第二列 PASS/FAIL、第三列证据（命令 + 退出码 + 关键数字）。
+   系统直接解析这张表（docs/ 下的 .md，取结论条数最多的那份），写成这样就算交了证据。
+   只写本票 covers_ac 内的条目；PASS 必须带证据，空证据会被丢弃；不过的写 FAIL，
+   系统据此开 blocker Issue 并进自愈链。（.pieqi/acceptance.json 仍兼容，但不必再写。）
 `
 
 // deliveryDoDReview 文档落笔/评审票的交付纪律。
@@ -44,10 +46,11 @@ const deliveryDoDReview = `
 ## 交付纪律（文档/评审票 · 必须遵守）
 
 1. 改动直接落在本需求的集成分支（需求分支），不要只停在 worktree。
-2. **逐条交结论**：完成前在 worktree 根写 .pieqi/acceptance.json，形如
-   {"acceptance":[{"ac":"AC-1.1","pass":true,"evidence":"grep -c 待评审 docs/plans/data-hub.md -> 0; 文首含 v0.3 已冻结"}]}。
-   只写本票 covers_ac 内的条目；evidence 写你实际做的检查（命令/搜索 + 结果），不是「已按方案修改」这种自述。
-   不过的写 pass:false，系统据此开 blocker Issue。这个文件不要 git add、不要合进需求分支。
+2. **逐条交结论**：在你这份报告（docs/ 下的 .md）里加一张三列结论表
+   | AC-1.1 | PASS | Select-String docs/plans/data-hub.md -Pattern 待评审 -> 0 处；文首含「v0.3 已冻结」 |
+   第一列 AC-n.m、第二列 PASS/FAIL、第三列你**实际做的检查**（命令/搜索 + 结果），
+   不是「已按方案修改」这种自述。只写本票 covers_ac 内的条目；不过的写 FAIL。
+   （.pieqi/acceptance.json 仍兼容，但不必再写。）
 `
 
 // AppendDeliveryDoD 按角色在 prompt 末尾追加交付纪律（已含标记则不重复）。

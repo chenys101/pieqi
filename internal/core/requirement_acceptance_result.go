@@ -101,7 +101,15 @@ func normalizeAcceptanceResults(in []AcceptanceResultItem) []AcceptanceResultIte
 	return out
 }
 
-// collectAcceptanceResults 读文件优先，正文围栏兜底。
+// collectAcceptanceResults 三条通道，按可靠性排序：
+//
+//  1. .pieqi/acceptance.json（机器契约，老路子，仍兼容）；
+//  2. **票自己的报告**里的逐条结论表（P0-3：一份产物）；
+//  3. 会话正文的围栏 JSON（最终兜底，agent 有时不写文件）。
+//
+// 为什么把报告提上来：以前 test 票要写两遍同一件事 —— p0-report.md 给人看、
+// acceptance.json 给机器看。两份必然漂移（这轮能对上是因为人盯着转录），
+// 而报告里的那张结论表本来就是结构化的，直接解析它就够了。
 func collectAcceptanceResults(t *model.Task) []AcceptanceResultItem {
 	if t == nil {
 		return nil
@@ -116,8 +124,115 @@ func collectAcceptanceResults(t *model.Task) []AcceptanceResultItem {
 				return items
 			}
 		}
+		if items := ParseAcceptanceReport(root); len(items) > 0 {
+			return items
+		}
 	}
 	return ParseAcceptanceResultsFromOutput(t.Output)
+}
+
+// acceptanceRowRe 报告里的一条结论行：首列是 AC 编号。
+var acceptanceRowRe = regexp.MustCompile(`^AC-\d+\.\d+$`)
+
+// reportScanMaxFiles / reportScanMaxBytes 扫描上限：报告目录不该无限大，
+// 一张票的验收报告通常就是几百行；超了直接放弃解析（宁可退回人验）。
+const (
+	reportScanMaxFiles = 200
+	reportScanMaxBytes = 1 << 20
+)
+
+// ParseAcceptanceReport 在 worktree 的 docs 下找「逐条结论表」并解析。
+//
+// 只认一种写法（写进交付纪律，agent 照抄即可）：
+//
+//	| AC-2.1 | PASS | go test ./x -run T01 -> ok; elapsed=809ms |
+//
+// 多份文件都有结论表时，取**行数最多的那份**（那才是终验报告，别的可能只是草稿）。
+func ParseAcceptanceReport(root string) []AcceptanceResultItem {
+	best, bestN := []AcceptanceResultItem(nil), 0
+	files, n := 0, 0
+	for _, dir := range []string{"docs", "reports"} {
+		base := filepath.Join(root, dir)
+		_ = filepath.WalkDir(base, func(path string, d os.DirEntry, err error) error {
+			if err != nil || files >= reportScanMaxFiles || n > reportScanMaxBytes {
+				return nil
+			}
+			if d.IsDir() {
+				if strings.HasPrefix(d.Name(), ".") && path != base {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !strings.HasSuffix(strings.ToLower(d.Name()), ".md") {
+				return nil
+			}
+			if st, serr := d.Info(); serr != nil || st.Size() > reportScanMaxBytes {
+				return nil
+			}
+			files++
+			raw, rerr := os.ReadFile(path)
+			if rerr != nil {
+				return nil
+			}
+			n += len(raw)
+			items := ParseAcceptanceTable(string(raw))
+			if len(items) > bestN {
+				best, bestN = items, len(items)
+			}
+			return nil
+		})
+	}
+	return best
+}
+
+// ParseAcceptanceTable 解析 markdown 表格里的逐条结论（PASS/FAIL + 证据）。
+//
+// 不解析散文：「T07 已过」这种叙述没有编号锚点，正则上去必错；
+// 原文编号 AC-n.m 才是下游 covers_ac 的引用键。
+func ParseAcceptanceTable(md string) []AcceptanceResultItem {
+	var out []AcceptanceResultItem
+	for _, line := range strings.Split(md, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "|") {
+			continue
+		}
+		cells := strings.Split(strings.Trim(line, "|"), "|")
+		if len(cells) < 2 {
+			continue
+		}
+		ac := cleanTableCell(cells[0])
+		if !acceptanceRowRe.MatchString(ac) {
+			continue
+		}
+		verdict := strings.ToUpper(cleanTableCell(cells[1]))
+		var pass bool
+		switch {
+		case strings.HasPrefix(verdict, "PASS"), verdict == "通过", verdict == "✅", strings.HasPrefix(verdict, "OK"):
+			pass = true
+		case strings.HasPrefix(verdict, "FAIL"), verdict == "未通过", verdict == "❌", strings.HasPrefix(verdict, "NG"):
+			pass = false
+		default:
+			continue // 结论列不是判定词的行（表头、说明）跳过
+		}
+		var ev string
+		if len(cells) > 2 {
+			parts := make([]string, 0, len(cells)-2)
+			for _, c := range cells[2:] {
+				parts = append(parts, cleanTableCell(c))
+			}
+			ev = strings.TrimSpace(strings.Join(parts, " | "))
+		}
+		out = append(out, AcceptanceResultItem{AC: ac, Pass: pass, Evidence: ev})
+	}
+	return normalizeAcceptanceResults(out)
+}
+
+// cleanTableCell 去掉单元格里的 markdown 装饰（加粗、行内代码、反引号）。
+func cleanTableCell(s string) string {
+	s = strings.TrimSpace(s)
+	s = strings.ReplaceAll(s, "**", "")
+	s = strings.ReplaceAll(s, "`", "")
+	return strings.TrimSpace(s)
 }
 
 // IngestAcceptanceResults 把一张非实现票的逐条结论回填到需求验收项，返回写入条数。
