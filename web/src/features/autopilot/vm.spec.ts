@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildChangePoints, buildPlanTrace, selfChecks } from './vm'
+import { buildChangePoints, buildPlanTrace, roleLabel, selfChecks } from './vm'
 import type { PlanNodeRevision, Requirement, RequirementEvent } from '@/types/requirement'
 
 function ev(seq: number, text: string, type = 'status'): RequirementEvent {
@@ -139,5 +139,19 @@ describe('buildChangePoints', () => {
     const cps = buildChangePoints(list)
     expect(cps).toHaveLength(3)
     expect(cps.every((c) => c.tickets.length === 1)).toBe(true)
+  })
+})
+
+// ---------------------------------------------------------------- 角色标签
+describe('roleLabel', () => {
+  // 回归：review 同时覆盖「收尾审计」和「文档落笔」。判断已经在规划章做完，
+  // 执行侧只剩落笔，再标「评审」会让人以为又派了一次评审（用户当场就问过）。
+  it('docs: 前缀的 review 节点标「文档」', () => {
+    expect(roleLabel('review', 'docs: freeze data-hub v0.3')).toBe('文档')
+    expect(roleLabel('review', 'docs(p0): report')).toBe('文档')
+  })
+  it('收尾审计仍标「评审」', () => {
+    expect(roleLabel('review', 'feat: publish revision withdraw')).toBe('评审')
+    expect(roleLabel('backend', 'docs: x')).toBe('开发')
   })
 })

@@ -73,7 +73,7 @@ function blkTitle(text: string): string {
         <span class="b">
           <span class="tt">{{ cp.title }}</span>
           <span class="mm">
-            {{ cp.tickets.map((t) => roleLabel(t.role) + ' ' + t.title).join(' · ') }}
+            {{ cp.tickets.map((t) => roleLabel(t.role, cp.title) + ' ' + t.title).join(' · ') }}
             <template v-if="innerIds(cp).length"> · 含 {{ innerIds(cp).length }} 票（{{ innerIds(cp).join(' / ') }}）</template>
             <template v-if="cp.tickets.some((t) => t.coversAC.length)">
               · <b>{{ cp.tickets.flatMap((t) => t.coversAC).filter((v, j, a) => a.indexOf(v) === j).slice(0, 4).join(' / ') }}</b>

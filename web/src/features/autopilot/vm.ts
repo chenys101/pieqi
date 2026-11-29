@@ -513,8 +513,11 @@ const ROLE_LABEL: Record<string, string> = {
   other: '任务',
 }
 
-export function roleLabel(role: string | undefined): string {
+export function roleLabel(role: string | undefined, title?: string): string {
   if (!role) return '任务'
+  // review 同时覆盖「收尾审计」与「文档落笔」。判断已经在规划章做完，执行侧只剩落笔，
+  // 这时标成「评审」会让人以为又派了一次评审 —— 按 docs: 前缀分成「文档」。
+  if (role === 'review' && /^docs[:(]/.test((title ?? '').trim())) return '文档'
   return ROLE_LABEL[role] ?? role
 }
 
