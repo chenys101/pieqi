@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"time"
 
 	"pieqi/internal/core"
 	"pieqi/internal/model"
@@ -101,7 +102,59 @@ func (s *Server) createRequirement(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	// 仓库体检（P0-4）：建需求的同时把「这个仓库能不能承接一条需求」查清楚。
+	// sta 那轮是跑到合并才发现「代码全 untracked」，白干了 7 张票 —— 规划期一句话的事。
+	// 体检失败不影响建需求（人可能就是想在空仓库里起步），但结论要落到需求上、进事件流。
+	if pf := core.RunRepoPreflight(r.ProjectPath); pf != nil {
+		if updated, uerr := s.requirements.Update(r.ID, func(x *model.Requirement) bool {
+			x.Preflight = pf
+			appendPreflightEvent(x, pf)
+			return true
+		}); uerr == nil && updated != nil {
+			r = updated
+		}
+	}
 	c.JSON(http.StatusCreated, r)
+}
+
+// appendPreflightEvent 把体检结论写进需求事件（只在有问题时记，全绿不吵）。
+func appendPreflightEvent(r *model.Requirement, pf *model.RepoPreflight) {
+	if r == nil || pf == nil || len(pf.Problems()) == 0 {
+		return
+	}
+	r.Events = append(r.Events, model.RequirementEvent{
+		Seq:  len(r.Events) + 1,
+		Type: model.ReqEventStatus,
+		Text: core.RepoPreflightEventText(pf),
+		At:   time.Now(),
+	})
+}
+
+// getRequirementPreflight GET /api/requirements/:id/preflight
+//
+// 重跑体检（建需求后仓库状态可能变了：基线提交了、或反过来多了一堆未跟踪产物）。
+// 结果写回需求，界面刷新就能看到新的。
+func (s *Server) getRequirementPreflight(c *gin.Context) {
+	if s.requirements == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "requirements not wired"})
+		return
+	}
+	r, ok := s.requirements.Get(c.Param("id"))
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+		return
+	}
+	pf := core.RunRepoPreflight(r.ProjectPath)
+	updated, err := s.requirements.Update(r.ID, func(x *model.Requirement) bool {
+		x.Preflight = pf
+		appendPreflightEvent(x, pf)
+		return true
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"preflight": pf, "requirement": updated})
 }
 
 // getRequirement GET /api/requirements/:id

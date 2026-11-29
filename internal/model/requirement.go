@@ -120,6 +120,11 @@ type Requirement struct {
 	ExecutionPin  *ExecutionPin  `json:"execution_pin,omitempty"`
 	PlanChanges   []PlanChange   `json:"plan_changes,omitempty"`
 
+	// Preflight 建需求时对目标仓库的体检结果（untracked 基线、无提交、脏工作区）。
+	// 挂在这里而不是只写一条事件：界面要在每次打开时都能看到「带病开工」，
+	// 事件流刷过去就找不着了。nil = 旧需求未体检。
+	Preflight *RepoPreflight `json:"preflight,omitempty"`
+
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }

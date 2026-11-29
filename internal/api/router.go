@@ -217,6 +217,8 @@ func (s *Server) Register(r gin.IRouter) {
 		api.POST("/requirements", s.createRequirement)
 		api.GET("/requirements/capacity", s.getReviewCapacity)
 		api.GET("/requirements/:id", s.getRequirement)
+		// 仓库体检（P0-4）：建需求时自动跑，这里给「重跑」
+		api.GET("/requirements/:id/preflight", s.getRequirementPreflight)
 		api.PATCH("/requirements/:id", s.patchRequirement)
 		api.DELETE("/requirements/:id", s.deleteRequirement)
 		// P1：SplitProposal 暂存 + confirm → planned Task

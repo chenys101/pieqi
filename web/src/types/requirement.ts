@@ -71,8 +71,33 @@ export interface Requirement {
   events?: RequirementEvent[]
   issues?: Issue[]
   graph_version: number
+  /** 建需求时对目标仓库的体检结果（未跟踪 / 无提交 / 脏工作区）。null = 旧需求没查过。 */
+  preflight?: RepoPreflight
   created_at: string
   updated_at: string
+}
+
+/**
+ * 仓库体检（P0-4）。
+ *
+ * 为什么挂在需求上：sta 那轮跑到合并才发现「代码全 untracked、仓库只有一个 README 提交」，
+ * 7 张票 15000 行白做。这类问题在建需求时一句话就能查出来，界面必须让人看到。
+ */
+export interface RepoPreflight {
+  project_path: string
+  branch?: string
+  checked_at: string
+  /** 无 blocker（warn 仍可能就绪：带病能推进） */
+  ready: boolean
+  checks?: RepoCheck[]
+}
+
+export interface RepoCheck {
+  key: 'is_repo' | 'has_commit' | 'untracked' | 'dirty' | 'remote' | string
+  label: string
+  ok: boolean
+  level: 'blocker' | 'warn' | string
+  detail?: string
 }
 
 /** 需求事件类型（append-only 事实源） */

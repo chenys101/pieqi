@@ -7,6 +7,7 @@ import type {
   ProposedTaskNode,
   Requirement,
   RequirementOutcome,
+  RepoPreflight,
   SolutionPreference,
   SuggestOutcome,
 } from '@/types/requirement'
@@ -266,6 +267,18 @@ export interface PlanStartResult {
  * 「点了没反应」。现在逐步回报，卡在哪一步能从 steps 里直接看到。
  * 失败时 ApiError.body.steps 里同样带已完成的步骤。
  */
+/**
+ * 重跑仓库体检（建需求时自动跑过一次）。
+ *
+ * 建需求之后仓库状态可能变了：基线提交了，或者反过来多了一堆未跟踪产物。
+ * 结果写回需求，界面刷新即可看到。
+ */
+export async function rerunPreflight(
+  id: string,
+): Promise<{ preflight: RepoPreflight; requirement: unknown }> {
+  return request(`/requirements/${encodeURIComponent(id)}/preflight`, { method: 'GET' })
+}
+
 export async function startPlan(
   id: string,
   opts?: { force?: boolean; actor?: string },

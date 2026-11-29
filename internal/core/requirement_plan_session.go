@@ -225,6 +225,16 @@ func buildPlanSessionPrompt(r *model.Requirement) string {
 		b.WriteString("说明：\n" + r.Body + "\n")
 	}
 	b.WriteString("项目路径（cwd）：" + r.ProjectPath + "\n")
+	if r.Preflight != nil {
+		if probs := r.Preflight.Problems(); len(probs) > 0 {
+			b.WriteString("仓库体检（建需求时自动跑的，必须在本章「仓库就绪度」里处理）：\n")
+			for _, p := range probs {
+				b.WriteString("- " + p + "\n")
+			}
+		} else {
+			b.WriteString("仓库体检：通过（分支 " + r.Preflight.Branch + "）\n")
+		}
+	}
 	b.WriteString(fmt.Sprintf("文档目录（相对项目根）：%s，四份文档都写在这里。\n\n", dir))
 
 	b.WriteString(`## 四章（顺序固定，一章一份文档）
@@ -239,10 +249,13 @@ func buildPlanSessionPrompt(r *model.Requirement) string {
   不可以（为什么）。读文档、对照上游、找出矛盾与缺口，都是本章的活。
   判断一个**已经存在**的东西是否合理，永远属于规划；执行期只落笔已定结论。
 - 本项目适配性：可做 / 有条件做（条件是什么）/ 不该做（为什么）
+- **仓库就绪度**：本项目能不能承接这条需求的交付。上面给了体检结果（无提交 / 未跟踪 /
+  未提交改动 / 无远端）。有阻塞项就在本章写清「先做什么」（例如先把现有代码提交成基线），
+  不要留给执行期去撞 —— 交付末期才发现「代码从没进过 git」，等于整轮白做。
 - 范围（做什么、明确不做）、术语表、未定问题
 本章**不写 AC、不写 UserCase、不写技术方案、不拆票** —— AC 要从用例派生，
 诉求阶段写出来的 AC 全是拍的。
-结构：背景与现状 / 诉求对照表 / 业界对照 / 适配性结论 / 术语表 / 范围 / 未定问题
+结构：背景与现状 / 诉求对照表 / 业界对照 / 适配性结论 / 仓库就绪度 / 术语表 / 范围 / 未定问题
 出章条件：每条诉求有标准表述，且每个诉求都有适配性结论，范围写明。
 
 ### 2. Requirement · 规划需求 → requirement.md

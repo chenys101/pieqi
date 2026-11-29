@@ -2064,3 +2064,16 @@ table.ac code,
   color: var(--text2);
   cursor: pointer;
 }
+
+/* ---- 仓库体检提示（P0-4）：告警级，不是错误 ----
+   带病能推进（未跟踪 / 脏工作区 / 无远端），但人必须知道 —— 交付末期才发现
+   「代码从没进过 git」就是整轮白做。红色留给真失败，这里用琥珀色。 */
+.sb.warn {
+  background: var(--warn-bg);
+  border-bottom-color: var(--warn-border);
+  color: var(--warning);
+  font-weight: 600;
+}
+.sb.warn .dot {
+  background: var(--warning);
+}

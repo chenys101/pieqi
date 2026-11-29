@@ -483,6 +483,23 @@ const checks = computed(() => selfChecks(req.value, nodes.value, tickets.value))
 const blockers = computed(() => selfCheckBlockers(checks.value))
 /** 后端门禁（PublishBlockers）。null 与「缺失」在界面上都等于没有阻断 */
 const publishBlocked = computed(() => plan.value?.publish_blocked ?? [])
+
+/**
+ * 仓库体检的未通过项（P0-4）。
+ *
+ * 只在有问题时出现：未跟踪文件（基线没提交）、无提交、脏工作区、无远端。
+ * sta 那轮跑到合并才发现「代码全 untracked」，7 张票白做 —— 这条横幅就是为了
+ * 让这种事在建需求当天就撞见，而不是交付末期。
+ */
+const preflightProblems = computed(() => {
+  const list = req.value?.preflight?.checks ?? []
+  return list
+    .filter((c) => !c.ok)
+    .map((c) => {
+      const text = c.detail ? `${c.label}：${c.detail}` : c.label
+      return c.level === 'blocker' ? `[阻塞] ${text}` : text
+    })
+})
 const stage = computed(() => currentStage(draft.value))
 const stages = computed(() =>
   buildStages({
@@ -1127,6 +1144,20 @@ function openFullSession() {
   if (currentTask.value) router.push(`/sessions/${currentTask.value.id}`)
 }
 
+/** 重跑仓库体检：仓库状态会变（基线补提交了 / 又多了一堆生成物）。 */
+async function rerunPreflight() {
+  busy.value = true
+  try {
+    await api.rerunPreflight(id.value)
+    await load({ soft: true })
+    notify.success(preflightProblems.value.length ? '体检完成，问题见上方提示' : '仓库体检通过')
+  } catch (e) {
+    notify.error(e instanceof Error ? e.message : '体检失败')
+  } finally {
+    busy.value = false
+  }
+}
+
 /** 回需求列表（这一页就是需求页，没有「旧版」可回） */
 function backToRequirement() {
   router.push('/requirements')
@@ -1177,6 +1208,13 @@ const tabs = computed(() => {
           <button class="link" type="button" data-testid="auto-new-requirement" @click="newRequirement">＋ 新建需求</button>
           <button class="link" type="button" @click="load()">刷新</button>
           <button class="link" type="button" @click="go('spec')">说明</button>
+        </span>
+      </div>
+
+      <div v-if="preflightProblems.length" class="sb warn" data-role="preflight">
+        <span class="dot" />仓库体检：{{ preflightProblems.join('；') }}
+        <span class="sp">
+          <button class="link" type="button" :disabled="busy" @click="rerunPreflight">重新体检</button>
         </span>
       </div>
 
