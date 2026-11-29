@@ -609,34 +609,23 @@ function durationOf(t: Task | undefined): number | undefined {
  * 同一个改动点（「一个改动点 = 开发票 + 测试票」是这个设计的定案 D2）。
  * 配不上对的票各自成组。等后端补了 group 字段，这个函数换成直读即可。
  */
+/**
+ * 改动点 = 执行节点，**一个节点一组，不再配对**。
+ *
+ * 旧 DAG 的语义是「一个改动点 = 开发票 + 它后面那张测试票」，测试票和实现票同一次改动，
+ * 折进一行没问题。SSDD 之后测试是**独立执行节点**（自己一条会话、自己一次隔离验收），
+ * 再按 `test.dependsOn 含 dev` 去配对的后果是：
+ *   · 测试节点被吞进开发行，任务 tab 里没有自己的一行 —— 用户看到的就是「怎么还是没有测试节点」；
+ *   · 11 个节点只列出 9 组，组头上还把节点数写成「11 张」（那是节点数，不是票数）。
+ * 这两条都不是显示小瑕疵：藏掉一行就等于藏掉「这张票失败会走 issue → fix → 重验」的入口。
+ */
 export function buildChangePoints(tickets: TicketVM[]): ChangePointVM[] {
-  const used = new Set<string>()
-  const groups: ChangePointVM[] = []
-
-  const devOf = (t: TicketVM): boolean => t.role !== 'test'
-  const tests = tickets.filter((t) => t.role === 'test')
-  const devs = tickets.filter(devOf)
-
-  for (const dev of devs) {
-    if (used.has(dev.nodeId)) continue
-    used.add(dev.nodeId)
-    const paired = tests.filter(
-      (t) => !used.has(t.nodeId) && t.dependsOn.includes(dev.nodeId),
-    )
-    paired.forEach((t) => used.add(t.nodeId))
-    groups.push({
-      key: dev.nodeId,
-      title: dev.title,
-      tickets: [dev, ...paired],
-      dependsOn: dev.dependsOn,
-    })
-  }
-  for (const t of tickets) {
-    if (used.has(t.nodeId)) continue
-    used.add(t.nodeId)
-    groups.push({ key: t.nodeId, title: t.title, tickets: [t], dependsOn: t.dependsOn })
-  }
-  return groups
+  return tickets.map((t) => ({
+    key: t.nodeId,
+    title: t.title,
+    tickets: [t],
+    dependsOn: t.dependsOn,
+  }))
 }
 
 export interface TicketCounts {

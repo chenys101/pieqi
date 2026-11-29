@@ -66,6 +66,12 @@ function onRolePick(e: Event, nodeId: string) {
   if (v) emit('setRole', nodeId, v)
 }
 
+/** 组内票数：一组 = 一个执行节点，票数看节点内 tickets（老数据一个节点一票） */
+function groupTicketCount(cp: ChangePointVM): number {
+  const inner = cp.tickets[0]?.tickets?.length ?? 0
+  return inner || cp.tickets.length
+}
+
 /** 节点内票的总数（SSDD Split 章：多票合成一个节点；老数据为 0） */
 const ticketSum = computed(() => props.tickets.reduce((n, t) => n + (t.tickets?.length ?? 0), 0))
 /**
@@ -181,7 +187,7 @@ const allDone = computed(() => props.counts.total > 0 && props.counts.done === p
       </div>
 
       <div v-for="cp in changePoints" :key="cp.key" class="tgroup">
-        <div class="tgh">{{ cp.title }}<span class="cnt">{{ cp.tickets.length }} 票</span></div>
+        <div class="tgh">{{ cp.title }}<span class="cnt">{{ groupTicketCount(cp) }} 票</span></div>
         <div
           v-for="t in cp.tickets"
           :key="t.nodeId"

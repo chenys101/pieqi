@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildPlanTrace, selfChecks } from './vm'
+import { buildChangePoints, buildPlanTrace, selfChecks } from './vm'
 import type { PlanNodeRevision, Requirement, RequirementEvent } from '@/types/requirement'
 
 function ev(seq: number, text: string, type = 'status'): RequirementEvent {
@@ -102,5 +102,42 @@ describe('selfChecks', () => {
     )!
     const none = selfChecks(req, [], []).find((x) => x.key === 'test')!
     expect([ok.ok, none.ok]).toEqual([true, null])
+  })
+})
+
+// ---------------------------------------------------------------- 改动点分组
+describe('buildChangePoints', () => {
+  const tk = (nodeId: string, role: string, dependsOn: string[] = [], tickets?: { id: string }[]) =>
+    ({
+      id: '',
+      nodeId,
+      title: `${nodeId} title`,
+      role,
+      state: 'queue',
+      status: 'planned',
+      coversAC: [],
+      dependsOn,
+      runs: [],
+      prompt: '',
+      tickets,
+    }) as never
+
+  // 回归：测试节点一旦依赖某个开发节点，旧的分组会把它折进那一行 ——
+  // 任务 tab 里就没有测试节点这一行，用户看到的是「怎么还是没有测试节点」，
+  // 而 11 个节点被列成 9 组、组头还把节点数写成「11 张」。
+  it('测试节点是独立执行节点，不能被并进它依赖的开发行', () => {
+    const cps = buildChangePoints([
+      tk('N5', 'backend', ['N4'], [{ id: 'TK-07' }, { id: 'TK-08' }]),
+      tk('N10', 'test', ['N5'], [{ id: 'TK-17' }]),
+    ])
+    expect(cps.map((c) => c.key)).toEqual(['N5', 'N10'])
+    expect(cps[1].tickets.map((t) => t.role)).toEqual(['test'])
+  })
+
+  it('组数 = 节点数（不再少算），每组的 tickets 就是那个节点自己', () => {
+    const list = [tk('N1', 'review'), tk('N2', 'backend', ['N1']), tk('N3', 'test', ['N2'])]
+    const cps = buildChangePoints(list)
+    expect(cps).toHaveLength(3)
+    expect(cps.every((c) => c.tickets.length === 1)).toBe(true)
   })
 })

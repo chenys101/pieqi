@@ -36,6 +36,23 @@ const allBlockers = computed(() => [
 /** 有一类阻断用户能自己解：把 agent 填的默认记作「已接受」 */
 const hasUnacceptedAssumption = computed(() => (props.publishBlocked ?? []).some((t) => t.includes('assumption')))
 
+// 一组 = 一个执行节点（见 buildChangePoints）。计数要把「节点」和「票」分开说：
+// 11 个节点里塞了 18 张票，只报节点数会把票数说没；反过来把节点数写成「张」也是坏账。
+const ticketTotal = computed(() =>
+  props.changePoints.reduce((n, cp) => n + (cp.tickets[0]?.tickets?.length ?? 0), 0),
+)
+const headerRight = computed(() => {
+  const n = props.changePoints.length
+  return ticketTotal.value
+    ? `${n} 个节点 · ${ticketTotal.value} 张票 · 确认后不可逆`
+    : `${n} 个改动点 · ${props.changePoints.reduce((k, cp) => k + cp.tickets.length, 0)} 张票 · 确认后不可逆`
+})
+
+/** 节点内的票号，写出来票数才数得出来（「含 2 票（TK-07 / TK-08）」） */
+function innerIds(cp: { tickets: { tickets?: { id: string }[] }[] }): string[] {
+  return (cp.tickets[0]?.tickets ?? []).map((x) => x.id)
+}
+
 /** 后端那句原文偏机器（`assumption needs accepted_risk: …`），给一行人话再原样附上 */
 function blkTitle(text: string): string {
   if (text.includes('assumption')) return '后端门禁：agent 替你填的默认还没人接受'
@@ -48,7 +65,7 @@ function blkTitle(text: string): string {
   <ApCard
     tone="hot"
     title="改动点与票"
-    :header-right="`${changePoints.length} 组 · ${changePoints.reduce((n, c) => n + c.tickets.length, 0)} 张 · 确认后不可逆`"
+    :header-right="headerRight"
   >
     <ul v-if="changePoints.length" class="chain" style="padding: 9px 11px 2px">
       <li v-for="(cp, i) in changePoints" :key="cp.key">
@@ -57,6 +74,7 @@ function blkTitle(text: string): string {
           <span class="tt">{{ cp.title }}</span>
           <span class="mm">
             {{ cp.tickets.map((t) => roleLabel(t.role) + ' ' + t.title).join(' · ') }}
+            <template v-if="innerIds(cp).length"> · 含 {{ innerIds(cp).length }} 票（{{ innerIds(cp).join(' / ') }}）</template>
             <template v-if="cp.tickets.some((t) => t.coversAC.length)">
               · <b>{{ cp.tickets.flatMap((t) => t.coversAC).filter((v, j, a) => a.indexOf(v) === j).slice(0, 4).join(' / ') }}</b>
             </template>
