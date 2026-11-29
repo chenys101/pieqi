@@ -380,10 +380,24 @@ func (s *RequirementStore) IngestSuggestOutcome(requirementID string, parsed *Su
 	}
 }
 
-func filterOutSuggest(tasks []*model.Task) []*model.Task {
+// IsMetaRequirementTask 是否为「编排会话」——挂在需求下、但交付零代码的会话。
+//
+// 三种：`[split]`（拆分提案）、`[ac]`（起草验收标准）、`[plan]`（主会话，四章都在这条里）。
+// 它们都是普通 Task（可点开看原文），但都不是票。
+func IsMetaRequirementTask(t *model.Task) bool {
+	return IsSplitSuggestTask(t) || IsAcceptanceDraftTask(t) || IsPlanSessionTask(t)
+}
+
+// filterOutMetaTasks 只留真正的「票」。
+//
+// 只用 IsSplitSuggestTask 过滤是不够的：主会话 `[plan]` 也是同需求下的普通 Task，
+// 落成 completed 之后会被 HasProgressedWork 当成「已有推进中的工作」——
+// 于是首次物化必然 409 要 force，而 force 又会把主会话标成 cancelled，
+// 下次「开始规划」就不再复用（StartPlanSession 跳过 cancelled），历史断档。
+func filterOutMetaTasks(tasks []*model.Task) []*model.Task {
 	var out []*model.Task
 	for _, t := range tasks {
-		if t != nil && !IsSplitSuggestTask(t) {
+		if t != nil && !IsMetaRequirementTask(t) {
 			out = append(out, t)
 		}
 	}

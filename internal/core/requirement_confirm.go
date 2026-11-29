@@ -227,7 +227,7 @@ func (s *RequirementStore) WorkTaskIDs(requirementID string) []string {
 		return nil
 	}
 	var ids []string
-	for _, t := range filterOutSuggest(tasksInRequirement(ts, requirementID)) {
+	for _, t := range filterOutMetaTasks(tasksInRequirement(ts, requirementID)) {
 		if t == nil || t.ID == "" || t.Status == model.TaskCancelled {
 			continue
 		}
@@ -251,7 +251,7 @@ func (s *RequirementStore) AbandonWorkTasks(requirementID string) (int, error) {
 	const abandonReason = "abandoned: requirement re-split"
 	n := 0
 	now := time.Now()
-	for _, t := range filterOutSuggest(tasksInRequirement(ts, requirementID)) {
+	for _, t := range filterOutMetaTasks(tasksInRequirement(ts, requirementID)) {
 		if t == nil {
 			continue
 		}
