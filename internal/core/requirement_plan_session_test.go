@@ -86,3 +86,26 @@ func TestPlanChapterNames_AlignedWithDocs(t *testing.T) {
 		t.Fatalf("章名 %d 个，文档 %d 份", len(planChapterNames), len(PlanDocNames))
 	}
 }
+
+// TestPlanCharter_RequiresTestTicket 第四章必须要求独立的 test 票。
+//
+// 守的是这次退化：章程曾写成「一张票＝含它自己的测试」，于是拆出来的节点全是
+// backend / review，`RoleTest` 上的自愈链（失败 → blocker Issue → fix → 重验）
+// 整条空转，实现票跑完单测就能自认完成。
+func TestPlanCharter_RequiresTestTicket(t *testing.T) {
+	p := buildPlanSessionPrompt(&model.Requirement{ID: "r1", Title: "t"})
+	for _, want := range []string{
+		"测试票（有实现票就必须有",
+		"自愈链路",
+		"自动建 fix 票",
+		planCharterMarker,
+	} {
+		if !strings.Contains(p, want) {
+			t.Fatalf("章程少了 %q\n---\n%s", want, p)
+		}
+	}
+	// 反向守一条：出现这句就是又退回到「票自带测试、不需要 test 票」的写法。
+	if strings.Contains(p, "含它自己的测试") {
+		t.Fatal("章程又退回到「一张票含它自己的测试」——那会把 test 票结构性删掉")
+	}
+}
