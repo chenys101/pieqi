@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildChangePoints, buildPlanTrace, roleLabel, selfChecks } from './vm'
+import { buildChangePoints, buildPlanTrace, roleLabel, selfChecks, ticketLabel } from './vm'
 import type { PlanNodeRevision, Requirement, RequirementEvent } from '@/types/requirement'
 
 function ev(seq: number, text: string, type = 'status'): RequirementEvent {
@@ -153,5 +153,12 @@ describe('roleLabel', () => {
   it('收尾审计仍标「评审」', () => {
     expect(roleLabel('review', 'feat: publish revision withdraw')).toBe('评审')
     expect(roleLabel('backend', 'docs: x')).toBe('开发')
+  })
+})
+
+describe('ticketLabel', () => {
+  it('文档落笔票在任务 tab 也标「文档」，不标「评审」', () => {
+    const t = { id: '', nodeId: 'N1', title: 'docs: freeze data-hub v0.3', role: 'review', state: 'queue', status: 'planned', coversAC: [], dependsOn: [], runs: [], prompt: '' } as never
+    expect(ticketLabel(t)).toBe('文档 · docs: freeze data-hub v0.3')
   })
 })

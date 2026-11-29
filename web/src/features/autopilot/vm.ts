@@ -523,7 +523,7 @@ export function roleLabel(role: string | undefined, title?: string): string {
 
 /** 票标题的展示形：`开发 · 会话表单加选择器`（role 前缀 + 标题） */
 export function ticketLabel(t: TicketVM): string {
-  return `${roleLabel(t.role)} · ${t.title}`
+  return `${roleLabel(t.role, t.title)} · ${t.title}`
 }
 
 export function buildTickets(nodes: PlanNodeRevision[], tasks: Task[]): TicketVM[] {
