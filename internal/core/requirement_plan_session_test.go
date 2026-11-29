@@ -127,3 +127,25 @@ func TestPlanCharter_ForbidsJudgingTicket(t *testing.T) {
 		}
 	}
 }
+
+// TestPlanCharter_ForbidsEndingWithQuestion ssdd-5：提问不是完成。
+//
+// 守的事故：agent 读完上游文档，把两个口径问题丢给用户就结束 turn —— 零文档、
+// 46 秒，而任务状态是 completed。章程必须在两处都堵上：推进规则里禁止停下来等，
+// 开场段里禁止「说明完位置就以提问收尾」。
+func TestPlanCharter_ForbidsEndingWithQuestion(t *testing.T) {
+	p := buildPlanSessionPrompt(&model.Requirement{Title: "pe", ProjectPath: `D:/p`})
+	for _, want := range []string{
+		"不要停下来等答复",
+		"问完这一轮仍要落盘一版",
+		"这一轮不要以提问收尾",
+		"charter: ssdd-5",
+	} {
+		if !strings.Contains(p, want) {
+			t.Fatalf("章程缺少 %q", want)
+		}
+	}
+	if strings.Contains(p, "信息不足就**问**") {
+		t.Fatal("旧的「信息不足就问」口径要把人挡在开头，必须删掉")
+	}
+}

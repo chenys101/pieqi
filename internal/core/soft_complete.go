@@ -50,6 +50,17 @@ func (tr *TaskRunner) completeAfterTurn(taskID, output string) {
 		tr.failTask(taskID, errTestReportFail)
 		return
 	}
+	// 规划会话「只提问、零文档」不得 completed：agent 把口径问题丢给用户就结束 turn 时，
+	// 状态刷成 completed 等于告诉人「跑完了」，而实际一步没走（2026-11-29 首次跑 9c2460a9）。
+	// 判失败才能被界面标红、被续问接上（failed 可 Resume）。
+	if tr.requirements != nil {
+		if reason := tr.requirements.PlanSessionStalled(t); reason != "" {
+			tr.requirements.NotePlanSessionStalled(t.RequirementID, taskID)
+			tr.failTask(taskID, reason+
+				": agent 在等你的答复但没写任何文档；到「打开主会话」续问一句就能继续起草")
+			return
+		}
+	}
 	tr.completeTask(taskID, output)
 }
 
