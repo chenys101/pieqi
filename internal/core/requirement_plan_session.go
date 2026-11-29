@@ -48,7 +48,8 @@ func IsPlanSessionTask(t *model.Task) bool {
 // 就是「同一套流程」。版本对不上就另起一条，老会话留作历史。
 // ssdd-2：第四章改成「实现票 + 必须有的独立 test 票」—— 没有 test 票，
 // 测试失败 → blocker Issue → fix → 重验这条自愈链是死的。
-const planCharterMarker = "<!-- charter: ssdd-2 -->"
+// ssdd-3：第二章 AC/UC 标记、第四章票表/节点表列序写成硬格式（程序要解析）。
+const planCharterMarker = "<!-- charter: ssdd-3 -->"
 
 // PlanDocNames 四份文档的落盘名与用途（顺序＝四章顺序）。
 //
@@ -207,7 +208,9 @@ func buildPlanSessionPrompt(r *model.Requirement) string {
 	dir := PlanDocsDir(r.ID)
 	b.WriteString(planCharterMarker + "\n")
 	b.WriteString("你是这条需求的规划负责人。按 SSDD 推四章：Intent → Requirement → Design → Split。\n")
-	b.WriteString("四章都在这条会话里走，一章一份文档，不要另开会话。\n\n")
+	b.WriteString("四章都在这条会话里走，一章一份文档，不要另开会话。\n")
+	b.WriteString("第 2 章与第 4 章的文档**会被程序解析**（验收项导入、执行节点导入），\n")
+	b.WriteString("标记与列序必须照下面的写法；第 1、3 章只是人读，结构按下面来即可。\n\n")
 
 	b.WriteString("## 需求\n")
 	b.WriteString("标题：" + r.Title + "\n")
@@ -237,6 +240,14 @@ func buildPlanSessionPrompt(r *model.Requirement) string {
 - 追溯矩阵：诉求 → UC → AC
 - 口径与约束：数据口径、权限、兼容、容量
 本章不写实现方案、不拆票。
+
+**这两类行会被程序解析**（「导入验收项」按它们建系统里的 AC），标记必须照写，
+写偏了那几条 AC 就不进系统 —— 拆票时会以「零 AC」被拒：
+    用例小标题：  ### UC-1 冻结 data-hub v0.3
+    该用例的 AC： - **AC-1.1** 文首无「待评审」，D0–D21 每项有对照结论
+UC 标题用「### UC-n 名称」起一行；AC 用「- **AC-n.m** 一句话」起一行，n 必须与所属用例编号一致；
+紧跟在 AC 后的缩进行算它的续行。表格、说明、分隔线不会当成 AC。
+
 出章条件：每个 UC 至少一条 AC；每条 AC 可验证；所有诉求都有 UC 接住。
 
 ### 3. Design · 设计 → design.md
@@ -245,7 +256,8 @@ func buildPlanSessionPrompt(r *model.Requirement) string {
 - 现状与约束
 - 方案候选：思路、改动面、代价（工期/风险/维护）、风险、放弃原因
 - 选定方案与理由
-- 每条 AC 的验法：命令 / 观察点 / 人验步骤 —— 逐条覆盖，缺一条不能进下一章
+- 每条 AC 的验法：命令 / 观察点 / 人验步骤 —— 逐条覆盖，缺一条不能进下一章。
+  这张表是第 4 章每张票「验法」列的来源：票的验法从这里摘，不要另编一套
 - 架构影响：模块、接口、数据与迁移、兼容、回滚
 - 明确不做
 本章不改需求、不改 AC；发现需求有问题就退回去改第 2 章。
@@ -269,6 +281,14 @@ func buildPlanSessionPrompt(r *model.Requirement) string {
    test / design / review / fix 之一）：它决定派谁、要不要交 PR 证据、算不算实现类并发。
    按这节点的主要工作选一个，别留空 —— 留空只能由人逐个补，重新导入还会丢。
    节点间依赖不用手写，由票的 depends_on 推出。
+
+**这两张表会被程序解析**（「按文档生成节点」读它们）：列序固定，票号与节点号要加粗。
+    票行：  | **TK-01** | 做什么 | 涉及面 | depends_on | covers_ac | 验法 |
+    节点行：| **N1** | TK-01, TK-02 | 为什么合 | 建议 PR 主题 | 角色 |
+票号 TK-01 起连续编号，节点号 N1 起连续编号；covers_ac 逐条写 AC-n.m
+（写成 AC-5.1–AC-5.6 只认两端，中间几条等于没覆盖）；depends_on 填票号，没有就写 —。
+节点引用不存在的票、某张票不属于任何节点、票依赖成环，都会让导入失败 —— 系统不猜。
+
 结构：票表 / 节点表（含哪些票、为什么合、角色） / 依赖图 / AC 覆盖矩阵 / 执行顺序与并行度 / 拆不动的阻断项
 出章条件：有实现票时至少一张 test 票（且它 depends_on 实现票、角色写在 test 节点上）；
 每票有验法；每节点至少一票；节点图无环；每条 AC 至少被一票覆盖。
