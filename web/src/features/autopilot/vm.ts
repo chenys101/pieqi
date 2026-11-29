@@ -677,7 +677,7 @@ export interface SelfCheck {
 }
 
 /**
- * 发布前 4 项自检。前三项纯计算，第四项（预览可构建）判不了 ——
+ * 发布前 5 项自检。前四项纯计算，第五项（预览可构建）判不了 ——
  * 它要真跑 `npm run build`，只能在服务端做。这里返回 null，
  * 界面上写「需在服务端跑」，**不写成通过**（那正是 v5.2 说的「只查了一项却显示全绿」）。
  */
@@ -698,6 +698,15 @@ export function selfChecks(req: Requirement | undefined, nodes: PlanNodeRevision
     return true
   })
   const cycle = findCycle(nodes)
+  // 有实现节点却零 test 节点 = 自愈链路是死的：OnTaskFailed 首行 `Role != test` 就返回，
+  // 于是「测试失败 → blocker Issue → 自动 fix → 重验」全都不产生，实现票跑完单测就自认完成。
+  // 还没拆出节点时本端无话可说，给 null（不写成通过）。
+  const roleOf = (n: PlanNodeRevision) => (n.role ?? '').trim()
+  const hasImplNode = nodes.some((n) => {
+    const r = roleOf(n)
+    return r === '' || r === 'backend' || r === 'frontend' || r === 'fix'
+  })
+  const testNodeCount = nodes.filter((n) => roleOf(n) === 'test').length
   return [
     {
       key: 'ac',
@@ -711,6 +720,17 @@ export function selfChecks(req: Requirement | undefined, nodes: PlanNodeRevision
       label: '每张票有验法',
       ok: nodes.length > 0 && noVerify.length === 0,
       detail: noVerify.length ? `${noVerify.length} 张没写验法：${noVerify.slice(0, 3).map((n) => n.title).join(' / ')}` : undefined,
+    },
+    {
+      key: 'test',
+      label: '有测试节点（失败能自愈）',
+      ok: nodes.length === 0 ? null : !hasImplNode || testNodeCount > 0,
+      detail:
+        nodes.length === 0
+          ? '还没拆出节点'
+          : hasImplNode && testNodeCount === 0
+            ? '全是实现节点：失败不会自动开 Issue、不建 fix、不重验'
+            : undefined,
     },
     { key: 'preview', label: '预览可构建', ok: null, detail: '需要在服务端跑构建，本页判不了' },
   ]

@@ -86,4 +86,21 @@ describe('selfChecks', () => {
     const bad = selfChecks(req, [node({})], []).find((x) => x.key === 'verify')!
     expect([ok.ok, bad.ok]).toEqual([true, false])
   })
+
+  // 回归：没有 test 节点时 OnTaskFailed 首行 `Role != test` 直接返回，
+  // 失败不会开 blocker Issue、不会建 fix、也不会派生重验 —— 这项目前看不出来。
+  it('有实现节点却零 test 节点 → 不过，并说清后果', () => {
+    const nodes = [node({ role: 'backend' }), node({ node_id: 'N2', role: 'review' })]
+    const c = selfChecks(req, nodes, []).find((x) => x.key === 'test')!
+    expect(c.ok).toBe(false)
+    expect(c.detail).toContain('Issue')
+  })
+
+  it('有 test 节点 → 通过；还没拆出节点 → 判不了（null）', () => {
+    const ok = selfChecks(req, [node({ role: 'backend' }), node({ node_id: 'N2', role: 'test' })], []).find(
+      (x) => x.key === 'test',
+    )!
+    const none = selfChecks(req, [], []).find((x) => x.key === 'test')!
+    expect([ok.ok, none.ok]).toEqual([true, null])
+  })
 })
