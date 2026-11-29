@@ -1,6 +1,9 @@
 package model
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // RepoPreflight 建需求时对目标仓库做的体检结果（P0-4）。
 //
@@ -22,10 +25,10 @@ type RepoPreflight struct {
 
 // RepoCheck 一条体检项。
 type RepoCheck struct {
-	Key    string `json:"key"`    // is_repo / has_commit / dirty / untracked / remote
-	Label  string `json:"label"`  // 人读名
-	OK     bool   `json:"ok"`     // false + Level=warn ⇒ 黄；false + Level=blocker ⇒ 红
-	Level  string `json:"level"`  // blocker | warn
+	Key    string `json:"key"`   // is_repo / has_commit / dirty / untracked / remote
+	Label  string `json:"label"` // 人读名
+	OK     bool   `json:"ok"`    // false + Level=warn ⇒ 黄；false + Level=blocker ⇒ 红
+	Level  string `json:"level"` // blocker | warn
 	Detail string `json:"detail,omitempty"`
 }
 
@@ -39,9 +42,11 @@ func (p *RepoPreflight) Problems() []string {
 		if c.OK {
 			continue
 		}
-		item := c.Label
-		if c.Detail != "" {
-			item += "：" + c.Detail
+		// 标签是「这一项查什么」的中性名，detail 才是结论；有 detail 就只报结论，
+		// 否则会出现「工作区干净：1 处未提交改动」这种自相矛盾的句子。
+		item := c.Detail
+		if strings.TrimSpace(item) == "" {
+			item = c.Label
 		}
 		if c.Level == "blocker" {
 			item = "[阻塞] " + item

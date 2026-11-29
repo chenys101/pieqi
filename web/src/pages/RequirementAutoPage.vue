@@ -496,7 +496,9 @@ const preflightProblems = computed(() => {
   return list
     .filter((c) => !c.ok)
     .map((c) => {
-      const text = c.detail ? `${c.label}：${c.detail}` : c.label
+      // 标签是「查什么」，detail 才是结论 —— 有 detail 只报结论，别拼成
+      // 「工作区干净：1 处未提交改动」这种自相矛盾的句子。
+      const text = c.detail || c.label
       return c.level === 'blocker' ? `[阻塞] ${text}` : text
     })
 })

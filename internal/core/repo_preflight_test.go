@@ -50,7 +50,7 @@ func TestRepoPreflight_EmptyRepoIsBlocker(t *testing.T) {
 		t.Fatalf("空仓库不该判就绪：%+v", pf.Checks)
 	}
 	probs := strings.Join(pf.Problems(), "；")
-	if !strings.Contains(probs, "已有提交") {
+	if !strings.Contains(probs, "仓库还没有任何提交") {
 		t.Fatalf("应指出缺提交：%s", probs)
 	}
 }
@@ -81,7 +81,7 @@ func TestRepoPreflight_UntrackedIsWarnNotBlocker(t *testing.T) {
 		t.Fatalf("未跟踪只是 warn，不该判不就绪：%+v", pf.Checks)
 	}
 	probs := strings.Join(pf.Problems(), "；")
-	if !strings.Contains(probs, "未跟踪") {
+	if !strings.Contains(probs, "基线可能没提交") {
 		t.Fatalf("应提示未跟踪文件：%s", probs)
 	}
 	if strings.Contains(probs, "[阻塞]") {

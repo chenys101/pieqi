@@ -27,27 +27,27 @@ func RunRepoPreflight(projectPath string) *model.RepoPreflight {
 	add := func(c model.RepoCheck) { p.Checks = append(p.Checks, c) }
 
 	if strings.TrimSpace(projectPath) == "" {
-		add(model.RepoCheck{Key: "is_repo", Label: "是 git 仓库", Level: "blocker", Detail: "需求没有项目路径"})
+		add(model.RepoCheck{Key: "is_repo", Label: "git 仓库", Level: "blocker", Detail: "需求没有项目路径"})
 		p.Ready = false
 		return &p
 	}
 
 	// 1. 是不是 git 工作区（不是的话后面全无意义，直接返回）。
 	if _, err := gitOut(projectPath, "rev-parse", "--is-inside-work-tree"); err != nil {
-		add(model.RepoCheck{Key: "is_repo", Label: "是 git 仓库", Level: "blocker",
+		add(model.RepoCheck{Key: "is_repo", Label: "git 仓库", Level: "blocker",
 			Detail: "不是 git 仓库，需求分支与 worktree 都建不了"})
 		p.Ready = false
 		return &p
 	}
-	add(model.RepoCheck{Key: "is_repo", Label: "是 git 仓库", OK: true, Level: "blocker"})
+	add(model.RepoCheck{Key: "is_repo", Label: "git 仓库", OK: true, Level: "blocker"})
 
 	// 2. 有提交（能拉出分支）。空仓库 git checkout -b 会失败。
 	if head, err := gitOut(projectPath, "rev-parse", "--verify", "HEAD"); err != nil || strings.TrimSpace(head) == "" {
-		add(model.RepoCheck{Key: "has_commit", Label: "已有提交", Level: "blocker",
+		add(model.RepoCheck{Key: "has_commit", Label: "基线提交", Level: "blocker",
 			Detail: "仓库还没有任何提交，分支/worktree 无从拉起"})
 		p.Ready = false
 	} else {
-		add(model.RepoCheck{Key: "has_commit", Label: "已有提交", OK: true, Level: "blocker",
+		add(model.RepoCheck{Key: "has_commit", Label: "基线提交", OK: true, Level: "blocker",
 			Detail: strings.TrimSpace(head)[:minInt(len(strings.TrimSpace(head)), 8)]})
 	}
 	if br, err := gitOut(projectPath, "rev-parse", "--abbrev-ref", "HEAD"); err == nil {
@@ -72,7 +72,7 @@ func RunRepoPreflight(projectPath string) *model.RepoPreflight {
 	//    票在 worktree 里看到的代码与主工作区不一致，是最难查的一类「我明明改了」。
 	if out, err := gitOut(projectPath, "status", "--porcelain"); err == nil {
 		lines := nonEmptyLines(out)
-		c := model.RepoCheck{Key: "dirty", Label: "工作区干净", Level: "warn", OK: len(lines) == 0}
+		c := model.RepoCheck{Key: "dirty", Label: "未提交改动", Level: "warn", OK: len(lines) == 0}
 		if len(lines) > 0 {
 			c.Detail = strconv.Itoa(len(lines)) + " 处未提交改动（不会带进需求分支）"
 		}
@@ -83,7 +83,7 @@ func RunRepoPreflight(projectPath string) *model.RepoPreflight {
 	//    都在本地），只是合不入远端 —— 把它算成「体检不通过」会让每个本地项目一建
 	//    需求就亮黄灯，真正要看的未跟踪/脏工作区反而被淹没。
 	if out, err := gitOut(projectPath, "remote"); err == nil {
-		c := model.RepoCheck{Key: "remote", Label: "有远端", OK: true, Level: "warn"}
+		c := model.RepoCheck{Key: "remote", Label: "远端", OK: true, Level: "warn"}
 		if strings.TrimSpace(out) == "" {
 			c.Detail = "没有 remote，交付只能停在本地"
 		} else {
