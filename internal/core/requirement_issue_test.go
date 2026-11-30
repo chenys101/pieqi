@@ -94,6 +94,61 @@ func TestFixComplete_SpawnsReverify_ThenResolve(t *testing.T) {
 	}
 }
 
+// TestIssueDerivedTasks_InheritAgent：自愈链 test→fix→reverify 必须继承 agent，
+// 否则 reverify 停在 planned 被 startPlannedTasks 的「agent unset」门禁永久跳过。
+func TestIssueDerivedTasks_InheritAgent(t *testing.T) {
+	ts := newTestTaskStore(t)
+	rs := NewRequirementStore(ts.Backend())
+	rs.SetTaskStore(ts)
+	req, _ := rs.Create(&model.Requirement{
+		Title: "r", ProjectPath: t.TempDir(),
+		Acceptance: []model.AcceptanceItem{{ID: "ac1", Text: "ok"}},
+	})
+
+	// 源 test 票带 agent/model（失败后触发 fix）
+	src, _ := ts.Create(&model.Task{
+		Title: "test", Role: model.RoleTest, Status: model.TaskFailed,
+		RequirementID: req.ID, Agent: "cursor", Model: "gpt-5",
+	})
+	opened, err := rs.OpenIssue(req.ID, model.Issue{
+		Title: "bug", Severity: model.SeverityBlocker, CoversAC: []string{"ac1"},
+		SourceTaskID: src.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fix, _ := ts.Get(opened.FixTask.ID)
+	if fix.Agent != "cursor" || fix.Model != "gpt-5" {
+		t.Fatalf("fix must inherit source agent/model, got agent=%q model=%q", fix.Agent, fix.Model)
+	}
+
+	// fix 完成 → reverify 继承 fix 的 agent/model
+	_, _ = ts.Update(fix.ID, func(x *model.Task) bool { x.Status = model.TaskCompleted; return true })
+	rs.OnTaskCompleted(fix)
+	r, _ := rs.Get(req.ID)
+	rev, _ := ts.Get(r.Issues[0].ReverifyTaskID)
+	if rev.Agent != "cursor" || rev.Model != "gpt-5" {
+		t.Fatalf("reverify must inherit fix agent/model, got agent=%q model=%q", rev.Agent, rev.Model)
+	}
+}
+
+// TestBuildFixTask_NoSourceKeepsAgentEmpty：人工登记的 issue 没有源票，不得臆造 agent。
+func TestBuildFixTask_NoSourceKeepsAgentEmpty(t *testing.T) {
+	ts := newTestTaskStore(t)
+	rs := NewRequirementStore(ts.Backend())
+	rs.SetTaskStore(ts)
+	req, _ := rs.Create(&model.Requirement{Title: "r", ProjectPath: t.TempDir()})
+	res, err := rs.OpenIssue(req.ID, model.Issue{
+		Title: "manual", Severity: model.SeverityBlocker,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.FixTask.Agent != "" || res.FixTask.Model != "" {
+		t.Fatalf("no source → agent must stay empty for manual pick, got %q/%q", res.FixTask.Agent, res.FixTask.Model)
+	}
+}
+
 func TestMarkDone_RequiresGreenAC(t *testing.T) {
 	ts := newTestTaskStore(t)
 	rs := NewRequirementStore(ts.Backend())

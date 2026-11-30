@@ -475,6 +475,9 @@ func (s *RequirementStore) spawnReverify(r *model.Requirement, iss *model.Issue,
 	}
 	prompt := fmt.Sprintf("Re-verify after fix for issue %q (%s).\nAC: %s\n\nConfirm the acceptance criteria still hold.",
 		iss.Title, iss.ID, strings.Join(iss.CoversAC, ", "))
+	// 继承 fix 票的 agent/model：fix 是刚跑完的票，agent 必有值。
+	// 否则 reverify 停在 planned，startPlannedTasks 的「agent unset」门禁会把它永久跳过，
+	// 整条 test→fix→reverify 自愈链断在最后一步（issue 永远 fixing、AC 全红、需求无法收口）。
 	task := &model.Task{
 		ID:            uuid.New().String(),
 		Source:        model.SourceHTTP,
@@ -485,6 +488,8 @@ func (s *RequirementStore) spawnReverify(r *model.Requirement, iss *model.Issue,
 		Prompt:        prompt,
 		Title:         "reverify:" + iss.ID,
 		Role:          model.RoleTest,
+		Agent:         strings.TrimSpace(fix.Agent),
+		Model:         strings.TrimSpace(fix.Model),
 		CoversAC:      append([]string(nil), iss.CoversAC...),
 		DependsOn:     []string{fix.ID},
 		Verify:        model.VerifyAuto,
@@ -598,6 +603,10 @@ func (s *RequirementStore) buildFixTask(r *model.Requirement, iss *model.Issue) 
 	}
 	prompt := fmt.Sprintf("Fix issue: %s\n\n%s\n\nCovered AC: %s",
 		iss.Title, iss.Detail, strings.Join(iss.CoversAC, ", "))
+	// 继承触发源票（失败的 test / 人验票）的 agent/model，避免 fix 停在 planned 被
+	// startPlannedTasks 的「agent unset」门禁跳过。查不到源票（人工登记的 issue）时留空，
+	// 由前端启动弹窗让用户选 —— 不猜测、不编造 agent。
+	agent, modelName := s.agentFromSource(iss.SourceTaskID)
 	return &model.Task{
 		ID:            uuid.New().String(),
 		Source:        model.SourceHTTP,
@@ -608,9 +617,31 @@ func (s *RequirementStore) buildFixTask(r *model.Requirement, iss *model.Issue) 
 		Prompt:        prompt,
 		Title:         "fix:" + truncateRunes(iss.Title, 40),
 		Role:          model.RoleFix,
+		Agent:         agent,
+		Model:         modelName,
 		CoversAC:      append([]string(nil), iss.CoversAC...),
 		Verify:        model.VerifyAuto,
 	}, nil
+}
+
+// agentFromSource 按源票 ID 回查其 agent/model；源票不存在、ID 空或源票本身没 agent 时返回空。
+// 只做「读」：不在这里起会话、不校验 agent 可用性（那由 POST /tasks/:id/start 的 resolveAgent 负责）。
+func (s *RequirementStore) agentFromSource(sourceTaskID string) (string, string) {
+	id := strings.TrimSpace(sourceTaskID)
+	if id == "" || s == nil {
+		return "", ""
+	}
+	s.mu.Lock()
+	ts := s.tasks
+	s.mu.Unlock()
+	if ts == nil {
+		return "", ""
+	}
+	src, ok := ts.Get(id)
+	if !ok || src == nil {
+		return "", ""
+	}
+	return strings.TrimSpace(src.Agent), strings.TrimSpace(src.Model)
 }
 
 func appendReqEvent(req *model.Requirement, typ model.RequirementEventType, text, payload string, at time.Time) {
