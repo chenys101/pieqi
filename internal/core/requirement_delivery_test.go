@@ -123,6 +123,43 @@ func TestConfirmReplace_NeedsForceWhenProgressed(t *testing.T) {
 	}
 }
 
+// 回归：agent 会话根本没起来（未登录/网络超时）不是测试结论，不能开 blocker Issue。
+// 否则 fix→reverify→再次起不来→又开 Issue 无限空转（2026-11-30 需求 5afc8691）。
+func TestOnTaskFailed_InfraFailureSkipsIssue(t *testing.T) {
+	for _, errMsg := range []string{
+		"agent open: agent: primary new session: Cursor 未登录：请本机执行 agent login，或设置 CURSOR_API_KEY",
+		"agent open: agent: primary new session: Cursor 连接失败（网络不可达/超时）",
+		"create worktree: access denied",
+	} {
+		t.Run(errMsg[:20], func(t *testing.T) {
+			ts := newTestTaskStore(t)
+			rs := NewRequirementStore(ts.Backend())
+			rs.SetTaskStore(ts)
+			req, err := rs.Create(&model.Requirement{
+				Title: "feat", ProjectPath: gitProjectPath(t),
+				Acceptance: []model.AcceptanceItem{{ID: "ac1", Text: "works", Verifiable: true}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			testID, err := ts.Create(&model.Task{
+				Status: model.TaskFailed, RequirementID: req.ID, Role: model.RoleTest,
+				Agent: "cursor", Error: errMsg, CoversAC: []string{"ac1"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			failed, _ := ts.Get(testID.ID)
+
+			rs.OnTaskFailed(failed)
+			r, _ := rs.Get(req.ID)
+			if len(r.Issues) != 0 {
+				t.Fatalf("infra failure must not open issue; got %d: %+v", len(r.Issues), r.Issues)
+			}
+		})
+	}
+}
+
 func TestOnTaskFailed_TestOpensBlockerIssue(t *testing.T) {
 	ts := newTestTaskStore(t)
 	rs := NewRequirementStore(ts.Backend())

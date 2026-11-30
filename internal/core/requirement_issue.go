@@ -440,6 +440,11 @@ func (s *RequirementStore) OnTaskFailed(t *model.Task) {
 	if t.Role != model.RoleTest {
 		return
 	}
+	// 基础设施失败（未登录/网络超时/worktree 等）不是测试结论，不进自愈链。
+	// 否则 fix→reverify→再次起不来→又开 Issue 无限空转（见 isInfraFailure）。
+	if isInfraFailure(t.Error) {
+		return
+	}
 	if IsSplitSuggestTask(t) {
 		return
 	}

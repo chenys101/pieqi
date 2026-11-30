@@ -17,6 +17,26 @@ const (
 	errPromptCancelled       = "prompt cancelled"
 )
 
+// isInfraFailure 区分「测试跑完判 FAIL」与「会话/环境根本没跑起来」。
+// 后者以固定错误前缀 surface（见 task_runner.go 的 failTask 调用点），不是测试结论：
+// 未登录/网络超时/worktree 失败时灌进自愈链只会 fix→reverify→再次起不来→又开 Issue
+// 无限空转（2026-11-30 需求 5afc8691 在 20 分钟内空转出 3 个 Issue、5 张票）。
+// 这类失败留给界面标红 + 用户修环境/续问，不开 blocker Issue。
+func isInfraFailure(errMsg string) bool {
+	s := strings.TrimSpace(errMsg)
+	for _, p := range []string{
+		"agent open:",
+		"create worktree:",
+		"自重启后自动接续失败：",
+		"claude exit:",
+	} {
+		if strings.HasPrefix(s, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // completeAfterTurn 是 ACP / print 轮末「有产出 → 终态」的唯一入口。
 //
 // 在 completeTask 之前做中断探测；命中则 failTask（仍可 Resume）。
