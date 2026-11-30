@@ -22,6 +22,17 @@ func TestAppendDeliveryDoD_ImplementAndTest(t *testing.T) {
 	if !strings.Contains(te, "该项目自己的隔离运行环境") {
 		t.Fatalf("test DoD should require project-owned isolation: %s", te)
 	}
+	// D1：test 票必须交机器可读契约 acceptance.json，只写报告标题不算证据。
+	if !strings.Contains(te, ".pieqi/acceptance.json") || !strings.Contains(te, "机器只读") {
+		t.Fatalf("test DoD must require machine-readable acceptance.json contract: %s", te)
+	}
+	if !strings.Contains(te, "标题式结论") {
+		t.Fatalf("test DoD must warn heading-style verdicts are unparseable: %s", te)
+	}
+	rev := AppendDeliveryDoD(model.RoleReview, "做评审")
+	if !strings.Contains(rev, ".pieqi/acceptance.json") {
+		t.Fatalf("review DoD must require acceptance.json too: %s", rev)
+	}
 	// DoD 不得写死编排层项目术语（PIEQI_HOME / :3000 / ~/.pieqi）。
 	for _, banned := range []string{"PIEQI_HOME", "PIEQI_SERVER_PORT", ":3000", "~/.pieqi", "若本仓库即 pieqi"} {
 		if strings.Contains(te, banned) || strings.Contains(be, banned) {

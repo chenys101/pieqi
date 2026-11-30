@@ -49,6 +49,14 @@ func TestEmbeddedDoD_NoPIEQIHomeAsUniversal(t *testing.T) {
 		if !strings.Contains(p.DoDTest, "## delivery (test)") {
 			t.Fatalf("%s: dod_test missing neutral ## delivery (test)", id)
 		}
+		// D1：pack 的 dod_test 会覆盖内置文案，必须自带机器可读证据契约，
+		// 否则 test 票 prompt 里完全没有交证据的要求（b42c84c7 的根因）。
+		if !strings.Contains(p.DoDTest, ".pieqi/acceptance.json") {
+			t.Fatalf("%s: dod_test missing machine-readable acceptance.json contract", id)
+		}
+		if !strings.Contains(p.DoDTest, "covers_ac") {
+			t.Fatalf("%s: dod_test must scope evidence to covers_ac", id)
+		}
 		if !strings.Contains(p.DoDTest, "isolated") {
 			t.Fatalf("%s: dod_test must keep isolation discipline", id)
 		}
