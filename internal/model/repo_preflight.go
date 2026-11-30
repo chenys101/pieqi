@@ -25,7 +25,7 @@ type RepoPreflight struct {
 
 // RepoCheck 一条体检项。
 type RepoCheck struct {
-	Key    string `json:"key"`   // is_repo / has_commit / dirty / untracked / remote
+	Key    string `json:"key"`   // is_repo / has_commit / pieqi_ignored / dirty / untracked / remote
 	Label  string `json:"label"` // 人读名
 	OK     bool   `json:"ok"`    // false + Level=warn ⇒ 黄；false + Level=blocker ⇒ 红
 	Level  string `json:"level"` // blocker | warn

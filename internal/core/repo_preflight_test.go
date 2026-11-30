@@ -6,7 +6,18 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"pieqi/internal/model"
 )
+
+// gitRun 在仓库 dir 里跑一条 git 命令，失败即 Fatal。
+func gitRun(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
 
 // gitInitRepo 在临时目录里建一个真仓库（带一次提交）。没有 git 就跳过。
 func gitInitRepo(t *testing.T, withCommit bool) string {
@@ -15,23 +26,16 @@ func gitInitRepo(t *testing.T, withCommit bool) string {
 		t.Skip("git not available")
 	}
 	dir := t.TempDir()
-	run := func(args ...string) {
-		t.Helper()
-		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
-	run("init")
-	run("config", "user.email", "t@example.com")
-	run("config", "user.name", "t")
-	run("config", "commit.gpgsign", "false")
+	gitRun(t, dir, "init")
+	gitRun(t, dir, "config", "user.email", "t@example.com")
+	gitRun(t, dir, "config", "user.name", "t")
+	gitRun(t, dir, "config", "commit.gpgsign", "false")
 	if withCommit {
 		if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("# x\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		run("add", "README.md")
-		run("commit", "-m", "init")
+		gitRun(t, dir, "add", "README.md")
+		gitRun(t, dir, "commit", "-m", "init")
 	}
 	return dir
 }
@@ -56,14 +60,164 @@ func TestRepoPreflight_EmptyRepoIsBlocker(t *testing.T) {
 }
 
 // TestRepoPreflight_CleanRepoReady 干净仓库直接过。
+//
+// 「干净」现在含两条：`.pieqi/` 与 `.worktrees/` 都已被忽略。不配的话会各有一条
+// warn（运行时产物会进 git status），那是**该报的**——所以这里显式写上 .gitignore，
+// 而不是放宽断言。
 func TestRepoPreflight_CleanRepoReady(t *testing.T) {
 	dir := gitInitRepo(t, true)
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte(".pieqi/\n.worktrees/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 必须提交：否则 .gitignore 自己就是「未跟踪文件」，Problems() 不为空。
+	gitRun(t, dir, "add", ".gitignore")
+	gitRun(t, dir, "commit", "-m", "ignore pieqi")
 	pf := RunRepoPreflight(dir)
 	if !pf.Ready {
 		t.Fatalf("干净仓库应就绪：%+v", pf.Checks)
 	}
 	if len(pf.Problems()) != 0 {
 		t.Fatalf("不该有问题项：%v", pf.Problems())
+	}
+}
+
+// TestRepoPreflight_PieqiNotIgnoredIsWarn `.pieqi/` 没被忽略要单独报一条 warn。
+//
+// 这一条不是「多查一项」：四份需求文档落在这里，没忽略时会被
+// SnapshotDiffStat 算成代码产出、被 merge 的脏检查当成未提交改动挡住合并。
+// 判据用 check-ignore 探子路径（目录可能还不存在），只告警、不替用户改 git 配置。
+func TestRepoPreflight_PieqiNotIgnoredIsWarn(t *testing.T) {
+	dir := gitInitRepo(t, true)
+	pf := RunRepoPreflight(dir)
+	if !pf.Ready {
+		t.Fatalf(".pieqi 没忽略只是 warn，不该判不就绪：%+v", pf.Checks)
+	}
+	var got *model.RepoCheck
+	for i := range pf.Checks {
+		if pf.Checks[i].Key == "pieqi_ignored" {
+			got = &pf.Checks[i]
+		}
+	}
+	if got == nil {
+		t.Fatalf("缺 pieqi_ignored 检查项：%+v", pf.Checks)
+	}
+	if got.OK {
+		t.Fatalf("未配置忽略时应 OK=false：%+v", got)
+	}
+	if got.Level != "warn" {
+		t.Fatalf("应为 warn 而非 %s", got.Level)
+	}
+	if !strings.Contains(got.Detail, ".pieqi/") || !strings.Contains(got.Detail, "git/info/exclude") {
+		t.Fatalf("detail 要说清后果与本地改法：%s", got.Detail)
+	}
+}
+
+// TestRepoPreflight_PieqiIgnoredNoWarn 配了 .gitignore 就全绿。
+func TestRepoPreflight_PieqiIgnoredNoWarn(t *testing.T) {
+	dir := gitInitRepo(t, true)
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte(".pieqi/\n.worktrees/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pf := RunRepoPreflight(dir)
+	for _, c := range pf.Checks {
+		if (c.Key == "pieqi_ignored" || c.Key == "worktrees_ignored") && !c.OK {
+			t.Fatalf("已忽略不该报：%+v", c)
+		}
+	}
+	if probs := strings.Join(pf.Problems(), "；"); strings.Contains(probs, ".pieqi/") || strings.Contains(probs, ".worktrees/") {
+		t.Fatalf("已忽略时问题列表不该提运行时目录：%s", probs)
+	}
+}
+
+// TestRepoPreflight_WorktreesNotIgnoredIsWarn .worktrees/ 没被忽略要单独报一条。
+//
+// 这条现在是**我们自己造的**风险：规划会话会在 <repo>/.worktrees/ 下开需求分支的
+// worktree，不忽略的话整个 worktree 树都会以未跟踪身份出现在主工作区的 git status 里。
+func TestRepoPreflight_WorktreesNotIgnoredIsWarn(t *testing.T) {
+	dir := gitInitRepo(t, true)
+	pf := RunRepoPreflight(dir)
+	var got *model.RepoCheck
+	for i := range pf.Checks {
+		if pf.Checks[i].Key == "worktrees_ignored" {
+			got = &pf.Checks[i]
+		}
+	}
+	if got == nil {
+		t.Fatalf("缺 worktrees_ignored 检查项：%+v", pf.Checks)
+	}
+	if got.OK || got.Level != "warn" {
+		t.Fatalf("未忽略时应为 warn+OK=false：%+v", got)
+	}
+	if !strings.Contains(got.Detail, ".worktrees/") || !strings.Contains(got.Detail, "git/info/exclude") {
+		t.Fatalf("detail 要说清对象与改法：%s", got.Detail)
+	}
+	if !pf.Ready {
+		t.Fatalf("warn 不该判不就绪：%+v", pf.Checks)
+	}
+}
+
+// TestRepoPreflight_RuntimeDirsNotCountedAsUntracked 未忽略时运行时目录也不能混进「未跟踪文件」。
+//
+// 混进去的后果是具体的：人会照着「3 个未跟踪文件」去 git add，
+// 把 pieqi 的运行时产物（preview / worktree 整棵树）提交进仓库。
+func TestRepoPreflight_RuntimeDirsNotCountedAsUntracked(t *testing.T) {
+	dir := gitInitRepo(t, true)
+	docDir := filepath.Join(dir, ".pieqi", "requirements", "abc12345")
+	if err := os.MkdirAll(docDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"intent.md", "requirement.md", "design.md"} {
+		if err := os.WriteFile(filepath.Join(docDir, n), []byte("# x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wtDir := filepath.Join(dir, ".worktrees", "widget")
+	if err := os.MkdirAll(wtDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wtDir, "README.md"), []byte("# wt\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pf := RunRepoPreflight(dir)
+	var untracked *model.RepoCheck
+	for i := range pf.Checks {
+		if pf.Checks[i].Key == "untracked" {
+			untracked = &pf.Checks[i]
+		}
+	}
+	if untracked == nil {
+		t.Fatalf("缺 untracked 检查项：%+v", pf.Checks)
+	}
+	if !strings.Contains(untracked.Detail, "1 个未跟踪文件") {
+		t.Fatalf("只该数 main.go，实际：%s", untracked.Detail)
+	}
+	if strings.Contains(untracked.Detail, ".pieqi") || strings.Contains(untracked.Detail, ".worktrees") {
+		t.Fatalf("未跟踪明细里不该出现运行时目录：%s", untracked.Detail)
+	}
+}
+
+// TestWithoutPieqiDir 路径归一：尾斜杠目录形态与反斜杠都要认，两个目录都算运行时。
+func TestWithoutPieqiDir(t *testing.T) {
+	got := withoutPieqiDir([]string{
+		".pieqi/", ".pieqi", ".pieqi/x.md", `.pieqi\x.md`, "./.pieqi/y.md",
+		".worktrees/", ".worktrees/widget/x.md", `.worktrees\widget\y.md`,
+		"cmd/main.go", "sub/.pieqi/z.md", "docs/changes/widget/intent.md",
+	})
+	want := []string{"cmd/main.go", "sub/.pieqi/z.md", "docs/changes/widget/intent.md"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("got %v want %v", got, want)
+	}
+}
+
+// TestStatusLines porcelain 前缀要剥掉，重命名取新路径。
+func TestStatusLines(t *testing.T) {
+	got := statusLines([]string{"?? .pieqi/x.md", " M cmd/a.go", "R  old.go -> new.go", `?? "有 空格.md"`})
+	want := []string{".pieqi/x.md", "cmd/a.go", "new.go", "有 空格.md"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("got %v want %v", got, want)
 	}
 }
 

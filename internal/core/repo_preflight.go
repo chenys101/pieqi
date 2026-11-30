@@ -54,10 +54,41 @@ func RunRepoPreflight(projectPath string) *model.RepoPreflight {
 		p.Branch = strings.TrimSpace(br)
 	}
 
-	// 3. 未跟踪文件：最典型的「代码从没提交过」。这是 warn 不是 blocker ——
+	// 3. pieqi 的运行时目录有没有被忽略。
+	//
+	//    两个目录都归 pieqi 自己用，而且都落在项目树内：
+	//    · .pieqi/     —— preview / inspect 等运行时产物（文档已改到 docs/changes/ 入库）；
+	//    · .worktrees/ —— 任务与需求分支的 worktree，规划会话的文档就写在里面。
+	//    没忽略时它们以未跟踪身份进 git status，后果三处：
+	//    · SnapshotDiffStat 把里面的行数算成「本周代码产出」（git numstat + porcelain）；
+	//    · MergeRequirementBranch 的脏检查把它们当成未提交改动，直接拒绝合并；
+	//    · 下面「未跟踪文件」那一条会把它们数成「代码没提交」，人照着去 git add 就错了。
+	//
+	//    只判定不代改：写目标的 .git/info/exclude 等于替用户改他仓库的 git 配置，
+	//    而且各家已有写法不一（sta 是手写的 `.pieqi/` + `.worktrees/`）。
+	//    这里把结论与本地改法说清楚，交给第 1 章「仓库就绪度」处理。
+	pieqiChecks := []struct {
+		key, label, probe, what string
+	}{
+		{"pieqi_ignored", "运行时目录 .pieqi/", pieqiIgnoreProbe, ".pieqi/"},
+		{"worktrees_ignored", "worktree 目录 .worktrees/", worktreeIgnoreProbe, ".worktrees/"},
+	}
+	for _, chk := range pieqiChecks {
+		if _, err := gitOut(projectPath, "check-ignore", "-q", chk.probe); err == nil {
+			add(model.RepoCheck{Key: chk.key, Label: chk.label, Level: "warn", OK: true})
+			continue
+		}
+		add(model.RepoCheck{Key: chk.key, Label: chk.label, Level: "warn",
+			Detail: chk.what + " 没被 git 忽略：pieqi 的运行时产物会进 git status —— 累计改动会算成代码、" +
+				"合并前的脏检查也会被它们挡住（本地修复：把它加进 .git/info/exclude）"})
+	}
+
+	// 4. 未跟踪文件：最典型的「代码从没提交过」。这是 warn 不是 blocker ——
 	//    有些仓库故意把生成物留在工作区，但人必须知道「合 main 时会被挡」。
+	//    .pieqi/ 下的路径先剔掉：那是 pieqi 自己的运行时目录，由上一条单独定论；
+	//    混在这里只会把「四份需求文档」读成「代码没提交」。
 	if out, err := gitOut(projectPath, "ls-files", "-o", "--exclude-standard"); err == nil {
-		lines := nonEmptyLines(out)
+		lines := withoutPieqiDir(nonEmptyLines(out))
 		c := model.RepoCheck{Key: "untracked", Label: "未跟踪文件", Level: "warn", OK: len(lines) == 0}
 		if len(lines) > 0 {
 			// detail 会被单独当作一句话读（事件流 / 界面横幅），所以自带主语，
@@ -68,10 +99,11 @@ func RunRepoPreflight(projectPath string) *model.RepoPreflight {
 		add(c)
 	}
 
-	// 4. 未提交改动：需求分支从 HEAD 拉出，未提交改动不会跟着走 ——
+	// 5. 未提交改动：需求分支从 HEAD 拉出，未提交改动不会跟着走 ——
 	//    票在 worktree 里看到的代码与主工作区不一致，是最难查的一类「我明明改了」。
+	//    porcelain 行带 `XY ` 前缀，必须先取路径再判 .pieqi/（见 statusLines）。
 	if out, err := gitOut(projectPath, "status", "--porcelain"); err == nil {
-		lines := nonEmptyLines(out)
+		lines := withoutPieqiDir(statusLines(nonEmptyLines(out)))
 		c := model.RepoCheck{Key: "dirty", Label: "未提交改动", Level: "warn", OK: len(lines) == 0}
 		if len(lines) > 0 {
 			c.Detail = strconv.Itoa(len(lines)) + " 处未提交改动（不会带进需求分支）"
@@ -79,7 +111,7 @@ func RunRepoPreflight(projectPath string) *model.RepoPreflight {
 		add(c)
 	}
 
-	// 5. remote：只作提示，不算问题。本地仓库照样能跑完整轮（worktree / 分支 / 合并
+	// 6. remote：只作提示，不算问题。本地仓库照样能跑完整轮（worktree / 分支 / 合并
 	//    都在本地），只是合不入远端 —— 把它算成「体检不通过」会让每个本地项目一建
 	//    需求就亮黄灯，真正要看的未跟踪/脏工作区反而被淹没。
 	if out, err := gitOut(projectPath, "remote"); err == nil {
@@ -104,6 +136,60 @@ func RepoPreflightEventText(p *model.RepoPreflight) string {
 		return "仓库体检通过（分支 " + p.Branch + "）"
 	}
 	return "仓库体检发现问题：" + strings.Join(probs, "；")
+}
+
+// pieqiIgnoreProbe 探「.pieqi/ 是否被忽略」用的路径。
+//
+// 取子路径而不是目录本身：目录可能还不存在（首条需求尚未落盘），而 check-ignore
+// 是按 pattern 判定的；带子路径能同时命中 `.pieqi/`、`.pieqi`、`**/.pieqi` 这几种写法。
+const pieqiIgnoreProbe = ".pieqi/preview/.probe"
+
+// worktreeIgnoreProbe 同上，探 .worktrees/（任务与需求分支 worktree 的落点）。
+const worktreeIgnoreProbe = ".worktrees/.probe"
+
+// statusLines 把 `git status --porcelain` 的行取出路径（`XY ` 三字符前缀；
+// 重命名行取箭头右侧的新路径）。
+func statusLines(lines []string) []string {
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		p := line
+		if len(line) > 3 {
+			p = line[3:]
+		}
+		if i := strings.LastIndex(p, " -> "); i >= 0 {
+			p = p[i+4:]
+		}
+		out = append(out, strings.Trim(strings.TrimSpace(p), `"`))
+	}
+	return out
+}
+
+// withoutPieqiDir 去掉 pieqi 自己运行时目录（.pieqi/ 与 .worktrees/）下的路径。
+//
+// 它们不参与「仓库就绪度」计数：是否被忽略由 pieqi_ignored / worktrees_ignored
+// 两条单独定论，混进未跟踪/脏的条数里只会让人把运行时产物读成「代码没提交」。
+func withoutPieqiDir(paths []string) []string {
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if isPieqiRuntimePath(p) {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// isPieqiRuntimePath 该路径是否落在 pieqi 的运行时目录里。
+func isPieqiRuntimePath(p string) bool {
+	q := strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")
+	// status --porcelain 对未跟踪目录给的是 ".pieqi/"（带尾斜杠），去掉再比。
+	q = strings.TrimSuffix(strings.TrimPrefix(q, "./"), "/")
+	for _, dir := range []string{".pieqi", ".worktrees"} {
+		if q == dir || strings.HasPrefix(q, dir+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // gitOut 跑一条只读 git 命令，返回 stdout。失败返回 err。
