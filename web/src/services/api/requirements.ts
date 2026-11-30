@@ -273,20 +273,36 @@ export async function getRequirementPlan(id: string): Promise<PlanView> {
   return request<PlanView>(`/requirements/${encodeURIComponent(id)}/plan`)
 }
 
+/** tasks.md → draft 的同步结果（后端 core.PlanSyncResult 的镜像，别另立口径） */
+export type PlanDocSync = {
+  /** none=文档没变或没有 tasks.md；created=第一次生成；updated=文档变了、结构已更新 */
+  applied: 'none' | 'created' | 'updated'
+  nodes: number
+  tickets: number
+  /** 文档说的角色被人工角色顶掉的节点（真正发生分歧的那些） */
+  kept_roles?: string[] | null
+  /** 文档里已经没有、被一并删掉的旧节点 */
+  dropped?: string[] | null
+  stage?: string
+  /** 四章是否全齐（tasks.md 存在是同步的前提，两者不是一回事） */
+  docs_ready: boolean
+  /** 解析失败的原因。这是状态不是异常：界面红横幅常驻，等文档改好再同步 */
+  parse_error?: string
+  blockers?: string[] | null
+  draft?: PlanDraft | null
+}
+
 /**
- * 把 tasks.md 的票表 + 节点表落成 PlanDraft（票聚合成执行节点）。
+ * 把 tasks.md 同步进 PlanDraft（幂等）。
  *
- * 不动 assertions，也不自动物化：角色 / agent 文档里推不出来，得人在泳道编辑器里
- * 过一眼再「发布 → 物化」。直接变任务会让一个列序写错的文档立刻派出一批活。
+ * 不派活：角色要人过一眼，物化与启动仍走「确认并开始」。
+ * 因为幂等（文档没变就什么都不写），前端可以放心在「四章齐 && 还没节点」时反复调。
  */
-export async function importPlanFromTasks(
-  id: string,
-): Promise<{ nodes: number; tickets: number; blockers: string[] }> {
-  const data = await request<{ nodes: number; tickets: number; blockers?: string[] }>(
-    `/requirements/${encodeURIComponent(id)}/plan/import-tasks`,
-    { method: 'POST', body: {} },
-  )
-  return { nodes: data.nodes, tickets: data.tickets, blockers: data.blockers ?? [] }
+export async function syncPlanDocs(id: string): Promise<PlanDocSync> {
+  return request<PlanDocSync>(`/requirements/${encodeURIComponent(id)}/plan/sync-docs`, {
+    method: 'POST',
+    body: {},
+  })
 }
 
 export async function savePlanDraft(

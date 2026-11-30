@@ -120,14 +120,34 @@ func (s *Server) ingestRequirementAcceptanceResults(c *gin.Context) {
 //
 // 把 tasks.md 的票表 + 节点表落成 PlanDraft（SSDD 第 4 章的产物进执行侧）。
 //
-// 不做自动物化：draft 要人先在泳道编辑器里看一眼（角色/agent 文档里推不出来），
-// 再走「发布 → 物化」两步。直接变任务会让一个写错列序的文档立刻派出一批活。
+// 与 syncPlanDraftFromDocs 是同一个实现（core.SyncDraftFromTasksDoc），差别只在失败表达：
+// 手动点的时候解析失败要当场 4xx，自动同步则把它当状态回报（红横幅常驻）。
+//
+// 仍然不做自动物化：draft 要人在泳道编辑器里看一眼角色，再走「发布 → 物化」两步。
+// 但「文档 → 节点」这一跳已经不需要人点了（会话收尾与页面轮询都会自动跑一次）。
 func (s *Server) importPlanFromTasksDoc(c *gin.Context) {
+	s.respondPlanDocSync(c, true)
+}
+
+// syncPlanDraftFromDocs POST /api/requirements/:id/plan/sync-docs
+//
+// 幂等同步：文档没变就什么都不写（applied=none），所以可以放心轮询。
+// 前端在「四章齐 && draft 还没有节点」以及「规划会话刚收尾」时各调一次。
+func (s *Server) syncPlanDraftFromDocs(c *gin.Context) {
+	s.respondPlanDocSync(c, false)
+}
+
+// respondPlanDocSync 两个入口共用的响应体。
+//
+// strict=true 时解析失败返回 4xx（有人正等着结果，必须当场报错）；
+// strict=false 时返回 200 + parse_error（这是状态，不是异常，界面自己决定怎么显示）。
+func (s *Server) respondPlanDocSync(c *gin.Context, strict bool) {
 	if s.requirements == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "requirements not wired"})
 		return
 	}
-	draft, nodes, err := s.requirements.ImportPlanDraftFromTasksDoc(c.Param("id"))
+	rid := c.Param("id")
+	res, err := s.requirements.SyncDraftFromTasksDoc(rid)
 	if err != nil {
 		status := http.StatusBadRequest
 		if strings.Contains(err.Error(), "not found") {
@@ -136,16 +156,27 @@ func (s *Server) importPlanFromTasksDoc(c *gin.Context) {
 		c.JSON(status, gin.H{"error": err.Error()})
 		return
 	}
-	tickets := 0
-	for _, n := range nodes {
-		tickets += len(n.Tickets)
+	draft, _, _, blockers, verr := s.requirements.GetPlanView(rid)
+	out := gin.H{
+		"applied":     res.Applied,
+		"nodes":       res.Nodes,
+		"tickets":     res.Tickets,
+		"kept_roles":  res.KeptRoles,
+		"dropped":     res.Dropped,
+		"stage":       res.Stage,
+		"docs_ready":  res.DocsReady,
+		"parse_error": res.ParseError,
+		"blockers":    blockers,
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"draft":    draft,
-		"nodes":    len(nodes),
-		"tickets":  tickets,
-		"blockers": core.PublishBlockers(draft),
-	})
+	if verr == nil && draft != nil {
+		out["draft"] = draft
+	}
+	if strict && res.ParseError != "" {
+		out["error"] = res.ParseError
+		c.JSON(http.StatusUnprocessableEntity, out)
+		return
+	}
+	c.JSON(http.StatusOK, out)
 }
 
 // getRequirementDocs GET /api/requirements/:id/docs

@@ -96,43 +96,122 @@ func TestParseTasksDoc_NoTicketTable(t *testing.T) {
 	}
 }
 
-// TestImportPlanDraftFromTasksDoc_KeepsAssertions 导入替换节点，但人填的假设/待确认项要留着。
-func TestImportPlanDraftFromTasksDoc_KeepsAssertions(t *testing.T) {
+// TestSyncDraftFromTasksDoc 文档 → draft 的三条不变量：
+// 第一次生成（保留人填的假设）、文档没变不写、人改过的角色不被文档覆盖。
+func TestSyncDraftFromTasksDoc(t *testing.T) {
 	ts := newTestTaskStore(t)
 	rs := NewRequirementStore(ts.Backend())
 	req, err := rs.Create(&model.Requirement{Title: "pe", ProjectPath: gitProjectPath(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = rs.SavePlanDraft(req.ID, &model.PlanDraft{
+	if _, err := rs.SavePlanDraft(req.ID, &model.PlanDraft{
 		Stage: model.PlanStageDesign,
 		Assertions: []model.PlanAssertion{
 			{ID: "a1", Kind: model.AssertAssumption, Text: "假设源可用", AcceptedRisk: true},
 		},
 		Nodes: []model.NodeRevision{{NodeID: "OLD", Title: "旧的"}},
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
 	writePlanDoc(t, req, "tasks.md", tasksDocFixture)
 
-	draft, nodes, err := rs.ImportPlanDraftFromTasksDoc(req.ID)
+	res, err := rs.SyncDraftFromTasksDoc(req.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if draft.Stage != model.PlanStageSplit {
-		t.Fatalf("stage=%q", draft.Stage)
+	if res.Applied != PlanSyncUpdated || res.Nodes != 2 || res.Tickets != 3 {
+		t.Fatalf("首次同步结果不对：%+v", res)
 	}
-	if len(nodes) != 2 {
-		t.Fatalf("nodes=%d", len(nodes))
+	r, _ := rs.Get(req.ID)
+	if r.PlanDraft.Stage != model.PlanStageSplit {
+		t.Fatalf("stage=%q", r.PlanDraft.Stage)
 	}
-	if len(draft.Assertions) != 1 {
-		t.Fatalf("断言被冲掉了：%+v", draft.Assertions)
+	if len(r.PlanDraft.Assertions) != 1 {
+		t.Fatalf("断言被冲掉了：%+v", r.PlanDraft.Assertions)
 	}
-	for _, n := range draft.Nodes {
+	for _, n := range r.PlanDraft.Nodes {
 		if n.NodeID == "OLD" {
-			t.Fatal("旧节点没被替换")
+			t.Fatal("文档里没有的旧节点应当被删掉")
 		}
+	}
+
+	// 文档没变：不写、不发事件。幂等是「可以放心轮询」的前提。
+	eventsBefore := len(r.Events)
+	res2, err := rs.SyncDraftFromTasksDoc(req.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.Applied != PlanSyncNone {
+		t.Fatalf("文档没变应 applied=none：%+v", res2)
+	}
+	if r2, _ := rs.Get(req.ID); len(r2.Events) != eventsBefore {
+		t.Fatal("没有变化不该追加事件")
+	}
+
+	// 人把 N1 的角色改成 frontend（RoleSource=manual）
+	edited := append([]model.NodeRevision(nil), r.PlanDraft.Nodes...)
+	for i := range edited {
+		if edited[i].NodeID == "N1" {
+			edited[i].Role = model.RoleFrontend
+			edited[i].RoleSource = model.NodeRoleSourceManual
+		}
+	}
+	if _, err := rs.SavePlanDraft(req.ID, &model.PlanDraft{
+		Stage: model.PlanStageSplit, Nodes: edited, Assertions: r.PlanDraft.Assertions,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 文档改标题（结构真的变了）→ 结构跟着文档走，人工角色留着
+	changed := strings.Replace(tasksDocFixture, "`docs: freeze`", "`docs: freeze v2`", 1)
+	writePlanDoc(t, req, "tasks.md", changed)
+	res3, err := rs.SyncDraftFromTasksDoc(req.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res3.Applied != PlanSyncUpdated {
+		t.Fatalf("文档变了应 applied=updated：%+v", res3)
+	}
+	if len(res3.KeptRoles) != 1 || res3.KeptRoles[0] != "N1" {
+		t.Fatalf("应报出保留的人工角色 N1：%+v", res3.KeptRoles)
+	}
+	r3, _ := rs.Get(req.ID)
+	for _, n := range r3.PlanDraft.Nodes {
+		if n.NodeID != "N1" {
+			continue
+		}
+		if n.Role != model.RoleFrontend || n.RoleSource != model.NodeRoleSourceManual {
+			t.Fatalf("人工角色被文档覆盖了：role=%q source=%q", n.Role, n.RoleSource)
+		}
+		if !strings.Contains(n.Title, "v2") {
+			t.Fatalf("文档里的标题没同步进来：%q", n.Title)
+		}
+	}
+}
+
+// TestSyncDraftFromTasksDoc_ParseErrorIsState 解析失败不是接口错误：
+// 自动同步要把它当状态回报（界面红横幅常驻），而不是抛给调用方吞掉。
+func TestSyncDraftFromTasksDoc_ParseErrorIsState(t *testing.T) {
+	ts := newTestTaskStore(t)
+	rs := NewRequirementStore(ts.Backend())
+	req, err := rs.Create(&model.Requirement{Title: "pe", ProjectPath: gitProjectPath(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writePlanDoc(t, req, "tasks.md", "# 只有标题，没有票表\n")
+	res, err := rs.SyncDraftFromTasksDoc(req.ID)
+	if err != nil {
+		t.Fatalf("解析失败不该返回 error：%v", err)
+	}
+	if res.ParseError == "" {
+		t.Fatal("解析失败要在结果里带出原因")
+	}
+	if res.Applied != PlanSyncNone {
+		t.Fatalf("解析失败不该写 draft：%+v", res)
+	}
+	if r, _ := rs.Get(req.ID); r.PlanDraft != nil && len(r.PlanDraft.Nodes) > 0 {
+		t.Fatal("解析失败不该留下节点")
 	}
 }
 

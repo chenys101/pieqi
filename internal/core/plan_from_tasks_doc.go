@@ -139,9 +139,10 @@ func ParseTasksDoc(md string) ([]model.NodeRevision, error) {
 		rev := model.NodeRevision{
 			NodeID: n.id,
 			// 标题会出现在泳道和任务名里，反引号是文档排版用的，剥掉。
-			Title:   stripInlineMarkdown(strings.TrimSpace(n.pr)),
-			Role:    role,
-			Tickets: make([]model.PlanTicket, 0, len(ids)),
+			Title:      stripInlineMarkdown(strings.TrimSpace(n.pr)),
+			Role:       role,
+			RoleSource: model.NodeRoleSourceDoc,
+			Tickets:    make([]model.PlanTicket, 0, len(ids)),
 		}
 		if rev.Title == "" {
 			rev.Title = n.id
@@ -405,31 +406,8 @@ func appendUnique(dst []string, items ...string) []string {
 	return dst
 }
 
-// ImportPlanDraftFromTasksDoc 读 tasks.md → 存成 PlanDraft（stage=split）。
+// 文档 → draft 的落盘通道见 plan_sync.go（SyncDraftFromTasksDoc）。
 //
-// 替换而不是合并：tasks.md 是第 4 章的唯一产物，重写它就是要重排票与节点。
-// 已有 draft 若被人工改过，调用方应当先确认 —— 这个函数只负责「文档说什么就是什么」。
-func (s *RequirementStore) ImportPlanDraftFromTasksDoc(requirementID string) (*model.PlanDraft, []model.NodeRevision, error) {
-	md, err := s.ReadPlanDoc(requirementID, "tasks.md")
-	if err != nil {
-		return nil, nil, err
-	}
-	nodes, err := ParseTasksDoc(md)
-	if err != nil {
-		return nil, nil, err
-	}
-	// 保留既有 assertions（假设 / 待确认项是人填的，跟文档无关）
-	var assertions []model.PlanAssertion
-	if r, ok := s.Get(requirementID); ok && r.PlanDraft != nil {
-		assertions = r.PlanDraft.Assertions
-	}
-	draft, err := s.SavePlanDraft(requirementID, &model.PlanDraft{
-		Stage:      model.PlanStageSplit,
-		Nodes:      nodes,
-		Assertions: assertions,
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	return draft, nodes, nil
-}
+// 这里曾经有一个 ImportPlanDraftFromTasksDoc：手点按钮时调它，会话收尾时没人调。
+// 那正是「四章写完了但页面一动不动」的由来 —— 两个入口、一个实现、一个没人触达。
+// 现在只剩一条实现（幂等同步），手动按钮与自动触发走同一段代码。

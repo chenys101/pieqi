@@ -2168,6 +2168,9 @@ func (tr *TaskRunner) completeTask(taskID, output string) {
 	// 长路径回流：Fix 完成建重验；重验完成 Resolve Issue（须在调度前，以便新 planned 被拉起）。
 	if tr.requirements != nil {
 		tr.requirements.OnTaskCompleted(updated)
+		// 规划会话收尾：四章文档 → draft 节点（幂等、不派活）。放在这里而不是
+		// OnTaskCompleted 里，是因为那不是验收回流，是「文档 → 执行侧」的搬运。
+		tr.syncPlanDocsAfterTurn(updated)
 	}
 	// 长路径：依赖刚满足的 planned 自动激活并启动（ADR-0021 P2 DAG 调度）。
 	tr.scheduleReadyDependents(updated)

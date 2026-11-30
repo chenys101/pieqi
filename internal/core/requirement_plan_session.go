@@ -10,6 +10,7 @@ import (
 	"pieqi/internal/model"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 )
 
 // 规划会话（主会话）：一条需求只该有一条，四章都在它里面推进。
@@ -400,4 +401,39 @@ func planDocsSnapshot(r *model.Requirement) []string {
 		out = append(out, fmt.Sprintf("%s：已落地 %d 行", name, lines))
 	}
 	return out
+}
+
+// syncPlanDocsAfterTurn 规划会话正常收尾后，把四章文档同步进 draft（A+B 的 B）。
+//
+// 只在**正常完成**时调（completeTask 里），失败/取消不碰：文档可能只写了一半，
+// 同步上去等于把半张票表摆在人面前当成果。
+//
+// 它只做「文档 → 节点 + 一条事件」，**不派活**：物化与启动仍要人点「确认并开始」，
+// 那一步会真的起带 agent 的会话。
+//
+// 判据全在 SyncDraftFromTasksDoc 里（幂等、保留人工角色、解析失败回报状态）；
+// 这里只负责调用与留痕，不重复判断「四章齐没齐」。
+func (tr *TaskRunner) syncPlanDocsAfterTurn(t *model.Task) {
+	if tr == nil || tr.requirements == nil || t == nil {
+		return
+	}
+	if !IsPlanSessionTask(t) || strings.TrimSpace(t.RequirementID) == "" {
+		return
+	}
+	res, err := tr.requirements.SyncDraftFromTasksDoc(t.RequirementID)
+	if err != nil {
+		if tr.logger != nil {
+			tr.logger.Warn("plan docs sync failed",
+				zap.String("requirement", t.RequirementID), zap.String("task", t.ID), zap.Error(err))
+		}
+		return
+	}
+	if res == nil || tr.logger == nil {
+		return
+	}
+	tr.logger.Info("plan docs synced",
+		zap.String("requirement", t.RequirementID), zap.String("task", t.ID),
+		zap.String("applied", res.Applied), zap.Int("nodes", res.Nodes),
+		zap.Int("tickets", res.Tickets), zap.Bool("docs_ready", res.DocsReady),
+		zap.Strings("kept_roles", res.KeptRoles), zap.String("parse_error", res.ParseError))
 }

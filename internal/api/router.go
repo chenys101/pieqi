@@ -251,6 +251,8 @@ func (s *Server) Register(r gin.IRouter) {
 		api.POST("/requirements/:id/plan/materialize", s.materializeRequirementPlan)
 		// tasks.md → PlanDraft（票 + 节点 + 节点依赖）；物化仍走 materialize 两步
 		api.POST("/requirements/:id/plan/import-tasks", s.importPlanFromTasksDoc)
+		// 幂等同步（同上，但解析失败当状态回报）：前端在「四章齐 && 还没节点」时调，不派活
+		api.POST("/requirements/:id/plan/sync-docs", s.syncPlanDraftFromDocs)
 		api.POST("/requirements/:id/plan/changes", s.addRequirementPlanChange)
 		// P3：Outcome / Issue 回流
 		api.GET("/requirements/:id/outcome", s.getRequirementOutcome)

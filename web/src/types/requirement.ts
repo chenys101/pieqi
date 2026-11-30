@@ -284,6 +284,13 @@ export interface PlanNodeRevision {
   node_id: string
   title: string
   role?: string
+  /**
+   * 角色来源：`doc` 从 tasks.md 解析/推断，`manual` 是人在界面上改的。
+   *
+   * 文档 → draft 的同步靠它决定能不能覆盖角色：manual 的永远留着。
+   * 只比值相等判不出来 —— 文档自己改了角色也会「不一致」，两边会长歪。
+   */
+  role_source?: 'doc' | 'manual'
   prompt?: string
   /** 这个节点里包含的票；空 = 老数据（一节点一票） */
   tickets?: PlanTicket[]

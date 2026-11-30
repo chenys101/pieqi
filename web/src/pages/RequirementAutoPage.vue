@@ -15,7 +15,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useNotificationStore } from '@/stores/notification'
 import { useAgentStore } from '@/stores/agent'
 import * as api from '@/services/api/requirements'
-import type { PlanDoc } from '@/services/api/requirements'
+import type { PlanDoc, PlanDocSync } from '@/services/api/requirements'
 import { ApiError } from '@/services/api/client'
 import Modal from '@/components/ui/Modal.vue'
 import type {
@@ -32,6 +32,7 @@ import type {
 } from '@/types/requirement'
 import type { Task } from '@/types/task'
 import ApSplitCard from '@/features/autopilot/ApSplitCard.vue'
+import ApReadyBanner from '@/features/autopilot/components/ApReadyBanner.vue'
 import ApStageBar from '@/features/autopilot/components/ApStageBar.vue'
 import DeliveryView from '@/features/autopilot/DeliveryView.vue'
 import DocView from '@/features/autopilot/DocView.vue'
@@ -56,6 +57,7 @@ import {
   buildPlanTrace,
   buildStages,
   buildTickets,
+  CHAPTERS,
   chapterDef,
   currentStage,
   delivery,
@@ -90,7 +92,8 @@ const busy = ref(false)
 // ---------------------------------------------------------------- 主会话 / 四份文档
 //
 // 主会话（`[plan]`）是四章的载体：需求对齐 → 产品用例 → 设计 → 拆票。
-// 四份文档由会话写到 <项目>/.pieqi/requirements/<id8>/，这里只读落盘状态。
+// 四份文档由会话写到需求分支 worktree 的 docs/changes/<分支短名>/（入库产物），
+// 这里只读落盘状态。旧需求的可读路径由后端回退（.pieqi/requirements/<id8>/）。
 // 没有主会话时界面只有四章模板 —— 那正是「流程不清晰」的来源，所以要给明确入口。
 
 const RUNNING_STATUS = ['pending', 'running', 'waiting_input']
@@ -467,7 +470,7 @@ function startPoll() {
   pollTimer = setInterval(async () => {
     await load({ soft: true })
     const hasOutcome = suggest.value?.kind === 'proposal' || suggest.value?.kind === 'blocked'
-    if (hasOutcome || !metaRunning.value) {
+    if (hasOutcome || (!metaRunning.value && !planRunning.value)) {
       suggesting.value = false
       stopPoll()
     }
@@ -476,7 +479,7 @@ function startPoll() {
 
 onMounted(async () => {
   await Promise.all([load(), agentStore.loadCatalog()])
-  if (suggestRunning.value || draftRunning.value) startPoll()
+  if (suggestRunning.value || draftRunning.value || planRunning.value) startPoll()
 })
 watch(id, async () => {
   gateOpen.value = false
@@ -521,8 +524,109 @@ const draftTicketCount = computed(() =>
 const RUNNING = ['pending', 'running', 'waiting_input']
 const suggestRunning = computed(() => suggestTasks.value.some((t) => RUNNING.includes(t.status)))
 const draftRunning = computed(() => drafting.value || draftTasks.value.some((t) => RUNNING.includes(t.status)))
+// ---------------------------------------------------------------- 就绪横幅
+//
+// 「四章写完 → 有节点可开工」这一跳原来完全靠人发现：切到任务 tab、找到空态里那行
+// 12px 的链接、点一下。于是最常见的反馈是「文档都写完了，怎么一动不动」。
+// 现在：文档齐 → 自动同步（幂等、不派活）→ 横幅转「等你确认开工」，人只剩最后一次点击。
+//
+// 判据只看两件**落盘事实**：docs 四章 exists、draft.nodes 是否为空。
+// 会话状态只用来区分「还在写」与「写完了」。
+
+const docSync = ref<PlanDocSync | null>(null)
+const syncBusy = ref(false)
+/** 已经为哪个文档签名跑过自动同步（避免每次软刷新都发请求） */
+const syncSig = ref('')
+
+/** 四章都落盘了 —— 只说明文档写完，不代表已经有节点 */
+const docsReady = computed(() => docs.value.length > 0 && docs.value.every((d) => d.exists))
+/** 第一个没写的章，给「文档还没齐」那档文案用 */
+const missingChapter = computed(() => {
+  const i = docs.value.findIndex((d) => !d.exists)
+  if (i < 0) return ''
+  const c = CHAPTERS[i]
+  return c ? `第 ${i + 1} 章 ${c.label}` : ''
+})
+const draftNodeCount = computed(() => nodes.value.length)
+const runningTicketCount = computed(
+  () => activeWorkTasks.value.filter((t) => t.status === 'running' || t.status === 'waiting_input').length,
+)
+// planned 也算排队：物化出来但还没启动的票就是这个状态，漏了它横幅会写成「票已生成」，
+// 而实际上有一批票在等依赖 —— 那是最该让人看见的信息。
+const queuedTicketCount = computed(
+  () => activeWorkTasks.value.filter((t) => t.status === 'pending' || t.status === 'planned').length,
+)
+const failedTicketCount = computed(() => activeWorkTasks.value.filter((t) => t.status === 'failed').length)
+/** 只要派过活（哪怕全失败），横幅就不该再说「还没派活」 */
+const dispatchedTicketCount = computed(() => activeWorkTasks.value.length)
+
+/** 「确认并开始」的四步回执：失败时留在页面上，不只闪一条 toast */
+const startSteps = ref<{ key: string; label: string; ok: boolean; skipped?: boolean; detail?: string }[]>([])
+const startFailStep = ref('')
+
+async function syncDocsNow(force = false) {
+  if (syncBusy.value) return
+  if (!force && draftNodeCount.value > 0) return
+  syncBusy.value = true
+  try {
+    const res = await api.syncPlanDocs(id.value)
+    docSync.value = res
+    if (res.applied !== 'none') {
+      await load()
+      // 自动同步不弹 toast：横幅已经说了同一件事，多一条提示反而像「你刚才做了什么」。
+      // 手动点「重新解析」才需要回执（那是明确的动作，得有人应答）。
+      if (force) notify.success(`已按 tasks.md 生成 ${res.nodes} 个执行节点、${res.tickets} 张票（还没派活）`)
+    }
+  } catch (e) {
+    notify.error(e instanceof Error ? e.message : '按 tasks.md 生成节点失败')
+  } finally {
+    syncBusy.value = false
+  }
+}
+
+/**
+ * 自动同步的签名：tasks.md 的字节数 + 修改时间。
+ *
+ * 续问后文档会重写，签名变了才值得再解析一次；用「文档有没有变」而不是定时器，
+ * 是因为幂等判定在服务端（文档没变就一个字都不写），前端只需要别重复问。
+ */
+const tasksDocSig = computed(() => {
+  const t = docs.value.find((d) => d.name === 'tasks.md')
+  return t && t.exists ? `${t.bytes}:${t.updated_at}` : ''
+})
+watch(
+  [docsReady, draftNodeCount, tasksDocSig],
+  () => {
+    if (!docsReady.value || draftNodeCount.value > 0 || !tasksDocSig.value) return
+    const sig = tasksDocSig.value
+    if (syncSig.value === sig) return
+    syncSig.value = sig
+    void syncDocsNow()
+  },
+  { immediate: true },
+)
+
+/**
+ * 横幅此刻该说哪一档。六态互斥，顺序即优先级：
+ * 开工失败 > 已有票 > 有节点待确认 > 同步中 > 解析失败 > 会话还在写。
+ */
+const bannerState = computed<
+  'writing' | 'importing' | 'ready' | 'parsefail' | 'started' | 'startfail' | null
+>(() => {
+  if (startFailStep.value) return 'startfail'
+  if (dispatchedTicketCount.value > 0) return 'started'
+  if (draftNodeCount.value > 0) return 'ready'
+  if (docsReady.value && syncBusy.value) return 'importing'
+  if (docsReady.value && docSync.value?.parse_error) return 'parsefail'
+  if (docsReady.value) return 'importing' // 还没跑过同步：这一档几乎是过场，但比空白好
+  if (planTask.value && RUNNING_STATUS.includes(planTask.value.status)) return 'writing'
+  return null
+})
+
 /** 编排会话在跑（拆分 / 起草 AC）—— 轮询与「无进展」判据都以它为准 */
 const metaRunning = computed(() => suggestRunning.value || draftRunning.value)
+/** 主会话（`[plan]`）在跑：也要轮询 —— 它写完整章之后，页面得自己把文档与横幅刷出来 */
+const planRunning = computed(() => !!planTask.value && RUNNING_STATUS.includes(planTask.value.status))
 /** 一条可核对的 AC 都没有：零 AC 时拆票 fail-closed */
 const missingAcceptance = computed(
   () => !(req.value?.acceptance ?? []).some((a) => !a.deferred && (a.id || '').trim()),
@@ -587,7 +691,8 @@ const publishBlocked = computed(() => plan.value?.publish_blocked ?? [])
 /**
  * 仓库体检的未通过项（P0-4）。
  *
- * 只在有问题时出现：未跟踪文件（基线没提交）、无提交、脏工作区、无远端。
+ * 只在有问题时出现：未跟踪文件（基线没提交）、无提交、脏工作区、无远端、
+ * 需求文档目录没被 git 忽略（.pieqi/ 进 git status 会把文档算成代码改动、并挡住合并）。
  * sta 那轮跑到合并才发现「代码全 untracked」，7 张票白做 —— 这条横幅就是为了
  * 让这种事在建需求当天就撞见，而不是交付末期。
  */
@@ -1010,18 +1115,15 @@ const canImportTasks = computed(
 )
 
 async function importTasks() {
-  busy.value = true
-  try {
-    const r = await api.importPlanFromTasks(id.value)
-    await load()
-    notify.success(`已按 tasks.md 生成 ${r.nodes} 个执行节点、${r.tickets} 张票`)
-    if (r.blockers.length) {
-      notify.push(`发布成计划前还差：${r.blockers.slice(0, 2).join('；')}`, 'info')
-    }
-  } catch (e) {
-    notify.error(e instanceof Error ? e.message : '按 tasks.md 生成节点失败')
-  } finally {
-    busy.value = false
+  // 与自动同步同一个实现（幂等）：文档没变就不写，解析失败要说清是哪一列的问题。
+  await syncDocsNow(true)
+  if (docSync.value?.parse_error) {
+    notify.error(`tasks.md 解析失败：${docSync.value.parse_error}`)
+    return
+  }
+  const blockers = docSync.value?.blockers ?? []
+  if (blockers.length) {
+    notify.push(`发布成计划前还差：${blockers.slice(0, 2).join('；')}`, 'info')
   }
 }
 
@@ -1034,7 +1136,7 @@ async function importTasks() {
  */
 async function setNodeRole(nodeId: string, role: string) {
   const nodes = (plan.value?.draft?.nodes ?? []).map((n) =>
-    n.node_id === nodeId ? { ...n, role } : n,
+    n.node_id === nodeId ? { ...n, role, role_source: 'manual' as const } : n,
   )
   if (!nodes.some((n) => n.node_id === nodeId)) return
   busy.value = true
@@ -1191,8 +1293,11 @@ async function sendText(text: string) {
 /** 确认改动点：publish → 物化 → 补 agent → 启动。一步一个结果，卡在哪直接说。 */
 async function confirmAndStart() {
   busy.value = true
+  // 重试要先清掉上一次的失败标记，否则横幅会一直停在「卡在某步」。
+  startFailStep.value = ''
   try {
     const res = await api.startPlan(id.value, { actor: 'you' })
+    startSteps.value = res.steps ?? []
     await load()
     if (res.already_started) {
       go('tickets')
@@ -1201,6 +1306,8 @@ async function confirmAndStart() {
     }
     const bad = res.steps?.find((s) => !s.ok)
     if (bad) {
+      // 失败留在页面上（横幅摊开四步回执），toast 只负责看一眼就知道出事。
+      startFailStep.value = bad.label
       notify.error(`${bad.label}失败：${bad.detail ?? '原因未知'}`)
       return
     }
@@ -1210,8 +1317,10 @@ async function confirmAndStart() {
   } catch (e) {
     const msg = e instanceof Error ? e.message : '确认失败'
     // 服务端在错误体里带回已完成的步骤，用它说清卡在哪一步
-    const steps = (e as { body?: { steps?: { label: string; ok: boolean; detail?: string }[] } }).body?.steps
+    const steps = (e as { body?: { steps?: { key: string; label: string; ok: boolean; skipped?: boolean; detail?: string }[] } }).body?.steps
+    if (steps?.length) startSteps.value = steps
     const bad = steps?.find((s) => !s.ok)
+    startFailStep.value = bad?.label || '开始执行'
     notify.error(bad ? `${bad.label}失败：${bad.detail ?? msg}` : msg)
     await load()
   } finally {
@@ -1343,6 +1452,31 @@ const tabs = computed(() => {
             直接在会话末尾让 Agent 拆分，或去需求文档把标准写全。
           </span>
         </div>
+
+        <!-- 就绪横幅：四章 → 节点这一跳的状态。放在标签页之上，因为「下一步」属于整条
+             需求；放在某个 tab 里就等于要求用户先猜到去哪个 tab 找。 -->
+        <ApReadyBanner
+          v-if="bannerState"
+          :state="bannerState"
+          :chapter-label="missingChapter"
+          :nodes="draftNodeCount"
+          :tickets="draftTicketCount"
+          :kept-roles="docSync?.kept_roles ?? []"
+          :dropped="docSync?.dropped ?? []"
+          :parse-error="docSync?.parse_error || ''"
+          :running="runningTicketCount"
+          :queued="queuedTicketCount"
+          :failed="failedTicketCount"
+          :fail-step="startFailStep"
+          :steps="startSteps"
+          :busy="busy || syncBusy"
+          @start="confirmAndStart"
+          @retry="confirmAndStart"
+          @reimport="syncDocsNow(true)"
+          @open-session="planTask ? openSession(planTask.id) : startPlan()"
+          @open-tasks="openDocFile('tasks.md')"
+          @open-settings="router.push('/settings')"
+        />
 
         <!-- 继承来的规划没有章可指：bar 会写「Intent 当前 · 0 条」，
              而实际上 8 条标准已定、7 张票待确认。宁可不出这条 bar。 -->

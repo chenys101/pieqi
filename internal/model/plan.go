@@ -41,7 +41,13 @@ type NodeRevision struct {
 	NodeID string   `json:"node_id"`
 	Title  string   `json:"title"`
 	Role   TaskRole `json:"role,omitempty"`
-	Prompt string   `json:"prompt,omitempty"`
+	// RoleSource 角色的来源：`doc`（从 tasks.md 节点表解析或推断）/ `manual`（人在界面上改的）。
+	//
+	// 存在的理由只有一个：tasks.md 会重写（续问、补遗漏），而文档 → draft 的同步必须
+	// 分清「这个角色是文档说的，可以跟着文档走」和「这个角色是人定的，文档变了也不能动」。
+	// 只比较值是否相等做不到 —— 文档自己改了角色也会表现为「不一致」，两边会长歪。
+	RoleSource string `json:"role_source,omitempty"`
+	Prompt     string `json:"prompt,omitempty"`
 	// Tickets 这个执行节点里包含的票（SSDD Split 章的「多票合成一个节点」）。
 	//
 	// 为什么票不各自成一个节点：一次 agent 执行 / 一个 PR 往往覆盖几张相互咬合的票
@@ -55,6 +61,14 @@ type NodeRevision struct {
 	Model          string       `json:"model,omitempty"`
 	Verify         VerifyMode   `json:"verify,omitempty"`
 }
+
+// 节点角色的来源（NodeRevision.RoleSource）。
+//
+// 文档 → draft 同步靠它决定「能不能覆盖角色」：doc 的跟着文档走，manual 的永远留着。
+const (
+	NodeRoleSourceDoc    = "doc"
+	NodeRoleSourceManual = "manual"
+)
 
 // PlanTicket 执行节点内的一张票（开发 + 它自己的测试）。
 //
