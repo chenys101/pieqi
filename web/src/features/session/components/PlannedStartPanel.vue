@@ -104,8 +104,14 @@ async function onStart() {
           {{ docked ? '任务仍在计划中。指定执行 Agent 后即可启动' : '指定执行 Agent 后即可启动本票'
           }}<span v-if="agent" class="text-text-secondary">（已预填，可直接启动）</span>。
         </p>
-        <div class="flex flex-col gap-2 sm:flex-row sm:items-end">
-          <label class="min-w-0 flex-1 space-y-1">
+        <!-- 弹窗内竖排：max-w-md 只有 ~448px，sm:flex-row 按视口（>640px）生效会把三列挤进
+             窄弹窗，shrink-0 的按钮列 + sm:w-44 模型列把 agent select 压到 ~44px、点不到。
+             docked 底栏是全宽容器，才用 sm:flex-row。 -->
+        <div
+          :class="docked ? 'flex flex-col gap-2 sm:flex-row sm:items-end' : 'flex flex-col gap-2'"
+          data-testid="planned-start-fields"
+        >
+          <label :class="docked ? 'min-w-0 flex-1 space-y-1' : 'min-w-0 w-full space-y-1'">
             <span class="text-[11px] font-medium text-muted">执行 Agent</span>
             <Select
               :model-value="selectedAgent"
@@ -122,7 +128,7 @@ async function onStart() {
               {{ selectedInfo?.description || '选择由哪个 coding agent 执行本任务' }}
             </p>
           </label>
-          <div class="min-w-0 sm:w-44">
+          <div :class="docked ? 'min-w-0 sm:w-44' : 'min-w-0 w-full'">
             <span class="mb-1 block text-[11px] font-medium text-muted">模型（可选）</span>
             <ModelPicker
               v-if="selectedAgent"
@@ -137,7 +143,13 @@ async function onStart() {
               <option value="">先选 Agent</option>
             </Select>
           </div>
-          <div class="flex shrink-0 flex-col items-stretch gap-1 sm:items-end">
+          <div
+            :class="
+              docked
+                ? 'flex shrink-0 flex-col items-stretch gap-1 sm:items-end'
+                : 'flex w-full flex-col items-stretch gap-1'
+            "
+          >
             <Button
               variant="primary"
               size="sm"

@@ -88,6 +88,26 @@ describe('PlannedStartPanel', () => {
     expect(hint?.textContent).toContain('agent required before start')
   })
 
+  it('弹窗内竖排：agent 下拉占满宽，不用按视口生效的 sm:flex-row', async () => {
+    const { host } = mount({ docked: false })
+    await nextTick()
+    const fields = host.querySelector('[data-testid="planned-start-fields"]') as HTMLElement
+    expect(fields.className).not.toContain('sm:flex-row')
+    expect(fields.className).toContain('flex-col')
+    const agentLabel = host
+      .querySelector('[data-testid="planned-agent-select"]')
+      ?.closest('label') as HTMLElement
+    expect(agentLabel.className).toContain('w-full')
+    expect(agentLabel.className).not.toContain('flex-1')
+  })
+
+  it('docked 底栏保留 sm:flex-row 横排', async () => {
+    const { host } = mount({ docked: true })
+    await nextTick()
+    const fields = host.querySelector('[data-testid="planned-start-fields"]') as HTMLElement
+    expect(fields.className).toContain('sm:flex-row')
+  })
+
   it('已有 agent 时可一键启动', async () => {
     vi.mocked(tasksApi.startPlannedTask).mockResolvedValue(startedTask())
     const { host } = mount({ agent: 'claude', model: '' })
