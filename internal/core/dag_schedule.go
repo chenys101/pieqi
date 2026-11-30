@@ -67,9 +67,6 @@ func (s *TaskStore) ActivatePlanned(id string) (*model.Task, error) {
 }
 
 // StartReadyInRequirement 激活并启动某需求下所有依赖已满足的 planned（confirm/expand 后调用）。
-//
-// 缺 Agent 的 planned 跳过：planned 允许空 agent，启动前必须指定（见 startPlannedTask）。
-// 同需求实现并行受 Pack max_parallel_implement 限制；高风险待审 ≥2 时不 Start 新实现票。
 func (tr *TaskRunner) StartReadyInRequirement(requirementID string) {
 	if tr == nil || requirementID == "" {
 		return
@@ -77,6 +74,15 @@ func (tr *TaskRunner) StartReadyInRequirement(requirementID string) {
 	// 旧图兜底：Fix→重验后仍挂 failed 源测的边，按 Issue 改挂到重验票。
 	if tr.requirements != nil {
 		tr.requirements.RepairReverifyDeps(requirementID)
+	}
+	tr.startPlannedTasks(requirementID, ReadyPlannedTasks(tr.store, requirementID))
+}
+
+// startPlannedTasks 激活并启动候选 planned，统一门禁：缺 agent / 高风险待审 ≥2 /
+// 实现类并行上限。confirm 全量启动与完成回调的逐张唤醒都走这里，避免两张门禁表漂移。
+func (tr *TaskRunner) startPlannedTasks(requirementID string, candidates []*model.Task) {
+	if tr == nil || len(candidates) == 0 {
+		return
 	}
 	highStakes := CountHighStakesApprovals(tr.store)
 	maxImpl := 1
@@ -91,7 +97,7 @@ func (tr *TaskRunner) StartReadyInRequirement(requirementID string) {
 	if tr.requirements != nil {
 		activeImpl = tr.requirements.CountActiveImplement(requirementID)
 	}
-	for _, ready := range ReadyPlannedTasks(tr.store, requirementID) {
+	for _, ready := range candidates {
 		if strings.TrimSpace(ready.Agent) == "" {
 			tr.logger.Info("start ready planned skipped: agent unset",
 				zap.String("task", ready.ID),
@@ -130,9 +136,62 @@ func (tr *TaskRunner) StartReadyInRequirement(requirementID string) {
 			continue
 		}
 		tr.bus.Publish(Event{Type: "task_updated", TaskID: act.ID, Task: act})
-		tr.Start(context.Background(), act)
+		if tr.startPlannedFn != nil {
+			tr.startPlannedFn(context.Background(), act)
+		} else {
+			tr.Start(context.Background(), act)
+		}
 		if impl {
 			activeImpl++
 		}
 	}
+}
+
+// plannedByNodeOrder 按 pinned plan 的节点顺序给出下一批待唤醒的 planned：
+// 先看同节点剩余票（一个节点拆成多 task 时先把本节点跑完），再看紧邻的下一个节点。
+//
+// 只推进紧邻一层：N1 完成只能拉 N2，N3 要等 N2 完成才轮到。没有 pinned plan、
+// 或 completed 没有 NodeID（老需求 / 临时票）时返回 nil，回落到旧的「只看票级
+// DependsOn」行为 —— 顺序无从得知时宁可不猜。
+func plannedByNodeOrder(tr *TaskRunner, completed *model.Task, ready []*model.Task) []*model.Task {
+	if tr == nil || tr.requirements == nil || completed == nil {
+		return nil
+	}
+	nodeID := strings.TrimSpace(completed.NodeID)
+	if nodeID == "" {
+		return nil
+	}
+	rev, err := tr.requirements.PinnedRevision(completed.RequirementID)
+	if err != nil || rev == nil {
+		return nil
+	}
+	idx := -1
+	nextNode := ""
+	for i, n := range rev.Nodes {
+		if strings.TrimSpace(n.NodeID) != nodeID {
+			continue
+		}
+		idx = i
+		if i+1 < len(rev.Nodes) {
+			nextNode = strings.TrimSpace(rev.Nodes[i+1].NodeID)
+		}
+		break
+	}
+	if idx < 0 {
+		return nil
+	}
+	var same, next []*model.Task
+	for _, t := range ready {
+		switch strings.TrimSpace(t.NodeID) {
+		case nodeID:
+			if t.ID != completed.ID {
+				same = append(same, t)
+			}
+		case nextNode:
+			if nextNode != "" {
+				next = append(next, t)
+			}
+		}
+	}
+	return append(same, next...)
 }

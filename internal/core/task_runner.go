@@ -114,6 +114,10 @@ type TaskRunner struct {
 	// 回归**依赖本机 claude 装没装、凭据有没有效**，在 CI 上会时红时绿。
 	titleClaudeBinary string
 	titleClaudeArgs   []string
+
+	// 只给 DAG 调度单测注入：nil = 走真实 Start（会拉起 agent 进程）。
+	// 调度本身要验证的是「谁被激活/谁被门禁挡住」，不该让测试依赖本机 agent。
+	startPlannedFn func(context.Context, *model.Task)
 }
 
 type liveProc struct {
@@ -2196,31 +2200,46 @@ func (tr *TaskRunner) completeTask(taskID, output string) {
 }
 
 // scheduleReadyDependents 在某 Task 完成后，启动同需求下依赖已齐的 planned。
+//
+// 两条唤醒路径（去重后一起过门禁）：
+//  1. 票级 DependsOn 明确指向刚完成者：保留 DAG 语义，test 票等齐多个前置才开跑；
+//  2. 节点顺序兜底：同节点剩余票 → pinned plan 里紧邻的下一个节点。
+//
+// 路径 2 是给从 tasks.md 导入的串行计划用的：节点表没写票级依赖时 N2/N3 的
+// DependsOn 是空的，只认票级依赖的完成回调会在 N1 之后永久停摆 —— 页面看着
+// 像「卡住」，实际是没人再去激活下一张票。节点顺序则始终写在 plan 里。
 func (tr *TaskRunner) scheduleReadyDependents(completed *model.Task) {
 	if completed == nil || completed.RequirementID == "" {
 		return
 	}
-	for _, ready := range ReadyPlannedTasks(tr.store, completed.RequirementID) {
-		// 只调度「确实依赖了刚完成者」的节点，避免无关 planned 被误触（无 depends_on 的
-		// planned 等人工 Start / confirm 后显式启动）。
-		dependsOnCompleted := false
-		for _, d := range ready.DependsOn {
+	ready := ReadyPlannedTasks(tr.store, completed.RequirementID)
+	if len(ready) == 0 {
+		return
+	}
+	candidates := make([]*model.Task, 0, len(ready))
+	seen := make(map[string]bool, len(ready))
+	add := func(ts []*model.Task) {
+		for _, t := range ts {
+			if t == nil || seen[t.ID] {
+				continue
+			}
+			seen[t.ID] = true
+			candidates = append(candidates, t)
+		}
+	}
+	// 显式依赖优先：跨节点的 test 票必须等齐所有前置，不能被顺序兜底抢跑。
+	explicit := make([]*model.Task, 0)
+	for _, t := range ready {
+		for _, d := range t.DependsOn {
 			if d == completed.ID {
-				dependsOnCompleted = true
+				explicit = append(explicit, t)
 				break
 			}
 		}
-		if !dependsOnCompleted {
-			continue
-		}
-		act, err := tr.store.ActivatePlanned(ready.ID)
-		if err != nil {
-			tr.logger.Warn("schedule planned", zap.String("task", ready.ID), zap.Error(err))
-			continue
-		}
-		tr.bus.Publish(Event{Type: "task_updated", TaskID: act.ID, Task: act})
-		tr.Start(context.Background(), act)
 	}
+	add(explicit)
+	add(plannedByNodeOrder(tr, completed, ready))
+	tr.startPlannedTasks(completed.RequirementID, candidates)
 }
 
 // taskHasContent 判断任务是否已有用户可见的产出（output 非空，或存在文本/工具调用/结果事件）。
