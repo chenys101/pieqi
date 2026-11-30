@@ -216,3 +216,51 @@ func TestStartReadyInRequirement_StillHonorsParallelCap(t *testing.T) {
 		t.Fatalf("started=%v want only N1", *started)
 	}
 }
+
+// 回归：test 票失败 → OnTaskFailed 建 fix 票（planned、无依赖/节点）→ failTask 必须
+// 主动拉起它。此前 failTask 只调 OnTaskFailed 就结束，而 scheduleReadyDependents
+// 只在「完成」时跑且不认无依赖的 fix 票，导致 fix 永久 planned（页面看着「没自动启动」）。
+func TestFailTask_AutoStartsFixTicket(t *testing.T) {
+	tr, ts, _, _ := newTestTaskRunner(t)
+	rs := NewRequirementStore(ts.Backend())
+	rs.SetTaskStore(ts)
+	tr.requirements = rs
+
+	req, err := rs.Create(&model.Requirement{
+		Title: "fix autostart", ProjectPath: gitProjectPath(t), Status: model.RequirementActive,
+		Acceptance: []model.AcceptanceItem{{ID: "ac1", Text: "works", Verifiable: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 一张正在跑的 test 票，带 agent（失败回流的 fix 会继承它）。
+	testTask, err := ts.Create(&model.Task{
+		Status: model.TaskRunning, RequirementID: req.ID, Role: model.RoleTest,
+		Agent: "cursor", Prompt: "test", Title: "test", CoversAC: []string{"ac1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	started := new([]string)
+	tr.startPlannedFn = func(_ context.Context, task *model.Task) {
+		*started = append(*started, task.ID)
+	}
+
+	tr.failTask(testTask.ID, "test report: FAIL")
+
+	r, _ := rs.Get(req.ID)
+	if len(r.Issues) != 1 || r.Issues[0].FixTaskID == "" {
+		t.Fatalf("blocker issue with fix task not created: %+v", r.Issues)
+	}
+	fixID := r.Issues[0].FixTaskID
+	found := false
+	for _, id := range *started {
+		if id == fixID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("fix ticket %s was not auto-started; started=%v", fixID, *started)
+	}
+}

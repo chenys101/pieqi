@@ -2291,6 +2291,11 @@ func (tr *TaskRunner) failTask(taskID, errMsg string) {
 	// 长路径：test 失败回流 Issue（与 completeTask 的 OnTaskCompleted 对称）。
 	if tr.requirements != nil {
 		tr.requirements.OnTaskFailed(updated)
+		// blocker Issue 会新建一张 fix 票（planned、无 DependsOn/NodeID）。scheduleReadyDependents
+		// 只认票级依赖和节点顺序，且只在「完成」时跑，唤醒不了这张失败回流票 —— 页面看着像
+		// 「fix 没自动启动」，实际是没人激活。这里和 completeTask 对称地过一次统一门禁把
+		// 刚建好的 fix 票拉起（agent 缺失同样会被 startPlannedTasks 挡住并记录）。
+		tr.startPlannedTasks(updated.RequirementID, ReadyPlannedTasks(tr.store, updated.RequirementID))
 	}
 }
 
@@ -2332,6 +2337,8 @@ func (tr *TaskRunner) forceFailTask(taskID, errMsg string) {
 	tr.notifyFinished(updated, "❌ 任务失败: "+errMsg)
 	if tr.requirements != nil {
 		tr.requirements.OnTaskFailed(updated)
+		// 与 failTask 对称：强制失败同样会为 test 票新建 fix，需拉起。
+		tr.startPlannedTasks(updated.RequirementID, ReadyPlannedTasks(tr.store, updated.RequirementID))
 	}
 }
 
