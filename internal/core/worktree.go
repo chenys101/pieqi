@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -110,6 +111,54 @@ func (wm *WorktreeManager) Create(ctx context.Context, project *model.Project, t
 		zap.String("path", worktreePath),
 	)
 	return worktreePath, nil
+}
+
+// RequirementWorktreePath 需求分支 worktree 的约定路径：<repo>/.worktrees/<分支短名>。
+//
+// 与任务 worktree 共用 .worktrees/（宿主沙箱内、且已在 .gitignore 白名单外），
+// 但目录名取分支短名而非 taskID —— 这条 worktree 的生命周期跟着**需求**走，
+// 规划与后续票都要能按需求找到它。
+func RequirementWorktreePath(projectPath, branch string) string {
+	repo := strings.TrimSpace(projectPath)
+	if repo == "" {
+		return ""
+	}
+	return filepath.Join(repo, filepath.FromSlash(projectWorktreeRel), planDocsSlug(branch))
+}
+
+// EnsureRequirementWorktree 在需求分支上开/复用一个 worktree，返回绝对路径。
+//
+// 与 WorktreeManager.Create 的区别：那边是 `-b task/<id>` 新建一条隔离分支；
+// 这里是**直接检出需求分支本身** —— 规划文档要提交进那条分支，落到别的分支上
+// 等于没交付（合并时它不在分支历史里）。
+//
+// 已存在且就在该分支上 → 幂等复用；在别的分支上 → 报错，不替人收拾
+// （同一个目录被另一条需求/任务占用时，静默复用会把两边的改动搅在一起）。
+func EnsureRequirementWorktree(ctx context.Context, projectPath, branch string) (string, error) {
+	repo := strings.TrimSpace(projectPath)
+	branch = strings.TrimSpace(branch)
+	if repo == "" || branch == "" {
+		return "", fmt.Errorf("project path and branch required")
+	}
+	if !gitRefExists(ctx, repo, branch) {
+		return "", fmt.Errorf("integration branch %q not found", branch)
+	}
+	path := RequirementWorktreePath(repo, branch)
+	if st, err := os.Stat(path); err == nil && st.IsDir() {
+		cur, cerr := runGit(ctx, path, "rev-parse", "--abbrev-ref", "HEAD")
+		if cerr != nil {
+			return "", fmt.Errorf("worktree %s 不可用: %w", path, cerr)
+		}
+		if got := strings.TrimSpace(cur); got != branch {
+			return "", fmt.Errorf("worktree %s 当前在 %s，不是需求分支 %s；先处理这个目录再继续", path, got, branch)
+		}
+		return path, nil
+	}
+	out, err := runGit(ctx, repo, "worktree", "add", path, branch)
+	if err != nil {
+		return "", fmt.Errorf("git worktree add %s %s: %w\n%s", path, branch, err, out)
+	}
+	return path, nil
 }
 
 // resolveBaseRef 按**该仓库自身**选出 worktree 起点。

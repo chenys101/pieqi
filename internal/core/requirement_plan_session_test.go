@@ -10,9 +10,12 @@ import (
 )
 
 // writePlanDoc 在需求的规划文档目录里落一份文档（测试用）。
+//
+// 落在**项目主工作区**的 docs/changes/<短名>/ —— 读侧的第二优先级候选。
+// 规划会话自己会把文档写在需求 worktree 里（第一优先级），这两处都算「已落盘」。
 func writePlanDoc(t *testing.T, req *model.Requirement, name, body string) {
 	t.Helper()
-	dir := filepath.Join(req.ProjectPath, filepath.FromSlash(PlanDocsDir(req.ID)))
+	dir := filepath.Join(req.ProjectPath, filepath.FromSlash(PlanDocsDir(req)))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +96,7 @@ func TestPlanChapterNames_AlignedWithDocs(t *testing.T) {
 // backend / review，`RoleTest` 上的自愈链（失败 → blocker Issue → fix → 重验）
 // 整条空转，实现票跑完单测就能自认完成。
 func TestPlanCharter_RequiresTestTicket(t *testing.T) {
-	p := buildPlanSessionPrompt(&model.Requirement{ID: "r1", Title: "t"})
+	p := buildPlanSessionPrompt(&model.Requirement{ID: "r1", Title: "t"}, "/wt")
 	for _, want := range []string{
 		"测试票（有实现票就必须有",
 		"自愈链路",
@@ -115,7 +118,7 @@ func TestPlanCharter_RequiresTestTicket(t *testing.T) {
 // 守的是这次的口径错误：需求本身就是「评审 data-hub v0.3」，第 2 章只写了
 // 「每项有对照结论」这条 AC 就往下拆票，结论被当成 DAG 第一张执行票。
 func TestPlanCharter_ForbidsJudgingTicket(t *testing.T) {
-	p := buildPlanSessionPrompt(&model.Requirement{ID: "r1", Title: "t"})
+	p := buildPlanSessionPrompt(&model.Requirement{ID: "r1", Title: "t"}, "/wt")
 	for _, want := range []string{
 		"禁止把「判断」写成票",
 		"结论是**规划产物**",
@@ -128,18 +131,18 @@ func TestPlanCharter_ForbidsJudgingTicket(t *testing.T) {
 	}
 }
 
-// TestPlanCharter_ForbidsEndingWithQuestion ssdd-5：提问不是完成。
+// TestPlanCharter_ForbidsEndingWithQuestion ssdd-5：提问不是完成（ssdd-6 仍保留这条）。
 //
 // 守的事故：agent 读完上游文档，把两个口径问题丢给用户就结束 turn —— 零文档、
 // 46 秒，而任务状态是 completed。章程必须在两处都堵上：推进规则里禁止停下来等，
 // 开场段里禁止「说明完位置就以提问收尾」。
 func TestPlanCharter_ForbidsEndingWithQuestion(t *testing.T) {
-	p := buildPlanSessionPrompt(&model.Requirement{Title: "pe", ProjectPath: `D:/p`})
+	p := buildPlanSessionPrompt(&model.Requirement{Title: "pe", ProjectPath: `D:/p`}, "/wt")
 	for _, want := range []string{
 		"不要停下来等答复",
 		"问完这一轮仍要落盘一版",
 		"这一轮不要以提问收尾",
-		"charter: ssdd-5",
+		"charter: ssdd-6",
 	} {
 		if !strings.Contains(p, want) {
 			t.Fatalf("章程缺少 %q", want)

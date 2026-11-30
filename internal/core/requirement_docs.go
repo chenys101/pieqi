@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"pieqi/internal/model"
 )
 
 // 四份规划文档的**读**侧：只认 PlanDocNames 里的固定文件名，不拼用户输入。
@@ -28,7 +30,7 @@ type PlanDoc struct {
 	Error   string `json:"error,omitempty"`
 }
 
-// PlanDocsDirFor 该需求文档目录的绝对路径。
+// PlanDocsDirFor 该需求文档目录的绝对路径（展示用：优先需求 worktree，其次主工作区）。
 func (s *RequirementStore) PlanDocsDirFor(requirementID string) (string, error) {
 	r, ok := s.Get(requirementID)
 	if !ok {
@@ -37,23 +39,91 @@ func (s *RequirementStore) PlanDocsDirFor(requirementID string) (string, error) 
 	if strings.TrimSpace(r.ProjectPath) == "" {
 		return "", fmt.Errorf("requirement has no project path")
 	}
-	return filepath.Join(r.ProjectPath, filepath.FromSlash(PlanDocsDir(requirementID))), nil
+	return filepath.Join(s.planDocBase(r), filepath.FromSlash(PlanDocsDir(r))), nil
+}
+
+// planDocBase 文档所在的工作区根：需求 worktree 存在就用它（规划会话的 cwd），
+// 否则退回项目主工作区（还没开规划会话 / 旧会话把文档写在那里）。
+func (s *RequirementStore) planDocBase(r *model.Requirement) string {
+	if wt := RequirementWorktreePath(r.ProjectPath, r.IntegrationBranch); wt != "" {
+		if st, err := os.Stat(wt); err == nil && st.IsDir() {
+			return wt
+		}
+	}
+	return r.ProjectPath
+}
+
+// planDocCandidatePaths 一份文档可能存在的绝对路径，按优先级排列：
+//
+//	① 需求分支 worktree 里的 docs/changes/<短名>/ —— 正常情况
+//	② 项目主工作区里的同一路径 —— 还没开规划会话时人手动放的
+//	③ .pieqi/requirements/<id8>/ —— 2026-11-30 之前的需求（只读兼容）
+//
+// 三级都要试：只认一处会让存量需求「文档全丢」，或者让新需求在会话建起来之前
+// 看不到已经存在的文档，agent 从头重写一遍。
+func planDocCandidatePaths(r *model.Requirement, worktree, name string) []string {
+	if r == nil {
+		return nil
+	}
+	rel := filepath.FromSlash(PlanDocsDir(r))
+	var out []string
+	seen := map[string]bool{}
+	add := func(p string) {
+		if strings.TrimSpace(p) == "" {
+			return
+		}
+		key := strings.ToLower(filepath.Clean(p))
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, p)
+	}
+	if strings.TrimSpace(worktree) != "" {
+		add(filepath.Join(worktree, rel, name))
+	}
+	if p := strings.TrimSpace(r.ProjectPath); p != "" {
+		add(filepath.Join(p, rel, name))
+		add(filepath.Join(p, filepath.FromSlash(legacyPlanDocsDir(r.ID)), name))
+	}
+	return out
+}
+
+// findPlanDoc 按候选链找第一个真实存在的文档；找不到返回 ("", false)。
+func findPlanDoc(r *model.Requirement, worktree, name string) (string, bool) {
+	for _, p := range planDocCandidatePaths(r, worktree, name) {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p, true
+		}
+	}
+	return "", false
 }
 
 // ReadPlanDocs 读四份文档的状态（不存在也是一种状态，不报错）。
 func (s *RequirementStore) ReadPlanDocs(requirementID string) ([]PlanDoc, error) {
-	dir, err := s.PlanDocsDirFor(requirementID)
-	if err != nil {
-		return nil, err
+	r, ok := s.Get(requirementID)
+	if !ok {
+		return nil, fmt.Errorf("requirement not found: %s", requirementID)
 	}
+	if strings.TrimSpace(r.ProjectPath) == "" {
+		return nil, fmt.Errorf("requirement has no project path")
+	}
+	base := s.planDocBase(r)
+	relDir := PlanDocsDir(r)
 	out := make([]PlanDoc, 0, len(PlanDocNames))
 	for _, name := range PlanDocNames {
+		// base 同时作为 worktree 候选传入：planDocBase 在 worktree 不存在时返回项目根，
+		// 候选链去重后不会重复探测同一路径。
+		abs, found := findPlanDoc(r, base, name)
+		if !found {
+			abs = filepath.Join(base, filepath.FromSlash(relDir), name)
+		}
 		d := PlanDoc{
 			Name:    name,
-			RelPath: filepath.ToSlash(filepath.Join(filepath.FromSlash(PlanDocsDir(requirementID)), name)),
-			AbsPath: filepath.Join(dir, name),
+			RelPath: filepath.ToSlash(filepath.Join(filepath.FromSlash(relDir), name)),
+			AbsPath: abs,
 		}
-		st, statErr := os.Stat(d.AbsPath)
+		st, statErr := os.Stat(abs)
 		if statErr != nil {
 			if !os.IsNotExist(statErr) {
 				d.Error = statErr.Error()
@@ -69,7 +139,7 @@ func (s *RequirementStore) ReadPlanDocs(requirementID string) ([]PlanDoc, error)
 		d.Exists = true
 		d.Bytes = st.Size()
 		d.UpdatedAt = st.ModTime()
-		if body, readErr := os.ReadFile(d.AbsPath); readErr == nil {
+		if body, readErr := os.ReadFile(abs); readErr == nil {
 			text := string(body)
 			d.Lines = strings.Count(text, "\n") + 1
 			d.Excerpt = firstMeaningfulLines(text, 3)
@@ -86,15 +156,16 @@ func (s *RequirementStore) ReadPlanDoc(requirementID, name string) (string, erro
 	if !IsPlanDocName(name) {
 		return "", fmt.Errorf("unknown plan doc: %s", name)
 	}
-	dir, err := s.PlanDocsDirFor(requirementID)
-	if err != nil {
-		return "", err
+	r, ok := s.Get(requirementID)
+	if !ok {
+		return "", fmt.Errorf("requirement not found: %s", requirementID)
 	}
-	body, err := os.ReadFile(filepath.Join(dir, name))
+	path, found := findPlanDoc(r, s.planDocBase(r), name)
+	if !found {
+		return "", fmt.Errorf("doc not generated yet: %s", name)
+	}
+	body, err := os.ReadFile(path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return "", fmt.Errorf("doc not generated yet: %s", name)
-		}
 		return "", err
 	}
 	return string(body), nil

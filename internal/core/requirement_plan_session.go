@@ -1,9 +1,9 @@
 package core
 
 import (
+	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -57,7 +57,11 @@ func IsPlanSessionTask(t *model.Task) bool {
 // ssdd-5：**提问不是完成**。信息不足时先按默认值起草、把不确定项写进「未定问题」，
 // 禁止把口径问题丢给用户就结束这一轮 —— 那样任务会被判 failed（零文档），
 // 而不是 completed：状态刷成完成、实际一步没走，人只能翻目录才发现。
-const planCharterMarker = "<!-- charter: ssdd-5 -->"
+// ssdd-6：文档落点从 .pieqi/requirements/<id8>/ 改为 docs/changes/<分支短名>/，
+// 且规划会话在**需求分支的 worktree** 里跑。旧位置是 gitignored 的私货，文档进不了
+// review、也带不上分支；新位置是入库产物，所以每章定稿要提交一次。路径与 cwd 都变了，
+// 老会话的 prompt 里写死的是旧路径 —— 必须换 marker 另起一条，否则会往旧目录继续写。
+const planCharterMarker = "<!-- charter: ssdd-6 -->"
 
 // PlanDocNames 四份文档的落盘名与用途（顺序＝四章顺序）。
 //
@@ -74,12 +78,52 @@ var planChapterNames = []string{
 	"Split · 拆票与执行图",
 }
 
-// PlanDocsDir 规划文档的目录（相对项目根）。
+// PlanDocsDir 规划文档的目录（相对**需求 worktree 根**；也是相对项目根的同一路径）。
 //
-// 放 .pieqi/requirements/<id8>/ 与 preview 同一套约定：不污染仓库、不进 git，
-// 但 agent 在会话里用绝对路径就能读写 —— 票执行期要引用这几份文档时也走绝对路径。
-func PlanDocsDir(requirementID string) string {
-	id := strings.TrimSpace(requirementID)
+// 落 docs/changes/<分支短名>/ —— 四份文档属于这条需求的交付物，要能 review、能回溯、
+// 能随需求分支一起走，所以放在入库目录里，而不是 .pieqi/ 那种运行时目录。
+// 目录名取分支名**末段**：feature/20261130/sta-v1 → sta-v1。带斜杠会把目录拆成
+// 多层（feature/20261130/sta-v1 每个层次里只有一个子目录），末段就是这条需求的
+// 业务短名，扫起来最直观。
+//
+// ★ 同一仓库里两条需求撞了同一个短名，说明分支命名本身撞了 —— 先在分支名上解决，
+// 不要在这里加 id 后缀：否则同一条需求的目录会随分支登记/改名漂移。
+func PlanDocsDir(r *model.Requirement) string {
+	if r == nil {
+		return "docs/changes/unknown"
+	}
+	return "docs/changes/" + planDocsSlug(r.IntegrationBranch)
+}
+
+// planDocsSlug 分支名 → 目录名：取末段并清掉文件系统不友好字符。
+func planDocsSlug(branch string) string {
+	b := strings.TrimSpace(branch)
+	if i := strings.LastIndex(b, "/"); i >= 0 {
+		b = b[i+1:]
+	}
+	var sb strings.Builder
+	for _, c := range b {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-', c == '_', c == '.':
+			sb.WriteRune(c)
+		default:
+			sb.WriteByte('-')
+		}
+	}
+	out := strings.Trim(sb.String(), "-.")
+	if out == "" {
+		return "unknown"
+	}
+	return out
+}
+
+// legacyPlanDocsDir 旧落点（2026-11-30 之前的需求文档在这里）。
+//
+// 保留为**只读回退**：改路径那天已经写完四章的需求不该因为搬家而「文档全丢」。
+// 不做自动搬迁 —— 搬迁要么动 git（旧目录是 gitignored，搬过去就成了待提交改动），
+// 要么在没人在场时替人判断，两件事都不该由读接口顺手做。
+func legacyPlanDocsDir(id string) string {
+	id = strings.TrimSpace(id)
 	if len(id) > 8 {
 		id = id[:8]
 	}
@@ -130,7 +174,16 @@ func (s *RequirementStore) StartPlanSession(requirementID, agentName, modelName 
 		return latest, nil
 	}
 
-	prompt := buildPlanSessionPrompt(r)
+	// 文档落 docs/changes/<分支短名>/，而且要落在**需求分支**上（能 review、能随分支走）。
+	// 所以规划会话不再在项目主工作区里写字，而是先在需求分支上开一个 worktree：
+	// 主工作区写的话，文档会以未跟踪身份躺在别人的检出里；一旦分支里也提交了同名文件，
+	// 合并就报 untracked would be overwritten（这个仓库踩过，见 RunRepoPreflight 注释）。
+	r, wt, err := s.ensurePlanWorkspace(r)
+	if err != nil {
+		return nil, err
+	}
+
+	prompt := buildPlanSessionPrompt(r, wt)
 	task := &model.Task{
 		ID:            uuid.New().String(),
 		Source:        model.SourceHTTP,
@@ -138,7 +191,7 @@ func (s *RequirementStore) StartPlanSession(requirementID, agentName, modelName 
 		RequirementID: requirementID,
 		ProjectID:     r.ProjectID,
 		ProjectPath:   r.ProjectPath,
-		WorktreePath:  r.ProjectPath, // 规划不建 worktree：这一阶段只写文档，不碰代码
+		WorktreePath:  wt, // 需求分支的检出；规划只写文档、不碰代码
 		Prompt:        prompt,
 		Title:         planSessionTitlePrefix + " " + truncateRunes(r.Title, 40),
 		Role:          model.RoleDesign,
@@ -151,11 +204,54 @@ func (s *RequirementStore) StartPlanSession(requirementID, agentName, modelName 
 		return nil, err
 	}
 	now := time.Now()
-	_, _ = s.Update(requirementID, func(req *model.Requirement) bool {
-		appendReqEvent(req, model.ReqEventStatus, "plan session started "+got.ID, "", now)
+	_, _ = s.Update(requirementID, func(x *model.Requirement) bool {
+		appendReqEvent(x, model.ReqEventStatus, "plan session started "+got.ID, "", now)
 		return true
 	})
 	return got, nil
+}
+
+// ensurePlanWorkspace 准备规划工作区，返回（最新的需求记录, worktree 绝对路径）。
+//
+// 两件事必须一起做，因为文档目录名**由分支名派生**：
+//   - 分支没登记就先派生一个并落库（否则下次调用换了一天就换了个目录名，
+//     已写好的文档在旧目录里成孤儿）；
+//   - 分支存在后再在它上面开 worktree —— 顺序反了 git worktree add 会失败。
+func (s *RequirementStore) ensurePlanWorkspace(r *model.Requirement) (*model.Requirement, string, error) {
+	if r == nil {
+		return nil, "", fmt.Errorf("requirement required")
+	}
+	if strings.TrimSpace(r.ProjectPath) == "" {
+		return nil, "", fmt.Errorf("requirement has no project path")
+	}
+	branch := strings.TrimSpace(r.IntegrationBranch)
+	if branch == "" {
+		branch = IntegrationBranchName(r.ID)
+	}
+	if err := EnsureIntegrationBranch(context.Background(), r.ProjectPath, branch); err != nil {
+		return nil, "", fmt.Errorf("准备需求分支 %s 失败：%w —— 需求文档要落在需求分支上"+
+			"（docs/changes/<分支短名>/），仓库至少要有一次提交", branch, err)
+	}
+	if strings.TrimSpace(r.IntegrationBranch) == "" {
+		updated, uerr := s.Update(r.ID, func(x *model.Requirement) bool {
+			if strings.TrimSpace(x.IntegrationBranch) != "" {
+				return false // 并发下别人先登记了，以库里为准
+			}
+			x.IntegrationBranch = branch
+			return true
+		})
+		if uerr != nil {
+			return nil, "", fmt.Errorf("persist integration branch: %w", uerr)
+		}
+		if updated != nil {
+			r = updated
+		}
+	}
+	wt, err := EnsureRequirementWorktree(context.Background(), r.ProjectPath, strings.TrimSpace(r.IntegrationBranch))
+	if err != nil {
+		return nil, "", fmt.Errorf("prepare requirement worktree: %w", err)
+	}
+	return r, wt, nil
 }
 
 // PlanContinuePrompt 复用一个**已结束**的规划会话时，续问那一轮的输入。
@@ -211,9 +307,9 @@ func (s *RequirementStore) PlanContinuePrompt(requirementID string) (string, err
 // 回头改需求，四份文档写成了四份笔记。
 //
 // 口径与 docs/notes/ssdd-chapters.md 一一对应，改那边就要改这里（反之亦然）。
-func buildPlanSessionPrompt(r *model.Requirement) string {
+func buildPlanSessionPrompt(r *model.Requirement, worktree string) string {
 	var b strings.Builder
-	dir := PlanDocsDir(r.ID)
+	dir := PlanDocsDir(r)
 	b.WriteString(planCharterMarker + "\n")
 	b.WriteString("你是这条需求的规划负责人。按 SSDD 推四章：Intent → Requirement → Design → Split。\n")
 	b.WriteString("四章都在这条会话里走，一章一份文档，不要另开会话。\n")
@@ -225,7 +321,9 @@ func buildPlanSessionPrompt(r *model.Requirement) string {
 	if strings.TrimSpace(r.Body) != "" {
 		b.WriteString("说明：\n" + r.Body + "\n")
 	}
-	b.WriteString("项目路径（cwd）：" + r.ProjectPath + "\n")
+	b.WriteString("工作目录（cwd）：" + worktree + "\n")
+	b.WriteString("这是需求分支 " + strings.TrimSpace(r.IntegrationBranch) + " 的检出，不是项目主工作区。" +
+		"文档写在这里才会随分支走；主工作区那边保持干净，别去动它。\n")
 	if r.Preflight != nil {
 		if probs := r.Preflight.Problems(); len(probs) > 0 {
 			b.WriteString("仓库体检（建需求时自动跑的，必须在本章「仓库就绪度」里处理）：\n")
@@ -236,7 +334,15 @@ func buildPlanSessionPrompt(r *model.Requirement) string {
 			b.WriteString("仓库体检：通过（分支 " + r.Preflight.Branch + "）\n")
 		}
 	}
-	b.WriteString(fmt.Sprintf("文档目录（相对项目根）：%s，四份文档都写在这里。\n\n", dir))
+	b.WriteString(fmt.Sprintf("文档目录（相对 cwd）：%s，四份文档都写在这里。\n", dir))
+	b.WriteString("每章定稿后把文档提交进当前分支（这是入库产物，别人要能 review）：" +
+		"git add " + dir + " && git commit -m \"docs(" + planDocsSlug(r.IntegrationBranch) + "): <章名>\"。" +
+		"提交若被审批拦下，就停下等人放行，不要跳过。\n")
+	if legacy := legacyPlanDocsDir(r.ID); legacy != "" {
+		b.WriteString("如果旧位置 " + legacy + " 里已有文档（这条需求是在改目录之前开始的），" +
+			"先用 Read 读出、原样写到新目录，再从新目录继续；不要在两处各写一半。\n")
+	}
+	b.WriteString("\n")
 
 	b.WriteString(`## 四章（顺序固定，一章一份文档）
 
@@ -251,8 +357,10 @@ func buildPlanSessionPrompt(r *model.Requirement) string {
   判断一个**已经存在**的东西是否合理，永远属于规划；执行期只落笔已定结论。
 - 本项目适配性：可做 / 有条件做（条件是什么）/ 不该做（为什么）
 - **仓库就绪度**：本项目能不能承接这条需求的交付。上面给了体检结果（无提交 / 未跟踪 /
-  未提交改动 / 无远端）。有阻塞项就在本章写清「先做什么」（例如先把现有代码提交成基线），
-  不要留给执行期去撞 —— 交付末期才发现「代码从没进过 git」，等于整轮白做。
+  未提交改动 / 无远端 / 运行时目录没被忽略）。有阻塞项就在本章写清「先做什么」
+  （例如先把现有代码提交成基线），不要留给执行期去撞 —— 交付末期才发现「代码从没进过 git」，
+  等于整轮白做。「.pieqi/」或「.worktrees/」没被忽略时也一样：里面的产物会进 git status，
+  把累计改动算成代码、并挡住合并前的脏检查；给出一条本地修复命令即可，不要自己动手改对方的 git 配置。
 - 范围（做什么、明确不做）、术语表、未定问题
 本章**不写 AC、不写 UserCase、不写技术方案、不拆票** —— AC 要从用例派生，
 诉求阶段写出来的 AC 全是拍的。
@@ -349,12 +457,13 @@ UC 标题用「### UC-n 名称」起一行；AC 用「- **AC-n.m** 一句话」�
   确实需要人拍板的，可以一次问最关键的 1–3 个，但**问完这一轮仍要落盘一版**。
   只提问、不写文件 = 没交付：系统会把这种收尾判成失败（零文档），不是完成。
 - 不要替用户编造业务规则：能靠「默认值 + 标注待确认」推进就推进；编造指的是把猜测写成定论。
-- 规划期**不改代码、不建 worktree、不跑构建**。
+- 规划期**不改代码、不为票建 worktree、不跑构建**。文档就写在当前 worktree 里，
+  它是需求分支的检出，不是你该往里加实现的地方。
 - 用户可以直接让你改某一章的一句话：改完把那份文档重新写一遍。
 `)
 
 	b.WriteString("\n## 现在的情况\n")
-	for _, line := range planDocsSnapshot(r) {
+	for _, line := range planDocsSnapshot(r, worktree) {
 		b.WriteString("- " + line + "\n")
 	}
 	var acCount, deferred, withUC int
@@ -388,11 +497,19 @@ UC 标题用「### UC-n 名称」起一行；AC 用「- **AC-n.m** 一句话」�
 //
 // 不给这一段 agent 就只会从 Intent 讲起，用户明明已经写到 Design 了还要被问一遍
 // 业务诉求 —— 这是「流程不清晰」最具体的体感来源。
-func planDocsSnapshot(r *model.Requirement) []string {
-	dir := filepath.Join(r.ProjectPath, filepath.FromSlash(PlanDocsDir(r.ID)))
+//
+// 读的是**候选路径链**（worktree → 主工作区 → 旧目录），不是单一目录：
+// 存量需求的文档还在 .pieqi/requirements/<id8>/ 里，按单一目录读会报「全部未生成」，
+// agent 于是从第 1 章重写一遍。
+func planDocsSnapshot(r *model.Requirement, worktree string) []string {
 	out := make([]string, 0, len(PlanDocNames))
 	for _, name := range PlanDocNames {
-		body, err := os.ReadFile(filepath.Join(dir, name))
+		path, ok := findPlanDoc(r, worktree, name)
+		if !ok {
+			out = append(out, name+"：未生成")
+			continue
+		}
+		body, err := os.ReadFile(path)
 		if err != nil {
 			out = append(out, name+"：未生成")
 			continue
@@ -428,7 +545,10 @@ func (tr *TaskRunner) syncPlanDocsAfterTurn(t *model.Task) {
 		}
 		return
 	}
-	if res == nil || tr.logger == nil {
+	if res == nil {
+		return
+	}
+	if tr.logger == nil {
 		return
 	}
 	tr.logger.Info("plan docs synced",

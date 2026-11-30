@@ -1117,9 +1117,22 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 		}
 	}
 
-	if tr.cleanupWorktrees {
+	if tr.cleanupWorktrees && !keepsRequirementWorktree(task) {
 		_ = tr.wm.Cleanup(context.Background(), project, task.ID, task.WorktreePath)
 	}
+}
+
+// keepsRequirementWorktree 规划会话的 worktree 不能随回合/会话结束被清掉。
+//
+// 它和任务 worktree 不是一回事：任务 worktree 装的是「这一轮的代码产出」，
+// 收尾可弃；规划会话的 worktree 是**需求分支的检出**，四份需求文档就写在里面
+// （docs/changes/<短名>/），`git worktree remove --force` 会把未提交的文档一起删掉。
+// 这类 worktree 只由 /cleanup 回收（任务收尾 + 无未提交 + 分支已合入三条都成立才删）。
+func keepsRequirementWorktree(t *model.Task) bool {
+	if t == nil || !IsPlanSessionTask(t) {
+		return false
+	}
+	return t.WorktreePath != "" && t.WorktreePath != t.ProjectPath
 }
 
 // runACP ACP 路径（Task 4.4）：建 worktree（复用 run 逻辑）-> AgentManager.Open ->
@@ -1610,6 +1623,12 @@ func (tr *TaskRunner) onAgentSessionClosed(taskID, reason string) {
 	}
 	t, ok := tr.store.Get(taskID)
 	if !ok || t == nil || t.WorktreePath == "" || t.WorktreePath == t.ProjectPath {
+		return
+	}
+	// 规划会话的 worktree 里放着需求文档，不随会话关闭删除（见 keepsRequirementWorktree）。
+	if keepsRequirementWorktree(t) {
+		tr.logger.Info("skip worktree cleanup: requirement worktree holds plan docs",
+			zap.String("task", taskID), zap.String("trigger", reason), zap.String("path", t.WorktreePath))
 		return
 	}
 	if !shouldDiscardWorktreeOnSessionClose(t, reason) {
