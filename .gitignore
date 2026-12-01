@@ -209,3 +209,12 @@ web/test-results/
 # agent 协作指南（AGENTS.md）**入库**：README / docs 都以它为入口，
 # 且 git worktree、CI、别人的 clone 里都必须能读到同一份规则。
 # 早前「本机维护、不入库」的约定已于 2026-10-29 撤销（见该提交说明）。
+
+# 原型验证截图（可重跑 _verify 脚本再生，不入库）
+docs/ui-design/prototype/_shots/
+
+# 章程草稿（改章程时的中间稿，正式章程以代码里的 raw string 为准）
+/build/charter-*.md
+
+# 外部工具产物
+/.wbapp_*.genie

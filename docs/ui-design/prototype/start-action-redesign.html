@@ -1,0 +1,1079 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>开工交互改造 · 高保真原型</title>
+<style>
+  :root{
+    --surface:#ffffff; --surface-subtle:#f7f6f3; --surface-muted:#efece5;
+    --border:#e6e4de; --border-strong:#c9c6bd;
+    --text:#2c2c2a; --text2:#5f5e5a; --text3:#888780;
+    --accent:#7f77dd; --accent-hover:#6a61cf; --accent-weak:rgba(127,119,221,.09);
+    --warning:#ba7517; --warn-bg:#faeeda; --warn-border:rgba(186,117,23,.3);
+    --success:#3b6d11; --ok-bg:#eaf3de; --ok-border:rgba(59,109,17,.28);
+    --error:#a32d2d; --error-bg:#fcebeb; --error-border:rgba(163,45,45,.28);
+    --radius:8px; --radius-lg:12px;
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  }
+  html[data-theme="dark"]{
+    --surface:#1c1b19; --surface-subtle:#232220; --surface-muted:#2b2a27;
+    --border:#37352f; --border-strong:#4a4740;
+    --text:#eceae5; --text2:#b4b2a9; --text3:#888780;
+    --accent:#a39cf0; --accent-hover:#b5aef7; --accent-weak:rgba(163,156,240,.13);
+    --warning:#e8a54a; --warn-bg:rgba(186,117,23,.14); --warn-border:rgba(232,165,74,.4);
+    --success:#97c459; --ok-bg:rgba(59,109,17,.16); --ok-border:rgba(151,196,89,.35);
+    --error:#f09595; --error-bg:rgba(163,45,45,.16); --error-border:rgba(240,149,149,.35);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--surface-subtle);color:var(--text);font-size:13px;line-height:1.6}
+  button{font:inherit;cursor:pointer}
+
+  .console{
+    position:sticky;top:0;z-index:20;background:var(--surface);border-bottom:1px solid var(--border);
+    padding:12px 20px;display:flex;flex-wrap:wrap;gap:14px;align-items:center;
+  }
+  .console .brand{font-weight:600;font-size:14px;margin-right:6px}
+  .console .grp{display:flex;gap:5px;align-items:center}
+  .console .lb{font-size:11px;color:var(--text3);margin-right:2px}
+  .console .pill{
+    border:1px solid var(--border);background:var(--surface);color:var(--text2);
+    padding:5px 11px;border-radius:999px;font-size:12px;transition:all .15s;
+  }
+  .console .pill:hover{border-color:var(--accent);color:var(--accent)}
+  .console .pill.on{background:var(--accent);border-color:var(--accent);color:#fff}
+  .console .spacer{flex:1}
+  .console .toggle{
+    border:1px solid var(--border);background:var(--surface);color:var(--text2);
+    padding:5px 10px;border-radius:6px;font-size:12px;
+  }
+
+  .stage{padding:22px;display:flex;justify-content:center}
+  .frame{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);overflow:hidden}
+  .frame.desktop{width:100%;max-width:1000px}
+  .frame.mobile{width:390px;flex:none}
+
+  .ap-top{display:flex;align-items:center;gap:10px;padding:9px 16px;border-bottom:1px solid var(--border);min-height:44px;font-size:13px}
+  .ap-top .crumb{color:var(--text3);border:0;background:none;padding:0;font:inherit}
+  .ap-top .ttl{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+  .ap-top{position:relative}
+  .ap-top .sp{margin-left:auto;display:flex;gap:10px;color:var(--text2);font-size:12px;white-space:nowrap;align-items:center}
+  .morebtn{border:1px solid var(--border);background:var(--surface);color:var(--text2);border-radius:6px;padding:2px 9px;font-size:14px;line-height:1.2}
+  .morebtn:hover{border-color:var(--border-strong);color:var(--text)}
+  .moremenu{position:absolute;right:14px;top:40px;z-index:10;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:4px;display:flex;flex-direction:column;min-width:136px}
+  .moremenu[hidden]{display:none}
+  .moremenu button{border:0;background:none;text-align:left;padding:7px 10px;font-size:12.5px;color:var(--text2);border-radius:5px}
+  .moremenu button:hover{background:var(--surface-muted);color:var(--text)}
+  .muted{font-size:12px;color:var(--text3)}
+  .dangerbox{margin-top:8px;padding:9px 11px;border:1px solid var(--error-border);background:var(--error-bg);border-radius:8px;font-size:12px;color:var(--text);display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .dangerbox[hidden]{display:none}
+
+  .rbn{display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:10px 12px;align-items:start;padding:12px 16px 12px 13px;border-bottom:1px solid var(--border);border-left:3px solid var(--border-strong)}
+  .rbn.you{border-left-color:var(--warning);background:var(--warn-bg)}
+  .rbn.ok{border-left-color:var(--success);background:var(--ok-bg)}
+  .rbn.bad{border-left-color:var(--error);background:var(--error-bg)}
+  .rbn.run{border-left-color:var(--accent);background:var(--accent-weak)}
+  .rbn .ic{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;color:#fff;font-size:12px;font-weight:600;background:var(--border-strong);margin-top:1px}
+  .rbn.you .ic{background:var(--warning)} .rbn.ok .ic{background:var(--success)}
+  .rbn.bad .ic{background:var(--error)} .rbn.run .ic{background:var(--accent)}
+  .rbn .l1{font-weight:600;font-size:13px}
+  .rbn.you .l1{color:var(--warning)} .rbn.ok .l1{color:var(--success)} .rbn.bad .l1{color:var(--error)}
+  .rbn .l2{font-size:11.5px;color:var(--text2);margin-top:1px}
+  .rbn .ac{display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap}
+
+  .blockers{grid-column:2/-1;border:1px solid var(--warn-border);background:var(--surface);border-radius:8px;padding:9px 11px;margin-top:2px}
+  .blockers ul{margin:0;padding-left:18px;color:var(--text2);font-size:12px}
+  .blockers li{margin:2px 0}
+
+  .steps{grid-column:2/-1;display:flex;flex-direction:column;gap:3px;margin-top:2px}
+  .st{display:flex;gap:8px;align-items:flex-start;font-size:12px;color:var(--text2)}
+  .st .i{width:16px;height:16px;border-radius:50%;border:1px solid var(--border-strong);display:grid;place-items:center;font-size:10px;flex:none;margin-top:2px}
+  .st.ok .i{background:var(--success);border-color:var(--success);color:#fff}
+  .st.bad .i{background:var(--error);border-color:var(--error);color:#fff}
+  /* 被前面步骤挡住的步骤：中性灰，不冒充失败 */
+  .st.skip{color:var(--text3)}
+  .st.skip .i{color:var(--text3)}
+
+  .btn{border-radius:8px;padding:7px 15px;font-size:13px;font-weight:500;border:1px solid transparent;transition:background .12s,border-color .12s;white-space:nowrap;background:transparent;color:var(--text)}
+  .btn.primary{background:var(--accent);color:#fff}
+  .btn.primary:hover:not(:disabled){background:var(--accent-hover)}
+  .btn.danger{background:var(--error);color:#fff}
+  .btn.danger:hover:not(:disabled){filter:brightness(1.06)}
+  .btn.ghost{border-color:var(--border);color:var(--text2);background:var(--surface)}
+  .btn.ghost:hover{border-color:var(--border-strong);color:var(--text)}
+  .btn.text{color:var(--text3);padding:7px 6px}
+  .btn.text:hover{color:var(--text)}
+  .btn:disabled{opacity:.42;cursor:not-allowed}
+  .btn.sm{padding:5px 11px;font-size:12px}
+
+  .cvtabs{display:flex;gap:2px;border-bottom:1px solid var(--border);padding:0 16px;overflow-x:auto;align-items:stretch}
+  .cvtabs button{border:0;background:none;color:var(--text3);padding:11px 10px;font-size:13px;border-bottom:2px solid transparent;white-space:nowrap}
+  .cvtabs button.on{color:var(--text);font-weight:600;border-bottom-color:var(--accent)}
+
+  /* ---- 阶段轨：概览页的态势层，四段各带独立计量单位，不做百分比 ---- */
+  .rail{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px;padding:10px 16px;border-bottom:1px solid var(--border);background:var(--surface)}
+  .rtile{display:flex;flex-direction:column;gap:1px;text-align:left;border:1px solid var(--border);border-radius:8px;padding:7px 9px;background:var(--surface);cursor:pointer;transition:border-color .12s,background .12s;min-width:0;min-height:56px;font:inherit}
+  .rtile:hover{border-color:var(--border-strong)}
+  .rtile .rl{display:flex;align-items:center;gap:4px;font-size:11px;color:var(--text3);line-height:1.3}
+  .rtile .rdot{width:6px;height:6px;border-radius:50%;background:var(--border-strong);flex:none}
+  .rtile .rn{font-weight:600;font-size:12.5px;line-height:1.35;margin-top:1px}
+  .rtile .rs{font-size:11.5px;color:var(--text2);line-height:1.35}
+  .rtile:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .rtile.done{background:var(--surface-subtle)}
+  .rtile.done .rdot{background:var(--success)} .rtile.done .rl{color:var(--success)}
+  /* att 不铺底色：横幅已经整条琥珀了，再铺一块就成了两块重色抢注意力。
+     这里只给左竖条 + 琥珀状态词，指示「这一段在等你」但不去抢横幅的位。 */
+  .rtile.att{border-color:var(--warn-border);background:var(--surface);box-shadow:inset 3px 0 0 var(--warning)}
+  .rtile.att .rdot{background:var(--warning)} .rtile.att .rl{color:var(--warning)}
+  .rtile.cur{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+  .rtile.cur .rdot{background:var(--accent)} .rtile.cur .rl{color:var(--accent)}
+  .rtile.todo{border-style:dashed;background:transparent}
+  .rtile.todo .rn,.rtile.todo .rs{color:var(--text3)}
+  .rtile.bad{border-color:var(--error-border);background:var(--error-bg)}
+  .rtile.bad .rdot{background:var(--error)} .rtile.bad .rl{color:var(--error)}
+
+  /* ---- 行动区：概览页里唯一说「现在点哪个」的地方，紧跟在阶段轨下面 ----
+     动作入口不再飘到页面最顶上重复一遍：概览页看得到轨，就在轨下面直接给按钮。
+     其他 tab 看不到轨，才用一条「回概览」提示兜底（非概览页恒无主按钮）。 */
+  .oact{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:8px 10px;align-items:start;
+    padding:11px 16px 11px 13px;border-bottom:1px solid var(--border);
+    border-left:3px solid var(--border-strong);background:var(--surface)}
+  .oact.you{background:var(--warn-bg);border-left-color:var(--warning)}
+  .oact.ok{background:var(--ok-bg);border-left-color:var(--success)}
+  .oact.bad{background:var(--error-bg);border-left-color:var(--error)}
+  .oact .ic{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;color:#fff;
+    font-size:11px;font-weight:600;background:var(--border-strong);margin-top:1px}
+  .oact.you .ic{background:var(--warning)} .oact.ok .ic{background:var(--success)}
+  .oact.bad .ic{background:var(--error)}
+  .oact .l1{font-weight:600;font-size:13px}
+  .oact.you .l1{color:var(--warning)} .oact.ok .l1{color:var(--success)} .oact.bad .l1{color:var(--error)}
+  .oact .l2{font-size:11.5px;color:var(--text2);margin-top:1px}
+  .oact .ac{display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap}
+  /* 行动区本身是染色的（琥珀/绿/红）：ghost 按钮在里面不该铺白底，
+     否则白块和主按钮一样重，又变成「两个按钮都像主按钮」 */
+  .oact .btn.ghost{background:transparent}
+  /* L1 状态位：并入 tabs 行右端，零新增高度。无按钮、不染色。 */
+  .cvslot{margin-left:auto;display:flex;align-items:center;gap:10px;font-size:12px;color:var(--text2);white-space:nowrap;padding-left:12px}
+  .cvslot .sep{color:var(--border-strong)}
+  .tdot{width:7px;height:7px;border-radius:50%;flex:none;background:var(--border-strong)}
+  .tdot.run{background:var(--accent);animation:pulse 1.6s ease-in-out infinite}
+  .tdot.warn{background:var(--warning)} .tdot.ok{background:var(--success)} .tdot.bad{background:var(--error)}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+  @media (prefers-reduced-motion: reduce){ .tdot.run{animation:none} }
+  /* 开工回执（施工态）：从 tabs 行展开的一行细面板，不常驻 */
+
+  .body{padding:14px 16px;display:flex;flex-direction:column;gap:12px;background:var(--surface)}
+  .card{border:1px solid var(--border);border-radius:var(--radius-lg);overflow:hidden}
+  .card .ch{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:10px 13px;border-bottom:1px solid var(--border);background:var(--surface-subtle)}
+  .card .ch .t{font-weight:600}
+  .card .ch .r{font-size:11.5px;color:var(--text3)}
+  .card .cc{padding:12px 13px}
+  .card .cc p{margin:0 0 10px;color:var(--text2);font-size:12.5px}
+  .card .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+
+  .plancard{display:flex;gap:10px;align-items:center;border:1px solid var(--border);border-radius:var(--radius-lg);padding:11px 13px}
+  .plancard .t{font-weight:600}
+  .plancard .s{font-size:11px;color:var(--success);margin-left:6px}
+  .plancard .d{color:var(--text2);font-size:12px;margin-top:2px}
+
+
+  .checkline{display:flex;gap:6px 14px;flex-wrap:wrap;font-size:12px;color:var(--text2);margin-bottom:10px}
+  .checkline .ick{display:inline-flex;align-items:baseline;gap:5px;white-space:nowrap}
+  .checkline .sep{color:var(--text3)}
+  .checkline .ck{color:var(--success)}
+  .checkline .no{color:var(--error)}
+  .checkline .warn{color:var(--warning)}
+
+  .composer{border:1px solid var(--border);border-radius:var(--radius-lg);padding:10px}
+  .composer .ta{width:100%;min-height:38px;border:1px solid var(--border);border-radius:8px;padding:8px;color:var(--text3);font-size:12.5px;resize:none;background:var(--surface)}
+  .composer .cr{display:flex;gap:6px;align-items:center;margin-top:8px;flex-wrap:wrap}
+  .chip{border:1px solid var(--border);border-radius:5px;padding:2px 7px;font-size:11px;color:var(--text3);background:var(--surface)}
+  .cvsend{margin-left:auto;width:26px;height:26px;border-radius:6px;background:var(--accent);color:#fff;display:grid;place-items:center;border:0}
+
+  /* 输入框身份 */
+  .composer .hd{font-size:12.5px;font-weight:600;color:var(--text);margin-bottom:2px}
+  .composer .sub{font-size:11.5px;color:var(--text2);margin-bottom:8px}
+  .composer .ta:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-weak)}
+  .composer.collapsed{display:flex;align-items:center;gap:10px;padding:9px 12px}
+  .composer .asbtn{border:1px dashed var(--border-strong);background:transparent;color:var(--text2);padding:6px 11px;border-radius:6px;font-size:12px}
+  .composer .asbtn:hover{border-color:var(--accent);color:var(--accent)}
+  .composer .hint{font-size:11.5px;color:var(--text3)}
+  .readonly-note{border:1px solid var(--border);border-radius:var(--radius-lg);padding:12px;background:var(--surface-subtle);color:var(--text3);font-size:12px}
+  .chat{display:flex;flex-direction:column;gap:9px}
+  .msg{border:1px solid var(--border);border-radius:10px;padding:8px 11px;background:var(--surface-subtle);font-size:12.5px;color:var(--text2);max-width:86%}
+  .msg.me{align-self:flex-end;background:var(--accent-weak);border-color:var(--accent);color:var(--text)}
+  .msg .who{font-size:11px;color:var(--text3);margin-bottom:3px}
+
+  .note{font-size:11.5px;color:var(--text3);margin-top:8px}
+
+  /* ---- 需求文档 tab：文件条 + 只读正文 ----
+     tasks.md 的「家」在需求文档 tab，所以概览页行动区的「看 tasks.md」是一个真的跳转，
+     不是抽屉、也不是弹窗——同一份文档只有一处正文，别的地方只给链接。 */
+  .filebar{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+  .fchip{border:1px solid var(--border);background:var(--surface);color:var(--text2);border-radius:6px;padding:4px 9px;font-size:12px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  .fchip:hover{border-color:var(--border-strong);color:var(--text)}
+  .fchip.on{border-color:var(--accent);color:var(--accent);background:var(--accent-weak)}
+  /* 不锁 max-height：文档页是一页正文，内容多就整页滚；
+     锁高会在中途把表格切一半，看起来像渲染坏了。 */
+  .md{border:1px solid var(--border);border-radius:8px;padding:12px 14px;background:var(--surface-subtle)}
+  .md h2{font-size:13.5px;font-weight:600;margin:0 0 10px;color:var(--text)}
+  .md h3{font-size:12.5px;font-weight:600;margin:14px 0 6px;color:var(--text)}
+  .md h3:first-child,.md h2:first-child{margin-top:0}
+  .md p{margin:0 0 8px;font-size:12.5px;color:var(--text2)}
+  .md ul{margin:0 0 8px;padding-left:18px;font-size:12.5px;color:var(--text2)}
+  .md li{margin:2px 0}
+  .md table{margin:2px 0 10px;min-width:420px}
+  .fchip:focus-visible,.rtile:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+  /* ---- 任务 tab：节点/票表 ---- */
+  .tblwrap{overflow-x:auto;border:1px solid var(--border);border-radius:8px}
+  .tbl{width:100%;border-collapse:collapse;font-size:12px;min-width:440px}
+  .tbl th{text-align:left;font-weight:600;color:var(--text3);padding:6px 9px;border-bottom:1px solid var(--border);font-size:11px;white-space:nowrap;background:var(--surface-subtle)}
+  .tbl td{padding:7px 9px;border-bottom:1px solid var(--border);color:var(--text2);vertical-align:top}
+  .tbl tr:last-child td{border-bottom:0}
+  .tbl .id{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;color:var(--text3);white-space:nowrap}
+  .tbl .ok{color:var(--success)} .tbl .run{color:var(--accent)}
+  .tbl .bad{color:var(--error)} .tbl .q{color:var(--text3)}
+
+  .cvtabs .tn{font-size:11px;color:var(--text3);margin-left:3px}
+  .cvtabs button.on .tn{color:var(--accent)}
+
+  /* ---- 空态：一个页面还没东西时，说清「等什么」并给一条去的路 ---- */
+  .empty{display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding:18px 4px}
+  .empty .et{font-size:13px;font-weight:600;color:var(--text)}
+  .empty .es{font-size:12px;color:var(--text3);max-width:46ch;line-height:1.6}
+  .empty .btn{margin-top:6px}
+
+  /* 后端码跟在人话后面，用间距与淡色降一级；小屏允许换行，别把一行撑爆 */
+  .blockers .bcode{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    font-size:10.5px;color:var(--text3);margin-left:6px;opacity:.8}
+
+  /* 表行可点（真机上打开票详情）：悬停给反馈，别让「点一行看…」变成空话 */
+  .tbl .trow{cursor:pointer}
+  .tbl .trow:hover td{background:var(--surface-subtle)}
+
+  /* ---- 交付 tab：验收行（右对齐状态，不用圆点冒充复选框） ---- */
+  .acrow{display:grid;grid-template-columns:64px minmax(0,1fr) auto;gap:8px;align-items:baseline;
+    font-size:12.5px;color:var(--text2);padding:7px 0;border-bottom:1px dashed var(--border)}
+  .acrow:last-child{border-bottom:0}
+  .acid{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;color:var(--text3)}
+  .acst{font-size:11.5px;color:var(--text3)}
+
+  /* ---- 说明 tab：键值行 ---- */
+  .kv{display:grid;grid-template-columns:86px minmax(0,1fr);gap:6px 10px;font-size:12.5px;color:var(--text2);margin-bottom:8px}
+  .kv b{color:var(--text);font-weight:600}
+  /* 段点击后如果目标就是当前页，只做一次轻微回声，不做假跳转 */
+  .rtile.ping{box-shadow:inset 0 0 0 2px var(--accent);transition:box-shadow .2s}
+  .legend{font-size:11.5px;color:var(--text2);background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);padding:10px 14px;max-width:1000px;width:100%;margin:0 auto 22px}
+  .legend b{color:var(--text)}
+  .kbd{border:1px solid var(--border);border-radius:4px;padding:1px 5px;font-size:11px;color:var(--text2)}
+  @media(max-width:480px){
+    /* 手机上一张要横滚的表，右边两列等于不存在（且没有任何滚动提示）。
+       状态是这一页的第一信息，留下；角色/依赖是详情，进票详情看。 */
+    .tbl{min-width:0}
+    .tbl .c-role,.tbl .c-dep{display:none}
+    .tbl th,.tbl td{padding:7px 7px}
+    /* 文档正文里的表是 md 表格，列固定，只能靠缩字号 + 收列把它塞进来 */
+    .md table{min-width:0;font-size:11px}
+    .md td,.md th{padding:5px 6px}
+    .md .c-opt{display:none}
+  }
+  @media(max-width:720px){
+    .console{padding:10px 12px;gap:8px}
+    .stage{padding:12px}
+    .frame.mobile{width:100%;max-width:390px}
+    .rbn{grid-template-columns:22px minmax(0,1fr);padding:11px 13px 11px 10px}
+    .rbn .ac{grid-column:2/-1;justify-content:flex-start}
+    /* 兜底提示里的按钮是按宽度自适应的次级出口：拉满整行会让它看起来像主按钮，
+       而「非概览页恒无主按钮」正是这套方案的红线。 */
+    .rbn .ac .btn{flex:0 0 auto;min-height:34px}
+    .blockers,.steps{grid-column:2/-1}
+    /* 390px 下 tabs 行放不下状态位（实测会被挤出右缘、要横向滚才看见）：
+       让状态位独占一段，排在 tabs 之上。仍是细条，比横幅省一半高度。 */
+    .cvtabs{flex-wrap:wrap;overflow-x:visible}
+    .cvslot{flex:0 0 100%;order:-1;margin-left:0;padding:7px 0;border-bottom:1px solid var(--border);
+      font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .cvtabs button{padding:10px 8px}
+    .card .ch .r{max-width:54%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .kv{grid-template-columns:78px minmax(0,1fr)}
+    /* 横滚会把第一个文件切掉半个词（看起来像渲染坏了）；四份加起来两行放得下，直接换行 */
+    .filebar{flex-wrap:wrap;overflow:visible}
+    .fchip{flex:none}
+    /* 阶段轨在 390px 折成 2×2：四段等宽并排会把「验收合并」压到 3 字换行。
+       2×2 时两行各有各的内容高度，会一高一矮，用 min-height 锁成同一行高。 */
+    .rail{grid-template-columns:repeat(2,minmax(0,1fr));padding:9px 12px;gap:6px}
+    .rtile{padding:7px 8px;min-height:66px}
+    /* 行动区在 390px 折成两列：图标 + 文案，按钮整行铺开（40px 高） */
+    .oact{grid-template-columns:20px minmax(0,1fr);padding:10px 12px 10px 10px}
+    .oact .ac{grid-column:2/-1;justify-content:flex-start}
+    .oact .ac .btn{flex:1 1 auto;min-height:38px}
+    /* 次级是「看文档」这类文字链，不该跟主按钮平分宽度：给它整行，视觉上退一步 */
+    /* `.btn` 不是 flex 容器，右对齐只能靠 text-align */
+    .oact .ac .btn.text{flex:1 1 100%;min-height:0;padding:8px 2px;text-align:right}
+  }
+</style>
+</head>
+<body>
+
+<div class="console">
+  <span class="brand">开工交互改造 · 原型</span>
+  <div class="grp">
+    <span class="lb">状态</span>
+    <button class="pill on" data-state="writing">写作中</button>
+    <button class="pill" data-state="ready">已就绪</button>
+    <button class="pill" data-state="blocked">门禁阻断</button>
+    <button class="pill" data-state="running">施工中</button>
+    <button class="pill" data-state="started" title="瞬态：这是施工中的 3 秒入场块，不是独立状态">开工回执 · 3s</button>
+    <button class="pill" data-state="failed">失败</button>
+  </div>
+  <div class="grp">
+    <span class="lb">页面</span>
+    <button class="pill on" data-page="req">概览</button>
+    <button class="pill" data-page="docs">需求文档</button>
+    <button class="pill" data-page="tasks">任务</button>
+    <button class="pill" data-page="delivery">交付</button>
+    <button class="pill" data-page="about">说明</button>
+    <button class="pill" data-page="session">会话流</button>
+  </div>
+  <div class="grp">
+    <span class="lb">视图</span>
+    <button class="pill on" data-view="desktop">桌面 1366</button>
+    <button class="pill" data-view="mobile">移动 390</button>
+  </div>
+  <span class="spacer"></span>
+  <button class="toggle" id="themeBtn">切换深浅色</button>
+</div>
+
+<div class="stage" id="stage"></div>
+<div class="legend" id="legend"></div>
+
+<script>
+/* 每个态拆成三块，各说一件事，不许互相复述：
+   ① S[state].slot —— 不需要你时，在 tabs 行右端报一句状态（零高度）
+   ② OACT[state]    —— 轮到你时，在概览页阶段轨下面直接给动作
+   ③ HINT[state]    —— 你在别的 tab 看不到轨时，用一条「回概览」提示兜底
+   概览页永远不出横幅：它已经有阶段轨 + 行动区，顶上再飘一条就是同一句话第二遍。 */
+const S = {
+  writing: { slot:{dot:'run', text:'正在写第 3 章 Design'} },
+  ready: {},
+  blocked: {},
+  running: { slot:{dot:'ok', text:'施工中 · 3 在跑 · 3 排队'} },
+  failed: {}
+  // started 不在这里：开工回执不是态，是 running 上的 3 秒入场块（见文件末尾的复用赋值）
+};
+
+const STEPS = [
+  {ok:true,t:'发布方案'},
+  {ok:true,t:'生成任务节点'},
+  {ok:true,t:'补齐 Agent'},
+  {ok:true,t:'启动 6 张票'}
+];
+
+/** 概览页行动区：每一态都在这一个固定位置回答「现在点哪个」。
+    不需要你的态（写作中 / 施工中）直接不渲染——它的可信度就来自「不该出现时真的不出现」；
+    施工态的「3 在跑 · 3 排队」阶段轨已经报过，行动区再说一遍就成了刚删掉的那条横幅。
+    动作入口只有这一个，所以下面卡片里不再出现第二个同源按钮。 */
+const OACT = {
+  ready:{tone:'you', icon:'·', l1:'可开工 · 6 个节点 / 6 张票',
+    acts:[{k:'primary',t:'确认并开始',id:'startMain'},{k:'text',t:'看 tasks.md',id:'openTasks'}]},
+  blocked:{tone:'you', icon:'!', l1:'有 1 项默认要你确认',
+    acts:[{k:'primary',t:'接受默认并继续',id:'startMain'},{k:'text',t:'看 tasks.md',id:'openTasks'}],
+    // 「人话 | 后端码」：用户先读到要确认什么，技术码留作诊断
+    blockers:['文件编码按 UTF-8 · agent 替你填的默认，需要你点头|assumption needs accepted_risk']},
+  // 回执只回答一件事：你刚才那一下生效了。进度归阶段轨，别在这里报第二遍数字。
+  started:{tone:'ok', icon:'✓', l1:'开工完成 · 6 张票已启动',
+    acts:[{k:'text',t:'收起',id:'startedDismiss'}],
+    steps:STEPS},
+  failed:{tone:'bad', icon:'!', l1:'开工失败 · 卡在「补齐 Agent」', l2:'重试只重跑这一步',
+    acts:[{k:'ghost',t:'设置 → Agent',st:'原型未覆盖：会跳到设置 → Agent 列表，换一个已装好的 CLI'},
+      {k:'primary',t:'重试这一步',id:'startRetry'}],
+    steps:[{ok:true,t:'发布方案'},{ok:true,t:'生成任务节点'},
+      {ok:false,t:'补齐 Agent',d:'首位 Agent 的二进制不存在'},
+      // 被前一步挡住 ≠ 自己失败：第四步压根没跑，用中性「未运行」
+      {skip:true,t:'启动 6 张票',d:'未运行'}]}
+};
+
+/** 非概览 tab 的兜底提示：只说「有事回概览」，绝不摆第二个动作按钮。 */
+const HINT = {
+  ready:{tone:'you', icon:'·', l1:'可开工 · 6 个节点 / 6 张票'},
+  blocked:{tone:'you', icon:'!', l1:'有 1 项默认要你确认'},
+  failed:{tone:'bad', icon:'!', l1:'开工失败 · 卡在「补齐 Agent」'}
+};
+
+/* 阶段轨：四段＝需求生命周期的四段，各带自己的计量单位（份 / 张 / 张 / 条）。
+   段态优先级：att > cur > done > todo；同一时刻最多一段 att。 */
+const RAIL = {
+  writing: [
+    {k:'cur',  name:'定方案',   sub:'文档 3/4'},
+    {k:'todo', name:'出票',     sub:''},
+    {k:'todo', name:'施工',     sub:''},
+    {k:'todo', name:'验收合并', sub:''}
+  ],
+  ready: [
+    {k:'done', name:'定方案',   sub:'文档 4/4'},
+    {k:'att',  name:'出票',     sub:'6 票待确认'},
+    {k:'todo', name:'施工',     sub:''},
+    {k:'todo', name:'验收合并', sub:''}
+  ],
+  blocked: [
+    {k:'done', name:'定方案',   sub:'文档 4/4'},
+    {k:'att',  name:'出票',     sub:'1 项门禁'},
+    {k:'todo', name:'施工',     sub:''},
+    {k:'todo', name:'验收合并', sub:''}
+  ],
+  running: [
+    {k:'done', name:'定方案',   sub:'文档 4/4'},
+    {k:'done', name:'出票',     sub:'6 节点 · 6 票'},
+    {k:'cur',  name:'施工',     sub:'3 在跑 · 3 排队'},
+    {k:'todo', name:'验收合并', sub:'0/6 已验'}
+  ],
+  // 这一态是「开工那四步失败」：票压根没起来，所以施工段报「0 张已起」。
+  // 早先写「1 张失败 · 5 在跑」是把票级失败混进了开工失败，两句话互相打脸。
+  failed: [
+    {k:'done', name:'定方案',   sub:'文档 4/4'},
+    {k:'done', name:'出票',     sub:'6 节点 · 6 票'},
+    {k:'bad',  name:'施工',     sub:'0 张已起'},
+    {k:'todo', name:'验收合并', sub:'0/6 已验'}
+  ]
+};
+
+let curState='writing', curView='desktop', curPage='req', dark=false;
+
+/** 概览页行动区：阶段轨下面那一行。整页唯一说「现在点哪个」的地方。
+    与旧横幅的区别：它长在内容里（看得出属于哪一段），不是飘在最顶上跨 tab 复读。 */
+function oact(){
+  const m=OACT[curState];
+  if(!m) return '';
+  // st = 原型未覆盖的出口：不给假反应，而是在 title 里说明点了会去哪
+  const a=m.acts.map(x=>'<button class="btn '+x.k+'"'+(x.id?' id="'+x.id+'"':'')+
+    (x.st?' data-static title="'+x.st+'"':'')+'>'+x.t+'</button>').join('');
+  let extra='';
+  if(m.blockers){
+    // 不再加「后端门禁拦住了这一步」的标题：行动区那句「有 1 项默认要你确认」已经说过了
+    extra='<div class="blockers"><ul>'+
+      m.blockers.map(b=>{
+        const [t,c]=b.split('|');
+        return '<li>'+t+(c?' <span class="bcode">'+c+'</span>':'')+'</li>';
+      }).join('')+'</ul></div>';
+  }
+  if(m.steps){
+    extra+='<div class="steps">'+m.steps.map(st=>{
+      const k=st.ok?'ok':(st.skip?'skip':'bad');
+      return '<div class="st '+k+'"><span class="i">'+(st.ok?'✓':(st.skip?'–':'!'))+'</span>'+
+        '<span>'+st.t+(st.d?' · '+st.d:'')+'</span></div>';
+    }).join('')+'</div>';
+  }
+  return '<div class="oact '+m.tone+'" id="ovact">'+
+    '<span class="ic" aria-hidden="true">'+(m.icon||'·')+'</span>'+
+    '<div class="tx"><div class="l1">'+m.l1+'</div>'+(m.l2?'<div class="l2">'+m.l2+'</div>':'')+'</div>'+
+    '<div class="ac">'+a+'</div>'+extra+'</div>';
+}
+
+/** 非概览 tab 的兜底：你在别的 tab 看不到阶段轨，才需要这一条把话说完。
+    它只有一个出口「回概览」——动作入口不在别处复制第二份。 */
+function hintBar(){
+  const h=HINT[curState];
+  if(!h) return '';
+  return '<div class="rbn '+h.tone+'" id="hintbar">'+
+    '<span class="ic" aria-hidden="true">'+h.icon+'</span>'+
+    '<div class="tx"><div class="l1">'+h.l1+'</div></div>'+
+    '<div class="ac"><button class="btn ghost sm" id="backOv">回概览 →</button></div></div>';
+}
+
+/** tabs 行右端的 L1 状态位（只在非概览页）：小圆点 + ≤16 字，只报状态，不带入口 */
+function slot(s){
+  if(!s.slot) return '';
+  return '<span class="cvslot"><span class="tdot '+(s.slot.dot||'')+'" aria-hidden="true"></span>'+
+    '<span>'+s.slot.text+'</span></span>';
+}
+
+/** 会话 tab 上的状态点：不看任何提示也知道去哪 */
+function tabDot(){
+  const m={writing:'run',ready:'warn',blocked:'warn',running:'ok',started:'ok',failed:'bad'};
+  return '<span class="tdot '+(m[curState]||'')+'" aria-hidden="true" style="display:inline-block;margin-right:5px;vertical-align:middle"></span>';
+}
+
+/** 概览页的态势层：四段各说自己那一段的量，不做百分比。
+    只报态势、不带动作词 —— 动作入口唯一，就长在这条轨正下方的行动区里。
+    每段可点：定方案→需求文档、施工→任务、验收合并→交付。
+    出票段跳回概览（它的明细卡就在本页），点了原地回声一次而不是把人送走 ——
+    「等你在操作」的那一段如果把人带去别的 tab，等于让主按钮消失。 */
+function rail(){
+  const items=RAIL[curState]||RAIL.writing;
+  // 通用态词管 att/cur/todo/bad；done 例外 —— 四段「完成」是四件不同的事，
+  // 一律写「已定稿」会让「出票」看起来像还在写文档。
+  const lbl={att:'等你在操作',cur:'进行中',todo:'未开始',bad:'有失败'};
+  const done={定方案:'已定稿',出票:'已出票',施工:'已完工',验收合并:'已合并'};
+  const to={定方案:'docs',出票:'req',施工:'tasks',验收合并:'delivery'};
+  return '<div class="rail" role="list">'+items.map(t=>
+    '<button class="rtile '+t.k+'" type="button" role="listitem" data-tab="'+(to[t.name]||'')+'">'+
+      '<span class="rl"><span class="rdot" aria-hidden="true"></span>'+
+        (t.k==='done'?(done[t.name]||'已完成'):lbl[t.k])+'</span>'+
+      '<span class="rn">'+t.name+'</span>'+
+      (t.sub?'<span class="rs">'+t.sub+'</span>':'')+
+    '</button>').join('')+'</div>';
+}
+
+function composerFor(){
+  // 开工之后需求页不再接收任何输入：回执态也算开工后 —— 它会 3 秒后转施工，
+  // 若这里还摆着「+ 添加假设」，同一件事就会出现两种待遇（回执能写、施工不能）。
+  const frozen=(curState==='running'||curState==='started'||curState==='failed');
+  if(frozen) return '<div class="readonly-note">开工后输入已收起 · 规划会话转只读，避免误以为还能插话。</div>';
+  if(curPage==='session'){
+    return '<div class="composer">'+
+      '<div class="hd">追问规划会话</div>'+
+      '<div class="sub">原文直发，不会被系统章程改写 · 可带图</div>'+
+      // placeholder 说「现在能做什么」：草拟期是续写，定稿后是改措辞
+      '<textarea class="ta" placeholder="'+(prefill||(curState==='writing'
+        ?'继续写第 3 章 / 改上面的内容…'
+        :'要改哪一句？比如「AC-2.1 再收紧一点」'))+'"></textarea>'+
+      '<div class="cr">'+chips()+'</div></div>';
+  }
+  return '<div class="composer collapsed" id="asBox">'+
+    '<button class="asbtn" id="asBtn">+ 添加假设</button>'+
+    '<span class="hint">只记给你自己看，不会派活给 agent</span></div>';
+}
+/** 输入框里的附件 chip 与发送键：原型不接真实发送，标 data-static 明说「未覆盖」，
+    不假装成能用的控件 —— 与「点了没反应」的唯一区别就是它自己承认。 */
+function chips(){
+  // 引用对象随阶段变：定稿之后没有「第 3 章」可续写，别再递一个点不动的旧对象
+  const writing=(curState==='writing');
+  return '<button class="chip" data-static title="原型未覆盖：点选会把引用插进输入框">'+
+      (writing?'@ 第 3 章':'@ 需求文档')+'</button>'+
+    '<button class="chip" data-static title="原型未覆盖：改写当前内容的措辞">改措辞</button>'+
+    '<button class="cvsend" data-static title="原型未覆盖：会发到规划会话" aria-label="发送">↑</button>';
+}
+
+function sessionCards(){
+  const frozen=(curState==='running'||curState==='started'||curState==='failed');
+  // 卡片上的态要跟着需求态走：施工之后还挂「写作中」，等于告诉用户它还在改文档
+  const tag=frozen?'已定稿 · 只读':(curState==='writing'?'写作中':'已定稿');
+  const desc=curState==='writing'?'正在写第 3 章 Design · 需求文档 3/4':'4 份需求文档都由它产出';
+  // transcript 按时间从上往下：历史三条固定，按态在末尾追加「后来发生了什么」
+  const hist=
+    '<div class="msg"><div class="who">规划会话</div>需求文档写到第 3 章 Design，还差 Split。</div>'+
+    '<div class="msg me"><div class="who">你</div>第 3 章把并发槽的边界写清楚</div>'+
+    '<div class="msg"><div class="who">规划会话</div>收到，会在 Design 里补一段约束说明。</div>';
+  const tail=frozen
+    ? '<div class="msg"><div class="who">规划会话</div>四份文档定稿，按 tasks.md 拆出 6 个节点、6 张票后移交开工。之后我只读。</div>'
+    : (curState==='writing'
+        ? ''
+        : '<div class="msg"><div class="who">规划会话</div>四份文档定稿，按 tasks.md 拆出 6 个节点、6 张票。</div>');
+  return '<div class="body">'+
+    '<div class="plancard"><div><div class="t">规划会话<span class="s">'+tag+'</span></div>'+
+      '<div class="d">'+desc+'</div></div>'+
+      '<button class="btn ghost sm" id="backReq" style="margin-left:auto">← 回概览</button></div>'+
+    '<div class="chat">'+hist+tail+'</div>'+
+    composerFor()+
+    '</div>';
+}
+
+/** 卡片里只留「反悔」那条路。
+    不再放「↑ 去顶部确认开工」——动作就在轨下方，跳上去再点回来是同一个按钮。 */
+function hotActions(){
+  return '<button class="btn text sm" id="fixDesign">回去改 Design</button>';
+}
+
+/** 规划会话卡：只做一件事——给出进入口。
+    进度由 tabs 行状态位报、段态由阶段轨报、「转只读」由输入框位置那行只读说明报。
+    这里再说一遍就是第三处复述，所以它不带状态、不带数字。 */
+function planCard(){
+  return '<div class="plancard"><div><div class="t">规划会话</div>'+
+    '<div class="d">4 份需求文档都由它产出</div></div>'+
+    '<button class="btn ghost sm" id="openSession" style="margin-left:auto">打开规划会话 →</button></div>';
+}
+
+/** ① 文档层：四章过门。讲「文档层面能不能拆」——哪章齐了、改一章的代价。 */
+function gateBody(){
+  return '<div class="checkline">'+
+    '<span class="ick"><span class="ck">✓</span>Intent</span>'+
+    '<span class="ick"><span class="ck">✓</span>Requirement</span>'+
+    '<span class="ick"><span class="ck">✓</span>Design</span>'+
+    '<span class="ick"><span class="ck">✓</span>Split</span></div>'+
+    '<p>四章齐才拆得了票；开工前改任意一章，已出的票会失效。</p>';
+}
+
+/** ② 票层：出票结果自检。讲「这张票拆得对不对」——覆盖、依赖、验法、测试节点。 */
+function ticketCheckBody(){
+  return '<div class="checkline">'+
+    '<span class="ick"><span class="ck">✓</span>6 条标准都有票覆盖</span>'+
+    '<span class="ick"><span class="ck">✓</span>依赖无环</span>'+
+    '<span class="ick"><span class="ck">✓</span>每张票有验法</span>'+
+    '<span class="ick"><span class="ck">✓</span>有测试节点</span></div>'+
+    '<p>确认后票按依赖开跑，每票一条票会话。</p>';
+}
+
+/** 内容层卡片：只有「这一段确实有东西」时才摆。
+    态势层已经说过「未开始」的段，内容层不得再摆一张空卡复述 —— 那就是同屏三遍「票还没生成」。
+    两张卡各管一层：① 文档能不能拆 ② 票拆得对不对。同一句话不许越层出现。 */
+function cards(){
+  if(curPage==='session') return sessionCards();
+  if(curPage==='docs') return docsPage();
+  if(curPage==='tasks') return tasksPage();
+  if(curPage==='delivery') return deliveryPage();
+  if(curPage==='about') return aboutPage();
+  // 只有「出票完成、还没开工」这一段，内容层才有轨装不下的细节（过门明细、自检明细、整表替换）
+  const hasTickets = curState==='ready'||curState==='blocked';
+  return '<div class="body">'+
+    planCard()+
+    (hasTickets ?
+      '<div class="card"><div class="ch"><span class="t">四章过门</span>'+
+      '<span class="r"></span></div><div class="cc">'+
+      gateBody()+
+      (hotActions()?'<div class="row" style="margin-top:10px">'+hotActions()+'</div>':'')+
+      '</div></div>'+
+
+      '<div class="card"><div class="ch"><span class="t">节点与票</span>'+
+      '<span class="r">来自 tasks.md</span></div><div class="cc">'+
+      ticketCheckBody()+
+      '<div class="row"><button class="btn ghost sm" id="goTasks">去任务 tab 看节点</button>'+
+      '<button class="btn text sm" id="splitMore" aria-expanded="false" aria-label="更多拆票操作" title="更多拆票操作：整表替换 / 丢弃提案">⋯</button></div>'+
+      '<div class="dangerbox" id="splitDanger" hidden>'+
+        '<span style="flex:1 1 200px">整表替换会把 6 张旧票标为取消，不可撤销。</span>'+
+        '<button class="btn ghost sm" id="splitCancel">取消</button>'+
+        '<button class="btn danger sm" id="splitOk">确认替换</button></div>'+
+      '<div class="note">还缺角色的节点在任务 tab 行右侧选；改角色不影响标准。</div>'+
+      '</div></div>'
+      : '')+
+    composerFor()+
+    '</div>';
+}
+
+/* ─────────── 需求文档 tab ───────────
+   tasks.md 的正文只住在这一页。概览页行动区的「看 tasks.md」因此是一个真跳转，
+   点完落在这里、并选中 tasks.md —— 不做抽屉：一份文档只能有一处正文。 */
+const DOCS = [
+  {k:'intent', n:'intent.md', path:'docs/changes/sta-1.0.3/intent.md',
+   body:'# intent.md · sta v1.0.3\n\n'+
+        '## 要解决什么\n'+
+        '开工入口有三个按钮，用户不知道该点哪个；同屏 4 个紫色主按钮，视觉权重相同。\n\n'+
+        '## 不做什么\n'+
+        '不改后端开工链路，不动幂等语义；本次只收敛界面上的入口与说法。\n\n'+
+        '## 未定问题\n'+
+        '- 门禁态的「接受默认」与「开工」是否合并成一次点击（待后端串行时序确认）'},
+  {k:'requirement', n:'requirement.md', path:'docs/changes/sta-1.0.3/requirement.md',
+   body:'# requirement.md · sta v1.0.3\n\n'+
+        '## 用例\n'+
+        'UC-1 规划会话把四章写完，用户在概览页判断能不能开工。\n'+
+        'UC-2 门禁拦了某一项默认，用户接受后继续开工。\n\n'+
+        '## 验收标准\n'+
+        'AC-1.1 六个节点全部可启动。\n'+
+        'AC-1.2 行动区只在需要你时出现。\n'+
+        'AC-2.1 开工幂等，重复点不重复建票。\n'+
+        'AC-2.2 失败可只重试一步。\n'+
+        'AC-3.1 390px 下无横向滚动。\n'+
+        'AC-3.2 概览页零横幅。'},
+  {k:'design', n:'design.md', path:'docs/changes/sta-1.0.3/design.md',
+   body:'# design.md · sta v1.0.3\n\n'+
+        '## 3.4 动作入口就位\n'+
+        '概览页有阶段轨（看得到哪一段在等你），动作就放在轨正下方的行动区；\n'+
+        '顶部不再飘跨 tab 常驻的横幅 —— 同一句话不在两个高度各说一遍。\n\n'+
+        '## 3.6 信息归口\n'+
+        '每一句话只有一个出处：进度归 tabs 行状态位，态势归阶段轨，动作归行动区，\n'+
+        '细节归内容层卡片。卡片里不留第二个同源按钮。\n\n'+
+        '## 约束\n'+
+        '- 非概览 tab 恒无主按钮，只给一条「回概览 →」兜底。\n'+
+        '- 每态最多一个实心主按钮，且它必须是当前唯一该做的事。'},
+  {k:'tasks', n:'tasks.md', path:'docs/changes/sta-1.0.3/tasks.md',
+   body:'# tasks.md · sta v1.0.3\n\n'+
+        '## 节点表\n'+
+        '| 节点 | 名称 | 票 | 角色 | 依赖 |\n'+
+        '|---|---|---|---|---|\n'+
+        '| N1 | 数据模型与迁移 | T1 | backend | — |\n'+
+        '| N2 | 状态机与开工接口 | T2 | backend | N1 |\n'+
+        '| N3 | 概览页阶段轨 | T3 | frontend | N2 |\n'+
+        '| N4 | 行动区与开工回执 | T4 | frontend | N3 |\n'+
+        '| N5 | 端到端验收脚本 | T5 | test | N4 |\n'+
+        '| N6 | 变更记录与说明 | T6 | docs | N4 |\n\n'+
+        '## 票表\n'+
+        '| 票 | 标题 | 覆盖标准 | 验法 |\n'+
+        '|---|---|---|---|\n'+
+        '| T1 | 数据模型与迁移 | AC-1.1 | go test ./internal/store |\n'+
+        '| T2 | 状态机与开工接口 | AC-2.1 · AC-2.2 | go test ./internal/api |\n'+
+        '| T3 | 概览页阶段轨 | AC-1.2 · AC-3.1 | playwright 双视口 |\n'+
+        '| T4 | 行动区与开工回执 | AC-3.2 | playwright 断言 .rbn = 0 |\n'+
+        '| T5 | 端到端验收脚本 | 全部 | npm run test:e2e |\n'+
+        '| T6 | 变更记录与说明 | — | 人工核对 |'}
+];
+let curDoc='tasks';
+let prefill='';
+
+/** 极简 md → html：只认这四份文档里真正用到的语法（标题 / 表格 / 列表 / 段落）。
+    真产品走 marked；原型里手写这几行是为了让 tasks.md 显示成一张真表 ——
+    等宽字体下 CJK 表格的竖线对不齐，看起来像没做完。 */
+function md2html(src){
+  const esc=t=>t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  const lines=src.split('\n');
+  let out='', tbl=[], para=[], list=[];
+  const flushTbl=()=>{
+    if(!tbl.length) return;
+    const head=tbl[0], rows=tbl.slice(2);   // 第 2 行是 |---|---| 分隔行
+    // 「验法」列在手机上可以整列收掉（它是给 agent 看的执行细节），
+    // 换来前三列宽松到不折行；表头里没有这一列的表（节点表）不受影响。
+    const opt=head.findIndex(h=>h==='验法');
+    const cls=i=>(i===opt?' class="c-opt"':'');
+    out+='<div class="tblwrap"><table class="tbl"><thead><tr>'+
+      head.map((c,i)=>'<th'+cls(i)+'>'+esc(c)+'</th>').join('')+'</tr></thead><tbody>'+
+      rows.map(r=>'<tr>'+r.map((c,i)=>'<td'+cls(i)+'>'+esc(c)+'</td>').join('')+'</tr>').join('')+
+      '</tbody></table></div>';
+    tbl=[];
+  };
+  // 连续普通行合成一段（markdown 语义）：否则一句一行，读起来像碎纸条
+  // 连续的「- 」合成一个 <ul>，别每行开一个新列表（行距会碎成一条条）
+  const flushList=()=>{
+    if(!list.length) return;
+    out+='<ul>'+list.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul>';
+    list=[];
+  };
+  const flushPara=()=>{
+    flushList();
+    if(!para.length) return;
+    out+='<p>'+para.map(esc).join(' ')+'</p>';
+    para=[];
+  };
+  for(const raw of lines){
+    const ln=raw.trim();
+    if(ln.startsWith('|')){
+      flushPara();
+      tbl.push(ln.replace(/^\||\|$/g,'').split('|').map(s=>s.trim()));
+      continue;
+    }
+    flushTbl();
+    if(!ln){ flushPara(); continue; }
+    if(ln.startsWith('- ')){ flushPara(); list.push(ln.slice(2)); continue; }
+    if(ln.startsWith('## ')||ln.startsWith('# ')){
+      flushPara();
+      if(ln.startsWith('## ')) out+='<h3>'+esc(ln.slice(3))+'</h3>';
+      else out+='<h2>'+esc(ln.slice(2))+'</h2>';
+    } else {
+      flushList();
+      para.push(ln);
+    }
+  }
+  flushTbl(); flushPara();
+  return out;
+}
+
+function docsPage(){
+  // 写作态（写到第 3 章 Design）只有 3 份落盘 —— tasks.md 是 Split 章的产物。
+  // 摆出 4 份 chip 而轨说「文档 3/4」，就是界面自己在打自己的脸。
+  const list=(curState==='writing')?DOCS.slice(0,3):DOCS;
+  const d=list.find(x=>x.k===curDoc)||list[list.length-1];
+  const bar=list.map(x=>'<button type="button" class="fchip'+(x.k===curDoc?' on':'')+
+    '" data-doc="'+x.k+'"'+(x.k===curDoc?' aria-current="true"':'')+'>'+x.n+'</button>').join('');
+  return '<div class="body"><div class="card">'+
+    '<div class="ch"><span class="t">需求文档</span><span class="r">'+d.path+'</span></div>'+
+    '<div class="cc">'+
+      '<div class="filebar">'+bar+'</div>'+
+      '<div class="md">'+md2html(d.body)+'</div>'+
+      '<div class="note">只读预览。要改内容回概览 → 打开规划会话；改完已出的票会失效。</div>'+
+    '</div></div></div>';
+}
+
+/* ─────────── 任务 tab ───────────
+   票的状态在这里才展开成表：概览页只说「6 票」，谁跑谁排是这一页的事。 */
+const TROWS = [
+  ['N1','T1','数据模型与迁移','backend','—'],
+  ['N2','T2','状态机与开工接口','backend','N1'],
+  ['N3','T3','概览页阶段轨','frontend','N2'],
+  ['N4','T4','行动区与开工回执','frontend','N3'],
+  ['N5','T5','端到端验收脚本','test','N4'],
+  ['N6','T6','变更记录与说明','docs','N4']
+];
+const TSTAT = {
+  writing: ['待开工','待开工','待开工','待开工','待开工','待开工'],
+  ready:   ['待开工','待开工','待开工','待开工','待开工','待开工'],
+  blocked: ['待开工','待开工','待开工','待开工','待开工','待开工'],
+  running: ['运行中','运行中','运行中','排队中','排队中','排队中'],
+  // 开工失败 ⇒ 票没被启动，状态仍停在「待开工」；票级失败属施工态内部的段态转红
+  failed:  ['待开工','待开工','待开工','待开工','待开工','待开工']
+};
+// 开工回执 = running 的入场块：状态位 / 阶段轨 / 任务表全部复用施工中的口径。
+// 否则同一条需求的同一阶段会有两套数字（回执说「6 票已启动」、轨说「3 在跑 · 3 排队」）。
+S.started = S.running;
+RAIL.started = RAIL.running;
+TSTAT.started = TSTAT.running;
+const TCLASS = {'已完成':'ok','运行中':'run','排队中':'q','待开工':'q','失败':'bad'};
+
+function tasksPage(){
+  // 写作态连 tasks.md 都还没出生，摆一张「6 张待开工」的表等于编数据。
+  // 空态只说一件事：票要等文档齐了才拆得出来，并给一条去的路。
+  if(curState==='writing'){
+    return '<div class="body"><div class="card">'+
+      '<div class="ch"><span class="t">节点与票</span><span class="r">0 个节点 · 0 张票</span></div>'+
+      '<div class="cc">'+
+        '<div class="empty">'+
+          '<span class="et">票要等四份文档齐了才拆得出来</span>'+
+          '<span class="es">现在写到第 3 章 Design，还差 Split。拆完这一页才有表和状态。</span>'+
+          '<button class="btn ghost sm" data-go="docs">去需求文档 →</button>'+
+        '</div>'+
+      '</div></div></div>';
+  }
+  const st=TSTAT[curState]||TSTAT.ready;
+  const rows=TROWS.map((r,i)=>'<tr class="trow" data-static title="原型未覆盖：真机上点行打开这张票的会话与验收证据">'+
+    '<td class="id">'+r[0]+'</td><td class="id">'+r[1]+'</td>'+
+    '<td>'+r[2]+'</td><td class="c-role">'+r[3]+'</td><td class="id c-dep">'+r[4]+'</td>'+
+    '<td class="'+(TCLASS[st[i]]||'q')+'">'+st[i]+'</td></tr>').join('');
+  // 文案不能承诺不存在的证据：票没跑起来就没有「会话与证据」可看
+  const note=(curState==='running'||curState==='started')
+    ? '点一行看这张票的会话与验收证据；改角色只影响派给哪个 agent，不影响标准。'
+    : (curState==='failed'
+        ? '开工卡在中途，票还没起来；点一行看这张票的标准与派活，改角色只影响派给哪个 agent。'
+        : '施工期间票按依赖顺序开跑；点一行看这张票的标准与派活，改角色只影响派给哪个 agent。');
+  return '<div class="body"><div class="card">'+
+    '<div class="ch"><span class="t">节点与票</span><span class="r">6 个节点 · 6 张票</span></div>'+
+    '<div class="cc"><div class="tblwrap"><table class="tbl"><thead><tr>'+
+      '<th>节点</th><th>票</th><th>标题</th><th class="c-role">角色</th><th class="c-dep">依赖</th><th>状态</th>'+
+      '</tr></thead><tbody>'+rows+'</tbody></table></div>'+
+      '<div class="note">'+note+'</div>'+
+    '</div></div></div>';
+}
+
+/* ─────────── 交付 tab ───────────
+   验收分母就是需求文档里的 AC 条数（tabs 上那个 6），不是节点数也不是票数。 */
+const ACS = [
+  ['AC-1.1','六个节点全部可启动'],
+  ['AC-1.2','行动区只在需要你时出现'],
+  ['AC-2.1','开工幂等，重复点不重复建票'],
+  ['AC-2.2','失败可只重试一步'],
+  ['AC-3.1','390px 下无横向滚动'],
+  ['AC-3.2','概览页零横幅']
+];
+
+function deliveryPage(){
+  // 不用空心圆点：列表里的空心圆读起来像复选框，会让人以为可以勾。
+  // 状态一律右对齐成文字。
+  const list=ACS.map(a=>'<div class="acrow"><span class="acid">'+a[0]+'</span>'+
+    '<span>'+a[1]+'</span><span class="acst">待验</span></div>').join('');
+  return '<div class="body"><div class="card">'+
+    '<div class="ch"><span class="t">验收</span><span class="r">0/6 已验 · 0 个 issue</span></div>'+
+    '<div class="cc">'+
+      '<p>'+(curState==='running'||curState==='started'
+        ? '证据由票自己报告（结论表 + 命令 + 结果），人验只做复核。现在还没有票完成，所以还没有证据可复核 —— 不是失败。'
+        : '证据由票自己报告（结论表 + 命令 + 结果），人验只做复核。开工后票跑完才会有证据可复核，现在全是「待验」。')+'</p>'+
+      '<div>'+list+'</div>'+
+      '<div class="note">合并要等 6 条全部「已验」；任一条验成 fail 会自动开 issue 并挂一张修复票。</div>'+
+    '</div></div></div>';
+}
+
+/* ─────────── 说明 tab ───────────
+   这里只放「关于这条需求怎么跑」的常量，不放进度 —— 进度已经在概览页的轨上。 */
+let lastCheck='建需求时体检';
+
+function aboutPage(){
+  return '<div class="body">'+
+    '<div class="card"><div class="ch"><span class="t">流程包</span><span class="r">ssdd-6</span></div>'+
+    '<div class="cc">'+
+      '<div class="kv"><span>四章</span><b>Intent → Requirement → Design → Split</b></div>'+
+      '<div class="kv"><span>文档落盘</span><b>需求分支 worktree 内 docs/changes/&lt;分支&gt;/</b></div>'+
+      '<div class="kv"><span>规划会话</span><b>每章一个回合，写完才出下一章</b></div>'+
+      '<div class="note">章程在开会话时写死；改章程要升 marker，老会话不会自动换章程。</div>'+
+    '</div></div>'+
+    '<div class="card"><div class="ch"><span class="t">仓库就绪度</span><span class="r" id="lastCheck">'+lastCheck+'</span></div>'+
+    '<div class="cc">'+
+      // 每条一个 nowrap 小组：手机上断行只会在条目之间，不会把「! 」和它的说明劈成两行，
+      // 也不会留下一个孤零零挂在行尾的「·」分隔符。
+      '<div class="checkline">'+
+        '<span class="ick"><span class="ck">✓</span>git 仓库</span>'+
+        '<span class="ick"><span class="ck">✓</span>有提交</span>'+
+        '<span class="ick"><span class="ck">✓</span>有远端</span>'+
+        '<span class="ick"><span class="warn">!</span>2 个未跟踪</span></div>'+
+      '<p>只有 blocker 拦开工（不是 git 仓库 / 没有提交）；warn 只提醒，不影响拆票与启动。</p>'+
+      '<div class="note">重跑体检在右上 ⋯ 菜单里。</div>'+
+    '</div></div></div>';
+}
+
+/** 五个 tab ＝ 一个全貌 + 三段详情 + 一份常量。全部可点、都有真页面：
+    原型里最不该出现的就是「看起来能点、点了没反应」——那比没有按钮更伤信任。 */
+const TABS = [['req','概览'],['docs','需求文档'],['tasks','任务'],['delivery','交付'],['about','说明']];
+
+/** tab 上的数字必须和页面里数得出来的一致：文档份数 / 票张数。
+    写作态只有 3 份文档、0 张票 —— 写死「6」等于在 tab 上编数据。 */
+function tabNums(){
+  const w=(curState==='writing');
+  return {docs:w?3:4, tasks:w?0:6};
+}
+
+function render(){
+  const s=S[curState];
+  const isOv=(curPage==='req');
+  // 会话流有自己那张带「← 回概览」的卡，不再叠一条兜底提示
+  const showHint=!isOv&&curPage!=='session';
+  const frameCls=curView==='mobile'?'frame mobile':'frame desktop';
+  const num=tabNums();
+  const tabs=TABS.map(t=>{
+    const n=t[0]==='docs'?num.docs:(t[0]==='tasks'?num.tasks:0);
+    return '<button type="button" data-t="'+t[0]+'"'+(curPage===t[0]?' class="on"':'')+'>'+
+      (t[0]==='req'?tabDot():'')+t[1]+(n?' <span class="tn">'+n+'</span>':'')+'</button>';
+  }).join('');
+  document.getElementById('stage').innerHTML=
+    '<div class="'+frameCls+'" data-page="'+curPage+'">'+
+      '<div class="ap-top"><button class="crumb" type="button" data-go="req">← 需求列表</button>'+
+      '<span class="ttl">【sta】v1.0.3</span>'+
+      '<span class="sp"><button class="morebtn" id="moreBtn" type="button" aria-expanded="false" aria-label="更多操作">⋯</button></span>'+
+      '<div class="moremenu" id="moreMenu" hidden>'+
+        '<button type="button" data-go="about">流程包</button>'+
+        '<button type="button" data-static title="原型未覆盖：新建需求会离开当前开工流程">＋ 新建需求</button>'+
+        '<button type="button" data-recheck>重新体检</button>'+
+      '</div></div>'+
+      (showHint?hintBar():'')+
+      '<div class="cvtabs">'+tabs+(isOv?'':slot(s))+'</div>'+
+      (isOv?rail()+oact():'')+
+      cards()+
+    '</div>';
+  document.getElementById('legend').innerHTML=
+    '<b>术语口径（一词一义）：</b>写四份 md 的那条会话统称<b>规划会话</b>；'+
+    '四份 md 统称<b>需求文档</b>；文档 + 节点/票合起来才叫<b>方案</b>。'+
+    '<b>开工</b>只指点「确认并开始」的那一次动作（回执「开工完成」、失败「开工失败」）；'+
+    '开工之后的整个过程一律叫<b>施工</b>（阶段名「施工」、状态位「施工中」、票表「运行中」）。'+
+    '<b>不用「执行」</b>——它和阶段名、票状态（运行中）各说一套，是此前文案对不齐的根。'+
+    '首个 tab 叫<b>概览</b>——它回答「整条走到哪、该去哪个区」，不回答「我是什么」。'+
+    '<br><b>阶段轨口径：</b>四段＝定方案 / 出票 / 施工 / 验收合并，各带自己的计量单位（份 / 张 / 张 / 条），'+
+    '所以不做百分比进度条——一条百分比会把「4 份文档」和「6 张票」压成一个假比值。'+
+    '段态优先级：等你在操作 &gt; 进行中 &gt; 已定稿 &gt; 未开始，同屏最多一段「等你在操作」。'+
+    '每段只报态势、<b>不带动作词</b>；点段跳到对应 tab。'+
+    '<br><b>动作入口就位：</b>概览页<b>零横幅</b>——轨已经在看得到的地方，动作就放在轨正下方的<b>行动区</b>，'+
+    '一句话 + 一个主按钮，需要你的四态同一定位。顶部再飘一条是同一句话第二遍，删掉。'+
+    '不需要你的态（写作中 / 施工中）行动区<b>不渲染</b>：轨已经报了进度，再说一遍就退回横幅。'+
+    '其他 tab 看不到轨，才用一条「回概览 →」提示兜底，<b>那些页恒无主按钮</b>。'+
+    '<br><b>不重复口径：</b>态势层说过的，内容层不再说一遍。'+
+    '阶段轨已标「未开始」的段，内容层<b>不摆空卡</b>；卡片里也不再放「去顶部确认开工」这种跳转按钮——'+
+    '动作就在轨下方，跳上去再点回来是同一个按钮。'+
+    '<br><b>按钮口径：</b>每一态最多一个实心主按钮，且它是当前唯一该做的事。'+
+    '门禁态的主按钮是「接受默认并继续」——禁用的「确认并开始」不摆出来，因为点不动的按钮不是下一步。'+
+    '<br><b>输入框口径：</b>概览页框默认折叠，展开后标题写明「只记给自己 · 不会派活」；'+
+    '会话流框标题写明「追问规划会话 · 原文直发」——身份写在常驻标题，不写在会被首字覆盖的 placeholder。'+
+    '<br><b>施工之后不再接收输入：</b>开工回执起（回执 / 施工中 / 失败）需求页<b>整页不出输入框</b>，只留一行只读说明。'+
+    '回执态不能是例外——它会 3 秒后转施工，若这里还摆着「+ 添加假设」，同一件事就有了两种待遇。'+
+    '<br><b>开工回执不是第六态：</b>它是施工中的<b>3 秒入场块</b>，回答「你刚才那一下生效了吗」；'+
+    '施工中回答「现在跑到哪了」。判据：<b>刷新之后还在的是状态，消失的是事件</b>。'+
+    '所以回执期状态位 / 阶段轨 / 任务表一律复用施工中的口径，不另报一套数字。'+
+    '<br><b>出口口径：</b>五个 tab 都是真页面，点哪去哪；「看 tasks.md」跳到需求文档 tab 并选中 tasks.md。'+
+    '原型没做的控件（输入框里的 chip、⋯ 里的新建需求、失败态的「设置 → Agent」）一律标 <b>data-static</b> 并在 tooltip 写明去向——'+
+    '承认没做，好过让人点了没反应。';
+
+  // ── 导航：一个 go() 收口，页面键位与 TABS 同源，避免两处各写一张表
+  document.querySelectorAll('#stage .cvtabs button').forEach(b=>b.addEventListener('click',()=>{
+    if(b.dataset.t===curPage) return;
+    curPage=b.dataset.t; syncPills(); render();
+  }));
+  document.querySelectorAll('#stage [data-go]').forEach(b=>b.addEventListener('click',()=>{
+    if(b.dataset.go===curPage) return;
+    curPage=b.dataset.go; syncPills(); render();
+  }));
+  const recheck=document.querySelector('#stage [data-recheck]');
+  if(recheck) recheck.addEventListener('click',()=>{
+    lastCheck='刚刚体检'; curPage='about'; syncPills(); render();
+  });
+  const onChip=document.querySelector('#stage .fchip.on');
+  if(onChip&&onChip.parentElement&&onChip.parentElement.scrollWidth>onChip.parentElement.clientWidth){
+    onChip.scrollIntoView({block:'nearest',inline:'center'});
+  }
+  document.querySelectorAll('#stage .fchip').forEach(b=>b.addEventListener('click',()=>{
+    if(b.dataset.doc===curDoc) return;
+    curDoc=b.dataset.doc; render();
+  }));
+
+  const backOv=document.getElementById('backOv');
+  if(backOv) backOv.addEventListener('click',()=>{curPage='req';syncPills();render();});
+  const asBtn=document.getElementById('asBtn');
+  if(asBtn) asBtn.addEventListener('click',()=>{
+    document.getElementById('asBox').outerHTML=
+      '<div class="composer">'+
+        '<div class="hd">你的假设</div>'+
+        '<div class="sub">只记给你自己看，不会派活给 agent · 发布前会作为未定问题带上</div>'+
+        '<textarea class="ta" placeholder="例如：文件编码按 UTF-8"></textarea>'+
+        '<div class="cr">'+
+          '<button class="chip" data-static title="原型未覆盖：把改动点引用插进输入框">@ 改动点 1</button>'+
+          '<button class="chip" data-static title="原型未覆盖：把这条假设拆细">拆细一点</button>'+
+          '<button class="cvsend" data-static title="原型未覆盖：保存这条假设" aria-label="保存假设">↑</button>'+
+        '</div></div>';
+  });
+  const open=document.getElementById('openSession');
+  if(open) open.addEventListener('click',()=>{curPage='session';syncPills();render();});
+  const back=document.getElementById('backReq');
+  if(back) back.addEventListener('click',()=>{curPage='req';syncPills();render();});
+  // 行动区的「看 tasks.md」：真跳转，落到需求文档 tab 并选中 tasks.md
+  const openTasks=document.getElementById('openTasks');
+  if(openTasks) openTasks.addEventListener('click',()=>{
+    curDoc='tasks'; curPage='docs'; syncPills(); render();
+  });
+  // 卡片里的「去任务 tab 看节点」：真跳转
+  const goTasks=document.getElementById('goTasks');
+  if(goTasks) goTasks.addEventListener('click',()=>{curPage='tasks';syncPills();render();});
+  // 卡片里的「回去改 Design」：跳到规划会话并把意图带进输入框
+  const fixDesign=document.getElementById('fixDesign');
+  if(fixDesign) fixDesign.addEventListener('click',()=>{
+    prefill='第 3 章 Design 里「动作入口就位」那段要改：'; curPage='session'; syncPills(); render();
+  });
+  const moreBtn=document.getElementById('moreBtn');
+  const moreMenu=document.getElementById('moreMenu');
+  if(moreBtn&&moreMenu) moreBtn.addEventListener('click',e=>{
+    e.stopPropagation();
+    const open=moreMenu.hidden;
+    moreMenu.hidden=!open;
+    moreBtn.setAttribute('aria-expanded',String(open));
+  });
+  const splitMore=document.getElementById('splitMore');
+  const splitDanger=document.getElementById('splitDanger');
+  if(splitMore&&splitDanger) splitMore.addEventListener('click',()=>{
+    splitDanger.hidden=!splitDanger.hidden;
+    splitMore.setAttribute('aria-expanded',String(!splitDanger.hidden));
+  });
+  const splitCancel=document.getElementById('splitCancel');
+  if(splitCancel&&splitDanger) splitCancel.addEventListener('click',()=>{
+    splitDanger.hidden=true; splitMore.setAttribute('aria-expanded','false');
+  });
+  const splitOk=document.getElementById('splitOk');
+  if(splitOk&&splitDanger) splitOk.addEventListener('click',()=>{
+    splitDanger.hidden=true; splitMore.setAttribute('aria-expanded','false');
+  });
+  const main=document.getElementById('startMain');
+  if(main) main.addEventListener('click',()=>{
+    // 点了要立刻看见「生效了」：行动区转绿 + 四步回执就地展开，3 秒后收成安静状态
+    curState='started'; syncPills(); render();
+    setTimeout(()=>{ if(curState==='started'){ curState='running'; syncPills(); render(); } },3000);
+  });
+  // 重试只重跑失败那一步：服务端幂等，已成功的步骤不重复执行
+  const retry=document.getElementById('startRetry');
+  if(retry) retry.addEventListener('click',()=>{
+    curState='started'; syncPills(); render();
+    setTimeout(()=>{ if(curState==='started'){ curState='running'; syncPills(); render(); } },3000);
+  });
+  const dismiss=document.getElementById('startedDismiss');
+  if(dismiss) dismiss.addEventListener('click',()=>{ curState='running'; syncPills(); render(); });
+  // 阶段轨的段点击：真跳转。目标就是当前页时只做一次原地回声，
+  // 尤其「出票」段（等你在操作）跳回概览——把主按钮留在原地比把人送走重要。
+  document.querySelectorAll('.rtile').forEach(el=>el.addEventListener('click',()=>{
+    const p=el.dataset.tab;
+    if(!p) return;
+    if(p===curPage){
+      el.classList.remove('ping'); void el.offsetWidth; el.classList.add('ping');
+      setTimeout(()=>el.classList.remove('ping'),700);
+      return;
+    }
+    curPage=p; syncPills(); render();
+  }));
+}
+function syncPills(){
+  document.querySelectorAll('.pill[data-state]').forEach(p=>p.classList.toggle('on',p.dataset.state===curState));
+  document.querySelectorAll('.pill[data-view]').forEach(p=>p.classList.toggle('on',p.dataset.view===curView));
+  document.querySelectorAll('.pill[data-page]').forEach(p=>p.classList.toggle('on',p.dataset.page===curPage));
+}
+document.querySelectorAll('.pill[data-state]').forEach(p=>p.addEventListener('click',()=>{curState=p.dataset.state;syncPills();render();}));
+document.querySelectorAll('.pill[data-view]').forEach(p=>p.addEventListener('click',()=>{curView=p.dataset.view;syncPills();render();}));
+document.querySelectorAll('.pill[data-page]').forEach(p=>p.addEventListener('click',()=>{curPage=p.dataset.page;syncPills();render();}));
+document.getElementById('themeBtn').addEventListener('click',()=>{
+  dark=!dark;document.documentElement.setAttribute('data-theme',dark?'dark':'light');
+});
+document.addEventListener('click',e=>{
+  const m=document.getElementById('moreMenu');
+  const b=document.getElementById('moreBtn');
+  if(m&&b&&!m.hidden&&!m.contains(e.target)&&!b.contains(e.target)){
+    m.hidden=true; b.setAttribute('aria-expanded','false');
+  }
+});
+render();
+</script>
+</body>
+</html>
