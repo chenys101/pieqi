@@ -14,6 +14,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useNotificationStore } from '@/stores/notification'
 import { useAgentStore } from '@/stores/agent'
+import { useRequirementStore } from '@/stores/requirement'
 import * as api from '@/services/api/requirements'
 import type { PlanDoc, PlanDocSync } from '@/services/api/requirements'
 import { ApiError } from '@/services/api/client'
@@ -79,9 +80,13 @@ const route = useRoute()
 const router = useRouter()
 const notify = useNotificationStore()
 const agentStore = useAgentStore()
+const requirementStore = useRequirementStore()
 
 const id = computed(() => String(route.params.id || ''))
 const req = ref<Requirement>()
+// 侧栏「新建需求」要带当前需求的项目路径，和「新建任务」读 taskStore 同构。
+// 本页的 req 是本地 ref（不走 requirement store），在这里同步一份给侧栏读。
+watch(req, (r) => { requirementStore.current = r ?? null }, { immediate: true })
 const plan = ref<PlanView>()
 const outcome = ref<RequirementOutcome>()
 /** 拆分会话给的提案 / 阻断（内存态，重启即丢 —— 丢了就是空，不编） */

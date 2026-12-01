@@ -16,6 +16,7 @@ import { useSidebarStore } from '@/stores/sidebar'
 import { useTaskStore } from '@/stores/task'
 import { useTaskTreeStore } from '@/stores/taskTree'
 import { useApprovalStore } from '@/stores/approval'
+import { useRequirementStore } from '@/stores/requirement'
 import { useNotificationStore } from '@/stores/notification'
 import type { Task, TaskGroup } from '@/types/task'
 import { TASKS_PER_PROJECT } from '@/features/task'
@@ -29,6 +30,7 @@ const sidebar = useSidebarStore()
 const taskStore = useTaskStore()
 const tree = useTaskTreeStore()
 const approvalStore = useApprovalStore()
+const requirementStore = useRequirementStore()
 const notify = useNotificationStore()
 
 /** 全局待决策条数（侧栏「仪表盘」角标；与 BottomNav 首页圆点同源 approvalStore.pending） */
@@ -74,9 +76,25 @@ const newTaskTarget = computed(() => {
   return p ? { path: '/tasks/new', query: { project: p } } : '/tasks/new'
 })
 
-/** 新建需求：与新建任务同一项目上下文（双入口，ADR-0021）。 */
+/**
+ * 新建需求：与新建任务同一项目上下文（双入口，ADR-0021）。
+ *
+ * 详情页有两种：任务详情（/sessions/:id）取 taskStore 里那条任务的项目，
+ * 需求详情（/requirements/:id）取 requirementStore 里当前需求的项目路径。
+ * 后者必须按路由 id 核对 store 的 current —— 从需求 A 切到 B 的加载间隙里
+ * store 可能还是 A，不核对就会把 A 的项目带给 B。
+ */
+const currentRequirementProject = computed(() => {
+  const id = route.params.id
+  if (typeof id !== 'string' || !id || !route.path.startsWith('/requirements/')) return ''
+  const r = requirementStore.current
+  return (r?.id === id ? r.project_path : '').trim()
+})
+
 const newRequirementTarget = computed(() => {
-  const p = (currentTask.value?.projectPath || '').trim()
+  const p = route.path.startsWith('/requirements/')
+    ? currentRequirementProject.value
+    : (currentTask.value?.projectPath || '').trim()
   return p ? { path: '/requirements/new', query: { project: p } } : '/requirements/new'
 })
 
