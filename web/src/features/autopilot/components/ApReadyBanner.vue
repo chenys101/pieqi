@@ -39,6 +39,15 @@ const props = defineProps<{
   steps?: { key: string; label: string; ok: boolean; skipped?: boolean; detail?: string }[]
   /** 动作按钮禁用（同步/开工进行中） */
   busy?: boolean
+  /**
+   * `full` = 概览页用的完整形态（主按钮 + 门禁 + 四步回执）；
+   * `hint` = 其他 tab 的兜底：一句话 + 「回概览 →」，**永不出现主按钮**。
+   *
+   * 为什么要有 hint：动作入口只在概览页（阶段轨正下方的行动区）。其他 tab 看不到轨，
+   * 才需要一条「有事回概览」的提示 —— 但那条提示不该替用户把活干了，否则同屏又会有
+   * 两个指向同一动作的主按钮。
+   */
+  mode?: 'full' | 'hint'
 }>()
 
 const emit = defineEmits<{
@@ -48,6 +57,8 @@ const emit = defineEmits<{
   'open-session': []
   'open-tasks': []
   'open-settings': []
+  /** hint 模式下的唯一出口 */
+  overview: []
 }>()
 
 const stepsOpen = ref(false)
@@ -70,9 +81,9 @@ const tone = computed(() => {
 const title = computed(() => {
   switch (props.state) {
     case 'writing':
-      return `${props.chapterLabel || '四章文档'}正在写 · 主会话在跑`
+      return `${props.chapterLabel || '需求文档'}正在写 · 规划会话在跑`
     case 'importing':
-      return '四章已齐 · 正在按 tasks.md 生成节点'
+      return '需求文档已齐 · 正在按 tasks.md 生成节点'
     case 'ready':
       return `方案已就绪 · ${props.nodes ?? 0} 个节点 / ${props.tickets ?? 0} 张票`
     case 'parsefail':
@@ -83,10 +94,10 @@ const title = computed(() => {
       if (props.running) parts.push(`${props.running} 张在跑`)
       if (props.queued) parts.push(`${props.queued} 张排队`)
       if (props.failed) parts.push(`${props.failed} 张失败`)
-      return `已开工 · ${parts.join(' · ') || '票已生成'}`
+      return `施工中 · ${parts.join(' · ') || '票已生成'}`
     }
     default:
-      return `开工失败 · 卡在「${props.failStep || '开始执行'}」`
+      return `开工失败 · 卡在「${props.failStep || '开始施工'}」`
   }
 })
 
@@ -114,69 +125,82 @@ const sub = computed(() => {
 </script>
 
 <template>
-  <div class="rbn" :class="tone" data-role="ready-banner" :data-state="state">
-    <span class="ic" aria-hidden="true">
-      <span v-if="state === 'importing'" class="sp" />
-      <template v-else-if="tone === 'bad'">!</template>
-      <template v-else-if="tone === 'ok'">✓</template>
-      <template v-else>·</template>
-    </span>
-
-    <div class="tx">
-      <div class="l1">{{ title }}</div>
-      <div class="l2">{{ sub }}</div>
-      <div v-if="(dropped || []).length" class="l3">
-        文档里已经没有的旧节点已移除：{{ dropped?.join('、') }}
+  <div class="rbn" :class="tone" data-role="ready-banner" :data-state="state" :data-mode="mode || 'full'">
+    <!-- hint：其他 tab 的兜底。只报状态 + 回概览，永不出现主按钮 -->
+    <template v-if="mode === 'hint'">
+      <span class="ic" aria-hidden="true">{{ tone === 'bad' ? '!' : tone === 'ok' ? '✓' : '·' }}</span>
+      <div class="tx">
+        <div class="l1">{{ title }}</div>
       </div>
-    </div>
-
-    <div class="ac">
-      <template v-if="state === 'writing'">
-        <button class="btn sm ghost" type="button" @click="emit('open-session')">打开主会话 →</button>
-      </template>
-
-      <template v-else-if="state === 'importing'">
-        <span class="hint">通常 1 秒内</span>
-      </template>
-
-      <template v-else-if="state === 'ready'">
-        <button class="btn primary" type="button" data-testid="banner-start" :disabled="busy" @click="emit('start')">
-          {{ busy ? '正在确认…' : '确认并开始' }}
-        </button>
-        <button class="btn sm text" type="button" @click="emit('open-tasks')">看 tasks.md</button>
-      </template>
-
-      <template v-else-if="state === 'parsefail'">
-        <button class="btn sm" type="button" @click="emit('open-tasks')">打开 tasks.md</button>
-        <button class="btn primary" type="button" :disabled="busy" @click="emit('reimport')">重新解析</button>
-      </template>
-
-      <template v-else-if="state === 'started'">
-        <button class="btn sm text" type="button" @click="stepsOpen = !stepsOpen">
-          {{ stepsOpen ? '收起四步回执' : '四步回执' }}
-        </button>
-      </template>
-
-      <template v-else>
-        <button class="btn sm" type="button" @click="emit('open-settings')">设置 → Agent</button>
-        <button class="btn primary" type="button" :disabled="busy" @click="emit('retry')">重试这一步</button>
-      </template>
-    </div>
-
-    <div v-if="parseError && state === 'parsefail'" class="errbox">
-      <div class="eh">解析器说</div>
-      <div class="eb">{{ parseError }}</div>
-    </div>
-
-    <div v-if="stepsOpen && (steps || []).length" class="steps">
-      <div v-for="(s, i) in steps" :key="s.key" class="st" :class="{ ok: s.ok, bad: !s.ok && state === 'startfail' && i === (steps || []).length - 1 }">
-        <span class="i">{{ s.ok ? '✓' : state === 'startfail' && i === (steps || []).length - 1 ? '!' : String(i + 1) }}</span>
-        <span class="sl">
-          {{ s.label }}<span v-if="s.skipped" class="skip"> · 已跳过</span>
-          <span class="sd">{{ s.detail }}</span>
-        </span>
+      <div class="ac">
+        <button class="btn sm ghost" type="button" @click="emit('overview')">回概览 →</button>
       </div>
-    </div>
+    </template>
+
+    <template v-else>
+      <span class="ic" aria-hidden="true">
+        <span v-if="state === 'importing'" class="sp" />
+        <template v-else-if="tone === 'bad'">!</template>
+        <template v-else-if="tone === 'ok'">✓</template>
+        <template v-else>·</template>
+      </span>
+
+      <div class="tx">
+        <div class="l1">{{ title }}</div>
+        <div class="l2">{{ sub }}</div>
+        <div v-if="(dropped || []).length" class="l3">
+          文档里已经没有的旧节点已移除：{{ dropped?.join('、') }}
+        </div>
+      </div>
+
+      <div class="ac">
+        <template v-if="state === 'writing'">
+          <button class="btn sm ghost" type="button" @click="emit('open-session')">打开规划会话 →</button>
+        </template>
+
+        <template v-else-if="state === 'importing'">
+          <span class="hint">通常 1 秒内</span>
+        </template>
+
+        <template v-else-if="state === 'ready'">
+          <button class="btn primary" type="button" data-testid="banner-start" :disabled="busy" @click="emit('start')">
+            {{ busy ? '正在确认…' : '确认并开始' }}
+          </button>
+          <button class="btn sm text" type="button" @click="emit('open-tasks')">看 tasks.md</button>
+        </template>
+
+        <template v-else-if="state === 'parsefail'">
+          <button class="btn sm" type="button" @click="emit('open-tasks')">打开 tasks.md</button>
+          <button class="btn primary" type="button" :disabled="busy" @click="emit('reimport')">重新解析</button>
+        </template>
+
+        <template v-else-if="state === 'started'">
+          <button class="btn sm text" type="button" @click="stepsOpen = !stepsOpen">
+            {{ stepsOpen ? '收起四步回执' : '四步回执' }}
+          </button>
+        </template>
+
+        <template v-else>
+          <button class="btn sm" type="button" @click="emit('open-settings')">设置 → Agent</button>
+          <button class="btn primary" type="button" :disabled="busy" @click="emit('retry')">重试这一步</button>
+        </template>
+      </div>
+
+      <div v-if="parseError && state === 'parsefail'" class="errbox">
+        <div class="eh">解析器说</div>
+        <div class="eb">{{ parseError }}</div>
+      </div>
+
+      <div v-if="stepsOpen && (steps || []).length" class="steps">
+        <div v-for="(s, i) in steps" :key="s.key" class="st" :class="{ ok: s.ok, skip: s.skipped && !s.ok, bad: !s.ok && !s.skipped && state === 'startfail' && i === (steps || []).length - 1 }">
+          <span class="i">{{ s.ok ? '✓' : s.skipped ? '–' : state === 'startfail' && i === (steps || []).length - 1 ? '!' : String(i + 1) }}</span>
+          <span class="sl">
+            {{ s.label }}<span v-if="s.skipped" class="skip"> · 未运行</span>
+            <span class="sd">{{ s.detail }}</span>
+          </span>
+        </div>
+      </div>
+    </template>
   </div>
 </template>
 

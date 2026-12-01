@@ -34,6 +34,8 @@ import type { Task } from '@/types/task'
 import ApSplitCard from '@/features/autopilot/ApSplitCard.vue'
 import ApReadyBanner from '@/features/autopilot/components/ApReadyBanner.vue'
 import ApStageBar from '@/features/autopilot/components/ApStageBar.vue'
+import ApStageRail from '@/features/autopilot/components/ApStageRail.vue'
+import ApOverviewAction from '@/features/autopilot/components/ApOverviewAction.vue'
 import DeliveryView from '@/features/autopilot/DeliveryView.vue'
 import DocView from '@/features/autopilot/DocView.vue'
 import SessionView from '@/features/autopilot/SessionView.vue'
@@ -622,6 +624,47 @@ const bannerState = computed<
   if (planTask.value && RUNNING_STATUS.includes(planTask.value.status)) return 'writing'
   return null
 })
+
+/**
+ * 概览页阶段轨的态。与 bannerState 同源（页面是唯一数据源），只做两侧语义映射：
+ * `parsefail` 归到 blocked（出票段过不去），`started` 归到 running（票已经派出去）。
+ */
+const railState = computed<'writing' | 'ready' | 'blocked' | 'running' | 'failed'>(() => {
+  const b = bannerState.value
+  if (b === 'startfail') return 'failed'
+  if (b === 'started') return 'running'
+  if (b === 'ready') return publishBlocked.value.length ? 'blocked' : 'ready'
+  if (b === 'parsefail') return 'blocked'
+  return 'writing'
+})
+
+/**
+ * 开工回执：只在「刚点完那一下」之后短暂出现（3 秒），刷新页面不会复活 ——
+ * 判据是「刷新后还在的是状态，消失的是事件」。收起之后概览页就没有行动区了，
+ * 因为施工中不需要你再点任何东西。
+ */
+const receiptOpen = ref(false)
+let receiptTimer: number | undefined
+function openReceipt() {
+  receiptOpen.value = true
+  window.clearTimeout(receiptTimer)
+  receiptTimer = window.setTimeout(() => {
+    receiptOpen.value = false
+  }, 3000)
+}
+onUnmounted(() => window.clearTimeout(receiptTimer))
+
+/** 概览页行动区该显示哪一态；null = 这一态不需要你，不渲染。 */
+const actionState = computed<'ready' | 'blocked' | 'started' | 'startfail' | null>(() => {
+  const b = bannerState.value
+  if (b === 'startfail') return 'startfail'
+  if (b === 'started') return receiptOpen.value ? 'started' : null
+  if (b === 'ready') return publishBlocked.value.length ? 'blocked' : 'ready'
+  return null
+})
+
+/** 已落盘的文档份数（写作中会少于 4，轨的副行要报得出这个数） */
+const docsDone = computed(() => docs.value.filter((d) => d.exists).length)
 
 /** 编排会话在跑（拆分 / 起草 AC）—— 轮询与「无进展」判据都以它为准 */
 const metaRunning = computed(() => suggestRunning.value || draftRunning.value)
@@ -1311,7 +1354,9 @@ async function confirmAndStart() {
       notify.error(`${bad.label}失败：${bad.detail ?? '原因未知'}`)
       return
     }
-    go('tickets')
+    // 不把人甩去任务 tab：回执就地说清「刚才那一下生效了」，3 秒后自己收起转施工。
+    // 想去票表点轨上的施工段 —— 那里本来就有入口。
+    openReceipt()
     const n = res.started ?? 0
     notify.success(n > 0 ? `已确认，${n} 张票开始执行，其余按依赖排队` : '已确认，票已生成（等依赖满足后自动接上）')
   } catch (e) {
@@ -1379,6 +1424,18 @@ function newRequirement() {
   router.push(newRequirementTarget(req.value?.project_path))
 }
 
+/** 顶部「更多」：点完一项就收起（details 自己不会关） */
+const moreRef = ref<HTMLDetailsElement | null>(null)
+function closeMore() {
+  if (moreRef.value) moreRef.value.open = false
+}
+
+/** 阶段轨点段：定方案→需求文档、施工→任务、验收合并→交付；出票段留在概览 */
+function onRailGo(page: 'doc' | 'tickets' | 'delivery' | 'session') {
+  if (page === 'session') return
+  go(page)
+}
+
 /** 规划记录里点「看会话」：那条会话（拆分 / AC 起草）自己的原文页 */
 function openSession(taskId: string) {
   router.push(`/sessions/${taskId}`)
@@ -1394,7 +1451,7 @@ onMounted(readSeen)
 const tabs = computed(() => {
   const openIssues = (req.value?.issues ?? []).filter((i) => i.status !== 'resolved').length
   const list: { key: ViewKey; label: string; badge?: string }[] = [
-    { key: 'session', label: '会话' },
+    { key: 'session', label: '概览' },
     { key: 'doc', label: '需求文档', badge: acStat.value.all ? String(acStat.value.all) : undefined },
     { key: 'tickets', label: '任务', badge: counts.value.total ? String(counts.value.total) : undefined },
     { key: 'delivery', label: '交付', badge: openIssues ? String(openIssues) : undefined },
@@ -1412,13 +1469,21 @@ const tabs = computed(() => {
         <span class="ttl">{{ req?.title || '需求' }}</span>
         <span v-if="req?.project_path" class="sub">{{ req.project_path }}</span>
         <span v-if="req?.integration_branch" class="sub" style="font-family: var(--font-mono, ui-monospace, monospace)">{{ req.integration_branch }}</span>
+        <!-- 顶部只留「更多」一个出口：流程包 / 新建需求 / 刷新都是低频动作，
+             平铺成四个链接会和页面里真正的下一步抢注意力。 -->
         <span class="sp">
-          <button v-if="req?.workflow_id" class="link" type="button" data-testid="auto-pack" @click="openPack">
-            流程包
-          </button>
-          <button class="link" type="button" data-testid="auto-new-requirement" @click="newRequirement">＋ 新建需求</button>
-          <button class="link" type="button" @click="load()">刷新</button>
-          <button class="link" type="button" @click="go('spec')">说明</button>
+          <details ref="moreRef" class="apmore">
+            <summary class="link" aria-label="更多操作">⋯</summary>
+            <div class="apmore-menu">
+              <button v-if="req?.workflow_id" class="mitem" type="button" data-testid="auto-pack" @click="closeMore(); openPack()">
+                流程包
+              </button>
+              <button class="mitem" type="button" data-testid="auto-new-requirement" @click="closeMore(); newRequirement()">
+                ＋ 新建需求
+              </button>
+              <button class="mitem" type="button" @click="closeMore(); load()">刷新</button>
+            </div>
+          </details>
         </span>
       </div>
 
@@ -1455,27 +1520,51 @@ const tabs = computed(() => {
 
         <!-- 就绪横幅：四章 → 节点这一跳的状态。放在标签页之上，因为「下一步」属于整条
              需求；放在某个 tab 里就等于要求用户先猜到去哪个 tab 找。 -->
+        <!-- 概览页零横幅：态势由阶段轨报，动作就在轨正下方的行动区。
+             一句话不在两个高度各说一遍 —— 这是这一版信息架构的核心决定。 -->
+        <template v-if="view === 'session'">
+          <ApStageRail
+            v-if="!inherited && !blank && bannerState"
+            :state="railState"
+            :docs-done="docsDone"
+            :docs-total="4"
+            :nodes="draftNodeCount"
+            :tickets="draftTicketCount"
+            :running="runningTicketCount"
+            :queued="queuedTicketCount"
+            :failed="failedTicketCount"
+            :ac-total="acStat.all"
+            :ac-done="acStat.ok"
+            :blocked-count="publishBlocked.length"
+            @go="onRailGo"
+          />
+          <ApOverviewAction
+            v-if="actionState"
+            :state="actionState"
+            :nodes="draftNodeCount"
+            :tickets="draftTicketCount"
+            :blockers="publishBlocked"
+            :fail-step="startFailStep"
+            :steps="startSteps"
+            :busy="busy || syncBusy"
+            @start="confirmAndStart"
+            @retry="confirmAndStart"
+            @open-doc="openDocFile('tasks.md')"
+            @open-settings="router.push('/settings')"
+            @dismiss="receiptOpen = false"
+          />
+        </template>
+
+        <!-- 非概览 tab 看不到轨，才用一条兜底提示：只报一句话 + 回概览，恒无主按钮 -->
         <ApReadyBanner
-          v-if="bannerState"
+          v-else-if="bannerState"
+          mode="hint"
           :state="bannerState"
           :chapter-label="missingChapter"
           :nodes="draftNodeCount"
           :tickets="draftTicketCount"
-          :kept-roles="docSync?.kept_roles ?? []"
-          :dropped="docSync?.dropped ?? []"
-          :parse-error="docSync?.parse_error || ''"
-          :running="runningTicketCount"
-          :queued="queuedTicketCount"
-          :failed="failedTicketCount"
           :fail-step="startFailStep"
-          :steps="startSteps"
-          :busy="busy || syncBusy"
-          @start="confirmAndStart"
-          @retry="confirmAndStart"
-          @reimport="syncDocsNow(true)"
-          @open-session="planTask ? openSession(planTask.id) : startPlan()"
-          @open-tasks="openDocFile('tasks.md')"
-          @open-settings="router.push('/settings')"
+          @overview="go('session')"
         />
 
         <!-- 继承来的规划没有章可指：bar 会写「Intent 当前 · 0 条」，

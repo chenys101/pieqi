@@ -1,0 +1,283 @@
+<script setup lang="ts">
+/**
+ * 概览页的「行动区」：整页唯一回答「现在点哪个」的地方。
+ *
+ * 它长在阶段轨正下方，而不是页面顶部飘一条横幅 —— 因为「下一步」只有落在
+ * 「哪一段」下面才有意义；跨 tab 常驻的横幅会让同一个动作在两个高度各说一遍。
+ *
+ * 渲染规则（改之前先读 docs/ui-design/START-ACTION-DESIGN.md §3.4 / §3.8）：
+ *
+ *   ready      等你确认 → 主按钮「确认并开始」
+ *   blocked    有默认要你点头 → 主按钮「接受默认并继续」+ 原因原样列在下方
+ *   started    刚点完那一下的回执 → 绿块 + 四步，3 秒后自己收起
+ *   startfail  开工卡在某一步 → 红块 + 失败原因 + 四步
+ *   其余（写作中 / 施工中）**不渲染**：进度已由阶段轨报过，这里再说一遍就退回横幅了。
+ */
+import { computed } from 'vue'
+
+export type ActionState = 'ready' | 'blocked' | 'started' | 'startfail'
+
+interface Step {
+  key: string
+  label: string
+  ok: boolean
+  skipped?: boolean
+  detail?: string
+}
+
+const props = defineProps<{
+  state: ActionState
+  nodes?: number
+  tickets?: number
+  /** 后端门禁原文（`PublishBlockers`）。列在按钮正下方，不改写 */
+  blockers?: string[]
+  failStep?: string
+  steps?: Step[]
+  busy?: boolean
+}>()
+
+const emit = defineEmits<{
+  start: []
+  retry: []
+  openDoc: []
+  openSettings: []
+  dismiss: []
+}>()
+
+const tone = computed(() => {
+  if (props.state === 'startfail') return 'bad'
+  if (props.state === 'started') return 'ok'
+  return 'you'
+})
+
+const line1 = computed(() => {
+  switch (props.state) {
+    case 'ready':
+      return `可开工 · ${props.nodes ?? 0} 个节点 / ${props.tickets ?? 0} 张票`
+    case 'blocked':
+      return `有 ${(props.blockers || []).length || 1} 项默认要你确认`
+    case 'started':
+      return `开工完成 · ${props.tickets ?? 0} 张票已启动`
+    default:
+      return `开工失败 · 卡在「${props.failStep || '开始施工'}」`
+  }
+})
+
+const line2 = computed(() => (props.state === 'startfail' ? '重试只重跑这一步，前几步不重复执行' : ''))
+
+/** 后端码（`assumption needs accepted_risk` 这类）在文案里出现时弱化处理 */
+function splitBlocker(text: string): { human: string; code: string } {
+  const m = text.match(/^([^:：]*[:：])\s*(.*)$/)
+  // 形如 `assumption needs accepted_risk: 说明` —— 把码留在末尾小字里，人先读到要确认什么
+  if (m && /^[a-z_. ]+[:：]$/i.test(m[1])) return { human: m[2], code: m[1].replace(/[:：]$/, '') }
+  return { human: text, code: '' }
+}
+</script>
+
+<template>
+  <div class="oact" :class="tone" role="status" data-role="overview-action" :data-state="state">
+    <span class="ic" aria-hidden="true">{{ state === 'started' ? '✓' : state === 'ready' ? '·' : '!' }}</span>
+
+    <div class="tx">
+      <div class="l1">{{ line1 }}</div>
+      <div v-if="line2" class="l2">{{ line2 }}</div>
+    </div>
+
+    <div class="ac">
+      <template v-if="state === 'ready'">
+        <button class="btn primary" type="button" data-testid="overview-start" :disabled="busy" @click="emit('start')">
+          {{ busy ? '正在开工…' : '确认并开始' }}
+        </button>
+        <button class="btn text" type="button" @click="emit('openDoc')">看 tasks.md</button>
+      </template>
+
+      <template v-else-if="state === 'blocked'">
+        <button class="btn primary" type="button" data-testid="overview-accept" :disabled="busy" @click="emit('start')">
+          {{ busy ? '正在开工…' : '接受默认并继续' }}
+        </button>
+        <button class="btn text" type="button" @click="emit('openDoc')">看 tasks.md</button>
+      </template>
+
+      <template v-else-if="state === 'started'">
+        <button class="btn text" type="button" @click="emit('dismiss')">收起</button>
+      </template>
+
+      <template v-else>
+        <button class="btn ghost" type="button" @click="emit('openSettings')">设置 → Agent</button>
+        <button class="btn primary" type="button" :disabled="busy" @click="emit('retry')">重试这一步</button>
+      </template>
+    </div>
+
+    <div v-if="state === 'blocked' && (blockers || []).length" class="blockers">
+      <ul>
+        <li v-for="b in blockers" :key="b">
+          {{ splitBlocker(b).human }}<span v-if="splitBlocker(b).code" class="bcode">{{ splitBlocker(b).code }}</span>
+        </li>
+      </ul>
+    </div>
+
+    <div v-if="(state === 'started' || state === 'startfail') && (steps || []).length" class="steps">
+      <div v-for="s in steps" :key="s.key" class="st" :class="s.ok ? 'ok' : s.skipped ? 'skip' : 'bad'">
+        <span class="i">{{ s.ok ? '✓' : s.skipped ? '–' : '!' }}</span>
+        <span>{{ s.label }}<template v-if="s.detail"> · {{ s.detail }}</template></span>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.oact {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px 12px;
+  padding: 11px 16px 11px 13px;
+  border-bottom: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--warning);
+  background: var(--warn-bg);
+  flex: none;
+}
+.oact.ok {
+  border-left-color: var(--success);
+  background: var(--ok-bg);
+}
+.oact.bad {
+  border-left-color: var(--error);
+  background: var(--error-bg);
+}
+.ic {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--warning);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  margin-top: 1px;
+}
+.oact.ok .ic {
+  background: var(--success);
+}
+.oact.bad .ic {
+  background: var(--error);
+}
+.tx {
+  min-width: 0;
+}
+.l1 {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.5;
+}
+.oact.you .l1 {
+  color: var(--warning);
+}
+.oact.ok .l1 {
+  color: var(--success);
+}
+.oact.bad .l1 {
+  color: var(--error);
+}
+.l2 {
+  margin-top: 1px;
+  font-size: 11.5px;
+  color: var(--text2);
+  line-height: 1.6;
+}
+.ac {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+/* 行动区本身是染色的：ghost 按钮在里面铺白底会与主按钮同重，退回「两个主按钮」 */
+.oact .btn.ghost {
+  background: transparent;
+}
+
+.blockers,
+.steps {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.blockers ul {
+  margin: 2px 0 0;
+  padding: 8px 10px 8px 26px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--surface);
+  list-style: disc;
+}
+.blockers li {
+  font-size: 12px;
+  color: var(--text2);
+  line-height: 1.7;
+}
+.bcode {
+  margin-left: 6px;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 10.5px;
+  color: var(--text3);
+  opacity: 0.8;
+}
+.st {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-size: 12px;
+  color: var(--text2);
+}
+.st .i {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  display: grid;
+  place-items: center;
+  font-size: 10px;
+  margin-top: 2px;
+}
+.st.ok .i {
+  background: var(--success);
+  border-color: var(--success);
+  color: #fff;
+}
+.st.bad .i {
+  background: var(--error);
+  border-color: var(--error);
+  color: #fff;
+}
+.st.skip {
+  color: var(--text3);
+}
+
+@media (max-width: 720px) {
+  .oact {
+    grid-template-columns: 22px minmax(0, 1fr);
+  }
+  .ac {
+    grid-column: 2 / -1;
+    justify-content: flex-start;
+  }
+  .ac .btn {
+    flex: 1 1 auto;
+    min-height: 38px;
+  }
+  /* 次级是「看文档 / 收起」这类文字链，不该跟主按钮平分宽度 */
+  .ac .btn.text,
+  .ac .btn.ghost {
+    flex: 1 1 100%;
+    min-height: 0;
+    padding: 8px 2px;
+    text-align: right;
+  }
+}
+</style>

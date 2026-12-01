@@ -97,7 +97,7 @@ const idleHint = (): string => {
 </script>
 
 <template>
-  <ApCard title="拆票" :header-right="headRight()" tone="hot">
+  <ApCard title="节点与票" :header-right="headRight()" tone="hot">
     <div class="spb">
     <!-- 1. 什么都没有：选 agent 直接拆 -->
     <template v-if="phase === 'idle'">
@@ -184,10 +184,12 @@ const idleHint = (): string => {
       <p style="margin: 0 0 10px; font-size: 12.5px; color: var(--text2); line-height: 1.6">
         已按 <code>tasks.md</code> 生成
         <b style="color: var(--text)">{{ plannedNodes ?? 0 }} 个执行节点 · {{ plannedTickets ?? 0 }} 张票</b>。
-        节点是一次执行，票是其中的工作量 —— 票各自挂着自己的 covers_ac 与验法，验收时按票核。
+        节点是一次执行，票是其中的工作量；验收按票核。
       </p>
       <div class="splrow">
-        <button class="btn primary" type="button" :disabled="busy" @click="emit('openTickets')">
+        <!-- 降为 ghost：「看节点」是去看看，不是下一步该做的事；
+             这一步的主按钮在概览页行动区（开工），同屏不摆第二个实心按钮。 -->
+        <button class="btn ghost sm" type="button" :disabled="busy" @click="emit('openTickets')">
           去任务 tab 看节点
         </button>
         <button class="btn text" type="button" :disabled="busy" @click="emit('suggest')">

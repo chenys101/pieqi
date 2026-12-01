@@ -65,7 +65,7 @@ const props = defineProps<{
    */
   blank?: boolean
   /**
-   * 主会话（`[plan]`）。四章都该在这一条会话里推进。
+   * 规划会话（`[plan]`）。四章都该在这一条会话里推进。
    *
    * 没有它的时候界面只有四章模板，用户不知道该从哪开口 —— 这就是「流程不清晰」
    * 的直接来源。所以这里给一个明确的入口，而不是让他猜。
@@ -93,7 +93,7 @@ const emit = defineEmits<{
   openTickets: []
   /** 打开某条编排会话（拆分 / AC 起草）的原文 */
   openSession: [taskId: string]
-  /** 建/打开主会话（规划会话） */
+  /** 建/打开规划会话 */
   startPlan: []
   openPlan: [taskId: string]
   /** 看某份文档全文 */
@@ -102,7 +102,7 @@ const emit = defineEmits<{
 
 const order: ChapterKey[] = ['intent', 'requirement', 'design', 'split']
 
-/** 主会话状态一句话：在跑 / 等你批 / 上一轮结束可以接着聊 */
+/** 规划会话状态一句话：在跑 / 等你批 / 上一轮结束可以接着聊 */
 const planStatus = computed(() => {
   const s = props.planSession?.status
   if (!s) return ''
@@ -300,9 +300,9 @@ function curMeta(key: ChapterKey): string {
 // 输入框的占位文案与 chips 随章变化 —— chips 是「当前上下文能说的三句话」，不是快捷菜单。
 const composerPlaceholder = computed(() => {
   if (ask.value) return `回 ${ask.value.id}，或直接说你的要求…`
-  // 主会话在的时候，这里的输入不喂给 agent（只落成 assumption）——
-  // 不说明这一点，人会以为自己在跟主会话对话。
-  if (props.planSession) return '这里只记你的假设；要让 agent 动手，点上方「打开主会话 →」'
+  // 规划会话在的时候，这里的输入不喂给 agent（只落成 assumption）——
+  // 不说明这一点，人会以为自己在跟规划会话对话。
+  if (props.planSession) return '这里只记你的假设；要让 agent 动手，点上方「打开规划会话 →」'
   if (props.stage === 'split') return '改哪一组，或直接说「第 3 组拆成 3 张」…'
   if (props.stage === 'design') return '选一条路，或者说「先给我看影响面」…'
   if (props.stage === 'requirement') return '回某一条标准，或直接说某个用例漏了什么…'
@@ -311,7 +311,8 @@ const composerPlaceholder = computed(() => {
 
 const composerChips = computed<ApChip[]>(() => {
   if (props.stage === 'split') {
-    return [{ label: '@ 改动点 1', fill: '@ 改动点 1 ' }, { label: '拆细一点' }, { label: '可以开始' }]
+    // 「可以开始」是颗假 chip：它只 emit chip 事件、没有任何监听者。留着就是让用户点空。
+    return [{ label: '@ 改动点 1', fill: '@ 改动点 1 ' }, { label: '拆细一点' }]
   }
   if (props.stage === 'design') return [{ label: '先说代价' }, { label: '都可以' }]
   if (props.stage === 'requirement') {
@@ -325,12 +326,12 @@ const composerChips = computed<ApChip[]>(() => {
 <template>
   <div class="conv">
     <div ref="thr" class="cvthr">
-      <!-- 主会话：四章都该在这一条会话里推进。没有它的时候，下面那四段模板
+      <!-- 规划会话：四章都该在这一条会话里推进。没有它的时候，下面那四段模板
            就是全部内容 —— 用户只能对着模板猜从哪开口。 -->
       <div class="plancard">
         <div class="pc-l">
           <div class="pc-t">
-            主会话
+            规划会话
             <span v-if="planSession" class="pc-s">{{ planStatus }}</span>
           </div>
           <div class="pc-d">
@@ -338,12 +339,14 @@ const composerChips = computed<ApChip[]>(() => {
               需求对齐 → 产品用例 → 设计 → 拆票，四份文档都在这条会话里落地。
             </template>
             <template v-else>
-              四章现在还没有内容。开一条主会话，从需求对齐开始，把四份文档逐份写出来。
+              需求文档现在还没有内容。开一条规划会话，从需求对齐开始，把四份文档逐份写出来。
             </template>
           </div>
         </div>
-        <button v-if="planSession" class="btn primary" type="button" @click="emit('openPlan', planSession.id)">
-          打开主会话 →
+        <!-- 降为次级：概览页的主按钮只有一个（行动区里的开工），这里再挂一个 primary
+             就回到「同屏两个紫按钮，得读文字才知道区别」的老问题。 -->
+        <button v-if="planSession" class="btn ghost" type="button" @click="emit('openPlan', planSession.id)">
+          打开规划会话 →
         </button>
         <button v-else class="btn primary" type="button" :disabled="planBusy" @click="emit('startPlan')">
           {{ planBusy ? '正在开…' : '开始规划' }}
@@ -353,12 +356,12 @@ const composerChips = computed<ApChip[]>(() => {
         <div class="cvbub">{{ reqBody }}</div>
       </ApMsg>
 
-      <!-- 口径：主会话在的时候，四章的唯一书写入口就是它。下面这套「断言 + 过门」是
-           主会话之前的历史路径 —— 两套都当主路径讲，人不知道该信哪一套。
+      <!-- 口径：规划会话在的时候，四章的唯一书写入口就是它。下面这套「断言 + 过门」是
+           规划会话之前的历史路径 —— 两套都当主路径讲，人不知道该信哪一套。
            这里保留它的展示（历史需求还要看断言与 AC），但明确标成只读、且不再提供过门。 -->
       <div v-if="planSession" class="legacyhint">
-        四章由上面的主会话书写，系统只读它落盘的文档。
-        下面这段是旧的自绘四章（断言 / 过门），保留作历史记录，<b>在这里点「过门」不会推进主会话</b>。
+        需求文档由上面的规划会话书写，系统只读它落盘的文档。
+        下面这段是旧的自绘视图（断言 / 过门），保留作历史记录，<b>在这里点「过门」不会推进规划会话</b>。
       </div>
 
       <!-- 继承来的规划：四章模板在这里只会是空壳（断言、节点都是空的），
@@ -429,7 +432,7 @@ const composerChips = computed<ApChip[]>(() => {
               @accept-defaults="emit('acceptDefaults')"
             />
             <!-- 过门：人点头才切章（后端没有 runner，见脚本里的注释）。
-                 主会话存在时不出现：它只改 draft.stage，推进不了主会话。 -->
+                 规划会话存在时不出现：它只改 draft.stage，推进不了规划会话。 -->
             <div v-if="canAdvance && !planSession" class="nextgate">
               <span class="q">{{ '这一章没问题？' }}</span>
               <button class="btn primary" type="button" :disabled="starting" @click="emit('advance')">

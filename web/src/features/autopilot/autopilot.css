@@ -97,6 +97,47 @@ html[data-theme='dark'] .ap {
   background: var(--surface);
   min-height: 44px;
 }
+/* 顶部的「更多」：一个 details 就够，不引弹层依赖。
+   键盘可开（summary 是原生可聚焦元素），Esc 由浏览器收起。 */
+.ap-top .apmore {
+  position: relative;
+}
+.ap-top .apmore > summary {
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+.ap-top .apmore > summary::-webkit-details-marker {
+  display: none;
+}
+.ap-top .apmore-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 7px);
+  z-index: 30;
+  min-width: 136px;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.12);
+}
+.ap-top .mitem {
+  text-align: left;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text2);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.ap-top .mitem:hover {
+  background: var(--surface-subtle);
+  color: var(--text);
+}
 .ap-top .ttl {
   font-size: 13px;
   font-weight: 600;

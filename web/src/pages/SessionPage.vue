@@ -24,6 +24,7 @@ import Drawer from '@/components/ui/Drawer.vue'
 import ContentColumn from '@/components/layout/ContentColumn.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import Button from '@/components/ui/Button.vue'
+import { isPlanSessionTitle } from '@/utils/metaTask'
 
 const route = useRoute()
 const taskId = computed(() => route.params.id as string)
@@ -160,6 +161,10 @@ const showPromote = computed(() => canPromoteToRequirement(task.value))
           />
           <InterveneInput
             v-else
+            :composer-title="isPlanSessionTitle(task?.title) ? '追问规划会话' : ''"
+            :composer-hint="
+              isPlanSessionTitle(task?.title) ? '原文直发，不会被系统章程改写 · 可带图' : ''
+            "
             :can-cancel="canCancel"
             :can-send="canSendPrompt || !!decision"
             :models="turnModels"

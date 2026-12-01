@@ -2,8 +2,12 @@
 // Split 章 ＝ 规划期与执行期的**分界**（SSDD 的最后一步：先拆票、再聚合成执行节点）。
 // 在这之前改东西只动文档；一点头就会开 worktree、改代码，所以是流里的一次性确认。
 //
-// 票链按改动点分组，4 项自检写进卡里：有红项时主按钮 disabled，**原因写在按钮左边**
-// （禁用而不说原因，比可点然后报错更伤）。
+// 票链按改动点分组，4 项自检写进卡里。
+//
+// ⚠️ 这张卡**不带主按钮**：开工的唯一入口是概览页阶段轨下方的行动区。
+// 从前这里还有一颗 primary「确认改动点，开始执行」，与顶部横幅的「确认并开始」调同一个
+// `POST /plan/start` —— 同屏两个紫按钮，用户得读文字才知道区别。删掉的是按钮，不是能力：
+// 门禁态下「接受默认」仍在（它不是开工本身），「回去改 Design」是唯一的反悔出口。
 import { computed } from 'vue'
 import ApCard from './ApCard.vue'
 import type { ChangePointVM, SelfCheck } from '../vm'
@@ -96,7 +100,7 @@ function blkTitle(text: string): string {
         </template>
       </div>
       <p style="margin: 0 0 10px; font-size: 12px; color: var(--text2); line-height: 1.6">
-        确认后票按依赖开跑，每票一条独立会话，<b>这条会话转只读</b>；标准冻结，改标准要回 Requirement
+        确认后票按依赖开跑，每票一条独立会话，<b>这条规划会话转只读</b>；标准冻结，改标准要回 Requirement
         重过门，且只影响没启动的票。
       </p>
       <!-- 后端门禁：前端那三项自检算不出来，必须原样列出来，
@@ -114,15 +118,13 @@ function blkTitle(text: string): string {
         </li>
       </ul>
       <div class="row">
-        <button class="btn primary" type="button" :disabled="allBlockers.length > 0 || starting" @click="emit('start')">
-          {{ starting ? '正在确认…' : '确认改动点，开始执行' }}
-        </button>
-        <button v-if="hasUnacceptedAssumption" class="btn ghost" type="button" @click="emit('acceptDefaults')">
-          接受这些默认
-        </button>
-        <button class="btn ghost" type="button" @click="emit('back')">回去改 Design</button>
+        <!-- 开工按钮不在这里：它在概览页行动区，且同屏只能有一个 -->
+        <button class="btn text" type="button" @click="emit('back')">回去改 Design</button>
         <span v-if="allBlockers.length" style="font-size: 11.5px; color: var(--text3)">
           还有 {{ allBlockers.length }} 项没过：{{ allBlockers[0].label }}
+        </span>
+        <span v-else-if="hasUnacceptedAssumption" style="font-size: 11.5px; color: var(--text3)">
+          有 agent 替你填的默认要确认 → 在概览页行动区点「接受默认并继续」
         </span>
       </div>
     </div>

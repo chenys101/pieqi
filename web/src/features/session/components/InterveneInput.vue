@@ -23,6 +23,12 @@ import type { TaskUsage } from '@/types/task'
 import type { PendingImage } from '@/types/image'
 
 const props = defineProps<{
+  /**
+   * 输入框上方的常驻身份说明。规划会话页用它回答「我这句话发给谁」——
+   * 这个身份必须写在常驻标题里，而不是 placeholder（首字一敲就看不见了）。
+   */
+  composerTitle?: string
+  composerHint?: string
   canCancel: boolean
   canSend: boolean
   /** 提交在途（防重） */
@@ -166,6 +172,10 @@ function onPaste(data: DataTransfer | null) {
              不再从文字区里"让位" —— 两处的数字不再互相牵制。
              为什么封顶而不无限长高：输入条在 flex 列末尾，长高就是挤掉时间线；
              框内翻页比"看不见时间线"更可接受。 -->
+        <div v-if="composerTitle" class="mb-1.5 flex w-full flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          <span class="text-[12.5px] font-semibold text-text">{{ composerTitle }}</span>
+          <span v-if="composerHint" class="text-[11.5px] text-text-tertiary">{{ composerHint }}</span>
+        </div>
         <PromptInput
           v-model="text"
           :rows="composing ? 1 : 2"
