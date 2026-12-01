@@ -17,6 +17,11 @@ vi.mock('@/services/api/settings', () => ({
   getSettings: vi.fn(async () => ({ default_project_path: '', default_workflow_id: '' })),
 }))
 
+vi.mock('@/services/api/tasks', () => ({
+  // 默认空清单：既有用例靠「自定义路径」输入框填 cwd；下拉交互另测。
+  getTasks: vi.fn(async () => ({ tasks: [], groups: [] })),
+}))
+
 vi.mock('@/services/api/workflows', () => ({
   listWorkflows: vi.fn(async () => ({
     workflows: [
@@ -243,5 +248,85 @@ describe('流程包：自动判在包上，path 由包反推', () => {
     expect(arg.path, 'path 必须由包反推，两者不能各判一份').toBe('s2')
 
     app.unmount()
+  })
+})
+
+describe('项目：与新建任务同口径的历史项目下拉', () => {
+  beforeEach(() => {
+    isMobile.value = false
+    document.body.innerHTML = ''
+  })
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  async function settle() {
+    for (let i = 0; i < 8; i++) await Promise.resolve()
+  }
+
+  it('有历史项目时「更改」展开下拉，选中后摘要更新', async () => {
+    const { useTaskStore } = await import('@/stores/task')
+    const piniaHost = document.createElement('div')
+    document.body.appendChild(piniaHost)
+    const { createPinia } = await import('pinia')
+    const { createApp, h } = await import('vue')
+    // 先灌历史项目再挂载：与真实「列表已在 store」同序，避免先空清单把模式钉在 path
+    const pinia = createPinia()
+    const boot = createApp({ render: () => null })
+    boot.use(pinia)
+    boot.mount(piniaHost)
+    const store = useTaskStore()
+    store.tasks = [
+      {
+        id: 't1',
+        title: 'x',
+        status: 'completed',
+        prompt: '',
+        project: 'pieqi',
+        projectPath: 'D:\\code\\go\\pieqi',
+        agent: 'claude',
+        model: '',
+        mode: '',
+        modes: [],
+        sessionId: '',
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:00:00Z',
+      } as never,
+    ]
+    store.loaded = true
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const app = createApp({ render: () => h(NewRequirementPage) })
+    app.use(pinia)
+    app.component('RouterLink', RouterLinkStub)
+    app.mount(host)
+    await settle()
+
+    // 有默认/最近项目时选择器默认收起；点「更改」才摊开
+    let select = host.querySelector(
+      '[data-testid="new-requirement-project-select"] select',
+    ) as HTMLSelectElement | null
+    if (!select) {
+      const edit = host.querySelector(
+        '[data-testid="new-requirement-project-edit"]',
+      ) as HTMLButtonElement
+      expect(edit, '应有更改按钮').not.toBeNull()
+      edit.click()
+      await settle()
+      select = host.querySelector(
+        '[data-testid="new-requirement-project-select"] select',
+      ) as HTMLSelectElement
+    }
+    expect(select, '应出现历史项目下拉').not.toBeNull()
+    const values = [...select!.options].map((o) => o.value)
+    expect(values).toContain('D:\\code\\go\\pieqi')
+
+    expect(host.querySelector('[data-testid="new-requirement-project-summary"]')?.textContent).toContain(
+      'pieqi',
+    )
+
+    app.unmount()
+    boot.unmount()
   })
 })

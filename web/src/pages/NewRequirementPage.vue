@@ -27,24 +27,59 @@ import { createRequirement, patchRequirement } from '@/services/api/requirements
 import { getSettings } from '@/services/api/settings'
 import { listWorkflows, type WorkflowSummary } from '@/services/api/workflows'
 import { useNotificationStore } from '@/stores/notification'
+import { useTaskStore } from '@/stores/task'
 import type { ExecutionPath, SolutionPreference } from '@/types/requirement'
 import { parseAcceptanceLines } from '@/utils/acceptance'
 import { branchName, branchPlaceholder } from '@/utils/branch'
+import { groupKey } from '@/utils/format'
 import { ApiError } from '@/services/api/client'
 
 const props = withDefaults(defineProps<{ initialProjectPath?: string }>(), { initialProjectPath: '' })
 const router = useRouter()
 const notify = useNotificationStore()
+const taskStore = useTaskStore()
 const { isMobile } = useResponsive()
 
 const title = ref('')
 const body = ref('')
-const projectPath = ref(props.initialProjectPath.trim())
 const acText = ref('')
 const submitting = ref(false)
 
-/** 项目路径默认以只读一行呈现；点「更换」才变成输入框 */
-const projectEditing = ref(false)
+/**
+ * 项目选择：与新建任务同口径——历史项目下拉 + 自定义路径，折叠摘要。
+ * 需求侧路径是必填（建需求必须显式 cwd），默认目录有值时直接填上，不是「可选」。
+ */
+const presetPath = computed(() => {
+  const p = (props.initialProjectPath || '').trim()
+  if (!p) return ''
+  if (!/^([a-zA-Z]:[\\/]|\\\\|\/)/.test(p)) return ''
+  if (/^[a-zA-Z]:[\\/]?$/.test(p) || p === '/') return ''
+  return p
+})
+const mode = ref<'select' | 'path'>('select')
+const selectedPath = ref('')
+const customPath = ref('')
+const defaultProjectPath = ref('')
+const settingsLoaded = ref(false)
+const pathTouched = ref(false)
+const presetUsesCustom = ref(false)
+const presetActive = ref(!!presetPath.value)
+const showProjectPicker = ref(!!presetPath.value)
+const projects = computed(() => taskStore.recentProjects)
+
+const projectPath = computed(() => {
+  if (mode.value === 'path') return customPath.value.trim()
+  return selectedPath.value.trim() || defaultProjectPath.value.trim()
+})
+const usingDefaultPath = computed(
+  () => mode.value === 'select' && !selectedPath.value.trim() && !!defaultProjectPath.value.trim(),
+)
+const projectSummary = computed(() => projectPath.value || '未选择项目')
+
+function markPathTouched() {
+  pathTouched.value = true
+  presetActive.value = false
+}
 
 const workflowId = ref('')
 /** 可用流程包（去掉 S0：S0 是短路径 Task，入口在 /tasks/new，不该从需求里开出） */
@@ -115,8 +150,6 @@ const autoSummary = computed(() =>
   packTouched.value ? `流程包：${workflowId.value || '未选'}` : `自动：${workflowId.value || '未选'}`,
 )
 
-const projectLabel = computed(() => projectPath.value.trim())
-
 /**
  * 需求分支按标题派生，规范 `feature/<年月日>/<小写·短横线>`。
  * 中文标题剥完往往只剩一两个英文词（「Bot 创建流程重构」→ bot），
@@ -148,7 +181,7 @@ const newTaskQuery = computed(() => {
   const q = new URLSearchParams()
   if (title.value.trim()) q.set('title', title.value.trim())
   if (body.value.trim()) q.set('prompt', body.value.trim())
-  if (projectPath.value.trim()) q.set('project_path', projectPath.value.trim())
+  if (projectPath.value) q.set('project_path', projectPath.value)
   const s = q.toString()
   return s ? `/tasks/new?${s}` : '/tasks/new'
 })
@@ -188,29 +221,85 @@ function onPickPack(v: string) {
 
 watch([acText, body, title], () => recomputeHeuristic())
 
+/** 预选项目：清单到了再判 select / path，避免下拉空白看起来像没选 */
+const presetApplied = ref(false)
+watch(
+  [projects, () => taskStore.loaded],
+  ([list]) => {
+    if (presetApplied.value) return
+    const p = presetPath.value
+    if (!p) {
+      presetApplied.value = true
+      return
+    }
+    pathTouched.value = true
+    showProjectPicker.value = true
+    const hit = list.find((x) => groupKey(x.projectPath) === groupKey(p))
+    if (hit) {
+      selectedPath.value = hit.projectPath
+      mode.value = 'select'
+    } else {
+      presetUsesCustom.value = true
+      mode.value = 'path'
+      customPath.value = p
+    }
+    presetApplied.value = true
+  },
+  { immediate: true },
+)
+
+/** 无预选时的默认：默认目录 / 最近项目 / 自定义路径（与新建任务同一套优先序） */
+watch(
+  [projects, () => taskStore.loaded, defaultProjectPath, settingsLoaded],
+  ([list]) => {
+    if (!settingsLoaded.value) return
+    if (pathTouched.value || selectedPath.value || customPath.value.trim()) return
+    if (defaultProjectPath.value) return // 交给默认目录，摘要即可，不必摊开
+    if (list.length) {
+      selectedPath.value = list[0].projectPath
+      mode.value = 'select'
+      return
+    }
+    // 没有历史项目（或清单还没到）：cwd 必填，直接摊开自定义路径
+    mode.value = 'path'
+    showProjectPicker.value = true
+  },
+  { immediate: true },
+)
+
+function useCustomPath() {
+  mode.value = 'path'
+  markPathTouched()
+}
+function useSelectPath() {
+  mode.value = 'select'
+  markPathTouched()
+}
+
 onMounted(async () => {
   recomputeHeuristic()
+  if (!taskStore.loaded && !taskStore.loading) void taskStore.loadTasks()
   try {
     const [s, wf] = await Promise.all([getSettings(), listWorkflows()])
     packs.value = wf.workflows
     // 设置 > 注册表默认 > is_default 标记。前两个都可能空，所以三级兜底。
     defaultPackId.value =
       s.default_workflow_id || wf.default_id || wf.workflows.find((w) => w.is_default)?.id || ''
-    if (!projectPath.value && s.default_project_path) {
-      projectPath.value = s.default_project_path
-    }
+    defaultProjectPath.value = s.default_project_path || ''
     // 包列表到位后再跑一次：第一次调用时 packs 还是空的，只能拿到空值
     if (!workflowId.value) workflowId.value = defaultPackId.value
     recomputeHeuristic()
   } catch {
     /* 拉不到设置/注册表也不阻塞：workflow_id 留空，后端按注册表默认包兜底 */
+  } finally {
+    settingsLoaded.value = true
   }
 })
 
 const canSubmit = computed(
   () =>
     !!title.value.trim() &&
-    !!projectPath.value.trim() &&
+    !!projectPath.value &&
     hasMaterial.value &&
     !solutionBlockReason.value &&
     !submitting.value,
@@ -229,7 +318,7 @@ const solutionBlockReason = computed(() =>
 const submitBlockReason = computed(() => {
   if (submitting.value) return ''
   if (!title.value.trim()) return '请先填写标题'
-  if (!projectPath.value.trim()) return '请先填写项目路径'
+  if (!projectPath.value) return '请先选择或填写项目路径'
   if (!hasMaterial.value) return '请填写说明或至少一条验收标准'
   if (solutionBlockReason.value) return solutionBlockReason.value
   return ''
@@ -258,7 +347,7 @@ async function submit() {
     const r = await createRequirement({
       title: title.value.trim(),
       body: body.value.trim(),
-      project_path: projectPath.value.trim(),
+      project_path: projectPath.value,
       acceptance: acceptance.length ? acceptance : undefined,
       // path 由 workflowId 反推（见上面的 computed）：两者必须同源，
       // 否则库里会出现「path=s2 但包是 s1-plan-serial」这种自相矛盾的行。
@@ -344,35 +433,92 @@ async function submit() {
             />
           </label>
 
-          <!-- ② 在哪做：默认只读一行，点「更换」才编辑 —— 不逼用户背绝对路径 -->
-          <div class="space-y-1.5">
+          <!-- ② 在哪做：与新建任务同口径——摘要 + 更改；展开后历史项目下拉 / 自定义路径 -->
+          <div class="space-y-1.5" data-testid="new-requirement-project-card">
             <span class="text-[11px] font-medium tracking-wide text-muted">项目</span>
-            <div v-if="projectEditing || !projectLabel" class="flex items-center gap-2">
-              <Input
-                v-model="projectPath"
-                size="md"
-                class="font-mono text-[12.5px]"
-                placeholder="D:\code\…"
-                data-testid="new-requirement-project"
-                @keydown.enter.prevent="projectEditing = false"
-              />
-              <button
-                v-if="projectLabel"
-                type="button"
-                class="shrink-0 text-[11px] text-muted hover:text-text"
-                @click="projectEditing = false"
-              >完成</button>
+            <div class="rounded-lg border border-border bg-surface/50 p-3">
+              <div class="flex items-center gap-2">
+                <div
+                  class="min-w-0 flex-1 truncate font-mono text-[12.5px]"
+                  :class="usingDefaultPath ? 'text-muted' : 'text-text-secondary'"
+                  :title="projectSummary"
+                  data-testid="new-requirement-project-summary"
+                >
+                  {{ projectSummary }}
+                </div>
+                <span
+                  v-if="presetActive"
+                  class="shrink-0 rounded bg-elevated px-1.5 py-0.5 text-[11px] text-muted"
+                >来自入口</span>
+                <span
+                  v-else-if="usingDefaultPath"
+                  class="shrink-0 rounded bg-elevated px-1.5 py-0.5 text-[11px] text-muted"
+                >默认目录</span>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  type="button"
+                  data-testid="new-requirement-project-edit"
+                  @click="showProjectPicker = !showProjectPicker"
+                >
+                  {{ showProjectPicker ? '收起' : '更改' }}
+                </Button>
+              </div>
+
+              <div
+                v-if="showProjectPicker"
+                class="mt-2 flex flex-col gap-2 border-t border-border-subtle pt-2"
+              >
+                <div class="flex gap-2">
+                  <template v-if="mode === 'select'">
+                    <Select
+                      v-model="selectedPath"
+                      class="min-w-0 flex-1"
+                      aria-label="历史项目"
+                      data-testid="new-requirement-project-select"
+                      @update:model-value="markPathTouched"
+                    >
+                      <option v-if="defaultProjectPath" value="">
+                        使用默认目录（{{ defaultProjectPath }}）
+                      </option>
+                      <option
+                        v-for="p in projects"
+                        :key="groupKey(p.projectPath)"
+                        :value="p.projectPath"
+                      >
+                        {{ p.projectId || p.projectPath }}
+                      </option>
+                      <option v-if="!projects.length" value="" disabled>
+                        暂无历史项目 — 请自定义路径
+                      </option>
+                      <option v-if="presetUsesCustom && presetPath" :value="presetPath">
+                        {{ presetPath }}
+                      </option>
+                    </Select>
+                    <Button size="sm" type="button" @click="useCustomPath">自定义路径</Button>
+                  </template>
+                  <template v-else>
+                    <Input
+                      v-model="customPath"
+                      size="md"
+                      class="min-w-0 flex-1 font-mono text-[12.5px]"
+                      placeholder="输入绝对路径，如 D:\code\…"
+                      data-testid="new-requirement-project"
+                      @input="markPathTouched"
+                    />
+                    <Button
+                      v-if="projects.length || defaultProjectPath || (presetUsesCustom && presetPath)"
+                      size="sm"
+                      type="button"
+                      @click="useSelectPath"
+                    >
+                      选项目
+                    </Button>
+                  </template>
+                </div>
+                <p class="text-[11px] text-muted">显式 cwd，Agent 不会猜仓库。</p>
+              </div>
             </div>
-            <div v-else class="flex min-w-0 items-center gap-2">
-              <code class="min-w-0 flex-1 truncate font-mono text-[12.5px] text-text-secondary">{{ projectLabel }}</code>
-              <button
-                type="button"
-                class="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-muted hover:bg-elevated hover:text-text"
-                data-testid="new-requirement-project-edit"
-                @click="projectEditing = true"
-              >更换</button>
-            </div>
-            <p class="text-[11px] text-muted">显式 cwd，Agent 不会猜仓库。</p>
           </div>
 
           <!-- ③ 怎样算完成：说明与 AC 是一个东西的两面，放在同一组里 -->

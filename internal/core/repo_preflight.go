@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"pieqi/internal/exechide"
 	"pieqi/internal/model"
 )
 
@@ -193,10 +194,14 @@ func isPieqiRuntimePath(p string) bool {
 }
 
 // gitOut 跑一条只读 git 命令，返回 stdout。失败返回 err。
+//
+// Windows 必须走 exechide：建需求时体检会连打 7～8 条 git，父进程无控制台时
+// 每条都会弹一扇可见 cmd（见 exechide.Command）。
 func gitOut(dir string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), preflightGitTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	exechide.Command(cmd)
 	out, err := cmd.Output()
 	return string(out), err
 }
