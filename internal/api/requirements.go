@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"strings"
 	"time"
@@ -190,28 +189,31 @@ func (s *Server) patchRequirement(c *gin.Context) {
 		return
 	}
 	rid := c.Param("id")
+	// 改分支走 ChangeIntegrationBranch：短名变了会先迁 docs/changes 与需求 worktree，
+	// 失败则字段不动。其它字段仍走下面的 Update；分支字段在这里消化掉，避免双写。
 	if req.IntegrationBranch != nil {
 		br := strings.TrimSpace(*req.IntegrationBranch)
 		if br == "" {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "integration_branch required", "code": "integration_branch_required"})
 			return
 		}
-		cur, ok := s.requirements.Get(rid)
-		if !ok {
+		if _, ok := s.requirements.Get(rid); !ok {
 			c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 			return
 		}
-		if !core.GitRefExists(context.Background(), cur.ProjectPath, br) {
-			// 分支规范是 feature/<年月日>/<小写·短横线>，登记即视为「允许系统开这个分支」：
-			// 不存在就从默认基线拉一个（和物化时同一个函数），
-			// 否则用户必须先开终端建分支才能填这一栏 —— 复杂度只是被挪走了，没消失。
-			if err := core.EnsureIntegrationBranch(context.Background(), cur.ProjectPath, br); err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{
-					"error": "integration_branch does not exist and could not be created: " + err.Error(),
-					"code":  "integration_branch_missing",
-				})
-				return
-			}
+		branchUpdated, err := s.requirements.ChangeIntegrationBranch(rid, br)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": err.Error(),
+				"code":  "integration_branch_change_failed",
+			})
+			return
+		}
+		req.IntegrationBranch = nil
+		if req.Title == nil && req.Body == nil && req.Status == nil &&
+			req.Acceptance == nil && req.Path == nil && req.WorkflowID == nil {
+			c.JSON(http.StatusOK, branchUpdated)
+			return
 		}
 	}
 	if req.WorkflowID != nil {
@@ -257,9 +259,6 @@ func (s *Server) patchRequirement(c *gin.Context) {
 				if req.Acceptance != nil {
 					r.Acceptance = *req.Acceptance
 				}
-				if req.IntegrationBranch != nil {
-					r.IntegrationBranch = strings.TrimSpace(*req.IntegrationBranch)
-				}
 				return true
 			})
 			if err != nil {
@@ -290,10 +289,6 @@ func (s *Server) patchRequirement(c *gin.Context) {
 		}
 		if req.Path != nil {
 			r.Path = *req.Path
-			changed = true
-		}
-		if req.IntegrationBranch != nil {
-			r.IntegrationBranch = strings.TrimSpace(*req.IntegrationBranch)
 			changed = true
 		}
 		return changed
