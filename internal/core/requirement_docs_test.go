@@ -39,12 +39,10 @@ func TestPlanDocsDir_FromBranch(t *testing.T) {
 	}
 }
 
-// TestReadPlanDocs_WorktreeThenMainThenLegacy 三级回退链。
+// TestReadPlanDocs_WorktreeThenMain 两级候选：worktree → 主工作区同一 docs/changes 路径。
 //
-// 三级都必要：worktree 是规划会话的 cwd（正常情况）；主工作区是「会话还没建起来时
-// 人手动放的」；.pieqi/requirements/<id8> 是改目录之前开始的需求。少一级就会有
-// 一类需求看起来「文档全丢」，agent 于是从头重写。
-func TestReadPlanDocs_WorktreeThenMainThenLegacy(t *testing.T) {
+// 不读 `.pieqi/requirements/`（ssdd-7：旧稿不兼容）。
+func TestReadPlanDocs_WorktreeThenMain(t *testing.T) {
 	repo := gitInitRepo(t, true)
 	ts := newTestTaskStore(t)
 	rs := NewRequirementStore(ts.Backend())
@@ -68,7 +66,8 @@ func TestReadPlanDocs_WorktreeThenMainThenLegacy(t *testing.T) {
 	relDir := filepath.FromSlash(PlanDocsDir(req))
 	writeAt(filepath.Join(wt, relDir, "intent.md"), "# intent from worktree\n")
 	writeAt(filepath.Join(repo, relDir, "requirement.md"), "# requirement from main\n")
-	legacy := filepath.Join(repo, filepath.FromSlash(legacyPlanDocsDir(req.ID)))
+	// 旧目录即使有文件也不该被读到。
+	legacy := filepath.Join(repo, ".pieqi", "requirements", req.ID[:8])
 	writeAt(filepath.Join(legacy, "design.md"), "# design from legacy\n")
 
 	docs, err := rs.ReadPlanDocs(req.ID)
@@ -86,19 +85,16 @@ func TestReadPlanDocs_WorktreeThenMainThenLegacy(t *testing.T) {
 	if d := byName["requirement.md"]; !d.Exists || !strings.Contains(d.AbsPath, filepath.Join(repo, relDir)) {
 		t.Fatalf("requirement 应回退主工作区：%+v", d)
 	}
-	if d := byName["design.md"]; !d.Exists || !strings.Contains(d.AbsPath, ".pieqi") {
-		t.Fatalf("design 应回退旧目录：%+v", d)
+	if d := byName["design.md"]; d.Exists {
+		t.Fatalf("design 不得回退旧 .pieqi/requirements：%+v", d)
 	}
 	if d := byName["tasks.md"]; d.Exists {
 		t.Fatalf("tasks.md 不该存在：%+v", d)
 	}
 
-	// 全文读取也走同一条链（旧目录那份）。
-	body, err := rs.ReadPlanDoc(req.ID, "design.md")
-	if err != nil || !strings.Contains(body, "legacy") {
-		t.Fatalf("ReadPlanDoc(design) = %q, %v", body, err)
+	if _, err := rs.ReadPlanDoc(req.ID, "design.md"); err == nil {
+		t.Fatal("ReadPlanDoc(design) 不应读到旧目录")
 	}
-	// 目录展示优先 worktree。
 	if dir, err := rs.PlanDocsDirFor(req.ID); err != nil || !strings.Contains(dir, filepath.FromSlash(".worktrees")) {
 		t.Fatalf("PlanDocsDirFor = %q, %v", dir, err)
 	}

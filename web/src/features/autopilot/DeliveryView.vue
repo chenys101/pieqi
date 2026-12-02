@@ -268,9 +268,8 @@ function submitIssue() {
             </button>
             <p class="hint">
               非实现票（test / review / design）在自己报告的「逐条验收」表里写
-              <code>| AC-2.1 | PASS | 命令 -&gt; 结果 |</code>，系统直接解析这张表落证据；
-              也可以交 <code>.pieqi/acceptance.json</code>。都没交 ⇒ 停在这里：
-              在上面选中给人验结论（依据会写进证据），或补跑那一票。
+              <code>| AC-2.1 | PASS | 命令 -&gt; 结果 |</code>，系统解析后写入验收证据（SQLite）。
+              没交表 ⇒ 停在这里：在上面选中给人验结论（依据会写进证据），或补跑那一票。
             </p>
           </div>
           <div v-else-if="counts.total" class="fine">每条有检查的标准都有证据。</div>

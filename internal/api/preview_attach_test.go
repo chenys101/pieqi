@@ -64,13 +64,13 @@ func setupAttachTest(t *testing.T) (*Server, *core.TaskStore, *gin.Engine, *mode
 	wm := core.NewWorktreeManager(zap.NewNop(), t.TempDir())
 	runner := core.NewTaskRunner(zap.NewNop(), store, wm, bus, hooks, "", "bypassPermissions", false, "", 0, nil, 0, 0)
 
-	// worktree：.pieqi/preview.json 覆盖 → node 单行 server
+	// worktree：docs/preview.json 覆盖 → node 单行 server
 	wt := t.TempDir()
 	override := `{"framework":"node","command":["node","-e","require('http').createServer((q,s)=>s.end('ok')).listen(process.env.PORT)"],"port":0,"cwd":""}`
-	if err := os.MkdirAll(filepath.Join(wt, ".pieqi"), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Join(wt, "docs"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(wt, ".pieqi", "preview.json"), []byte(override), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(wt, "docs", "preview.json"), []byte(override), 0644); err != nil {
 		t.Fatal(err)
 	}
 	task, err := store.Create(&model.Task{ProjectID: "attach", ProjectPath: wt, WorktreePath: wt, Prompt: "preview"})

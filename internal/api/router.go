@@ -232,7 +232,7 @@ func (s *Server) Register(r gin.IRouter) {
 		api.POST("/requirements/:id/acceptance/draft", s.draftRequirementAcceptance)
 		// requirement.md → 系统 AC 的落地通道（编号 AC-n.m 即下游 covers_ac 的引用键）
 		api.POST("/requirements/:id/acceptance/import", s.importRequirementAcceptance)
-		// 重扫已完成 test 票交的 .pieqi/acceptance.json → AC 证据（机制上线前跑完的票回溯用）
+		// 重扫已完成非实现票报告结论表 → AC 证据（SQLite；机制上线前跑完的票回溯用）
 		api.POST("/requirements/:id/acceptance/ingest", s.ingestRequirementAcceptanceResults)
 		// 规划会话（主会话）：四章都在这条会话里推进；四份文档落
 		// docs/changes/<需求分支短名>/，且会话本身在需求分支的 worktree 里跑。

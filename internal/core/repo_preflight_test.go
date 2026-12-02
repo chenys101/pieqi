@@ -162,14 +162,12 @@ func TestRepoPreflight_WorktreesNotIgnoredIsWarn(t *testing.T) {
 // 把 pieqi 的运行时产物（preview / worktree 整棵树）提交进仓库。
 func TestRepoPreflight_RuntimeDirsNotCountedAsUntracked(t *testing.T) {
 	dir := gitInitRepo(t, true)
-	docDir := filepath.Join(dir, ".pieqi", "requirements", "abc12345")
-	if err := os.MkdirAll(docDir, 0o755); err != nil {
+	previewDir := filepath.Join(dir, ".pieqi", "preview")
+	if err := os.MkdirAll(previewDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, n := range []string{"intent.md", "requirement.md", "design.md"} {
-		if err := os.WriteFile(filepath.Join(docDir, n), []byte("# x\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(filepath.Join(previewDir, "index.html"), []byte("<h1>x</h1>\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	wtDir := filepath.Join(dir, ".worktrees", "widget")
 	if err := os.MkdirAll(wtDir, 0o755); err != nil {

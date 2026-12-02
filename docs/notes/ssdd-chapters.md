@@ -76,14 +76,23 @@ SSDD = **Intent + SDD + Split**。比 SDD 前后各多一个环节：
 ## 4. 适配性结论
 （可做 / 有条件做（条件是什么）/ 不做（为什么），逐条对上面每个诉求）
 
-## 5. 术语表
+## 5. 仓库就绪度
+（建需求时自动跑的仓库体检结果写在这里；有阻塞 / 警告就写清「先做什么」。
+常见项：无提交、未跟踪、未提交改动、无远端、`.pieqi/` / `.worktrees/` 没被忽略。
+**文档已迁到 `docs/changes/` 之后，`.pieqi/` 忽略检查仍然要做**——那里还放
+preview 等运行时产物，进 `git status` 会污染累计改动、挡住合并脏检查。
+验收证据只进 SQLite（`EvidenceRef`），不再写 `.pieqi/acceptance.json`。
+本地修复（勿改共享 `.gitignore` / 勿代改对方 git 配置）：
+`echo .pieqi/ >> .git/info/exclude`；`echo .worktrees/ >> .git/info/exclude`。）
+
+## 6. 术语表
 | 业务说法 | 本项目的叫法 | 含义 |
 
-## 6. 范围
+## 7. 范围
 - 做：
 - 明确不做：（写清楚，否则后面每章都会被重新问一遍）
 
-## 7. 未定问题
+## 8. 未定问题
 （每条：卡住什么、谁来定、不定会怎样）
 ```
 
@@ -294,8 +303,7 @@ B 所在节点）。手写一遍就容易和票级依赖错位。
 2. 定稿必须**写文件**（`docs/changes/<需求分支短名>/<name>.md`）并回报行数。
    文档落在**需求分支的 worktree** 里（规划会话的 cwd 就是它），是入库产物：
    每章定稿后提交进当前分支，别人才能 review。目录名取分支末段
-   （`feature/20261130/login` → `login`）；改目录前的老需求文档在
-   `.pieqi/requirements/<id8>/`，读侧仍兼容，但新内容一律写新目录。
+   （`feature/20261130/login` → `login`）。不读 `.pieqi/requirements/`（旧稿不兼容）。
 3. 用户回头改前面某章，要**同步改**后面受影响的文档，并说明改了哪里。
 4. 信息不足**不停下来等答复**：先按最合理的默认值起草，把不确定项写进该章的「未定问题」
    （问题 / 默认值 / 什么情况下要改）。可以一次问最关键的 1–3 个，但**问完这一轮仍要落盘一版**。
@@ -304,16 +312,20 @@ B 所在节点）。手写一遍就容易和票级依赖错位。
    不替用户编业务规则：靠「默认值 + 标注待确认」推进，编造指把猜测写成定论。
 5. 规划期**不碰代码**、不建 worktree、不跑构建。
 
-> 章程版本：`ssdd-5`（提问不是完成）。marker 写在开场 prompt 第一行，改正文必须同时升 marker，
-> 否则已结束的旧会话会被继续复用、按旧规矩跑。
+> 章程版本：`ssdd-7`（去掉 `.pieqi/requirements/` 兼容；仍含 ssdd-6 落点与 ssdd-5「提问不是完成」）。
+> marker 写在开场 prompt 第一行，改正文必须同时升 marker，否则已结束的旧会话会被继续复用、按旧规矩跑。
+> 运行时章程以代码 `planCharterMarker` / `buildPlanSessionPrompt` 为准；`build/charter-*.md`
+> 这类落盘快照不是规范源，勿再维护。
 
 ## 6. 当前实现与本文的差（待补）
 
 | 项 | 现状 | 差在哪 |
 |----|------|--------|
+| 文档落点 | `docs/changes/<分支短名>/`（ssdd-7） | 已删除 `.pieqi/requirements/` 只读回退；旧稿不读 |
 | 文档名 | intent / requirement / design / tasks | 第四份曾是 `engineering.md`，已改 `tasks.md` |
 | AC 归属 | `AcceptanceItem.usecase` | 老需求没有该字段，按「票覆盖」降级分组 |
 | 票 → 节点 | `NodeRevision.Tickets`，节点依赖由票依赖推出 | 已落地（`import-tasks`） |
 | test 票 | 章程要求「有实现票就必须有」 | `import-tasks` 不校验：零 test 节点照样导入成功，只有界面自检红灯 |
 | 评审类诉求 | 章程要求结论在第 2 章出、第 4 章禁止评审执行票 | `import-tasks` 已拦「纯文档票 + 判断动词先于落笔动词」；但**第 2 章是否真出了结论表**仍只靠 prompt，导入器读不到 |
 | 章名 | Intent / Requirement / Design / Split | 代码里还留着 business / solution / engineering 的旧别名读入 |
+| `.pieqi/` 忽略 | 仓库体检仍检查（`repo_preflight`） | Preview 权威目录已迁到 `docs/preview`（亦可认 `docs/changes` 下 html）；`.pieqi/` 若仍有残留产物未忽略 = warn |

@@ -52,21 +52,25 @@ const PreviewStatic = "static"
 
 // PreviewStaticDir 静态预览的**权威**约定目录（相对 worktree 根）。
 // 该目录（递归两层）含至少一个 .html 时，DiscoverPreview 直接返回 static；
-// 也可在 .pieqi/preview.json 里用 {"framework":"static","dir":"<相对路径>"} 覆盖。
-const PreviewStaticDir = ".pieqi/preview"
+// 也可在 docs/preview.json 里用 {"framework":"static","dir":"<相对路径>"} 覆盖。
+//
+// 落 docs/ 下而不是 .pieqi/：方案页是入库可见的产物；SSDD 正文在 docs/changes/，
+// 交互 HTML 默认放 docs/preview/，避免再占仓内运行时目录。
+const PreviewStaticDir = "docs/preview"
 
 // PreviewStaticDirCandidates 静态预览的兼容候选目录（按优先级）。
 //
 // 为什么不只认一个：目录约定本质是"魔法位置"，**正确性不该押在 agent 记住它**。
-// 实测 agent 的常见落点是 previews/、proposals/、docs/proposals/、
+// 实测 agent 的常见落点是 docs/changes/、docs/proposals/、proposals/、
 // web/public/proposals/（各语言/框架的惯性写法），让用户每条 prompt 都交代路径
 // 既烦又容易漏。发现层宽容认领后，用户只需说"出一份能点的对比页"。
 //
 // 权威值仍是 PreviewStaticDir：startStatic 的默认值、给用户/agent 的提示文案都用它。
+// docs/changes 在候选里：需求 worktree 里常把对比页和四章文档放一起；只认 html，
+// 纯 markdown 的 changes 目录不会被认领。
 var PreviewStaticDirCandidates = []string{
 	PreviewStaticDir,
-	".pieqi/previews",
-	".pieqi/proposals",
+	"docs/changes",
 	"docs/proposals",
 	"design/proposals",
 	"web/public/proposals",
@@ -74,7 +78,6 @@ var PreviewStaticDirCandidates = []string{
 	"proposals",
 	"previews",
 	"preview",
-	"docs/preview",
 }
 
 // --- Preview 挂载点 ---
@@ -100,7 +103,7 @@ type PreviewProfile struct {
 	Command   []string `json:"command"`  // 完整命令（含参数，不含端口覆盖）；static 时为空
 	Port      int      `json:"port"`     // 配置声明的端口（实际以进程输出为准）
 	Cwd       string   `json:"cwd"`       // 相对项目根的工作目录
-	// Dir 仅供 static：要 serve 的目录（相对项目根，默认 .pieqi/preview）。
+	// Dir 仅供 static：要 serve 的目录（相对项目根，默认 docs/preview）。
 	Dir string `json:"dir,omitempty"`
 }
 
@@ -569,8 +572,8 @@ func (pm *PreviewManager) markState(taskID, state, errMsg string) {
 
 // --- Discovery（p0-design.md §7.1） ---
 
-// previewOverrideFile 项目级覆盖配置（.pieqi/preview.json）。
-const previewOverrideFile = ".pieqi/preview.json"
+// previewOverrideFile 项目级覆盖配置（docs/preview.json）。
+const previewOverrideFile = "docs/preview.json"
 
 // hasStaticHTML 判定 relDir（相对 projectPath）是否存在且**递归两层**含 .html。
 //
@@ -717,11 +720,11 @@ func previewUnavailableStatus(projectPath string) PreviewStatus {
 		st.Suspected = sus
 		st.Hint = "已发现疑似方案页 " + strings.Join(sus, "、") +
 			"，但不在预览目录内。让 agent 把它们移到 " + PreviewStaticDir +
-			"/（或写 .pieqi/preview.json 指定 dir）后重新点预览。"
+			"/（或写 docs/preview.json 指定 dir；也可放 docs/changes/）后重新点预览。"
 		return st
 	}
 	st.Hint = "未找到可预览的页面。让 agent 把产物（HTML）写到 " + PreviewStaticDir +
-		"/ 下即可在此打开（也可写 .pieqi/preview.json 显式指定 static 目录）。"
+		"/ 下即可在此打开（也可写 docs/preview.json 显式指定 static 目录，或放在 docs/changes/）。"
 	return st
 }
 

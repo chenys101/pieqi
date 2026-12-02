@@ -1,8 +1,8 @@
 # ADR-0017：静态产物预览走进程内 serve，不 spawn dev server
 
-- 状态：**已采纳**（2026-10-24）
+- 状态：**已采纳**（2026-10-24）；**路径补记 2026-12-02**：权威目录改为 `docs/preview/`，候选含 `docs/changes/`；覆盖文件 `docs/preview.json`（不再用 `.pieqi/preview`）
 - 影响面：`internal/core/preview.go`（discovery / 生命周期）、`internal/api/preview.go`（代理分流）、
-  agent 产物约定 `.pieqi/preview/`
+  agent 产物约定 `docs/preview/`（亦可落 `docs/changes/`）
 
 ## 背景
 

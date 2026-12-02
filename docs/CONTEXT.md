@@ -59,7 +59,7 @@ _Avoid_: patch
 **Preview**:
 把 Agent 改完的代码跑起来经鉴权代理在手机上看。状态：unavailable / available / recommended / running。
 两种形态：**dev server**（spawn，任务终态回收）与**静态产物**（候选目录有 `.html` 时进程内 serve，终态可回看，ADR-0017）。
-静态目录是一组候选（`.pieqi/preview` 权威，另有 `proposals/` 等）；认不出时 `PreviewStatus` 用 `convention` / `hint` / `suspected` 指路，不要静默成裸 unavailable。
+静态目录是一组候选（`docs/preview` 权威，另有 `docs/changes/`、`proposals/` 等）；认不出时 `PreviewStatus` 用 `convention` / `hint` / `suspected` 指路，不要静默成裸 unavailable。覆盖文件：`docs/preview.json`。
 _Avoid_: 代码预览, Web IDE, `python -m http.server`
 
 **产物（Artifact）**:

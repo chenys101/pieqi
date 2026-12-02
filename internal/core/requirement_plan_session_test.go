@@ -131,7 +131,7 @@ func TestPlanCharter_ForbidsJudgingTicket(t *testing.T) {
 	}
 }
 
-// TestPlanCharter_ForbidsEndingWithQuestion ssdd-5：提问不是完成（ssdd-6 仍保留这条）。
+// TestPlanCharter_ForbidsEndingWithQuestion ssdd-5：提问不是完成（ssdd-7 仍保留这条）。
 //
 // 守的事故：agent 读完上游文档，把两个口径问题丢给用户就结束 turn —— 零文档、
 // 46 秒，而任务状态是 completed。章程必须在两处都堵上：推进规则里禁止停下来等，
@@ -142,7 +142,7 @@ func TestPlanCharter_ForbidsEndingWithQuestion(t *testing.T) {
 		"不要停下来等答复",
 		"问完这一轮仍要落盘一版",
 		"这一轮不要以提问收尾",
-		"charter: ssdd-6",
+		"charter: ssdd-7",
 	} {
 		if !strings.Contains(p, want) {
 			t.Fatalf("章程缺少 %q", want)

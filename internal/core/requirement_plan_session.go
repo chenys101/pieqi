@@ -57,11 +57,10 @@ func IsPlanSessionTask(t *model.Task) bool {
 // ssdd-5：**提问不是完成**。信息不足时先按默认值起草、把不确定项写进「未定问题」，
 // 禁止把口径问题丢给用户就结束这一轮 —— 那样任务会被判 failed（零文档），
 // 而不是 completed：状态刷成完成、实际一步没走，人只能翻目录才发现。
-// ssdd-6：文档落点从 .pieqi/requirements/<id8>/ 改为 docs/changes/<分支短名>/，
-// 且规划会话在**需求分支的 worktree** 里跑。旧位置是 gitignored 的私货，文档进不了
-// review、也带不上分支；新位置是入库产物，所以每章定稿要提交一次。路径与 cwd 都变了，
-// 老会话的 prompt 里写死的是旧路径 —— 必须换 marker 另起一条，否则会往旧目录继续写。
-const planCharterMarker = "<!-- charter: ssdd-6 -->"
+// ssdd-6：文档落点改为 docs/changes/<分支短名>/，规划会话在需求分支 worktree 里跑。
+// ssdd-7：去掉 `.pieqi/requirements/<id8>/` 只读回退与「从旧目录搬迁」提示；旧稿不兼容。
+// 改正文必须同时升 marker，否则已结束的旧会话会被继续复用、按旧规矩跑。
+const planCharterMarker = "<!-- charter: ssdd-7 -->"
 
 // PlanDocNames 四份文档的落盘名与用途（顺序＝四章顺序）。
 //
@@ -115,19 +114,6 @@ func planDocsSlug(branch string) string {
 		return "unknown"
 	}
 	return out
-}
-
-// legacyPlanDocsDir 旧落点（2026-11-30 之前的需求文档在这里）。
-//
-// 保留为**只读回退**：改路径那天已经写完四章的需求不该因为搬家而「文档全丢」。
-// 不做自动搬迁 —— 搬迁要么动 git（旧目录是 gitignored，搬过去就成了待提交改动），
-// 要么在没人在场时替人判断，两件事都不该由读接口顺手做。
-func legacyPlanDocsDir(id string) string {
-	id = strings.TrimSpace(id)
-	if len(id) > 8 {
-		id = id[:8]
-	}
-	return ".pieqi/requirements/" + id
 }
 
 // StartPlanSession 建或复用该需求的规划会话（不 Start，调用方负责）。
@@ -338,10 +324,6 @@ func buildPlanSessionPrompt(r *model.Requirement, worktree string) string {
 	b.WriteString("每章定稿后把文档提交进当前分支（这是入库产物，别人要能 review）：" +
 		"git add " + dir + " && git commit -m \"docs(" + planDocsSlug(r.IntegrationBranch) + "): <章名>\"。" +
 		"提交若被审批拦下，就停下等人放行，不要跳过。\n")
-	if legacy := legacyPlanDocsDir(r.ID); legacy != "" {
-		b.WriteString("如果旧位置 " + legacy + " 里已有文档（这条需求是在改目录之前开始的），" +
-			"先用 Read 读出、原样写到新目录，再从新目录继续；不要在两处各写一半。\n")
-	}
 	b.WriteString("\n")
 
 	b.WriteString(`## 四章（顺序固定，一章一份文档）
@@ -498,9 +480,7 @@ UC 标题用「### UC-n 名称」起一行；AC 用「- **AC-n.m** 一句话」�
 // 不给这一段 agent 就只会从 Intent 讲起，用户明明已经写到 Design 了还要被问一遍
 // 业务诉求 —— 这是「流程不清晰」最具体的体感来源。
 //
-// 读的是**候选路径链**（worktree → 主工作区 → 旧目录），不是单一目录：
-// 存量需求的文档还在 .pieqi/requirements/<id8>/ 里，按单一目录读会报「全部未生成」，
-// agent 于是从第 1 章重写一遍。
+// 读的是候选路径链（需求 worktree → 主工作区同一 docs/changes 路径）。
 func planDocsSnapshot(r *model.Requirement, worktree string) []string {
 	out := make([]string, 0, len(PlanDocNames))
 	for _, name := range PlanDocNames {

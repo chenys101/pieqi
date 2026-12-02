@@ -51,8 +51,11 @@ func TestEmbeddedDoD_NoPIEQIHomeAsUniversal(t *testing.T) {
 		}
 		// D1：pack 的 dod_test 会覆盖内置文案，必须自带机器可读证据契约，
 		// 否则 test 票 prompt 里完全没有交证据的要求（b42c84c7 的根因）。
-		if !strings.Contains(p.DoDTest, ".pieqi/acceptance.json") {
-			t.Fatalf("%s: dod_test missing machine-readable acceptance.json contract", id)
+		if !strings.Contains(p.DoDTest, "| AC-2.1 | PASS |") || !strings.Contains(p.DoDTest, "SQLite") {
+			t.Fatalf("%s: dod_test missing report-table → SQLite evidence contract", id)
+		}
+		if strings.Contains(p.DoDTest, "acceptance.json") {
+			t.Fatalf("%s: dod_test must not require acceptance.json anymore", id)
 		}
 		if !strings.Contains(p.DoDTest, "covers_ac") {
 			t.Fatalf("%s: dod_test must scope evidence to covers_ac", id)

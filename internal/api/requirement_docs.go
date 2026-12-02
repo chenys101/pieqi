@@ -102,7 +102,7 @@ func (s *Server) importRequirementAcceptance(c *gin.Context) {
 
 // ingestRequirementAcceptanceResults POST /api/requirements/:id/acceptance/ingest
 //
-// 重扫该需求下已完成的 test 票，把 worktree 里的 .pieqi/acceptance.json 读回 AC 证据。
+// 重扫该需求下已完成的非实现票，把 worktree 报告结论表读回 AC 证据（SQLite）。
 //
 // 为什么要有手动入口：自动回填只在 OnTaskCompleted 当场做（worktree 之后可能被回收）。
 // 机制上线前跑完的票、或当时 agent 没交文件的情况，重取只能靠重跑整张票——代价太大。

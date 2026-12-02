@@ -1,18 +1,17 @@
-// requirement_acceptance_result.go test 票交逐条验收结论文档 → 回填 AC 证据。
+// requirement_acceptance_result.go 非实现票报告里的逐条结论表 → 回填 AC 证据（SQLite）。
 //
 // 背景（2026-11-29 复盘）：`AcceptanceItem.EvidenceRef` 是验收闸的唯一自动证据位，
 // 但全仓此前**没有任何写入点** —— 只有人验会写 `HumanResult`。于是一条需求把 7 张票
 // 全跑绿、T01–T20 全 PASS 写进报告，系统仍显示「验收 0 / 30、还缺 30 条证据」，
 // 每条都得人手点一次「人验通过」。票绿是主张，证据要能追溯到「哪张票、跑了什么、结果多少」。
 //
-// 这里的通道只有一条：**test 票在 worktree 里交一份机器可读的结论**（约定路径见
-// AcceptanceResultRel），任务完成时由 core 解析并写回。为什么不解析会话正文：
-// 正文是散文（「T01 已过；接着跑全量」这种叙述），正则上去必错；而 JSON 是契约。
-// 输出正文里的 fenced JSON 只是兜底（agent 有时不写文件），格式相同。
+// 通道只有一条：**票报告（docs/ / reports/）里的三列结论表**。OnTaskCompleted 当场解析，
+// 写入 Requirement.Acceptance[].EvidenceRef（落 SQLite）。不读 `.pieqi/acceptance.json`，
+// 也不解析会话正文围栏 JSON —— 散文与双写契约都会漂，表才是人读与机器共用的一份产物。
+// worktree 可能被回收，所以必须在完成时读完；长期真相在库里，不在工作区文件。
 package core
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,57 +22,19 @@ import (
 	"pieqi/internal/model"
 )
 
-// AcceptanceResultRel 是 test 票交逐条结论的约定路径（任务 worktree 根下相对路径）。
-//
-// 放 worktree 内而不是 ~/.pieqi：agent 的沙箱允许写工作区、不保证能写用户目录；
-// 而 worktree 在任务完成后可能被回收，所以**必须在 OnTaskCompleted 当场读**（本文件即如此）。
-const AcceptanceResultRel = ".pieqi/acceptance.json"
-
-// AcceptanceResultItem 一条 AC 结论。
+// AcceptanceResultItem 一条 AC 结论（报告表解析中间态；持久化字段是 EvidenceRef）。
 //
 // Evidence 不是可选装饰：`pass=true` 但没有 evidence 的条目**会被丢弃**。
 // 理由与后果闸一致 —— 没有可复述的「命令 + 退出码 + 关键数字」就等于票绿自称，
 // 不构成证据；宁可留在 pending 让人验，也不要让一个空 pass 把闸放开。
 type AcceptanceResultItem struct {
-	AC       string `json:"ac"`
-	Pass     bool   `json:"pass"`
-	Evidence string `json:"evidence,omitempty"`
+	AC       string
+	Pass     bool
+	Evidence string
 }
-
-type acceptanceResultDoc struct {
-	Acceptance []AcceptanceResultItem `json:"acceptance"`
-}
-
-// acceptanceFenceRe 兜底通道：会话正文里 ```json / ```acceptance 围栏块。
-var acceptanceFenceRe = regexp.MustCompile("(?s)```(?:json|acceptance)[^\n]*\n(.*?)```")
 
 // evidenceMaxRunes EvidenceRef 的长度上限。它是给人看的一行摘要，不是日志正文。
 const evidenceMaxRunes = 400
-
-// ParseAcceptanceResults 解析结论 JSON（单文档）。无有效条目时返回 nil。
-func ParseAcceptanceResults(raw []byte) []AcceptanceResultItem {
-	var doc acceptanceResultDoc
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil
-	}
-	return normalizeAcceptanceResults(doc.Acceptance)
-}
-
-// ParseAcceptanceResultsFromOutput 从会话正文的围栏块里找结论（兜底）。
-func ParseAcceptanceResultsFromOutput(output string) []AcceptanceResultItem {
-	if strings.TrimSpace(output) == "" {
-		return nil
-	}
-	for _, m := range acceptanceFenceRe.FindAllStringSubmatch(output, -1) {
-		if len(m) < 2 {
-			continue
-		}
-		if items := ParseAcceptanceResults([]byte(m[1])); len(items) > 0 {
-			return items
-		}
-	}
-	return nil
-}
 
 func normalizeAcceptanceResults(in []AcceptanceResultItem) []AcceptanceResultItem {
 	seen := map[string]int{}
@@ -101,15 +62,7 @@ func normalizeAcceptanceResults(in []AcceptanceResultItem) []AcceptanceResultIte
 	return out
 }
 
-// collectAcceptanceResults 三条通道，按可靠性排序：
-//
-//  1. .pieqi/acceptance.json（机器契约，老路子，仍兼容）；
-//  2. **票自己的报告**里的逐条结论表（P0-3：一份产物）；
-//  3. 会话正文的围栏 JSON（最终兜底，agent 有时不写文件）。
-//
-// 为什么把报告提上来：以前 test 票要写两遍同一件事 —— p0-report.md 给人看、
-// acceptance.json 给机器看。两份必然漂移（这轮能对上是因为人盯着转录），
-// 而报告里的那张结论表本来就是结构化的，直接解析它就够了。
+// collectAcceptanceResults 只认报告结论表（docs/ / reports/）。
 func collectAcceptanceResults(t *model.Task) []AcceptanceResultItem {
 	if t == nil {
 		return nil
@@ -118,17 +71,10 @@ func collectAcceptanceResults(t *model.Task) []AcceptanceResultItem {
 	if root == "" {
 		root = strings.TrimSpace(t.ProjectPath)
 	}
-	if root != "" {
-		if raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(AcceptanceResultRel))); err == nil {
-			if items := ParseAcceptanceResults(raw); len(items) > 0 {
-				return items
-			}
-		}
-		if items := ParseAcceptanceReport(root); len(items) > 0 {
-			return items
-		}
+	if root == "" {
+		return nil
 	}
-	return ParseAcceptanceResultsFromOutput(t.Output)
+	return ParseAcceptanceReport(root)
 }
 
 // acceptanceRowRe 报告里的一条结论行：首列是 AC 编号。
@@ -320,8 +266,8 @@ func (s *RequirementStore) IngestAcceptanceResults(t *model.Task) int {
 
 // IngestAcceptanceResultsForRequirement 重扫该需求下已完成的 test 票（补跑/回溯用）。
 //
-// 为什么需要：结论文件只在 OnTaskCompleted 当场可读（worktree 之后可能被回收）。
-// 但机制上线前跑完的票、或当时 agent 没写文件的情况，要能事后重取 —— 否则
+// 为什么需要：报告只在 OnTaskCompleted 当场可读（worktree 之后可能被回收）。
+// 但机制上线前跑完的票、或当时 agent 没写结论表的情况，要能事后重取 —— 否则
 // 「补一条结论」只能靠重跑整张票。返回写入条数与扫描的票数。
 func (s *RequirementStore) IngestAcceptanceResultsForRequirement(requirementID string) (applied, scanned int) {
 	if s == nil || strings.TrimSpace(requirementID) == "" {

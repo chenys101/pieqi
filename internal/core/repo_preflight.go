@@ -58,7 +58,7 @@ func RunRepoPreflight(projectPath string) *model.RepoPreflight {
 	// 3. pieqi 的运行时目录有没有被忽略。
 	//
 	//    两个目录都归 pieqi 自己用，而且都落在项目树内：
-	//    · .pieqi/     —— preview / inspect 等运行时产物（文档已改到 docs/changes/ 入库）；
+	//    · .pieqi/     —— 历史运行时残留（Preview 已迁 docs/preview；仍可能有本地 dump）；
 	//    · .worktrees/ —— 任务与需求分支的 worktree，规划会话的文档就写在里面。
 	//    没忽略时它们以未跟踪身份进 git status，后果三处：
 	//    · SnapshotDiffStat 把里面的行数算成「本周代码产出」（git numstat + porcelain）；

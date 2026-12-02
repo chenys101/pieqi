@@ -57,10 +57,8 @@ func (s *RequirementStore) planDocBase(r *model.Requirement) string {
 //
 //	① 需求分支 worktree 里的 docs/changes/<短名>/ —— 正常情况
 //	② 项目主工作区里的同一路径 —— 还没开规划会话时人手动放的
-//	③ .pieqi/requirements/<id8>/ —— 2026-11-30 之前的需求（只读兼容）
 //
-// 三级都要试：只认一处会让存量需求「文档全丢」，或者让新需求在会话建起来之前
-// 看不到已经存在的文档，agent 从头重写一遍。
+// 不读 `.pieqi/requirements/`（ssdd-7：旧稿不兼容）。
 func planDocCandidatePaths(r *model.Requirement, worktree, name string) []string {
 	if r == nil {
 		return nil
@@ -84,7 +82,6 @@ func planDocCandidatePaths(r *model.Requirement, worktree, name string) []string
 	}
 	if p := strings.TrimSpace(r.ProjectPath); p != "" {
 		add(filepath.Join(p, rel, name))
-		add(filepath.Join(p, filepath.FromSlash(legacyPlanDocsDir(r.ID)), name))
 	}
 	return out
 }

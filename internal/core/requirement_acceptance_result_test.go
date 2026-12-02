@@ -10,8 +10,8 @@ import (
 )
 
 // 回归 2026-11-29：一条需求 7 票全绿、test 票 T01–T20 全 PASS，系统仍显示「验收 0/30」。
-// 根因是 AcceptanceItem.EvidenceRef 没有任何写入点。这组用例锁定新通道：
-// test 票交 .pieqi/acceptance.json → 回填证据；实现票不认；空证据的 pass 不认。
+// 根因是 AcceptanceItem.EvidenceRef 没有任何写入点。这组用例锁定通道：
+// 非实现票在报告结论表交证据 → 回填 SQLite；实现票不认；空证据的 PASS 不认。
 
 func newEvidenceTestStore(t *testing.T) (*RequirementStore, *model.Requirement) {
 	t.Helper()
@@ -31,23 +31,30 @@ func newEvidenceTestStore(t *testing.T) (*RequirementStore, *model.Requirement) 
 	return rs, req
 }
 
-func writeAcceptanceFile(t *testing.T, dir, body string) {
+func writeAcceptanceReport(t *testing.T, root string, rows ...string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Join(dir, ".pieqi"), 0o755); err != nil {
+	dir := filepath.Join(root, "docs", "acceptance")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, AcceptanceResultRel), []byte(body), 0o644); err != nil {
+	var b strings.Builder
+	b.WriteString("| AC | 结论 | 证据 |\n|---|---|---|\n")
+	for _, row := range rows {
+		b.WriteString(row)
+		b.WriteByte('\n')
+	}
+	if err := os.WriteFile(filepath.Join(dir, "report.md"), []byte(b.String()), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestIngestAcceptanceResults_WritesEvidenceFromFile(t *testing.T) {
+func TestIngestAcceptanceResults_WritesEvidenceFromReport(t *testing.T) {
 	rs, req := newEvidenceTestStore(t)
 	wt := t.TempDir()
-	writeAcceptanceFile(t, wt, `{"acceptance":[
-		{"ac":"AC-1.1","pass":true,"evidence":"go test -run TestT01 -> ok 0.809s; filled=5000"},
-		{"ac":"AC-1.2","pass":true,"evidence":"   "}
-	]}`)
+	writeAcceptanceReport(t, wt,
+		"| AC-1.1 | PASS | go test -run TestT01 -> ok 0.809s; filled=5000 |",
+		"| AC-1.2 | PASS |  |",
+	)
 	task := &model.Task{
 		ID: "674c18f3-2ffc-4fb2-9294-fd0e19d61c53", RequirementID: req.ID,
 		Role: model.RoleTest, WorktreePath: wt,
@@ -77,7 +84,7 @@ func TestIngestAcceptanceResults_RejectsUncoveredAC(t *testing.T) {
 	rs, req := newEvidenceTestStore(t)
 	wt := t.TempDir()
 	// 票只覆盖 AC-1.1，却给 AC-1.2 交结论 —— 越权，必须忽略。
-	writeAcceptanceFile(t, wt, `{"acceptance":[{"ac":"AC-1.2","pass":true,"evidence":"self claim"}]}`)
+	writeAcceptanceReport(t, wt, "| AC-1.2 | PASS | self claim |")
 	task := &model.Task{
 		ID: "t1", RequirementID: req.ID, Role: model.RoleTest,
 		WorktreePath: wt, CoversAC: []string{"AC-1.1"},
@@ -94,7 +101,7 @@ func TestIngestAcceptanceResults_RejectsUncoveredAC(t *testing.T) {
 func TestIngestAcceptanceResults_NonTestRoleIgnored(t *testing.T) {
 	rs, req := newEvidenceTestStore(t)
 	wt := t.TempDir()
-	writeAcceptanceFile(t, wt, `{"acceptance":[{"ac":"AC-1.1","pass":true,"evidence":"x"}]}`)
+	writeAcceptanceReport(t, wt, "| AC-1.1 | PASS | x |")
 	task := &model.Task{
 		ID: "t2", RequirementID: req.ID, Role: model.RoleBackend,
 		WorktreePath: wt, CoversAC: []string{"AC-1.1"},
@@ -109,7 +116,7 @@ func TestIngestAcceptanceResults_NonTestRoleIgnored(t *testing.T) {
 func TestIngestAcceptanceResults_ReviewRoleAccepted(t *testing.T) {
 	rs, req := newEvidenceTestStore(t)
 	wt := t.TempDir()
-	writeAcceptanceFile(t, wt, `{"acceptance":[{"ac":"AC-1.1","pass":true,"evidence":"grep -c 待评审 -> 0"}]}`)
+	writeAcceptanceReport(t, wt, "| AC-1.1 | PASS | grep -c 待评审 -> 0 |")
 	task := &model.Task{
 		ID: "t5", RequirementID: req.ID, Role: model.RoleReview,
 		WorktreePath: wt, CoversAC: []string{"AC-1.1"},
@@ -125,9 +132,8 @@ func TestIngestAcceptanceResults_ReviewRoleAccepted(t *testing.T) {
 
 // TestDeliveryDoD_ReviewTicketRequiresConclusionTable 非实现票的交付纪律要写清「交在哪、怎么写」。
 //
-// P0-3 起不再要求第二份产物：结论表写进票自己的报告，系统解析那张表。
-// 但 AC 编号必须出现在**首行首列**、结论列必须是 PASS/FAIL —— 解析器只认这个形状，
-// 纪律里不写清楚，agent 就会写成「T01 已过」的散文，然后一条都进不了系统。
+// 结论表写进票自己的报告，系统解析那张表写入 SQLite。AC 编号必须出现在首行首列、
+// 结论列必须是 PASS/FAIL —— 解析器只认这个形状。
 func TestDeliveryDoD_ReviewTicketRequiresConclusionTable(t *testing.T) {
 	p := AppendDeliveryDoD(model.RoleReview, "冻结基线")
 	if !strings.Contains(p, "AC-1.1") || !strings.Contains(p, "PASS") {
@@ -136,16 +142,22 @@ func TestDeliveryDoD_ReviewTicketRequiresConclusionTable(t *testing.T) {
 	if !strings.Contains(p, "covers_ac") {
 		t.Fatal("必须写明只写本票 covers_ac 内的条目")
 	}
+	if strings.Contains(p, "acceptance.json") {
+		t.Fatal("review DoD 不得再要求 acceptance.json")
+	}
 	test := AppendDeliveryDoD(model.RoleTest, "跑验收")
 	if !strings.Contains(test, "AC-2.1") || !strings.Contains(test, "PASS") {
 		t.Fatal("test 票同样按报告表格交结论")
+	}
+	if strings.Contains(test, "acceptance.json") {
+		t.Fatal("test DoD 不得再要求 acceptance.json")
 	}
 }
 
 func TestIngestAcceptanceResults_FailOpensIssue(t *testing.T) {
 	rs, req := newEvidenceTestStore(t)
 	wt := t.TempDir()
-	writeAcceptanceFile(t, wt, `{"acceptance":[{"ac":"AC-1.1","pass":false,"evidence":"exit 1: 缺证据链"}]}`)
+	writeAcceptanceReport(t, wt, "| AC-1.1 | FAIL | exit 1: 缺证据链 |")
 	task := &model.Task{
 		ID: "t3", RequirementID: req.ID, Role: model.RoleTest,
 		WorktreePath: wt, CoversAC: []string{"AC-1.1"},
@@ -153,7 +165,7 @@ func TestIngestAcceptanceResults_FailOpensIssue(t *testing.T) {
 	rs.IngestAcceptanceResults(task)
 	r, _ := rs.Get(req.ID)
 	if len(r.Issues) != 1 || r.Issues[0].CoversAC[0] != "AC-1.1" {
-		t.Fatalf("pass=false 应开 blocker Issue，got %+v", r.Issues)
+		t.Fatalf("FAIL 应开 blocker Issue，got %+v", r.Issues)
 	}
 	if r.Issues[0].SourceTaskID != "t3" {
 		t.Fatal("Issue 必须挂来源票（自愈链靠它去重）")
@@ -166,7 +178,7 @@ func TestIngestAcceptanceResults_KeepsHumanPass(t *testing.T) {
 		t.Fatal(err)
 	}
 	wt := t.TempDir()
-	writeAcceptanceFile(t, wt, `{"acceptance":[{"ac":"AC-1.1","pass":true,"evidence":"agent"}]}`)
+	writeAcceptanceReport(t, wt, "| AC-1.1 | PASS | agent |")
 	task := &model.Task{ID: "t4", RequirementID: req.ID, Role: model.RoleTest, WorktreePath: wt, CoversAC: []string{"AC-1.1"}}
 	rs.IngestAcceptanceResults(task)
 	r, _ := rs.Get(req.ID)
@@ -179,31 +191,20 @@ func TestIngestAcceptanceResults_KeepsHumanPass(t *testing.T) {
 	}
 }
 
-func TestParseAcceptanceResultsFromOutput(t *testing.T) {
-	out := "跑完了，结论如下：\n\n```json\n{\"acceptance\":[{\"ac\":\"AC-2.1\",\"pass\":true,\"evidence\":\"ok 0.8s\"}]}\n```\n"
-	items := ParseAcceptanceResultsFromOutput(out)
-	if len(items) != 1 || items[0].AC != "AC-2.1" || !items[0].Pass {
-		t.Fatalf("围栏兜底解析失败：%+v", items)
-	}
-	if ParseAcceptanceResultsFromOutput("没有 json") != nil {
-		t.Fatal("无围栏时应返回 nil")
-	}
-}
-
-func TestDeliveryDoD_TestTicketRequiresAcceptanceFile(t *testing.T) {
+func TestDeliveryDoD_TestTicketRequiresReportTable(t *testing.T) {
 	p := AppendDeliveryDoD(model.RoleTest, "做测试")
-	if !strings.Contains(p, AcceptanceResultRel) {
-		t.Fatalf("test 票的交付纪律必须要求交 %s，否则证据通道永远空转", AcceptanceResultRel)
+	if !strings.Contains(p, "| AC-2.1 | PASS |") || !strings.Contains(p, "SQLite") {
+		t.Fatalf("test 票的交付纪律必须要求报告表 → SQLite，否则证据通道永远空转: %s", p)
 	}
-	if strings.Contains(AppendDeliveryDoD(model.RoleBackend, "写代码"), AcceptanceResultRel) {
+	if strings.Contains(p, "acceptance.json") {
+		t.Fatal("test DoD 不得再要求 acceptance.json")
+	}
+	if strings.Contains(AppendDeliveryDoD(model.RoleBackend, "写代码"), "| AC-2.1 | PASS |") {
 		t.Fatal("实现票不该被要求交验收结论（自己验自己不是证据）")
 	}
 }
 
-// TestParseAcceptanceTable_ReadsReportTable 报告里的结论表本身就是证据（P0-3）。
-//
-// 守的是「同一件事写两遍」：以前 test 票要交 p0-report.md（给人看）+
-// .pieqi/acceptance.json（给机器看），两份必然漂移。表就是契约，解析它即可。
+// TestParseAcceptanceTable_ReadsReportTable 报告里的结论表本身就是证据。
 func TestParseAcceptanceTable_ReadsReportTable(t *testing.T) {
 	md := `## 逐条验收
 
@@ -252,18 +253,14 @@ func TestParseAcceptanceReport_PicksRichestFile(t *testing.T) {
 	}
 }
 
-// TestIngestAcceptanceResults_FromReportTable 端到端：只写报告、不写 json 也能回填。
+// TestIngestAcceptanceResults_FromReportTable 端到端：报告表 → SQLite EvidenceRef。
 func TestIngestAcceptanceResults_FromReportTable(t *testing.T) {
 	rs, req := newEvidenceTestStore(t)
 	wt := t.TempDir()
-	dir := filepath.Join(wt, "docs", "acceptance")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	body := "| AC | 结论 | 证据 |\n|---|---|---|\n| AC-1.1 | PASS | grep -c 待评审 -> 0 |\n| AC-1.2 | PASS | 文首含 v0.3 已冻结 |\n"
-	if err := os.WriteFile(filepath.Join(dir, "report.md"), []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeAcceptanceReport(t, wt,
+		"| AC-1.1 | PASS | grep -c 待评审 -> 0 |",
+		"| AC-1.2 | PASS | 文首含 v0.3 已冻结 |",
+	)
 	task := &model.Task{
 		ID: "t9", RequirementID: req.ID, Role: model.RoleReview, Status: model.TaskCompleted,
 		WorktreePath: wt, CoversAC: []string{"AC-1.1", "AC-1.2"},
@@ -276,5 +273,25 @@ func TestIngestAcceptanceResults_FromReportTable(t *testing.T) {
 		if ac.EvidenceRef == "" {
 			t.Fatalf("%s 没拿到证据", ac.ID)
 		}
+	}
+}
+
+// TestIngestAcceptanceResults_IgnoresAcceptanceJSONFile 不再读 .pieqi/acceptance.json。
+func TestIngestAcceptanceResults_IgnoresAcceptanceJSONFile(t *testing.T) {
+	rs, req := newEvidenceTestStore(t)
+	wt := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(wt, ".pieqi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"acceptance":[{"ac":"AC-1.1","pass":true,"evidence":"from-json"}]}`
+	if err := os.WriteFile(filepath.Join(wt, ".pieqi", "acceptance.json"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	task := &model.Task{
+		ID: "t-json", RequirementID: req.ID, Role: model.RoleTest,
+		WorktreePath: wt, CoversAC: []string{"AC-1.1"},
+	}
+	if got := rs.IngestAcceptanceResults(task); got != 0 {
+		t.Fatalf("JSON 文件通道已删除，applied=%d want 0", got)
 	}
 }

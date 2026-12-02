@@ -28,7 +28,7 @@ func setupStaticPreviewTest(t *testing.T) (*Server, *gin.Engine, *core.EventBus,
 	gin.SetMode(gin.TestMode)
 
 	wt := t.TempDir()
-	prop := filepath.Join(wt, ".pieqi", "preview")
+	prop := filepath.Join(wt, "docs", "preview")
 	if err := os.MkdirAll(prop, 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestAPI_PreviewStatic_Serve(t *testing.T) {
 		t.Errorf("css content-type = %q", w.Header().Get("Content-Type"))
 	}
 
-	// 目录穿越：不能读到 .pieqi/preview 之外的文件（断言读不到**内容**，
+	// 目录穿越：不能读到 docs/preview 之外的文件（断言读不到**内容**，
 	// 404 JSON 里回显路径属于预期，不算泄漏）
 	for _, p := range []string{"/../secret.txt", "/..%2fsecret.txt", "/../../secret.txt"} {
 		w = httptest.NewRecorder()
@@ -204,7 +204,7 @@ func setupPreviewTestWithFiles(t *testing.T, files map[string]string) (*Server, 
 // 场景：agent 把多方案写成 <dir>/variant-a/index.html，用户点预览看到的不该是 404 JSON。
 func TestAPI_PreviewStatic_RedirectsToSingleNestedHTML(t *testing.T) {
 	srv, r, task := setupPreviewTestWithFiles(t, map[string]string{
-		".pieqi/preview/variant-a/index.html": "<h1>A</h1>",
+		"docs/preview/variant-a/index.html": "<h1>A</h1>",
 	})
 	if err := srv.preview.Start(task); err != nil {
 		t.Fatal(err)
@@ -225,8 +225,8 @@ func TestAPI_PreviewStatic_RedirectsToSingleNestedHTML(t *testing.T) {
 // 多个入口且无 index.html → 生成索引页（纯链接），手机上能直接点进各方案。
 func TestAPI_PreviewStatic_IndexListingWhenMultiple(t *testing.T) {
 	srv, r, task := setupPreviewTestWithFiles(t, map[string]string{
-		".pieqi/preview/variant-a.html": "<h1>A</h1>",
-		".pieqi/preview/variant-b.html": "<h1>B</h1>",
+		"docs/preview/variant-a.html": "<h1>A</h1>",
+		"docs/preview/variant-b.html": "<h1>B</h1>",
 	})
 	if err := srv.preview.Start(task); err != nil {
 		t.Fatal(err)

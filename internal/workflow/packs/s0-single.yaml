@@ -43,10 +43,9 @@ dod_test: |
      (port/config/data dirs decided by the target project; do not occupy its production instance).
   3. Report must include "总评：FAIL" on failure. Do not mark completed on FAIL.
   4. Do not shorten approval timeout or auto-approve to fake a green test.
-  5. **Deliver per-AC results as a machine-readable contract**: write `.pieqi/acceptance.json`
-     at your worktree root (the only artifact the system reads for evidence), format:
-     {"acceptance":[{"ac":"AC-2.1","pass":true,"evidence":"go test ./x -run TestT01 -> ok 0.809s"}]}
-     Only list ACs in this task's covers_ac. pass=true needs evidence (command + exit code + key numbers);
-     empty evidence is discarded. Use pass=false with a reason for failures (opens a blocker Issue).
-     The human report may keep a verdict table, but keep both consistent — heading-style verdicts
-     (e.g. "### AC-2.1 ... PASS") cannot be parsed and count as no evidence.
+  5. **Deliver per-AC results in this ticket's report** (markdown under docs/ or reports/).
+     The system parses the verdict table and writes evidence into SQLite. Required shape:
+     | AC-2.1 | PASS | go test ./x -run TestT01 -> ok 0.809s |
+     Only list ACs in this task's covers_ac. PASS needs evidence (command + exit code + key numbers);
+     empty evidence is discarded. Use FAIL with a reason for failures (opens a blocker Issue).
+     Heading-style verdicts (e.g. "### AC-2.1 ... PASS") cannot be parsed and count as no evidence.

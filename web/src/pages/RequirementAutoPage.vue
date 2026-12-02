@@ -100,7 +100,7 @@ const busy = ref(false)
 //
 // 主会话（`[plan]`）是四章的载体：需求对齐 → 产品用例 → 设计 → 拆票。
 // 四份文档由会话写到需求分支 worktree 的 docs/changes/<分支短名>/（入库产物），
-// 这里只读落盘状态。旧需求的可读路径由后端回退（.pieqi/requirements/<id8>/）。
+// 这里只读落盘状态（不再回退 `.pieqi/requirements/`）。
 // 没有主会话时界面只有四章模板 —— 那正是「流程不清晰」的来源，所以要给明确入口。
 
 const RUNNING_STATUS = ['pending', 'running', 'waiting_input']
@@ -740,7 +740,7 @@ const publishBlocked = computed(() => plan.value?.publish_blocked ?? [])
  * 仓库体检的未通过项（P0-4）。
  *
  * 只在有问题时出现：未跟踪文件（基线没提交）、无提交、脏工作区、无远端、
- * 需求文档目录没被 git 忽略（.pieqi/ 进 git status 会把文档算成代码改动、并挡住合并）。
+ * 运行时目录 `.pieqi/` / `.worktrees/` 没被 git 忽略（产物进 status，挡住合并脏检查）。
  * sta 那轮跑到合并才发现「代码全 untracked」，7 张票白做 —— 这条横幅就是为了
  * 让这种事在建需求当天就撞见，而不是交付末期。
  */

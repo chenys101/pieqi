@@ -77,8 +77,8 @@ func TestDiscoverPreview_NoDevScript(t *testing.T) {
 func TestDiscoverPreview_OverrideFile(t *testing.T) {
 	dir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"scripts":{"dev":"vite"}}`), 0644)
-	_ = os.MkdirAll(filepath.Join(dir, ".pieqi"), 0755)
-	_ = os.WriteFile(filepath.Join(dir, ".pieqi", "preview.json"),
+	_ = os.MkdirAll(filepath.Join(dir, "docs"), 0755)
+	_ = os.WriteFile(filepath.Join(dir, "docs", "preview.json"),
 		[]byte(`{"framework":"vite","command":["bun","run","dev"],"port":9999,"cwd":"."}`), 0644)
 
 	p, err := DiscoverPreview(dir)
@@ -90,7 +90,7 @@ func TestDiscoverPreview_OverrideFile(t *testing.T) {
 	}
 }
 
-// 静态目录（.pieqi/preview 含 .html）→ framework=static，无命令、无端口。
+// 静态目录（docs/preview 含 .html）→ framework=static，无命令、无端口。
 // 这是 agent 产出的方案对比页/HTML 报告能被手机打开的前提。
 func TestDiscoverPreview_StaticDir(t *testing.T) {
 	dir := t.TempDir()
@@ -147,10 +147,10 @@ func TestDiscoverPreview_StaticDirWithoutHTML(t *testing.T) {
 // preview.json 覆盖成 static + 自定义 dir。
 func TestDiscoverPreview_StaticOverride(t *testing.T) {
 	dir := t.TempDir()
-	_ = os.MkdirAll(filepath.Join(dir, ".pieqi"), 0755)
+	_ = os.MkdirAll(filepath.Join(dir, "docs"), 0755)
 	_ = os.MkdirAll(filepath.Join(dir, "out", "proposals"), 0755)
 	_ = os.WriteFile(filepath.Join(dir, "out", "proposals", "index.html"), []byte("x"), 0644)
-	_ = os.WriteFile(filepath.Join(dir, ".pieqi", "preview.json"),
+	_ = os.WriteFile(filepath.Join(dir, "docs", "preview.json"),
 		[]byte(`{"framework":"static","dir":"out/proposals"}`), 0644)
 
 	p, err := DiscoverPreview(dir)
@@ -326,6 +326,21 @@ func envHasKey(environ []string, key string) bool {
 // 发现层认领候选目录；认不出时 Status 必须给出可行动的指路信息（权威路径 +
 // 已发现的疑似页面），而不是静默 unavailable。
 
+// TestDiscoverPreview_DocsChangesMarkdownOnly 纯 markdown 的 docs/changes 不算静态预览。
+func TestDiscoverPreview_DocsChangesMarkdownOnly(t *testing.T) {
+	dir := t.TempDir()
+	full := filepath.Join(dir, "docs", "changes", "widget", "intent.md")
+	if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte("# Intent\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DiscoverPreview(dir); err == nil {
+		t.Fatal("只有 md 的 docs/changes 不应被认领为 static preview")
+	}
+}
+
 // TestDiscoverPreview_StaticDirCandidates 常见"写偏了"的目录都要认。
 func TestDiscoverPreview_StaticDirCandidates(t *testing.T) {
 	cases := []struct {
@@ -333,15 +348,15 @@ func TestDiscoverPreview_StaticDirCandidates(t *testing.T) {
 		rel  string // 相对 worktree 的 html 路径
 		want string // 期望被认领的目录
 	}{
-		{"权威目录", ".pieqi/preview/index.html", ".pieqi/preview"},
-		{"复数 pieqi", ".pieqi/previews/index.html", ".pieqi/previews"},
-		{"pieqi 下的 proposals", ".pieqi/proposals/a.html", ".pieqi/proposals"},
+		{"权威目录", "docs/preview/index.html", "docs/preview"},
+		{"docs/changes 下", "docs/changes/widget/compare.html", "docs/changes"},
 		{"根 proposals", "proposals/index.html", "proposals"},
 		{"根 previews", "previews/index.html", "previews"},
-		{"docs 下", "docs/proposals/v1.html", "docs/proposals"},
+		{"docs proposals", "docs/proposals/v1.html", "docs/proposals"},
 		{"前端 public 下", "web/public/proposals/index.html", "web/public/proposals"},
 		// 一层子目录（多方案写成 variant-a/index.html）也要认
-		{"嵌套 variant", ".pieqi/preview/variant-a/index.html", ".pieqi/preview"},
+		{"嵌套 variant", "docs/preview/variant-a/index.html", "docs/preview"},
+		{"changes 嵌套", "docs/changes/widget/preview/index.html", "docs/changes"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -368,7 +383,7 @@ func TestDiscoverPreview_StaticDirCandidates(t *testing.T) {
 // 避免"哪个先被扫到就用哪个"导致同一 worktree 两次 discovery 结果不同。
 func TestDiscoverPreview_StaticCandidatePriority(t *testing.T) {
 	dir := t.TempDir()
-	for _, rel := range []string{".pieqi/preview/index.html", "proposals/index.html"} {
+	for _, rel := range []string{"docs/preview/index.html", "proposals/index.html"} {
 		full := filepath.Join(dir, filepath.FromSlash(rel))
 		_ = os.MkdirAll(filepath.Dir(full), 0755)
 		_ = os.WriteFile(full, []byte("x"), 0644)
