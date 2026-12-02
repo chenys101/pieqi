@@ -78,12 +78,10 @@ SSDD = **Intent + SDD + Split**。比 SDD 前后各多一个环节：
 
 ## 5. 仓库就绪度
 （建需求时自动跑的仓库体检结果写在这里；有阻塞 / 警告就写清「先做什么」。
-常见项：无提交、未跟踪、未提交改动、无远端、`.pieqi/` / `.worktrees/` 没被忽略。
-**文档已迁到 `docs/changes/` 之后，`.pieqi/` 忽略检查仍然要做**——那里还放
-preview 等运行时产物，进 `git status` 会污染累计改动、挡住合并脏检查。
-验收证据只进 SQLite（`EvidenceRef`），不再写 `.pieqi/acceptance.json`。
+常见项：无提交、未跟踪、未提交改动、无远端、`.worktrees/` 没被忽略。
+`.worktrees/` 是需求/任务 worktree 落点，未忽略会脏 `git status`、挡住合并。
 本地修复（勿改共享 `.gitignore` / 勿代改对方 git 配置）：
-`echo .pieqi/ >> .git/info/exclude`；`echo .worktrees/ >> .git/info/exclude`。）
+`echo .worktrees/ >> .git/info/exclude`。）
 
 ## 6. 术语表
 | 业务说法 | 本项目的叫法 | 含义 |
@@ -328,4 +326,4 @@ B 所在节点）。手写一遍就容易和票级依赖错位。
 | test 票 | 章程要求「有实现票就必须有」 | `import-tasks` 不校验：零 test 节点照样导入成功，只有界面自检红灯 |
 | 评审类诉求 | 章程要求结论在第 2 章出、第 4 章禁止评审执行票 | `import-tasks` 已拦「纯文档票 + 判断动词先于落笔动词」；但**第 2 章是否真出了结论表**仍只靠 prompt，导入器读不到 |
 | 章名 | Intent / Requirement / Design / Split | 代码里还留着 business / solution / engineering 的旧别名读入 |
-| `.pieqi/` 忽略 | 仓库体检仍检查（`repo_preflight`） | Preview 权威目录已迁到 `docs/preview`（亦可认 `docs/changes` 下 html）；`.pieqi/` 若仍有残留产物未忽略 = warn |
+| `.worktrees/` 忽略 | 仓库体检仍检查（`repo_preflight`） | 未忽略 = warn；`.pieqi/` 忽略检查已删除（产品不再约定写入） |

@@ -55,32 +55,19 @@ func RunRepoPreflight(projectPath string) *model.RepoPreflight {
 		p.Branch = strings.TrimSpace(br)
 	}
 
-	// 3. pieqi 的运行时目录有没有被忽略。
+	// 3. .worktrees/ 有没有被忽略。
 	//
-	//    两个目录都归 pieqi 自己用，而且都落在项目树内：
-	//    · .pieqi/     —— 历史运行时残留（Preview 已迁 docs/preview；仍可能有本地 dump）；
-	//    · .worktrees/ —— 任务与需求分支的 worktree，规划会话的文档就写在里面。
-	//    没忽略时它们以未跟踪身份进 git status，后果三处：
-	//    · SnapshotDiffStat 把里面的行数算成「本周代码产出」（git numstat + porcelain）；
-	//    · MergeRequirementBranch 的脏检查把它们当成未提交改动，直接拒绝合并；
-	//    · 下面「未跟踪文件」那一条会把它们数成「代码没提交」，人照着去 git add 就错了。
+	//    规划会话与任务 worktree 落在 <项目>/.worktrees/。没忽略时整棵树以未跟踪
+	//    身份进 git status，后果：SnapshotDiffStat 算成代码产出、Merge 脏检查挡住合并、
+	//    下面「未跟踪文件」把 worktree 数成「代码没提交」。
+	//    只判定不代改（勿写对方 .git/info/exclude）；交给第 1 章「仓库就绪度」。
 	//
-	//    只判定不代改：写目标的 .git/info/exclude 等于替用户改他仓库的 git 配置，
-	//    而且各家已有写法不一（sta 是手写的 `.pieqi/` + `.worktrees/`）。
-	//    这里把结论与本地改法说清楚，交给第 1 章「仓库就绪度」处理。
-	pieqiChecks := []struct {
-		key, label, probe, what string
-	}{
-		{"pieqi_ignored", "运行时目录 .pieqi/", pieqiIgnoreProbe, ".pieqi/"},
-		{"worktrees_ignored", "worktree 目录 .worktrees/", worktreeIgnoreProbe, ".worktrees/"},
-	}
-	for _, chk := range pieqiChecks {
-		if _, err := gitOut(projectPath, "check-ignore", "-q", chk.probe); err == nil {
-			add(model.RepoCheck{Key: chk.key, Label: chk.label, Level: "warn", OK: true})
-			continue
-		}
-		add(model.RepoCheck{Key: chk.key, Label: chk.label, Level: "warn",
-			Detail: chk.what + " 没被 git 忽略：pieqi 的运行时产物会进 git status —— 累计改动会算成代码、" +
+	//    不再查 `.pieqi/`：文档 / 验收 / Preview 都已迁出，产品不再约定往那里写。
+	if _, err := gitOut(projectPath, "check-ignore", "-q", worktreeIgnoreProbe); err == nil {
+		add(model.RepoCheck{Key: "worktrees_ignored", Label: "worktree 目录 .worktrees/", Level: "warn", OK: true})
+	} else {
+		add(model.RepoCheck{Key: "worktrees_ignored", Label: "worktree 目录 .worktrees/", Level: "warn",
+			Detail: ".worktrees/ 没被 git 忽略：pieqi 的运行时产物会进 git status —— 累计改动会算成代码、" +
 				"合并前的脏检查也会被它们挡住（本地修复：把它加进 .git/info/exclude）"})
 	}
 
@@ -139,13 +126,10 @@ func RepoPreflightEventText(p *model.RepoPreflight) string {
 	return "仓库体检发现问题：" + strings.Join(probs, "；")
 }
 
-// pieqiIgnoreProbe 探「.pieqi/ 是否被忽略」用的路径。
+// worktreeIgnoreProbe 探「.worktrees/ 是否被忽略」用的路径。
 //
-// 取子路径而不是目录本身：目录可能还不存在（首条需求尚未落盘），而 check-ignore
-// 是按 pattern 判定的；带子路径能同时命中 `.pieqi/`、`.pieqi`、`**/.pieqi` 这几种写法。
-const pieqiIgnoreProbe = ".pieqi/preview/.probe"
-
-// worktreeIgnoreProbe 同上，探 .worktrees/（任务与需求分支 worktree 的落点）。
+// 取子路径而不是目录本身：目录可能还不存在，而 check-ignore 按 pattern 判定；
+// 带子路径能同时命中 `.worktrees/`、`.worktrees`、`**/.worktrees` 这几种写法。
 const worktreeIgnoreProbe = ".worktrees/.probe"
 
 // statusLines 把 `git status --porcelain` 的行取出路径（`XY ` 三字符前缀；
@@ -165,10 +149,10 @@ func statusLines(lines []string) []string {
 	return out
 }
 
-// withoutPieqiDir 去掉 pieqi 自己运行时目录（.pieqi/ 与 .worktrees/）下的路径。
+// withoutPieqiDir 去掉 pieqi 运行时目录（.worktrees/；以及历史残留 .pieqi/）下的路径。
 //
-// 它们不参与「仓库就绪度」计数：是否被忽略由 pieqi_ignored / worktrees_ignored
-// 两条单独定论，混进未跟踪/脏的条数里只会让人把运行时产物读成「代码没提交」。
+// .worktrees/ 是否被忽略由 worktrees_ignored 单独定论；.pieqi/ 产品已不再约定写入，
+// 但仍可能有本地 dump，混进未跟踪/脏条数会误导人去 git add。
 func withoutPieqiDir(paths []string) []string {
 	out := make([]string, 0, len(paths))
 	for _, p := range paths {

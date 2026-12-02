@@ -740,7 +740,7 @@ const publishBlocked = computed(() => plan.value?.publish_blocked ?? [])
  * 仓库体检的未通过项（P0-4）。
  *
  * 只在有问题时出现：未跟踪文件（基线没提交）、无提交、脏工作区、无远端、
- * 运行时目录 `.pieqi/` / `.worktrees/` 没被 git 忽略（产物进 status，挡住合并脏检查）。
+ * 运行时目录 `.worktrees/` 没被 git 忽略（worktree 进 status，挡住合并脏检查）。
  * sta 那轮跑到合并才发现「代码全 untracked」，7 张票白做 —— 这条横幅就是为了
  * 让这种事在建需求当天就撞见，而不是交付末期。
  */
