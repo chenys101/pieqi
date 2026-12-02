@@ -212,6 +212,13 @@ export const useTaskStore = defineStore('task', {
       return task
     },
 
+    /** planned 开工前改 Agent/模型（不启动） */
+    async setPlannedConfig(id: string, opts: { agent?: string; model?: string }): Promise<Task> {
+      const task = await api.setPlannedConfig(id, opts)
+      this.upsertTask(task)
+      return task
+    },
+
     async cancelTask(id: string) {
       await api.cancelTask(id)
     },

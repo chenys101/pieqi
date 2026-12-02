@@ -284,6 +284,8 @@ func (s *Server) Register(r gin.IRouter) {
 		api.POST("/tasks/:id/mode", s.setTaskMode)
 		api.POST("/tasks/:id/cancel", s.cancelTask)
 		api.POST("/tasks/:id/start", s.startPlannedTask)
+		// planned 开工前改执行 Agent/模型（不启动）
+		api.POST("/tasks/:id/planned-config", s.setPlannedConfig)
 		api.DELETE("/tasks/:id", s.deleteTask)
 		// Feedback P0（p0-design.md §5）：总览 / Diff / Rewind / Preview
 		api.GET("/tasks/:id/feedback", s.getFeedback)

@@ -70,8 +70,14 @@ const props = defineProps<{
    * 没有它的时候界面只有四章模板，用户不知道该从哪开口 —— 这就是「流程不清晰」
    * 的直接来源。所以这里给一个明确的入口，而不是让他猜。
    */
-  planSession?: { id: string; status: string; title: string } | null
+  planSession?: { id: string; status: string; title: string; agent?: string } | null
   planBusy?: boolean
+  /** 规划会话要用的 Agent（默认首选；开会话前可改） */
+  planAgent?: string
+  planModel?: string
+  planCatalog?: { id: string; name: string }[]
+  planModels?: { value: string; name: string }[]
+  planModelsLoaded?: boolean
   /**
    * 四份文档的真实落盘状态（GET /docs）。有值时「本章产物」以它为准 ——
    * 这是「这一章到底有没有文档」的唯一事实；没有时才退回按结构推算。
@@ -98,7 +104,11 @@ const emit = defineEmits<{
   openPlan: [taskId: string]
   /** 看某份文档全文 */
   openDocFile: [name: string]
+  'update:planAgent': [value: string]
+  'update:planModel': [value: string]
 }>()
+
+const canStartPlan = computed(() => !!props.planAgent?.trim() && !props.planBusy)
 
 const order: ChapterKey[] = ['intent', 'requirement', 'design', 'split']
 
@@ -328,29 +338,71 @@ const composerChips = computed<ApChip[]>(() => {
     <div ref="thr" class="cvthr">
       <!-- 规划会话：四章都该在这一条会话里推进。没有它的时候，下面那四段模板
            就是全部内容 —— 用户只能对着模板猜从哪开口。 -->
-      <div class="plancard">
+      <div class="plancard" :class="{ live: !!planSession }">
         <div class="pc-l">
-          <div class="pc-t">
-            规划会话
-            <span v-if="planSession" class="pc-s">{{ planStatus }}</span>
+          <div class="pc-head">
+            <div class="pc-t">
+              规划会话
+              <span v-if="planSession" class="pc-s">{{ planStatus }}</span>
+              <span v-if="planSession?.agent" class="pc-agent">{{ planSession.agent }}</span>
+            </div>
+            <button
+              v-if="planSession"
+              class="btn ghost sm"
+              type="button"
+              @click="emit('openPlan', planSession.id)"
+            >
+              打开规划会话 →
+            </button>
           </div>
           <div class="pc-d">
             <template v-if="planSession">
               需求对齐 → 产品用例 → 设计 → 拆票，四份文档都在这条会话里落地。
             </template>
             <template v-else>
-              需求文档现在还没有内容。开一条规划会话，从需求对齐开始，把四份文档逐份写出来。
+              需求文档还没有内容。开一条规划会话，从需求对齐开始，把四份文档逐份写出来。
             </template>
           </div>
+          <!-- 开会话前：Agent / 模型铺在文案下（默认首选）；开过后收起 -->
+          <div v-if="!planSession" class="pc-actions">
+            <label class="fld">
+              <span>Agent</span>
+              <select
+                class="sel"
+                :value="planAgent || ''"
+                :disabled="planBusy"
+                aria-label="规划 Agent"
+                data-testid="plan-agent-select"
+                @change="emit('update:planAgent', ($event.target as HTMLSelectElement).value)"
+              >
+                <option v-for="a in planCatalog || []" :key="a.id" :value="a.id">{{ a.name }}</option>
+              </select>
+            </label>
+            <label class="fld">
+              <span>模型</span>
+              <select
+                class="sel"
+                :value="planModel || ''"
+                :disabled="planBusy || !planAgent"
+                aria-label="规划模型"
+                data-testid="plan-model-select"
+                @change="emit('update:planModel', ($event.target as HTMLSelectElement).value)"
+              >
+                <option value="">默认</option>
+                <option v-for="m in planModels || []" :key="m.value" :value="m.value">{{ m.name }}</option>
+              </select>
+            </label>
+            <button
+              class="btn primary"
+              type="button"
+              data-testid="plan-start-btn"
+              :disabled="!canStartPlan"
+              @click="emit('startPlan')"
+            >
+              {{ planBusy ? '正在开…' : '开始规划' }}
+            </button>
+          </div>
         </div>
-        <!-- 降为次级：概览页的主按钮只有一个（行动区里的开工），这里再挂一个 primary
-             就回到「同屏两个紫按钮，得读文字才知道区别」的老问题。 -->
-        <button v-if="planSession" class="btn ghost" type="button" @click="emit('openPlan', planSession.id)">
-          打开规划会话 →
-        </button>
-        <button v-else class="btn primary" type="button" :disabled="planBusy" @click="emit('startPlan')">
-          {{ planBusy ? '正在开…' : '开始规划' }}
-        </button>
       </div>
       <ApMsg v-if="reqBody" me dim who="你" name="你" :meta="['刚提交需求']">
         <div class="cvbub">{{ reqBody }}</div>

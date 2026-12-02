@@ -1,0 +1,1033 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>pieqi · Agent 选择 · 设计规范重做</title>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" />
+  <link href="https://cdn.jsdelivr.net/npm/geist@1.3.1/dist/fonts.geist.css" rel="stylesheet" />
+  <style>
+    /*
+      按「在做精细化 UI 前…前端规范」重做：
+      - 禁止大框套小框 / 多余说明文 / 高饱和渐变
+      - 保留产品 accent（非死板黑白灰）
+      - 4px 栅格 · 放大留白 · 窄屏可操作
+    */
+    :root {
+      --bg: #f6f7f9;
+      --surface: #ffffff;
+      --text: #15171c;
+      --text2: #6b7280;
+      --line: #edeff3;
+      --line2: #e1e4ea;
+      --fill: #f0f2f5;
+      --accent: #6e41cd;
+      --accent-hover: #51309e;
+      --accent-weak: rgb(110 65 205 / 0.08);
+      --warn: #b45309;
+      --error: #b42318;
+      --ok: #1a7f45;
+      --r: 8px;
+      --pad-x: 32px;
+      --font: "Geist", "Geist Fallback", ui-sans-serif, system-ui, "PingFang SC", "Segoe UI", sans-serif;
+      --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    }
+    html[data-theme="dark"] {
+      --bg: #0c0d11;
+      --surface: #14161b;
+      --text: #f2f3f5;
+      --text2: #a2a9b5;
+      --line: #1f232a;
+      --line2: #2a2f38;
+      --fill: #22262e;
+      --accent: #9b6dff;
+      --accent-hover: #8c5aeb;
+      --accent-weak: rgb(155 109 255 / 0.12);
+      --warn: #e5a14d;
+      --error: #f07167;
+      --ok: #4ade80;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: var(--font);
+      font-size: 16px;
+      line-height: 1.5;
+      color: var(--text);
+      background: var(--bg);
+      -webkit-font-smoothing: antialiased;
+    }
+    button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+    button:focus-visible, select:focus-visible {
+      outline: 2px solid var(--text);
+      outline-offset: 2px;
+    }
+
+    /* —— mock 工具条：极简，不抢戏 —— */
+    .mockbar {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
+      padding: 12px 24px;
+      border-bottom: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--text2);
+      font-size: 14px;
+    }
+    .mockbar strong { color: var(--text); font-weight: 600; }
+    .seg {
+      display: inline-flex;
+      border: 1px solid var(--line2);
+      border-radius: var(--r);
+      overflow: hidden;
+    }
+    .seg button {
+      padding: 6px 12px;
+      font-size: 14px;
+      color: var(--text2);
+      background: var(--surface);
+    }
+    .seg button.on {
+      background: var(--accent);
+      color: #fff;
+      font-weight: 600;
+    }
+    .mockbar .sp { margin-left: auto; display: flex; gap: 16px; }
+    .ghost-link {
+      font-size: 14px;
+      color: var(--text2);
+      padding: 4px 0;
+      min-height: 44px;
+      display: inline-flex;
+      align-items: center;
+    }
+    .ghost-link:hover { color: var(--accent); }
+
+    /* —— 主舞台：单层表面，无外框阴影 —— */
+    .ap {
+      max-width: 960px;
+      margin: 32px auto 64px;
+      background: var(--surface);
+      min-height: 70vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .ap-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 8px 16px;
+      padding: 24px var(--pad-x) 16px;
+    }
+    .ap-top .back { flex: 0 0 auto; }
+    .ap-top .ttl {
+      font-size: 16px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      min-width: 0;
+      overflow-wrap: anywhere;
+      line-height: 1.35;
+    }
+    .ap-top .metas {
+      display: flex; flex-wrap: wrap; gap: 8px 16px;
+      min-width: 0;
+      flex: 1 1 auto;
+      align-items: baseline;
+    }
+    .ap-top .meta {
+      font-size: 14px;
+      color: var(--text2);
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 100%;
+    }
+    .ap-top .meta.mono { font-family: var(--mono); font-size: 13px; }
+    .ap-top .sp { margin-left: auto; flex: 0 0 auto; }
+
+    .cvtabs {
+      display: flex; align-items: center; gap: 4px;
+      padding: 0 var(--pad-x);
+      border-bottom: 1px solid var(--line);
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+    }
+    .cvtabs::-webkit-scrollbar { display: none; }
+    .cvtab {
+      padding: 12px 12px;
+      font-size: 14px;
+      color: var(--text2);
+      border-bottom: 2px solid transparent;
+      margin-bottom: -1px;
+      white-space: nowrap;
+      flex: none;
+      min-height: 44px;
+    }
+    .cvtab.on {
+      color: var(--accent);
+      font-weight: 600;
+      border-bottom-color: var(--accent);
+    }
+    .cvtab .cn {
+      margin-left: 6px;
+      font-size: 13px;
+      color: var(--text2);
+      font-weight: 400;
+    }
+
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center;
+      height: 32px;
+      padding: 0 12px;
+      border-radius: var(--r);
+      font-size: 13px;
+      font-weight: 500;
+      white-space: nowrap;
+      width: auto;
+      flex: 0 0 auto;
+      border: 1px solid transparent;
+      transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+    }
+    .btn.primary {
+      background: var(--accent);
+      color: #fff;
+    }
+    .btn.primary:hover { background: var(--accent-hover); }
+    .btn.ghost {
+      border-color: var(--line2);
+      color: var(--text);
+      background: transparent;
+    }
+    .btn.ghost:hover { border-color: var(--accent); color: var(--accent); }
+    .btn.text {
+      height: auto;
+      min-height: 32px;
+      padding: 6px 4px;
+      color: var(--text2);
+      font-weight: 400;
+    }
+    .btn.text:hover { color: var(--accent); }
+    .btn[disabled] { opacity: 0.36; cursor: not-allowed; }
+    .btn.sm { height: 28px; padding: 0 10px; font-size: 12px; }
+
+    .pane { display: none; flex: 1; min-height: 0; flex-direction: column; }
+    .pane.on { display: flex; }
+
+    /* —— 行动区：一条底边，不要色条套盒 —— */
+    .oact {
+      display: flex; flex-wrap: wrap; align-items: center;
+      gap: 12px 24px;
+      padding: 20px var(--pad-x);
+      border-bottom: 1px solid var(--line);
+    }
+    .oact .tx { flex: 1 1 16rem; min-width: 0; }
+    .oact .l1 {
+      font-size: 16px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+    .oact .l2 {
+      margin-top: 4px;
+      font-size: 14px;
+      color: var(--text2);
+    }
+    .oact .l2 b { color: var(--accent); font-weight: 600; }
+    .oact .ac {
+      display: flex; gap: 8px; align-items: center; flex: 0 0 auto; flex-wrap: wrap;
+    }
+    .inline-link {
+      color: var(--accent);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      font: inherit;
+      padding: 0;
+    }
+    .inline-link:hover { color: var(--accent-hover); }
+
+    /* —— 规划区：无卡片边框，只靠间距分层 —— */
+    .plan {
+      padding: 28px var(--pad-x) 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .plan-head {
+      display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    }
+    .plan-title {
+      font-size: 16px;
+      font-weight: 600;
+    }
+    .plan-status {
+      font-size: 13px;
+      color: var(--text2);
+    }
+    .plan-status[hidden],
+    .plan-agent[hidden],
+    #openPlanBtn[hidden],
+    #startPlanBtnNow[hidden] { display: none !important; }
+    .plan-agent {
+      font-size: 13px;
+      color: var(--accent);
+      font-family: var(--mono);
+      background: var(--accent-weak);
+      padding: 2px 8px;
+      border-radius: 6px;
+    }
+    .plan-head-actions {
+      margin-left: auto;
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .plan-desc {
+      font-size: 14px;
+      color: var(--text2);
+      max-width: 36rem;
+      line-height: 1.6;
+    }
+    .plan-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      gap: 12px;
+      padding-top: 4px;
+    }
+    .fld {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      width: 9.5rem;
+      flex: 0 0 auto;
+      min-width: 0;
+    }
+    .fld > span {
+      font-size: 13px;
+      color: var(--text2);
+    }
+    .sel {
+      height: 32px;
+      padding: 0 8px;
+      border: 1px solid var(--line2);
+      border-radius: var(--r);
+      background: var(--surface);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 13px;
+      width: 100%;
+    }
+    .sel:hover { border-color: var(--accent); }
+    .plan.is-live .plan-actions { display: none; }
+    .plan.is-live {
+      flex-direction: row;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .plan.is-live .plan-desc { display: none; }
+
+    /* —— 消息：轻色块，无阴影 —— */
+    .msg {
+      padding: 24px var(--pad-x) 8px;
+    }
+    .msg .who {
+      font-size: 13px;
+      color: var(--text2);
+      margin-bottom: 8px;
+    }
+    .bub {
+      display: inline-block;
+      max-width: min(36rem, 100%);
+      padding: 12px 16px;
+      border-radius: 12px;
+      background: var(--fill);
+      font-size: 14px;
+      color: var(--text);
+      overflow-wrap: anywhere;
+    }
+
+    /* —— 任务列表：行间分隔，不要每行一张卡 —— */
+    .sumbar {
+      display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+      padding: 20px var(--pad-x) 0;
+      font-size: 14px;
+      color: var(--text2);
+    }
+    .sumbar b { color: var(--text); font-weight: 600; }
+    .sumbar .sp { margin-left: auto; }
+
+    .twrap { padding: 20px var(--pad-x) 40px; }
+    .tgroup { margin-bottom: 32px; }
+    .tgh {
+      display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+      font-size: 13px;
+      color: var(--text2);
+      margin: 0 0 8px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--line);
+    }
+    .tgh .name {
+      color: var(--text);
+      font-weight: 600;
+      font-size: 14px;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    .tgh .cnt { margin-left: auto; }
+    .tgh .batch {
+      display: none;
+      align-items: center;
+      gap: 8px;
+      width: auto;
+    }
+    body.mode-proposed .tgh .batch { display: inline-flex; }
+    .batch .agentsel {
+      height: 36px;
+      min-width: 0;
+      width: 140px;
+      max-width: 100%;
+      font-size: 13px;
+    }
+
+    .trow {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      grid-template-areas:
+        "status title"
+        "controls controls";
+      column-gap: 12px;
+      row-gap: 12px;
+      align-items: start;
+      width: 100%;
+      padding: 16px 0;
+      border-bottom: 1px solid var(--line);
+      text-align: left;
+      background: transparent;
+    }
+    .trow.started { opacity: 0.55; }
+    .ts {
+      grid-area: status;
+      font-size: 12px;
+      color: var(--text2);
+      min-width: 4.5rem;
+      padding-top: 2px;
+    }
+    .ts-run { color: var(--accent); font-weight: 600; }
+    .tn {
+      grid-area: title;
+      font-size: 14px;
+      min-width: 0;
+      line-height: 1.45;
+      font-weight: 500;
+      overflow-wrap: anywhere;
+    }
+    .tn small {
+      display: block;
+      font-size: 13px;
+      color: var(--text2);
+      font-weight: 400;
+      margin-top: 2px;
+    }
+    .tm {
+      grid-area: controls;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+      align-items: center;
+      width: 100%;
+    }
+    .rolesel, .agentsel {
+      height: 36px;
+      width: 100%;
+      max-width: none;
+      padding: 0 8px;
+      border: 1px solid var(--line2);
+      border-radius: var(--r);
+      background: var(--surface);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 13px;
+      cursor: pointer;
+      min-width: 0;
+    }
+    .agentsel.bad { border-color: var(--error); color: var(--error); }
+    .reqmark {
+      font-size: 12px;
+      color: var(--error);
+      font-weight: 600;
+      display: none;
+      grid-column: 1 / -1;
+    }
+    .agentsel.bad ~ .reqmark { display: inline; }
+    .tm .now-only {
+      font-size: 13px;
+      color: var(--text2);
+      grid-column: 2 / -1;
+    }
+
+    .row-actions {
+      display: flex; flex-wrap: wrap; gap: 8px;
+      padding-top: 8px;
+    }
+
+    .now-only { display: none; }
+    body.mode-now .now-only { display: revert; }
+    body.mode-now .now-only.btn,
+    body.mode-now button.now-only { display: inline-flex; }
+    .prop-only { display: none !important; }
+    body.mode-proposed .prop-only { display: revert !important; }
+    body.mode-proposed .plan-actions.prop-only { display: flex !important; flex-wrap: wrap; }
+    body.mode-proposed .plan-actions.prop-only[hidden] { display: none !important; }
+    body.mode-proposed .oact.prop-only { display: flex !important; }
+    body.mode-proposed .oact.prop-only[hidden] { display: none !important; }
+    body.mode-proposed .prop-inline { display: block !important; }
+    .prop-inline { display: none !important; }
+    body.mode-now .prop-only,
+    body.mode-now .prop-inline { display: none !important; }
+
+    .toast {
+      position: fixed;
+      left: 16px; right: 16px; bottom: 16px;
+      z-index: 30;
+      margin: 0 auto;
+      width: fit-content;
+      max-width: calc(100vw - 32px);
+      background: var(--text);
+      color: var(--surface);
+      border-radius: var(--r);
+      padding: 12px 16px;
+      font-size: 14px;
+      display: none;
+    }
+    .toast.on { display: block; }
+
+    .empty-pane {
+      padding: 48px var(--pad-x);
+      color: var(--text2);
+      font-size: 14px;
+    }
+
+    @media (min-width: 900px) {
+      .trow {
+        grid-template-columns: auto minmax(0, 1.2fr) minmax(16rem, 1fr);
+        grid-template-areas: "status title controls";
+        align-items: center;
+      }
+      .tm { width: auto; }
+    }
+
+    /* 窄屏规则：真实 ≤720px，或 body.force-mobile（截图/调试） */
+    @media (max-width: 720px) {
+      :root { --pad-x: 16px; }
+      body { overflow-x: hidden; }
+      .mockbar {
+        padding: 10px 16px;
+        gap: 8px 12px;
+      }
+      .mockbar .sp { margin-left: auto; }
+      .ap { margin: 0; min-height: calc(100vh - 52px); }
+      .ap-top {
+        padding-top: 16px;
+        gap: 6px 12px;
+      }
+      .ap-top .ttl {
+        font-size: 15px;
+        flex: 1 1 calc(100% - 3rem);
+        order: 2;
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        overflow: hidden;
+      }
+      .ap-top .back { order: 1; }
+      .ap-top .sp { order: 1; }
+      .ap-top .metas { order: 3; flex: 1 1 100%; }
+      .ap-top .meta.path { display: none; }
+      .oact { align-items: stretch; gap: 16px; }
+      .oact .ac { width: 100%; }
+      .oact .ac .btn.primary { flex: 0 0 auto; }
+      .plan-head-actions {
+        margin-left: 0;
+        width: 100%;
+      }
+      .plan-head-actions .btn { flex: 0 0 auto; }
+      .plan-actions .fld { width: calc(50% - 6px); }
+      .plan-actions .btn { width: auto; }
+      .plan.is-live {
+        flex-direction: column;
+        align-items: stretch;
+      }
+      .tgh {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 8px;
+      }
+      .tgh .cnt { margin-left: 0; }
+      .tgh .batch { width: 100%; }
+      .batch .agentsel { width: 100%; }
+      .trow {
+        grid-template-columns: 1fr;
+        grid-template-areas:
+          "status"
+          "title"
+          "controls";
+        row-gap: 8px;
+      }
+      .tm { grid-template-columns: 1fr; }
+      .row-actions { flex-direction: column; }
+      .row-actions .btn { width: 100%; }
+    }
+
+    /* 强制窄屏：复制上面关键规则，供 ?mobile=1 / 无头截图 */
+    body.force-mobile {
+      --pad-x: 16px;
+      overflow-x: hidden;
+      max-width: 390px;
+      margin: 0 auto;
+      border-inline: 1px solid var(--line);
+    }
+    body.force-mobile .mockbar { padding: 10px 16px; gap: 8px 12px; }
+    body.force-mobile .mockbar .sp { margin-left: auto; }
+    body.force-mobile .ap { margin: 0; min-height: calc(100vh - 52px); }
+    body.force-mobile .ap-top { padding-top: 16px; gap: 6px 12px; }
+    body.force-mobile .ap-top .ttl {
+      font-size: 15px;
+      flex: 1 1 calc(100% - 3rem);
+      order: 2;
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      overflow: hidden;
+    }
+    body.force-mobile .ap-top .back { order: 1; }
+    body.force-mobile .ap-top .sp { order: 1; }
+    body.force-mobile .ap-top .metas { order: 3; flex: 1 1 100%; }
+    body.force-mobile .ap-top .meta.path { display: none; }
+    body.force-mobile .oact { align-items: stretch; gap: 16px; }
+    body.force-mobile .oact .ac { width: 100%; }
+    body.force-mobile .oact .ac .btn.primary { flex: 0 0 auto; }
+    body.force-mobile .plan-head-actions { margin-left: 0; width: 100%; }
+    body.force-mobile .plan-head-actions .btn { flex: 0 0 auto; }
+    body.force-mobile .plan-actions .fld { width: calc(50% - 6px); }
+    body.force-mobile .plan-actions .btn { width: auto; }
+    body.force-mobile .plan.is-live { flex-direction: column; align-items: stretch; }
+    body.force-mobile .tgh { flex-direction: column; align-items: flex-start; gap: 8px; }
+    body.force-mobile .tgh .cnt { margin-left: 0; }
+    body.force-mobile .tgh .batch { width: 100%; }
+    body.force-mobile .batch .agentsel { width: 100%; }
+    body.force-mobile .trow {
+      grid-template-columns: 1fr;
+      grid-template-areas:
+        "status"
+        "title"
+        "controls";
+      row-gap: 8px;
+    }
+    body.force-mobile .tm { grid-template-columns: 1fr; }
+    body.force-mobile .row-actions { flex-direction: column; }
+    body.force-mobile .row-actions .btn { width: 100%; }
+  </style>
+</head>
+<body class="mode-proposed mode-ready">
+  <div class="mockbar">
+    <strong>交互稿</strong>
+    <span class="seg" role="group" aria-label="现状或提案">
+      <button type="button" data-mode="now">现状</button>
+      <button type="button" class="on" data-mode="proposed">提案</button>
+    </span>
+    <span class="sp">
+      <button type="button" class="ghost-link" id="themeBtn">深/浅</button>
+      <button type="button" class="ghost-link" id="resetBtn">重置</button>
+    </span>
+  </div>
+
+  <div class="ap">
+    <div class="ap-top">
+      <button class="ghost-link back" type="button">← 需求列表</button>
+      <span class="ttl">Preview 能打开 docs/changes</span>
+      <div class="metas">
+        <span class="meta path">D:\code\go\pieqi</span>
+        <span class="meta mono">feat/preview-changes</span>
+      </div>
+      <span class="sp"><button class="ghost-link" type="button">⋯</button></span>
+    </div>
+
+    <div class="cvtabs" id="tabs">
+      <button class="cvtab on" type="button" data-pane="session">概览</button>
+      <button class="cvtab" type="button" data-pane="doc">需求文档<span class="cn">4</span></button>
+      <button class="cvtab" type="button" data-pane="tickets">任务<span class="cn">3</span></button>
+      <button class="cvtab" type="button" data-pane="delivery">交付</button>
+      <button class="cvtab" type="button" data-pane="spec">说明</button>
+    </div>
+
+    <div class="pane on" id="pane-session">
+      <div class="oact prop-only" id="oact">
+        <div class="tx">
+          <div class="l1">可开工 · 2 个节点 / 3 张票</div>
+          <div class="l2" id="oactL2">
+            执行 Agent 默认首选 <b id="prefLabel">cursor</b> ·
+            <button class="inline-link" type="button" data-pane-jump="tickets">去任务改单票</button>
+          </div>
+        </div>
+        <div class="ac">
+          <button class="btn primary" type="button" id="confirmStartBtn">确认并开始</button>
+          <button class="btn text" type="button">看 tasks.md</button>
+        </div>
+      </div>
+
+      <div class="plan" id="planCard">
+        <div class="plan-head">
+          <span class="plan-title">规划会话</span>
+          <span class="plan-status" id="planStatus" hidden>正在跑</span>
+          <span class="plan-agent prop-only" id="planAgentChip" hidden></span>
+          <span class="plan-head-actions">
+            <button class="btn ghost" type="button" id="openPlanBtn" hidden>打开规划会话</button>
+            <button class="btn primary now-only" type="button" id="startPlanBtnNow">开始规划</button>
+          </span>
+        </div>
+        <div class="plan-desc" id="planDesc">
+          需求文档还没有内容。开一条规划会话，从需求对齐开始，把四份文档逐份写出来。
+        </div>
+        <div class="plan-actions prop-only" id="planPickers">
+          <label class="fld">
+            <span>Agent</span>
+            <select class="sel" id="planAgent" aria-label="规划 Agent">
+              <option value="claude">claude</option>
+              <option value="cursor" selected>cursor</option>
+              <option value="qoder">qoder</option>
+              <option value="dsh">dsh</option>
+            </select>
+          </label>
+          <label class="fld">
+            <span>模型</span>
+            <select class="sel" id="planModel" aria-label="规划模型">
+              <option value="">默认</option>
+            </select>
+          </label>
+          <button class="btn primary" type="button" id="startPlanBtn">开始规划</button>
+        </div>
+      </div>
+
+      <div class="msg">
+        <div class="who">你 · 刚提交需求</div>
+        <div class="bub">希望 Preview 能打开 docs/changes 下的 HTML。</div>
+      </div>
+    </div>
+
+    <div class="pane" id="pane-tickets">
+      <div class="sumbar">
+        <b id="sumText">3 个节点 · 3 张票 · 3 个还没开始</b>
+        <span class="sp"><button class="ghost-link" type="button" data-pane-jump="session">规划记录</button></span>
+      </div>
+      <div class="twrap">
+        <div class="tgroup">
+          <div class="tgh">
+            <span class="name">Preview 发现 docs/changes</span>
+            <span class="cnt">2 票</span>
+            <label class="batch">
+              <select class="agentsel" data-batch aria-label="本组统一执行 Agent">
+                <option value="">本组统一…</option>
+                <option value="claude">claude</option>
+                <option value="cursor">cursor</option>
+                <option value="qoder">qoder</option>
+                <option value="dsh">dsh</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="trow" data-ticket="t1">
+            <span class="ts ts-queue">还没开始</span>
+            <span class="tn">
+              开发 · 静态发现候选目录
+              <small>覆盖 AC-1.1</small>
+            </span>
+            <span class="tm" onclick="event.stopPropagation()">
+              <select class="rolesel" data-role>
+                <option value="backend" selected>开发（后端）</option>
+                <option value="frontend">开发（前端）</option>
+                <option value="test">测试</option>
+                <option value="design">设计/文档</option>
+              </select>
+              <span class="now-only">cursor</span>
+              <select class="agentsel prop-inline" data-agent aria-label="执行 Agent">
+                <option value="claude">claude</option>
+                <option value="cursor" selected>cursor</option>
+                <option value="qoder">qoder</option>
+                <option value="dsh">dsh</option>
+              </select>
+              <select class="agentsel prop-inline" data-model aria-label="执行模型">
+                <option value="">默认</option>
+                <option value="composer">composer</option>
+                <option value="sonnet">sonnet</option>
+              </select>
+              <span class="reqmark">必选</span>
+            </span>
+          </div>
+
+          <div class="trow" data-ticket="t2">
+            <span class="ts ts-queue">还没开始</span>
+            <span class="tn">
+              测试 · 真机打开 HTML
+              <small>覆盖 AC-1.2</small>
+            </span>
+            <span class="tm" onclick="event.stopPropagation()">
+              <select class="rolesel" data-role>
+                <option value="backend">开发（后端）</option>
+                <option value="test" selected>测试</option>
+                <option value="design">设计/文档</option>
+              </select>
+              <span class="now-only">cursor</span>
+              <select class="agentsel prop-inline" data-agent aria-label="执行 Agent">
+                <option value="claude">claude</option>
+                <option value="cursor" selected>cursor</option>
+                <option value="qoder">qoder</option>
+                <option value="dsh">dsh</option>
+              </select>
+              <select class="agentsel prop-inline" data-model aria-label="执行模型">
+                <option value="">默认</option>
+                <option value="composer">composer</option>
+                <option value="sonnet">sonnet</option>
+              </select>
+              <span class="reqmark">必选</span>
+            </span>
+          </div>
+        </div>
+
+        <div class="tgroup">
+          <div class="tgh">
+            <span class="name">去掉 .pieqi 忽略检查</span>
+            <span class="cnt">1 票</span>
+            <label class="batch">
+              <select class="agentsel" data-batch aria-label="本组统一执行 Agent">
+                <option value="">本组统一…</option>
+                <option value="claude">claude</option>
+                <option value="cursor">cursor</option>
+                <option value="qoder">qoder</option>
+                <option value="dsh">dsh</option>
+              </select>
+            </label>
+          </div>
+          <div class="trow" data-ticket="t3">
+            <span class="ts ts-queue">还没开始</span>
+            <span class="tn">
+              开发 · 删 preflight 旧检查
+              <small>覆盖 AC-2.1</small>
+            </span>
+            <span class="tm" onclick="event.stopPropagation()">
+              <select class="rolesel" data-role>
+                <option value="backend" selected>开发（后端）</option>
+                <option value="frontend">开发（前端）</option>
+                <option value="test">测试</option>
+              </select>
+              <span class="now-only">cursor</span>
+              <select class="agentsel prop-inline" data-agent aria-label="执行 Agent">
+                <option value="claude">claude</option>
+                <option value="cursor" selected>cursor</option>
+                <option value="qoder">qoder</option>
+                <option value="dsh">dsh</option>
+              </select>
+              <select class="agentsel prop-inline" data-model aria-label="执行模型">
+                <option value="">默认</option>
+                <option value="composer">composer</option>
+                <option value="sonnet">sonnet</option>
+              </select>
+              <span class="reqmark">必选</span>
+            </span>
+          </div>
+        </div>
+
+        <div class="row-actions">
+          <button class="btn ghost sm" type="button">+ 手工补一票</button>
+          <button class="btn ghost sm prop-only" type="button" id="simStartOne">模拟开工第 1 票</button>
+          <button class="btn ghost sm prop-only" type="button" id="clearOneAgent">演示：清空第 2 票 Agent</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="pane" id="pane-doc"><div class="empty-pane">需求文档</div></div>
+    <div class="pane" id="pane-delivery"><div class="empty-pane">交付</div></div>
+    <div class="pane" id="pane-spec"><div class="empty-pane">说明</div></div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // 真机窄屏靠 media query；URL 带 mobile / hash #mobile 时强制窄屏（file:// 也认）
+    if (/mobile/i.test(location.search + location.hash + location.href.split('/').pop())) {
+      document.body.classList.add('force-mobile');
+    }
+
+    const PREFERRED = 'cursor';
+    const MODELS = {
+      claude: [['', '默认'], ['sonnet', 'sonnet'], ['opus', 'opus']],
+      cursor: [['', '默认'], ['composer', 'composer'], ['sonnet', 'sonnet']],
+      qoder: [['', '默认'], ['qwen', 'Qwen3.8-Flash']],
+      dsh: [['', '默认'], ['deepseek', 'deepseek']],
+    };
+    const $ = (s, el = document) => el.querySelector(s);
+    const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+    const toast = (msg) => {
+      const t = $('#toast');
+      t.textContent = msg;
+      t.classList.add('on');
+      clearTimeout(toast._t);
+      toast._t = setTimeout(() => t.classList.remove('on'), 2000);
+    };
+
+    $$('.mockbar [data-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        $$('.mockbar [data-mode]').forEach((b) => b.classList.toggle('on', b === btn));
+        const proposed = btn.dataset.mode === 'proposed';
+        document.body.classList.toggle('mode-proposed', proposed);
+        document.body.classList.toggle('mode-now', !proposed);
+        syncTickets();
+        toast(proposed ? '提案' : '现状');
+      });
+    });
+    $('#themeBtn').addEventListener('click', () => {
+      document.documentElement.dataset.theme =
+        document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    });
+    $('#resetBtn').addEventListener('click', () => location.reload());
+
+    function showPane(key) {
+      $$('#tabs .cvtab').forEach((t) => t.classList.toggle('on', t.dataset.pane === key));
+      $$('.pane').forEach((p) => p.classList.toggle('on', p.id === 'pane-' + key));
+    }
+    $$('#tabs .cvtab').forEach((t) => t.addEventListener('click', () => showPane(t.dataset.pane)));
+    $$('[data-pane-jump]').forEach((b) => b.addEventListener('click', () => showPane(b.dataset.paneJump)));
+
+    const planAgent = $('#planAgent');
+    const planModel = $('#planModel');
+
+    function fillModels(sel, agent, keep) {
+      const rows = MODELS[agent] || [['', '默认']];
+      const prev = keep ?? sel.value;
+      sel.innerHTML = rows.map(([v, n]) => `<option value="${v}">${n}</option>`).join('');
+      sel.disabled = !agent;
+      sel.value = rows.some(([v]) => v === prev) ? prev : '';
+    }
+    fillModels(planModel, planAgent.value);
+
+    function finishPlanStart(agent) {
+      const pickers = $('#planPickers');
+      if (pickers) pickers.hidden = true;
+      $('#startPlanBtnNow').hidden = true;
+      $('#planStatus').hidden = false;
+      const chip = $('#planAgentChip');
+      chip.hidden = false;
+      chip.textContent = agent;
+      $('#planDesc').textContent =
+        '需求对齐 → 产品用例 → 设计 → 拆票，四份文档都在这条会话里落地。';
+      $('#openPlanBtn').hidden = false;
+      $('#planCard').classList.add('is-live');
+      toast('规划会话已开 · ' + agent);
+    }
+
+    planAgent.addEventListener('change', () => fillModels(planModel, planAgent.value));
+    $('#startPlanBtn').addEventListener('click', () => finishPlanStart(planAgent.value || PREFERRED));
+    $('#startPlanBtnNow').addEventListener('click', () => finishPlanStart('(默认/splitAgent)'));
+    $('#openPlanBtn').addEventListener('click', () => toast('跳转 /sessions/:id'));
+
+    function syncTicketRow(row) {
+      const agent = row.querySelector('[data-agent]');
+      const model = row.querySelector('[data-model]');
+      if (!agent) return;
+      const started = row.classList.contains('started');
+      const miss = !agent.value;
+      agent.classList.toggle('bad', miss && !started);
+      if (model) {
+        if (!started) fillModels(model, agent.value, model.value);
+        model.disabled = started || !agent.value;
+      }
+      $$('select', row).forEach((s) => { s.disabled = started; });
+    }
+
+    function syncTickets() {
+      $$('.trow').forEach(syncTicketRow);
+      const proposed = document.body.classList.contains('mode-proposed');
+      const missing = $$('.trow').filter((r) => {
+        if (r.classList.contains('started')) return false;
+        const a = r.querySelector('[data-agent]');
+        return proposed && a && !a.value;
+      });
+      const oact = $('#oact');
+      oact.hidden = !proposed;
+      const btn = $('#confirmStartBtn');
+      btn.disabled = missing.length > 0;
+      const pref = PREFERRED;
+      $('#prefLabel').textContent = pref;
+      if (missing.length) {
+        $('#oactL2').innerHTML =
+          `${missing.length} 张票缺执行 Agent · <button class="inline-link" type="button" data-pane-jump="tickets">去任务补</button>`;
+      } else {
+        $('#oactL2').innerHTML =
+          `执行 Agent 默认首选 <b>${pref}</b> · <button class="inline-link" type="button" data-pane-jump="tickets">去任务改单票</button>`;
+      }
+      $$('#oactL2 [data-pane-jump]').forEach((b) =>
+        b.addEventListener('click', () => showPane(b.dataset.paneJump)),
+      );
+      $('#sumText').textContent = missing.length
+        ? `3 个节点 · 3 张票 · ${missing.length} 个缺执行 Agent`
+        : '3 个节点 · 3 张票 · 3 个还没开始';
+    }
+
+    $$('.trow').forEach((row) => {
+      const agent = row.querySelector('[data-agent]');
+      if (agent) agent.addEventListener('change', () => { syncTicketRow(row); syncTickets(); });
+      const model = row.querySelector('[data-model]');
+      if (model) model.addEventListener('change', syncTickets);
+    });
+
+    $$('[data-batch]').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        if (!sel.value) return;
+        const group = sel.closest('.tgroup');
+        $$('.trow', group).forEach((row) => {
+          if (row.classList.contains('started')) return;
+          const a = row.querySelector('[data-agent]');
+          if (!a) return;
+          a.value = sel.value;
+          syncTicketRow(row);
+        });
+        syncTickets();
+        toast('本组未开工 → ' + sel.value);
+      });
+    });
+
+    $('#confirmStartBtn').addEventListener('click', () => {
+      if ($('#confirmStartBtn').disabled) return;
+      toast('确认并开始');
+    });
+
+    $('#simStartOne').addEventListener('click', () => {
+      const row = $('[data-ticket="t1"]');
+      row.classList.add('started');
+      const ts = row.querySelector('.ts');
+      ts.textContent = '在跑';
+      ts.className = 'ts ts-run';
+      syncTicketRow(row);
+      syncTickets();
+      toast('t1 开工');
+    });
+
+    $('#clearOneAgent').addEventListener('click', () => {
+      const row = $('[data-ticket="t2"]');
+      const a = row.querySelector('[data-agent]');
+      if (![...a.options].some((o) => o.value === '')) {
+        a.insertAdjacentHTML('afterbegin', '<option value="">Agent…</option>');
+      }
+      a.value = '';
+      syncTicketRow(row);
+      syncTickets();
+      showPane('session');
+      toast('已清空 t2');
+    });
+
+    syncTickets();
+  </script>
+</body>
+</html>

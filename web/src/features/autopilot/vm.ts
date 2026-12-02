@@ -484,6 +484,8 @@ export interface TicketVM {
   /** 票的原始 prompt（票会话「这票的输入」用） */
   prompt: string
   agent?: string
+  /** 执行模型；空 = agent 默认 */
+  model?: string
   /**
    * 这个执行节点里包含的票（SSDD Split 章：多票合成一个节点）。
    *
@@ -585,7 +587,9 @@ export function buildTickets(nodes: PlanNodeRevision[], tasks: Task[]): TicketVM
       files: last?.diffStat?.files,
       durationSec: durationOf(last),
       prompt: n.prompt || n.title,
-      agent: n.agent || last?.agent || undefined,
+      // 已物化的票以 task 为准（任务表可改）；未物化才看节点上的预填
+      agent: last?.agent || n.agent || undefined,
+      model: last?.model || n.model || undefined,
       tickets: n.tickets ?? [],
     })
   }
@@ -608,6 +612,7 @@ export function buildTickets(nodes: PlanNodeRevision[], tasks: Task[]): TicketVM
       durationSec: durationOf(last),
       prompt: last.prompt,
       agent: last.agent,
+      model: last.model || undefined,
     })
   }
   return out

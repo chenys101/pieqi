@@ -344,19 +344,26 @@ html[data-theme='dark'] .ap {
 .legacyhint b {
   color: var(--text);
 }
+/* 规划区：文案下铺 Agent/模型，不左右对拉留空洞（对齐 ui-mock-agent-pick） */
 .plancard {
   display: flex;
-  align-items: center;
-  gap: 12px;
+  flex-direction: column;
+  gap: 8px;
   margin: 12px 16px 4px;
-  padding: 11px 13px;
+  padding: 12px 14px;
   border: 1px solid var(--border-subtle);
   border-radius: 10px;
   background: var(--surface-subtle);
 }
 .plancard .pc-l {
   min-width: 0;
-  flex: 1;
+  width: 100%;
+}
+.plancard .pc-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 .plancard .pc-t {
   display: flex;
@@ -365,6 +372,8 @@ html[data-theme='dark'] .ap {
   font-size: 13px;
   font-weight: 600;
   color: var(--text);
+  flex: 1;
+  min-width: 8rem;
 }
 .plancard .pc-s {
   padding: 1px 6px;
@@ -374,20 +383,68 @@ html[data-theme='dark'] .ap {
   font-size: 11.5px;
   font-weight: 400;
 }
+.plancard .pc-agent {
+  padding: 1px 8px;
+  border-radius: 6px;
+  background: var(--accent-weak);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 500;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+}
 .plancard .pc-d {
-  margin-top: 2px;
+  margin-top: 4px;
   font-size: 12px;
   color: var(--text2);
   line-height: 1.6;
+  max-width: 36rem;
 }
-.plancard .btn {
-  flex-shrink: 0;
+.plancard .pc-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+.plancard .pc-actions .fld {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 7rem;
+  flex: 1 1 7.5rem;
+  max-width: 12rem;
+}
+.plancard .pc-actions .fld > span {
+  font-size: 11px;
+  color: var(--text3);
+}
+.plancard .pc-actions .sel {
+  height: 30px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12.5px;
+  width: 100%;
+}
+.plancard .pc-actions .btn {
+  flex: 0 0 auto;
+  align-self: flex-end;
+}
+.plancard.live .pc-head .btn {
+  margin-left: auto;
 }
 @media (max-width: 640px) {
   .plancard {
-    flex-direction: column;
-    align-items: stretch;
     margin: 10px 12px 2px;
+  }
+  .plancard .pc-actions .fld {
+    max-width: none;
+    flex: 1 1 100%;
+  }
+  .plancard .pc-actions .btn {
+    width: 100%;
   }
 }
 .cvside {
@@ -1741,6 +1798,11 @@ table.ac code,
   margin-top: 1px;
 }
 .tm {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   font-size: 11px;
   color: var(--text3);
   flex: none;
@@ -2109,7 +2171,8 @@ table.ac code,
 
 /* 节点角色下拉：任务行右侧，缺角色时替代「等前置完成」那一格。
    12px 以内是为了不把行高撑开（行本身很密，撑开一次就得滚）。 */
-.rolesel {
+.rolesel,
+.agentsel {
   font-size: 11px;
   max-width: 130px;
   padding: 2px 4px;
@@ -2118,6 +2181,23 @@ table.ac code,
   background: var(--bg2, transparent);
   color: var(--text2);
   cursor: pointer;
+}
+.agentsel.bad {
+  border-color: var(--error);
+  color: var(--error);
+}
+.tm-act {
+  font-size: 11px;
+  color: var(--text3);
+}
+.reqmark {
+  font-size: 10.5px;
+  color: var(--error);
+  font-weight: 600;
+}
+.tbatch {
+  margin-left: 8px;
+  display: inline-flex;
 }
 
 /* ---- 仓库体检提示（P0-4）：告警级，不是错误 ----

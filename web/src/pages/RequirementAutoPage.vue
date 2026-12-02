@@ -17,6 +17,7 @@ import { useAgentStore } from '@/stores/agent'
 import { useRequirementStore } from '@/stores/requirement'
 import * as api from '@/services/api/requirements'
 import type { PlanDoc, PlanDocSync } from '@/services/api/requirements'
+import { setPlannedConfig } from '@/services/api/tasks'
 import { ApiError } from '@/services/api/client'
 import Modal from '@/components/ui/Modal.vue'
 import type {
@@ -148,11 +149,15 @@ async function openDocFile(name: string) {
 
 async function startPlan() {
   if (planBusy.value) return
+  if (!planAgent.value.trim()) {
+    notify.error('请先选规划 Agent')
+    return
+  }
   planBusy.value = true
   try {
     const { task, resumed } = await api.ensurePlanSession(id.value, {
-      agent: splitAgent.value || undefined,
-      model: splitModel.value || undefined,
+      agent: planAgent.value || undefined,
+      model: planModel.value || undefined,
     })
     await load()
     if (resumed) {
@@ -162,7 +167,7 @@ async function startPlan() {
     }
     openSession(task.id)
   } catch (e) {
-    notify.error(e instanceof Error ? e.message : '主会话没开起来')
+    notify.error(e instanceof Error ? e.message : '规划会话没开起来')
   } finally {
     planBusy.value = false
   }
@@ -183,9 +188,17 @@ const drafting = ref(false)
 /** 拆分用的 agent / model（与新建任务同口径；空 model = agent 默认） */
 const splitAgent = ref('')
 const splitModel = ref('')
+/** 规划会话专用（不跟拆票共用，避免两处控件抢同一个值） */
+const planAgent = ref('')
+const planModel = ref('')
 const catalog = computed(() => agentStore.catalog)
 const splitModels = computed(() => agentStore.modelsOf(splitAgent.value))
 const splitModelsLoaded = computed(() => !!agentStore.modelsLoaded[splitAgent.value])
+const planModels = computed(() => agentStore.modelsOf(planAgent.value))
+const planModelsLoaded = computed(() => !!agentStore.modelsLoaded[planAgent.value])
+const missingExecAgentCount = computed(
+  () => tickets.value.filter((t) => t.status === 'planned' && !t.agent).length,
+)
 
 watch(
   splitAgent,
@@ -196,9 +209,17 @@ watch(
   { immediate: true },
 )
 watch(
+  planAgent,
+  (a) => {
+    planModel.value = ''
+    if (a) void agentStore.loadModels(a)
+  },
+)
+watch(
   () => agentStore.defaultAgent,
   (d) => {
     if (!splitAgent.value && d) splitAgent.value = d
+    if (!planAgent.value && d) planAgent.value = d
   },
   { immediate: true },
 )
@@ -1198,6 +1219,71 @@ async function setNodeRole(nodeId: string, role: string) {
   }
 }
 
+/** 开工前改执行 Agent/模型：写 draft 节点；已物化的 planned 票再打 planned-config */
+async function setTicketExec(payload: {
+  nodeId: string
+  taskId?: string
+  agent: string
+  model: string
+}) {
+  const nodes = (plan.value?.draft?.nodes ?? []).map((n) =>
+    n.node_id === payload.nodeId
+      ? { ...n, agent: payload.agent || undefined, model: payload.model || undefined }
+      : n,
+  )
+  if (!nodes.some((n) => n.node_id === payload.nodeId)) return
+  busy.value = true
+  try {
+    if (payload.agent) await agentStore.loadModels(payload.agent)
+    await patchDraft({ nodes })
+    if (payload.taskId) {
+      const task = await setPlannedConfig(payload.taskId, {
+        agent: payload.agent,
+        model: payload.model,
+      })
+      tasks.value = tasks.value.map((t) => (t.id === task.id ? task : t))
+    }
+  } catch (e) {
+    notify.error(e instanceof Error ? e.message : '改执行 Agent 失败')
+  } finally {
+    busy.value = false
+  }
+}
+
+watch(
+  () =>
+    tickets.value
+      .map((t) => t.agent)
+      .filter(Boolean)
+      .join(','),
+  (csv) => {
+    for (const a of new Set(csv.split(',').filter(Boolean))) void agentStore.loadModels(a)
+  },
+)
+
+async function setGroupExec(payload: { nodeIds: string[]; agent: string }) {
+  const want = new Set(payload.nodeIds)
+  const nodes = (plan.value?.draft?.nodes ?? []).map((n) =>
+    want.has(n.node_id) ? { ...n, agent: payload.agent, model: undefined } : n,
+  )
+  busy.value = true
+  try {
+    await patchDraft({ nodes })
+    const planned = tasks.value.filter(
+      (t) => t.status === 'planned' && t.nodeId && want.has(t.nodeId),
+    )
+    for (const t of planned) {
+      const updated = await setPlannedConfig(t.id, { agent: payload.agent, model: '' })
+      tasks.value = tasks.value.map((x) => (x.id === updated.id ? updated : x))
+    }
+    notify.success(`本组 ${payload.nodeIds.length} 票 → ${payload.agent}`)
+  } catch (e) {
+    notify.error(e instanceof Error ? e.message : '批量改 Agent 失败')
+  } finally {
+    busy.value = false
+  }
+}
+
 async function verifyAC(acId: string, pass: boolean) {
   busy.value = true
   try {
@@ -1552,10 +1638,13 @@ const tabs = computed(() => {
             :fail-step="startFailStep"
             :steps="startSteps"
             :busy="busy || syncBusy"
+            :preferred-agent="agentStore.defaultAgent"
+            :missing-agent-count="missingExecAgentCount"
             @start="confirmAndStart"
             @retry="confirmAndStart"
             @open-doc="openDocFile('tasks.md')"
             @open-settings="router.push('/settings')"
+            @open-tickets="go('tickets')"
             @dismiss="receiptOpen = false"
           />
         </template>
@@ -1609,8 +1698,17 @@ const tabs = computed(() => {
           :inherited="inherited"
           :blank="blank"
           :starting="busy"
-          :plan-session="planTask ? { id: planTask.id, status: planTask.status, title: planTask.title } : null"
+          :plan-session="
+            planTask
+              ? { id: planTask.id, status: planTask.status, title: planTask.title, agent: planTask.agent }
+              : null
+          "
           :plan-busy="planBusy"
+          :plan-agent="planAgent"
+          :plan-model="planModel"
+          :plan-catalog="catalog"
+          :plan-models="planModels"
+          :plan-models-loaded="planModelsLoaded"
           :docs="docs"
           @answer="answer"
           @send="sendText"
@@ -1623,6 +1721,8 @@ const tabs = computed(() => {
           @start-plan="startPlan"
           @open-plan="openSession"
           @open-doc-file="openDocFile"
+          @update:plan-agent="planAgent = $event"
+          @update:plan-model="planModel = $event"
         >
           <template #split>
             <ApSplitCard
@@ -1697,8 +1797,12 @@ const tabs = computed(() => {
           @start-ticket="startTicket"
           @add-ticket="adding = true"
           :can-import-tasks="canImportTasks"
+          :catalog="catalog"
+          :models-of="(a: string) => agentStore.modelsOf(a)"
           @import-tasks="importTasks"
           @set-role="setNodeRole"
+          @set-exec="setTicketExec"
+          @set-group-exec="setGroupExec"
         />
 
         <DeliveryView

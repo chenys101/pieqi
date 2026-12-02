@@ -508,6 +508,58 @@ func (s *Server) cancelTask(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
+// setPlannedConfig POST /api/tasks/:id/planned-config — 开工前改执行 Agent/模型。
+//
+// 只接受 planned：已经在跑的票换 Agent 会断会话。空 agent 允许（界面可先清空再改），
+// 「确认并开始」/ 单票 start 仍会挡空 agent。
+func (s *Server) setPlannedConfig(c *gin.Context) {
+	id := c.Param("id")
+	t, ok := s.store.Get(id)
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"error": "task not found"})
+		return
+	}
+	if t.Status != model.TaskPlanned {
+		c.JSON(http.StatusConflict, gin.H{"error": "task is not planned: " + string(t.Status)})
+		return
+	}
+	var body struct {
+		Agent string `json:"agent"`
+		Model string `json:"model"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	agentName := strings.TrimSpace(body.Agent)
+	modelName := strings.TrimSpace(body.Model)
+	if agentName != "" {
+		resolved, err := s.resolveAgent(agentName)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		agentName = resolved
+	}
+	updated, err := s.store.Update(id, func(x *model.Task) bool {
+		if x.Status != model.TaskPlanned {
+			return false
+		}
+		x.Agent = agentName
+		x.Model = modelName
+		return true
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if updated == nil {
+		c.JSON(http.StatusConflict, gin.H{"error": "task is not planned"})
+		return
+	}
+	c.JSON(http.StatusOK, updated)
+}
+
 // startPlannedTask POST /api/tasks/:id/start — 依赖已满足的 planned → pending 并开跑。
 //
 // Body 可选：{"agent","model"} —— 启动前补写/覆盖（planned 阶段允许先前为空）。

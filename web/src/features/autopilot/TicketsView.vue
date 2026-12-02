@@ -34,6 +34,10 @@ const props = defineProps<{
    * 「tasks.md 不存在」，把一个还没到那一步的动作摆在眼前只会造成无效点击。
    */
   canImportTasks?: boolean
+  /** 启用中的 Agent 目录（开工前改执行配置） */
+  catalog?: { id: string; name: string }[]
+  /** 按 agent id 取模型清单 */
+  modelsOf?: (agent: string) => { value: string; name: string }[]
 }>()
 
 const emit = defineEmits<{
@@ -50,6 +54,10 @@ const emit = defineEmits<{
   importTasks: []
   /** 给节点派角色（文档推不出角色，发布门禁却硬性要求） */
   setRole: [nodeId: string, role: string]
+  /** 开工前改执行 Agent/模型 */
+  setExec: [payload: { nodeId: string; taskId?: string; agent: string; model: string }]
+  /** 组头：本组 planned 票统一 Agent */
+  setGroupExec: [payload: { nodeIds: string[]; agent: string }]
 }>()
 
 /** 派得出去的角色：其余（fix）属于执行期修正，不该在规划里选 */
@@ -64,6 +72,38 @@ const ROLE_CHOICES = [
 function onRolePick(e: Event, nodeId: string) {
   const v = (e.target as HTMLSelectElement).value
   if (v) emit('setRole', nodeId, v)
+}
+
+function isPlanned(t: TicketVM): boolean {
+  return t.status === 'planned'
+}
+
+function onAgentPick(e: Event, t: TicketVM) {
+  const agent = (e.target as HTMLSelectElement).value
+  emit('setExec', { nodeId: t.nodeId, taskId: t.id || undefined, agent, model: '' })
+}
+
+function onModelPick(e: Event, t: TicketVM) {
+  const model = (e.target as HTMLSelectElement).value
+  emit('setExec', {
+    nodeId: t.nodeId,
+    taskId: t.id || undefined,
+    agent: t.agent || '',
+    model,
+  })
+}
+
+function onBatchPick(e: Event, cp: ChangePointVM) {
+  const agent = (e.target as HTMLSelectElement).value
+  ;(e.target as HTMLSelectElement).value = ''
+  if (!agent) return
+  const nodeIds = cp.tickets.filter((t) => isPlanned(t)).map((t) => t.nodeId)
+  if (nodeIds.length) emit('setGroupExec', { nodeIds, agent })
+}
+
+function modelsFor(agent: string | undefined) {
+  if (!agent || !props.modelsOf) return [] as { value: string; name: string }[]
+  return props.modelsOf(agent)
 }
 
 /** 组内票数：一组 = 一个执行节点，票数看节点内 tickets（老数据一个节点一票） */
@@ -187,7 +227,20 @@ const allDone = computed(() => props.counts.total > 0 && props.counts.done === p
       </div>
 
       <div v-for="cp in changePoints" :key="cp.key" class="tgroup">
-        <div class="tgh">{{ cp.title }}<span class="cnt">{{ groupTicketCount(cp) }} 票</span></div>
+        <div class="tgh">
+          <span>{{ cp.title }}</span>
+          <span class="cnt">{{ groupTicketCount(cp) }} 票</span>
+          <label
+            v-if="catalog?.length && cp.tickets.some((t) => isPlanned(t))"
+            class="tbatch"
+            @click.stop
+          >
+            <select class="agentsel" aria-label="本组统一执行 Agent" @change="onBatchPick($event, cp)">
+              <option value="">本组统一…</option>
+              <option v-for="a in catalog" :key="a.id" :value="a.id">{{ a.name }}</option>
+            </select>
+          </label>
+        </div>
         <div
           v-for="t in cp.tickets"
           :key="t.nodeId"
@@ -216,22 +269,51 @@ const allDone = computed(() => props.counts.total > 0 && props.counts.done === p
               <span class="an">同一张票 · {{ t.runs.length }} 次执行</span>
             </span>
           </span>
-          <span v-if="t.role" class="tm">{{ ticketAction(t.state) }}</span>
-          <!-- 角色是发布门禁的硬条件（node N1: role required），文档里推不出来，得人选 -->
-          <span v-else class="tm" @click.stop>
-            <select class="rolesel" @change="onRolePick($event, t.nodeId)">
+          <span class="tm" @click.stop>
+            <!-- 角色：缺则下拉；有则只读动作文案（planned 仍可改执行 Agent） -->
+            <select
+              v-if="!t.role"
+              class="rolesel"
+              @change="onRolePick($event, t.nodeId)"
+            >
               <option value="">缺角色 · 选一个</option>
               <option v-for="r in ROLE_CHOICES" :key="r.value" :value="r.value">{{ r.label }}</option>
             </select>
+            <span v-else class="tm-act">{{ ticketAction(t.state) }}</span>
+            <template v-if="isPlanned(t) && catalog?.length">
+              <select
+                class="agentsel"
+                :class="{ bad: !t.agent }"
+                :value="t.agent || ''"
+                aria-label="执行 Agent"
+                data-testid="ticket-agent-select"
+                @change="onAgentPick($event, t)"
+              >
+                <option value="">Agent…</option>
+                <option v-for="a in catalog" :key="a.id" :value="a.id">{{ a.name }}</option>
+              </select>
+              <select
+                class="agentsel"
+                :value="t.model || ''"
+                :disabled="!t.agent"
+                aria-label="执行模型"
+                data-testid="ticket-model-select"
+                @change="onModelPick($event, t)"
+              >
+                <option value="">默认</option>
+                <option v-for="m in modelsFor(t.agent)" :key="m.value" :value="m.value">{{ m.name }}</option>
+              </select>
+              <span v-if="!t.agent" class="reqmark">必选</span>
+            </template>
+            <button
+              v-else-if="isPlanned(t) && !t.agent && t.id"
+              class="link"
+              type="button"
+              data-testid="ticket-missing-agent"
+              title="这张票还没选 agent，跑不起来"
+              @click="emit('startTicket', t)"
+            >缺 agent</button>
           </span>
-          <button
-            v-if="t.status === 'planned' && !t.agent && t.id"
-            class="link"
-            type="button"
-            data-testid="ticket-missing-agent"
-            title="这张票还没选 agent，跑不起来"
-            @click.stop="emit('startTicket', t)"
-          >缺 agent</button>
         </div>
       </div>
 

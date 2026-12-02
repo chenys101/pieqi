@@ -177,6 +177,24 @@ export async function setTaskMode(taskId: string, mode: string): Promise<void> {
 }
 
 /**
+ * POST /api/tasks/:id/planned-config：开工前改执行 Agent/模型（不启动）。
+ * 只接受 planned；agent 可空（界面可先清再改）。
+ */
+export async function setPlannedConfig(
+  taskId: string,
+  opts: { agent?: string; model?: string },
+): Promise<Task> {
+  const dto = await request<TaskDto>(`/tasks/${encodeURIComponent(taskId)}/planned-config`, {
+    method: 'POST',
+    body: {
+      agent: opts.agent ?? '',
+      model: opts.model ?? '',
+    },
+  })
+  return adaptTask(dto)
+}
+
+/**
  * POST /api/tasks/:id/start：planned → pending 并开跑。
  *
  * Body 可选 agent/model —— 启动前补写（planned 阶段允许先前为空）。

@@ -34,6 +34,10 @@ const props = defineProps<{
   failStep?: string
   steps?: Step[]
   busy?: boolean
+  /** 设置页首选 Agent；ready 时提醒去任务 tab 改单票 */
+  preferredAgent?: string
+  /** planned 票里还缺执行 Agent 的数量；>0 时主按钮禁用 */
+  missingAgentCount?: number
 }>()
 
 const emit = defineEmits<{
@@ -42,6 +46,7 @@ const emit = defineEmits<{
   openDoc: []
   openSettings: []
   dismiss: []
+  openTickets: []
 }>()
 
 const tone = computed(() => {
@@ -63,7 +68,23 @@ const line1 = computed(() => {
   }
 })
 
-const line2 = computed(() => (props.state === 'startfail' ? '重试只重跑这一步，前几步不重复执行' : ''))
+const missingAgents = computed(() => Math.max(0, props.missingAgentCount ?? 0))
+const startBlocked = computed(() => props.state === 'ready' && missingAgents.value > 0)
+
+const line2 = computed(() => {
+  if (props.state === 'startfail') return '重试只重跑这一步，前几步不重复执行'
+  if (props.state === 'ready' && missingAgents.value > 0) {
+    return `${missingAgents.value} 张票缺执行 Agent · 去任务补`
+  }
+  if (props.state === 'ready' && props.preferredAgent) {
+    return `执行 Agent 默认首选 ${props.preferredAgent} · 去任务改单票`
+  }
+  return ''
+})
+
+const line2IsTicketsLink = computed(
+  () => props.state === 'ready' && (!!props.preferredAgent || missingAgents.value > 0),
+)
 
 /** 后端码（`assumption needs accepted_risk` 这类）在文案里出现时弱化处理 */
 function splitBlocker(text: string): { human: string; code: string } {
@@ -80,12 +101,27 @@ function splitBlocker(text: string): { human: string; code: string } {
 
     <div class="tx">
       <div class="l1">{{ line1 }}</div>
-      <div v-if="line2" class="l2">{{ line2 }}</div>
+      <div v-if="line2" class="l2">
+        <template v-if="line2IsTicketsLink">
+          <template v-if="missingAgents > 0">{{ missingAgents }} 张票缺执行 Agent · </template>
+          <template v-else>执行 Agent 默认首选 <b class="pref">{{ preferredAgent }}</b> · </template>
+          <button class="tlink" type="button" data-testid="overview-to-tickets" @click="emit('openTickets')">
+            {{ missingAgents > 0 ? '去任务补' : '去任务改单票' }}
+          </button>
+        </template>
+        <template v-else>{{ line2 }}</template>
+      </div>
     </div>
 
     <div class="ac">
       <template v-if="state === 'ready'">
-        <button class="btn primary" type="button" data-testid="overview-start" :disabled="busy" @click="emit('start')">
+        <button
+          class="btn primary"
+          type="button"
+          data-testid="overview-start"
+          :disabled="busy || startBlocked"
+          @click="emit('start')"
+        >
           {{ busy ? '正在开工…' : '确认并开始' }}
         </button>
         <button class="btn text" type="button" @click="emit('openDoc')">看 tasks.md</button>
@@ -127,9 +163,9 @@ function splitBlocker(text: string): { human: string; code: string } {
 
 <style scoped>
 .oact {
-  display: grid;
-  grid-template-columns: 22px minmax(0, 1fr) auto;
-  align-items: start;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 10px 12px;
   padding: 11px 16px 11px 13px;
   border-bottom: 1px solid var(--border-subtle);
@@ -166,6 +202,7 @@ function splitBlocker(text: string): { human: string; code: string } {
 }
 .tx {
   min-width: 0;
+  flex: 1 1 14rem;
 }
 .l1 {
   font-size: 13px;
@@ -188,12 +225,26 @@ function splitBlocker(text: string): { human: string; code: string } {
   color: var(--text2);
   line-height: 1.6;
 }
+.l2 .pref {
+  color: var(--accent);
+  font-weight: 600;
+}
+.tlink {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  padding: 0;
+  font: inherit;
+}
+.tlink:hover {
+  color: var(--accent-solid-hover, var(--accent));
+}
 .ac {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  justify-content: flex-end;
+  flex: 0 0 auto;
 }
 /* 行动区本身是染色的：ghost 按钮在里面铺白底会与主按钮同重，退回「两个主按钮」 */
 .oact .btn.ghost {
@@ -202,7 +253,7 @@ function splitBlocker(text: string): { human: string; code: string } {
 
 .blockers,
 .steps {
-  grid-column: 2 / -1;
+  flex: 1 1 100%;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -260,8 +311,8 @@ function splitBlocker(text: string): { human: string; code: string } {
 }
 
 @media (max-width: 720px) {
-  .oact {
-    grid-template-columns: 22px minmax(0, 1fr);
+  .oact .ac {
+    width: 100%;
   }
   .ac {
     grid-column: 2 / -1;
