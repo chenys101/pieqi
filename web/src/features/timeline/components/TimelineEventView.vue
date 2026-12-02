@@ -56,15 +56,13 @@ const clock = computed(() => formatClock(props.event.timestamp))
     >{{ clock }}</span>
   </div>
 
-  <div v-else-if="event.type === 'text_delta'" class="event-enter flex flex-col items-start gap-0.5">
-    <TextBubble :text="event.payload.text ?? ''" :task-id="event.taskId" />
-    <span
-      v-if="clock"
-      class="shrink-0 font-mono text-[10px] leading-none text-text-tertiary tabular-nums"
-      :title="`产出结论于 ${clock}`"
-      data-testid="result-at"
-    >{{ clock }}</span>
-  </div>
+  <!-- 结论时间与复制 icon 同行，落在 TextBubble 左下（见 TextBubble.tb-meta） -->
+  <TextBubble
+    v-else-if="event.type === 'text_delta'"
+    :text="event.payload.text ?? ''"
+    :task-id="event.taskId"
+    :clock="clock"
+  />
 
   <ThinkingBlock
     v-else-if="event.type === 'thinking_delta'"

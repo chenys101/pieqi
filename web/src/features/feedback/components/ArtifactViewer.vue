@@ -21,6 +21,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getTaskFileText, taskFileURL } from '@/services/api/feedback'
 import { useResponsive } from '@/composables/useResponsive'
+import { copyText } from '@/utils/clipboard'
 import { baseNameOf } from '@/utils/fileGroups'
 import { previewKind } from '@/utils/filePreview'
 import { langLabelOf, langOfPath } from '@/utils/highlight'
@@ -156,28 +157,6 @@ watch(query, () => {
 function close() {
   closeFind()
   emit('close')
-}
-
-async function copyText(value: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(value)
-    return true
-  } catch {
-    const ta = document.createElement('textarea')
-    ta.value = value
-    ta.style.position = 'fixed'
-    ta.style.opacity = '0'
-    document.body.appendChild(ta)
-    ta.select()
-    let ok = false
-    try {
-      ok = document.execCommand('copy')
-    } catch {
-      ok = false
-    }
-    ta.remove()
-    return ok
-  }
 }
 
 async function copyBody() {

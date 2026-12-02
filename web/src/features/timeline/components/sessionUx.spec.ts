@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, type Component } from 'vue'
 import { createPinia } from 'pinia'
 import TextBubble from './TextBubble.vue'
@@ -132,17 +132,20 @@ describe('时间展示位置：内容下方', () => {
     expect(kids[1].getAttribute('title')).toContain('发送于')
   })
 
-  it('正文结论：气泡在前、时间在后，容器是纵向 flex（下方靠左对齐）', async () => {
+  it('正文结论：时间在气泡下方左对齐，与复制 icon 同一行', async () => {
     const { host } = mount(TimelineEventView, { event: ev('text_delta', '结果') })
     await nextTick()
-    const row = host.firstElementChild as HTMLElement
-    expect(row.className).toContain('flex-col')
-    expect(row.className).toContain('items-start')
-
-    const kids = [...row.children]
-    expect(kids[0].getAttribute('data-testid')).toBe('text-bubble')
-    expect(kids[1].getAttribute('data-testid')).toBe('result-at')
-    expect(kids[1].getAttribute('title')).toContain('产出结论于')
+    const bubble = host.querySelector('[data-testid="text-bubble"]') as HTMLElement
+    expect(bubble).not.toBeNull()
+    const clock = host.querySelector('[data-testid="result-at"]') as HTMLElement
+    const copy = host.querySelector('[data-testid="text-bubble-copy"]') as HTMLElement
+    expect(clock).not.toBeNull()
+    expect(copy).not.toBeNull()
+    expect(bubble.contains(clock)).toBe(true)
+    expect(bubble.contains(copy)).toBe(true)
+    expect(clock.getAttribute('title')).toContain('产出结论于')
+    // 同一行：复制在前、时间在后
+    expect(copy.compareDocumentPosition(clock) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('过程事件（thinking / tool）不带时间戳 —— 一轮几十条会淹没时间线', async () => {
@@ -160,6 +163,52 @@ describe('时间展示位置：内容下方', () => {
     await nextTick()
     expect(host.querySelector('[data-testid="result-at"]')).toBeNull()
     expect(host.textContent).toContain('结果')
+  })
+})
+
+// ---- 输出结论快捷复制 ----
+//
+// 复制原文（markdown 源），不是渲染后 DOM。用户要拿结论贴飞书 / 工单，
+// 手选渲染结果会丢列表/代码块结构。
+
+describe('输出结论快捷复制', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('结论左下 icon 与时间同行；点击写入原文', async () => {
+    const md = ['## 结论', '', '- 已过 AC-1.1', '- 缺证据 AC-2.3'].join('\n')
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+
+    const { host } = mount(TextBubble, { text: md, clock: '08:47' })
+    await nextTick()
+    const btn = host.querySelector('[data-testid="text-bubble-copy"]') as HTMLButtonElement
+    const clock = host.querySelector('[data-testid="result-at"]') as HTMLElement
+    expect(btn).not.toBeNull()
+    expect(btn.disabled).toBe(false)
+    expect(btn.getAttribute('aria-label')).toBe('复制结论原文')
+    expect(btn.textContent?.trim()).toBe('') // icon-only，无可见文案
+    expect(clock.textContent).toBe('08:47')
+    expect(btn.compareDocumentPosition(clock) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    btn.click()
+    await vi.waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(md)
+      expect(btn.getAttribute('aria-label')).toBe('已复制原文')
+      expect(btn.className).toContain('on')
+    })
+  })
+
+  it('空结论禁用复制，不碰剪贴板', async () => {
+    const writeText = vi.fn()
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+    const { host } = mount(TextBubble, { text: '' })
+    await nextTick()
+    const btn = host.querySelector('[data-testid="text-bubble-copy"]') as HTMLButtonElement
+    expect(btn.disabled).toBe(true)
+    btn.click()
+    expect(writeText).not.toHaveBeenCalled()
   })
 })
 
