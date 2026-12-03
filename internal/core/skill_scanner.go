@@ -56,7 +56,7 @@ func (s *SkillScanner) scanDir(dir string, seen map[string]SkillInfo) {
 		return
 	}
 	for _, e := range entries {
-		if !e.IsDir() {
+		if !entryIsDir(dir, e) {
 			continue
 		}
 		skillDir := filepath.Join(dir, e.Name())
@@ -72,6 +72,17 @@ func (s *SkillScanner) scanDir(dir string, seen map[string]SkillInfo) {
 			seen[info.Name] = info
 		}
 	}
+}
+
+// entryIsDir 判断 skills 根下的一项是否为目录。
+// Windows 目录 Junction / 部分 symlink：ReadDir 的 DirEntry.IsDir() 为 false，
+// 需跟 Stat 看目标是否目录，否则 magpie 这类 junction skill 会从 /api/skills 失踪。
+func entryIsDir(parent string, e os.DirEntry) bool {
+	if e.IsDir() {
+		return true
+	}
+	st, err := os.Stat(filepath.Join(parent, e.Name()))
+	return err == nil && st.IsDir()
 }
 
 // parseSkillMD 读 SKILL.md 的 YAML frontmatter，提取 name 与 description。

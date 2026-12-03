@@ -1,12 +1,28 @@
 package core
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"go.uber.org/zap"
 )
+
+// linkDir 在 link 处建指向 target 的目录链接。
+// Windows 用 Junction（无需管理员）；其它平台用 symlink。
+func linkDir(target, link string) error {
+	if runtime.GOOS == "windows" {
+		out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("mklink /J: %w (%s)", err, out)
+		}
+		return nil
+	}
+	return os.Symlink(target, link)
+}
 
 func TestSkillScanner_Scan(t *testing.T) {
 	dir := t.TempDir()
@@ -84,6 +100,36 @@ func TestSkillScanner_Symlink(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("symlinked skill not scanned")
+	}
+}
+
+// TestSkillScanner_DirLinkEntry：skills 根下的子项本身是目录链接（Windows Junction /
+// Unix symlink）。ReadDir 对该项 IsDir()==false，旧逻辑会整项跳过。
+func TestSkillScanner_DirLinkEntry(t *testing.T) {
+	target := t.TempDir()
+	os.WriteFile(filepath.Join(target, "SKILL.md"), []byte("---\nname: frontend-design\ndescription: via dir link\n---\n"), 0644)
+
+	root := t.TempDir()
+	linkPath := filepath.Join(root, "frontend-design")
+	if err := linkDir(target, linkPath); err != nil {
+		t.Skip("dir link not supported:", err)
+	}
+
+	// 对照：普通目录仍应扫到
+	plain := filepath.Join(root, "plain-skill")
+	os.MkdirAll(plain, 0755)
+	os.WriteFile(filepath.Join(plain, "SKILL.md"), []byte("---\nname: plain-skill\ndescription: plain\n---\n"), 0644)
+
+	skills := NewSkillScanner(zap.NewNop(), []string{root}).Scan()
+	byName := map[string]SkillInfo{}
+	for _, s := range skills {
+		byName[s.Name] = s
+	}
+	if byName["frontend-design"].Description != "via dir link" {
+		t.Fatalf("dir-linked skill missing or wrong: %+v", skills)
+	}
+	if byName["plain-skill"].Description != "plain" {
+		t.Fatalf("plain skill missing: %+v", skills)
 	}
 }
 
