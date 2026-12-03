@@ -254,6 +254,35 @@ func WirePermission(adapter agent.AgentAdapter, bus *EventBus, store *TaskStore,
 	return pw
 }
 
+// enrichToolUseFromPerm 用审批请求里的 RawInput 补全已落盘的同 id tool_use。
+// ToolCallID 优先；空时退回 ReqID（ACP 下二者通常相同）。
+func (pw *PermissionWire) enrichToolUseFromPerm(req agent.PermissionRequest) {
+	if pw == nil || pw.store == nil || len(req.RawInput) == 0 {
+		return
+	}
+	id := req.ToolCallID
+	if id == "" {
+		id = req.ReqID
+	}
+	if id == "" {
+		return
+	}
+	info := agent.ToolCallUpdateInfo{ToolCallID: id, RawInput: req.RawInput}
+	_, _ = pw.store.Update(pw.taskID, func(t *model.Task) bool {
+		changed := false
+		if mergeToolUseIntoTask(t, info) {
+			changed = true
+		}
+		if attachToolDescription(t, info) {
+			changed = true
+		}
+		if attachToolCommand(t, info) {
+			changed = true
+		}
+		return changed
+	})
+}
+
 // onPermissionEnded RequestPermission 因 ctx/进程退出结束（未走 Approve/Deny）时摘 pending。
 // cancelled=false 预留；当前 ACP 路径只在取消时回调。
 func (pw *PermissionWire) onPermissionEnded(reqID string, cancelled bool) {
@@ -379,6 +408,11 @@ func (pw *PermissionWire) setAutoApprove(tools []string) {
 // 注意：本回调由 adapter 在 RequestPermission 中调用，实现应快速返回（adapter 内部阻塞等 Approve/Deny），
 // 不要在此阻塞等待用户决策——用户决策经 Resolve 投递。参考 adapter.PermissionRequestFunc 注释。
 func (pw *PermissionWire) onPermissionRequest(req agent.PermissionRequest) {
+	// 审批请求常比 session/update 更早/更完整地带上 command（codebuddy Bash：
+	// 时间线事件可能仍停在只有 description）。先把缺的键补进已有 tool_use，
+	// 再走免审/弹卡——否则即使用户批了，事件流里也永远看不到命令原文。
+	pw.enrichToolUseFromPerm(req)
+
 	// 免审名单命中（如 edit/delete/move 等文件改动类）：直接自动放行——
 	// 不置 waiting_input、不弹卡、不推 IM、不启动超时，任务全程不中断。
 	if pw.tryAutoApprove(req) {

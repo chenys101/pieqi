@@ -2276,15 +2276,90 @@ func (a *ACPAgent) RequestPermission(ctx context.Context, params acp.RequestPerm
 	}
 }
 
-// ReadTextFile 实现 acp.Client：M1 暂不真正读文件，返回不支持。
-// 后续里程碑按需实现（agent 经 fs/readTextFile 让客户端代读）。
+// ReadTextFile 实现 acp.Client：按会话 workDir 代读文本文件。
+//
+// 握手已声明 Fs.ReadTextFile=true；若仍返回不支持，codebuddy / Cursor 等走
+// client FS 的 Read 会直接 Internal error。路径必须落在 workDir 内（含 workDir 本身）。
 func (a *ACPAgent) ReadTextFile(ctx context.Context, params acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
-	return acp.ReadTextFileResponse{}, ErrNotSupported
+	_ = ctx
+	path, err := a.resolveSessionPath(params.Path)
+	if err != nil {
+		return acp.ReadTextFileResponse{}, err
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return acp.ReadTextFileResponse{}, fmt.Errorf("acp: read %s: %w", path, err)
+	}
+	content := string(b)
+	if params.Line != nil || params.Limit != nil {
+		content = sliceTextLines(content, params.Line, params.Limit)
+	}
+	return acp.ReadTextFileResponse{Content: content}, nil
 }
 
-// WriteTextFile 实现 acp.Client：M1 暂不真正写文件，返回不支持。
+// WriteTextFile 实现 acp.Client：按会话 workDir 代写文本文件。
+//
+// 握手已声明 Fs.WriteTextFile=true。codebuddy 的 Write 工具经 client FS 落盘；
+// 旧 stub 返回 ErrNotSupported ⇒ 时间线上 Write 全是 "Internal error"，真实写入被迫改走 Bash，
+// 反馈面板 FileChange 也跟着空（Bash 不纳入派生）。路径同样锁在 workDir 内。
 func (a *ACPAgent) WriteTextFile(ctx context.Context, params acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
-	return acp.WriteTextFileResponse{}, ErrNotSupported
+	_ = ctx
+	path, err := a.resolveSessionPath(params.Path)
+	if err != nil {
+		return acp.WriteTextFileResponse{}, err
+	}
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return acp.WriteTextFileResponse{}, fmt.Errorf("acp: mkdir %s: %w", dir, err)
+		}
+	}
+	if err := os.WriteFile(path, []byte(params.Content), 0o644); err != nil {
+		return acp.WriteTextFileResponse{}, fmt.Errorf("acp: write %s: %w", path, err)
+	}
+	a.logger.Debug("acp writeTextFile",
+		zap.String("path", path),
+		zap.Int("bytes", len(params.Content)),
+	)
+	return acp.WriteTextFileResponse{}, nil
+}
+
+// resolveSessionPath 把 agent 给的路径规范成绝对路径，并拒绝逃出 workDir。
+// 相对路径相对 workDir 解析；workDir 未落定（NewSession 之前）直接拒绝。
+func (a *ACPAgent) resolveSessionPath(p string) (string, error) {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return "", fmt.Errorf("acp: empty file path")
+	}
+	workDir := strings.TrimSpace(a.workDir)
+	if workDir == "" {
+		return "", fmt.Errorf("acp: no workDir for fs path %q", p)
+	}
+	abs := p
+	if !filepath.IsAbs(abs) {
+		abs = filepath.Join(workDir, filepath.FromSlash(p))
+	}
+	abs = filepath.Clean(abs)
+	if !cursorPathWithin(workDir, abs) {
+		return "", fmt.Errorf("acp: path %q outside workDir %q", abs, workDir)
+	}
+	return abs, nil
+}
+
+// sliceTextLines 按 1-based line / limit 切文本（ACP ReadTextFile 语义；与 SDK 示例一致）。
+func sliceTextLines(content string, line, limit *int) string {
+	lines := strings.Split(content, "\n")
+	start := 0
+	if line != nil && *line > 0 {
+		start = *line - 1
+		if start > len(lines) {
+			start = len(lines)
+		}
+	}
+	end := len(lines)
+	if limit != nil && *limit > 0 && start+*limit < end {
+		end = start + *limit
+	}
+	return strings.Join(lines[start:end], "\n")
 }
 
 // CreateTerminal 实现 acp.Client：M1 不支持 terminal 系列。

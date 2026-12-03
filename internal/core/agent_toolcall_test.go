@@ -387,6 +387,62 @@ func TestWireToolCall_BatchesIntoOnePersist(t *testing.T) {
 	}
 }
 
+// TestWireToolCall_LateCommandAfterDescription 回归（codebuddy Bash）：
+// 先到只有 description，后到才带 command —— merge 拒覆盖，必须靠 attachToolCommand 补上。
+// 否则时间线 78 条 Bash 全无 command（会话 8c4fa319）。
+func TestWireToolCall_LateCommandAfterDescription(t *testing.T) {
+	fa, _, _, store, taskID, h := setupToolCallWire(t)
+	defer h.Unwire()
+
+	fa.emitToolCall(agent.ToolCallUpdateInfo{
+		ToolCallID: "tc-bash", Title: "Bash", Status: "in_progress", IsNew: true,
+		RawInput: json.RawMessage(`{"description":"列出原型目录"}`),
+	})
+	fa.emitToolCall(agent.ToolCallUpdateInfo{
+		ToolCallID: "tc-bash", Title: "Bash", Status: "in_progress", IsNew: true,
+		RawInput: json.RawMessage(`{"description":"列出原型目录","command":"ls -la docs/ui-design/prototype"}`),
+	})
+	h.Flush()
+
+	tt, _ := store.Get(taskID)
+	var input string
+	n := 0
+	for _, ev := range tt.Events {
+		if ev.Type == model.EventToolUse {
+			n++
+			input = string(ev.Input)
+		}
+	}
+	if n != 1 {
+		t.Fatalf("tool_use=%d want 1", n)
+	}
+	if !strings.Contains(input, `"command"`) || !strings.Contains(input, "ls -la") {
+		t.Fatalf("Input 缺少 command: %s", input)
+	}
+	if !strings.Contains(input, "列出原型目录") {
+		t.Fatalf("Input 丢了 description: %s", input)
+	}
+}
+
+// TestAttachToolCommand_DoesNotOverwrite 已有 command 不被后到的覆盖。
+func TestAttachToolCommand_DoesNotOverwrite(t *testing.T) {
+	tt := &model.Task{
+		Events: []model.TaskEvent{
+			{Type: model.EventToolUse, ToolName: "Bash", ToolUseID: "b1",
+				Input: json.RawMessage(`{"description":"d","command":"echo first"}`)},
+		},
+	}
+	if attachToolCommand(tt, agent.ToolCallUpdateInfo{
+		ToolCallID: "b1",
+		RawInput:   json.RawMessage(`{"command":"echo second"}`),
+	}) {
+		t.Fatal("must not overwrite existing command")
+	}
+	if got := string(tt.Events[0].Input); !strings.Contains(got, "echo first") {
+		t.Fatalf("command changed: %s", got)
+	}
+}
+
 // TestMergeToolUseIntoTask_EmptyObjectGetsPath Cursor 先落 {} 再补 file_path。
 func TestMergeToolUseIntoTask_EmptyObjectGetsPath(t *testing.T) {
 	tt := &model.Task{

@@ -269,12 +269,16 @@ func (w *toolCallWire) Flush() {
 func applyToolCallUpdate(store *TaskStore, sink imageSink, t *model.Task, info agent.ToolCallUpdateInfo) bool {
 	changed := false
 
-	// ① 补全已有那条：mergeToolUseIntoTask 改 Input/ToolName，attachToolDescription 补说明。
-	// 两者都只对"已有同 id 的 tool_use"生效；都不命中时 changed 保持 false。
+	// ① 补全已有那条：mergeToolUseIntoTask 改 Input/ToolName；
+	// attachToolDescription / attachToolCommand 只补缺的键（不覆盖已有值）。
+	// 都只对"已有同 id 的 tool_use"生效；都不命中时 changed 保持 false。
 	if mergeToolUseIntoTask(t, info) {
 		changed = true
 	}
 	if attachToolDescription(t, info) {
+		changed = true
+	}
+	if attachToolCommand(t, info) {
 		changed = true
 	}
 	// 入参后到时也要抬升 todo → Task.Plan（dsh 常先空壳再补 RawInput）。
@@ -490,15 +494,32 @@ func toolUseInputNeedsPath(raw json.RawMessage) bool {
 //
 // 只加不覆盖：已有 description 时保持原样（那是 agent 自己给的原文）。
 func attachToolDescription(t *model.Task, info agent.ToolCallUpdateInfo) bool {
-	if info.ToolCallID == "" || len(info.RawInput) == 0 {
+	return attachToolInputStringField(t, info, "description")
+}
+
+// attachToolCommand 给已有 tool_use 补上 shell 命令原文（command）。
+//
+// codebuddy 的 Bash：tool_call 先落 rawInput={}，随后 arguments_delta 可能先到
+// `{description}`、再到带 `command` 的完整入参。mergeToolUseIntoTask 见已有非空
+// Input 就拒覆盖（路径补全分支也认不出 command），于是事件里永远只有 description、
+// 时间线/审批看不到命令（会话 8c4fa319：78 条 Bash 全无 command）。
+// 对称于 attachToolDescription：只补缺的 command，不覆盖已有值。
+func attachToolCommand(t *model.Task, info agent.ToolCallUpdateInfo) bool {
+	return attachToolInputStringField(t, info, "command")
+}
+
+// attachToolInputStringField 把 incoming RawInput 里某个字符串字段补进已有 tool_use。
+// 已有同名字段非空则不动；找不到同 id 的 tool_use / 入参无法解析则 false。
+func attachToolInputStringField(t *model.Task, info agent.ToolCallUpdateInfo, key string) bool {
+	if info.ToolCallID == "" || len(info.RawInput) == 0 || key == "" {
 		return false
 	}
 	var incoming map[string]any
 	if json.Unmarshal(info.RawInput, &incoming) != nil {
 		return false
 	}
-	desc, _ := incoming["description"].(string)
-	if strings.TrimSpace(desc) == "" {
+	val, _ := incoming[key].(string)
+	if strings.TrimSpace(val) == "" {
 		return false
 	}
 	for i := len(t.Events) - 1; i >= 0; i-- {
@@ -510,10 +531,10 @@ func attachToolDescription(t *model.Task, info agent.ToolCallUpdateInfo) bool {
 		if json.Unmarshal(ev.Input, &cur) != nil {
 			return false
 		}
-		if s, _ := cur["description"].(string); strings.TrimSpace(s) != "" {
+		if s, _ := cur[key].(string); strings.TrimSpace(s) != "" {
 			return false
 		}
-		cur["description"] = desc
+		cur[key] = val
 		merged, err := json.Marshal(cur)
 		if err != nil {
 			return false
