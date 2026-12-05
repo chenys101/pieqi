@@ -19,7 +19,7 @@
 11. **UI**：jsdom 绿灯 ≠ 验收；尺寸/遮挡/滚动必须真机量数字（`web/e2e`，`docs/testing/ui-e2e.md`）。
 12. **Preview 已删子路径**返回 410（勿改 404）；`/file` 的 html/svg 必须 CSP sandbox（CONTEXT「产物」）。
 13. **文件清单默认全展开**（不是收起；ADR-0019）。AGENTS 旧文曾写收起，以 CONTEXT / 代码为准。
-14. **UI 改动前先读 [`DESIGN.md`](DESIGN.md)** + `web/src/styles/tokens.css`。全局设计规范在 `impeccable` skill（`reference/craft-floor.md`），**不要复制进本仓**；引用过 ≠ 读过，打不开就问。
+14. **UI 改动前先读 [`DESIGN.md`](DESIGN.md)** + `web/src/styles/tokens.css`。全局设计规范在 `frontend-design`（Hard gates）与 `ui-review`（判据库）两个 skill，**不要复制进本仓**；引用过 ≠ 读过，打不开就问。
 
 ## 常用命令
 

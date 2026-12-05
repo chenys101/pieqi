@@ -2,23 +2,25 @@
 
 > **两层，不要混**：
 >
-> - **全局公共规范**在 `impeccable` skill 里（质量底线、绝对禁令、评审 rubric、Operate 模式），**不在本仓**。
+> - **全局公共规范**在两个 skill 里：`frontend-design`（设计原则 + **Hard gates** + 克制自评）、
+>   `ui-review`（判据库 `probes.md` + 报告模板）。**不在本仓**。
 > - **本文件只写这个项目特有的**：产品定位、唯一真相在哪、项目级约束、主张怎么写。
 >
-> 改 UI 前：先读本文 + `web/src/styles/tokens.css`，再打开全局层的 `craft-floor`（见 §0）。
+> 改 UI 前：先读本文 + `web/src/styles/tokens.css`，再打开全局层（见 §0）。
 
 ## 0. 给 agent 的读法（重要）
 
 | 层 | 在哪 | 会不会自动进上下文 |
 |---|---|---|
-| 全局 | `impeccable` skill：`reference/craft-floor.md`（质量底线 + 绝对禁令）、`reference/critique-rubric.md`、`reference/operate.md` | **不会**，要显式打开 |
+| 全局 | `frontend-design` skill：设计原则 + **Hard gates（不得跳过）** + 克制与自评；`ui-review` skill：判据库 + 阈值 + 报告模板 | **不会**，要显式打开 |
 | 项目 | 本文 + `web/src/styles/tokens.css` | 本文由 `AGENTS.md` 强制要求先读 |
 
 三条纪律：
 
-1. **不写绝对盘符路径引用全局文件。** 按名字找 skill（`impeccable` 的 `reference/`），路径随安装位置变。
+1. **不写绝对盘符路径引用全局文件。** 按 skill 名找（`frontend-design` / `ui-review`），路径随安装位置变。
 2. **「引用过」不等于「读过」。** 打开失败就停下来问，不要按记忆猜规则。
-3. **全局规则不复制进本仓。** 曾经三份（旧 spec + `impeccable` + 通用 skill）互相打架，2026-12-05 收敛掉两份。
+3. **全局规则不复制进本仓。** 2026-12-05 收敛过一次：旧 spec 已废弃、`impeccable` 已卸载（30MB，90% 服务于本项目
+   明确不要的截图对比与新视觉世界），现在只剩 `frontend-design` + `ui-review` 两个来源。
 
 ## 1. 这个项目是什么
 
