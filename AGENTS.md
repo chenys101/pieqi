@@ -171,7 +171,12 @@ curl --noproxy '*' -s http://127.0.0.1:3000/api/admin/restart   # staged=false
 
 | 要改… | 先读 |
 |---|---|
+| 不知道读哪份 | `docs/README.md`（三层路由表：常驻 / 按需 / 归档）；历史文档在 `docs/archive/` |
 | 术语 / Feedback 边界 | `docs/CONTEXT.md`、`docs/adr/0001`～`0007` |
+| 需求四章 / 拆分 / AC | `docs/notes/ssdd-chapters.md`（唯一口径）、`docs/notes/split-acceptance-gate.md` |
+| PE 交互 / Auto 推进 | `docs/ui-design/pe-interaction-contract.md`（现行契约，取代 `archive/notes/pe-*`） |
+| 分支命名 / 交付面 | `docs/notes/branch-naming.md`、`docs/notes/requirement-delivery.md` |
+| 选项 / 结构化提问 | `docs/notes/structured-choice.md`（**未实现**，别假设有 `choice` 通道） |
 | 静态 Preview / 产物 / 文件查看 | ADR-0017、0018、0019 |
 | 审批降噪 / 只读降级 | ADR-0008、0015；`readonly_kind.go` |
 | 自重启 / 交接 | ADR-0009；`docs/notes/windows-low-integrity-and-release-layout.md` |

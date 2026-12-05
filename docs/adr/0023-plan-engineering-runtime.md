@@ -1,8 +1,8 @@
 # ADR-0023: Plan Engineering Runtime（计划工程）
 
-- 状态：**提议中（Proposed）**（2026-11-19）
+- 状态：**已落地（Accepted）**（2026-11-19 提议；2026-12-05 回填：`plan_gate.go` / `plan_materialize.go` / `plan_store.go` 与 `POST /api/requirements/:id/plan/start` 已在跑，规划会话以 `[plan]` 元任务落地）
 - 日期：2026-11-19
-- 相关：[plan-engineering.md](../notes/plan-engineering.md)、[2026-11-19-plan-engineering-v1.md](../superpowers/plans/2026-11-19-plan-engineering-v1.md)
+- 相关：[plan-engineering.md](../notes/plan-engineering.md)、[2026-11-19-plan-engineering-v1.md](../archive/plans/2026-11-19-plan-engineering-v1.md)
 - 关系：升级 ADR-0021 长路径计划质量侧；不推翻短路径与方案 B；失败重做属 Execution（另票）
 
 ## 背景

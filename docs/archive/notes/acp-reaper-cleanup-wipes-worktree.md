@@ -4,7 +4,7 @@
 |---|---|
 | 状态 | **已落地** |
 | 登记日 | 2026-11-17 |
-| 相关 | ACP 保活 / `idle_timeout`；另票 Session not found（`acp-keepalive-session-not-found.md`） |
+| 相关 | ACP 保活 / `idle_timeout`；另票 Session not found（该笔记未落盘，2026-12-05 核对） |
 
 ## 现象
 

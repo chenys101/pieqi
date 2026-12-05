@@ -1,5 +1,7 @@
 # PE 自动推进 · 原型版本记录（v3 → v5.2）
 
+> ⚠️ **已归档（2026-12-05）**：版本流水保留在此；**现行契约见 [`docs/ui-design/pe-interaction-contract.md`](../../ui-design/pe-interaction-contract.md)**。文中「真缺 7 条」已过时，以契约 §10 为准。
+
 | 字段 | 值 |
 |---|---|
 | 状态 | **v5.2 已发布**；交互定案仍以 [pe-ui-interaction.md](pe-ui-interaction.md)（v3 九项拍板 D1–D9）为准，本文只记版本与后端账 |

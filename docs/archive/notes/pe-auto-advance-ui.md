@@ -1,5 +1,7 @@
 # PE Auto 推进 · UI 交互定案（v2）
 
+> ⚠️ **已归档（2026-12-05）**：交互契约已并入 [`docs/ui-design/pe-interaction-contract.md`](../../ui-design/pe-interaction-contract.md)。本文只作设计过程与论证保留，**改交互不要改这里**。
+
 | 字段 | 值 |
 |---|---|
 | 状态 | **交互定案 · 待你点头后换线框进施工** |

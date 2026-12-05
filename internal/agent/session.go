@@ -5,7 +5,7 @@
 // 底层实现按 agent 名（"claude" / "qoder"）经工厂 Open 路由；传输（bridge / acp / print）
 // 关在各 agent 实现包内部，调用方无感。
 //
-// 设计约束（评估文档 multi-agent-evaluation.md §2.1）：
+// 设计约束（评估文档 docs/archive/research/multi-agent-evaluation.md §2.1）：
 //   - 事件投递定死为 callback（与现有 AgentAdapter 回调一致），每个事件带 SessionID + TurnSeq，
 //     避免多轮 + 重连下的关联歧义。
 //   - 接口含 RespondPermission（方案 §8 依赖它；§3.1 原始表漏了）。

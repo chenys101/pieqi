@@ -6,11 +6,11 @@ Feedback 体系（Observe → Verify → Control → Intervene）的完整文档
 
 | 文档 | 内容 | 状态 |
 |---|---|---|
-| [功能点规划](functional-plan.md) | 全量功能点 P0–P3 + ❌、优先级、推荐实施顺序、最终产品闭环（原文件名 `Pieqi「反馈体系」功能点规划.md`，2026-10-21 改为 ASCII 名） | Draft |
+| [功能点规划](../archive/feedback/functional-plan.md) | 全量功能点 P0–P3 + ❌、优先级、推荐实施顺序、最终产品闭环（原文件名 `Pieqi「反馈体系」功能点规划.md`，2026-10-21 改为 ASCII 名） | Draft |
 | [P0 设计](p0-design.md) | 主链路：Changes / Diff / Baseline / Checkpoint / Rewind / Preview（Discovery·Lifecycle·Proxy）、数据结构、API、状态流转、验收 | Design |
 | [P1 设计](p1-design.md) | 控制闭环：双视角 Changes、Approval→Diff、Checks、Task Outcome、Evidence、Evidence→Continue、Rewind→Verify、Preview Refresh/Attach | Design |
-| [P2 设计](p2-design.md) | 视觉反馈：Screenshot、Browser Console、Network Error、Screenshot→Evidence、File Rewind、Evidence Push（**a/b/c 已于 2026-10-15 移除，见 ADR-0012/0013**） | Design（部分废弃） |
-| [P3 路线图](p3-roadmap.md) | 探索：DOM Inspection、Region Annotation、Visual Evidence→Agent、Task Replay | Roadmap |
+| [P2 设计](../archive/feedback/p2-design.md) | 视觉反馈：Screenshot、Browser Console、Network Error、Screenshot→Evidence、File Rewind、Evidence Push（**a/b/c 已于 2026-10-15 移除，见 ADR-0012/0013**） | Design（部分废弃） |
+| [P3 路线图](../archive/feedback/p3-roadmap.md) | 探索：DOM Inspection、Region Annotation、Visual Evidence→Agent、Task Replay | Roadmap |
 | [词汇表](../CONTEXT.md) | 领域术语 + 明确不做清单 | Stable |
 
 ## ADR 索引

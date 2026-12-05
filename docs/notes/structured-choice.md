@@ -4,7 +4,7 @@
 |---|---|
 | 状态 | **调研完成 · 本次不实施**（2026-11-26 决定：只沉淀，不改代码） |
 | 日期 | 2026-11-26 |
-| 触发 | PE Auto 推进线框的 A/B/C 选项卡评审（[pe-auto-advance-ui.md](pe-auto-advance-ui.md) §2.1a / §4.0） |
+| 触发 | PE Auto 推进线框的 A/B/C 选项卡评审（[pe-interaction-contract.md](../ui-design/pe-interaction-contract.md) §4（原 `archive/notes/pe-auto-advance-ui.md` §2.1a）） |
 | 相关 | `docs/CONTEXT.md`「DecisionKind」、ADR-0008 / ADR-0015（审批降级）、`internal/core/choice_prompt.go`、`internal/agent/acp.go` |
 
 ## 0. 一句话

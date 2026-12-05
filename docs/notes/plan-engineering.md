@@ -2,7 +2,7 @@
 
 | 字段 | 值 |
 |---|---|
-| 状态 | **已定案（设计）**；ADR 草案 [0023](../adr/0023-plan-engineering-runtime.md)；V1 施工 [2026-11-19-plan-engineering-v1.md](../superpowers/plans/2026-11-19-plan-engineering-v1.md) |
+| 状态 | **已定案（设计）**；ADR 草案 [0023](../adr/0023-plan-engineering-runtime.md)；V1 施工 [2026-11-19-plan-engineering-v1.md](../archive/plans/2026-11-19-plan-engineering-v1.md) |
 | 日期 | 2026-11-19 |
 | 决策 | **1C + 2X**：设计笔记 + ADR + V1 施工；PE 优先；失败重做降为 Execution 子能力；N0 另票不挡 PE |
 | 相关 | ADR-0021、ADR-0022、[failure-rework-model.md](failure-rework-model.md) |

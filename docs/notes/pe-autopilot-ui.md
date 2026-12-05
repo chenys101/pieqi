@@ -5,7 +5,7 @@
 | 状态 | **入口/升格 UI 已落地**；**需求页 Auto 推进交互见 v2**（手填面板待撕） |
 | 日期 | 2026-11-23（入口）；Auto 推进补丁 2026-11-26 |
 | 线框 | [ui-mock-pe-autopilot.html](ui-mock-pe-autopilot.html)（v2） |
-| **Auto 推进交互** | **[pe-auto-advance-ui.md](pe-auto-advance-ui.md)** ← 需求页怎么自动切章 / 预览 / Run |
+| **Auto 推进交互** | **[pe-interaction-contract.md](../ui-design/pe-interaction-contract.md)** ← 需求页怎么自动切章 / 预览 / Run（旧稿在 `archive/notes/`） |
 | 相关 | ADR-0023、ADR-0021 Promote、[plan-engineering.md](plan-engineering.md)、[workflow-execution-efficiency.md](workflow-execution-efficiency.md) |
 | 用户拍板 | **统一轨**：合并 Plan Engineering 手填 + Agent 拆分 |
 | 会话拍板 | 阶段**门禁**拆开；规划默认**一条会话**；按阶段换 Agent **非主路径** |
@@ -15,7 +15,7 @@
 
 短意图走**新建任务 → 会话打磨**；人点「升格」进 PE。已有材料走**新建需求**直进 PE。  
 PE：**章（非票）**自动推进 → 决策收件箱空可离开 → Publish **预览**后物化 → 按依赖 Start。  
-细则与屏流以 [pe-auto-advance-ui.md](pe-auto-advance-ui.md) 为准；本文只钉入口/升格。
+细则与屏流以 [pe-interaction-contract.md](../ui-design/pe-interaction-contract.md) 为准；本文只钉入口/升格。
 
 ## 1. 人介入白名单
 
@@ -52,7 +52,7 @@ PE：**章（非票）**自动推进 → 决策收件箱空可离开 → Publish
 | 项 | V1 |
 |---|---|
 | 新建任务 | 一句话 OK → 会话；打磨 = 既有 SessionPage |
-| 新建需求 | 标题+cwd 即可；说明\|AC **推荐非空**（空则 Intent 全量转正，见 [pe-auto-advance-ui.md](pe-auto-advance-ui.md) §2.1a）；创建并启动 PE；旁注去新建任务 |
+| 新建需求 | 标题+cwd 即可；说明\|AC **推荐非空**（空则 Intent 全量转正，见 [pe-interaction-contract.md](../ui-design/pe-interaction-contract.md) §4）；创建并启动 PE；旁注去新建任务 |
 | 升格 CTA | 短路径且未挂需求时头部次要（桌面 ghost / 移动标题旁文字）；**不** sticky；「够用」= 人点 |
 | 轻确认 | 可编辑标题/说明/AC → 一键确认（非五步说明书） |
 | 升格动作 | 建需求 + Promote 挂靠 + **停写**打磨 Task + Intent 种子过门 + 进 PE |
@@ -90,7 +90,7 @@ PE：**章（非票）**自动推进 → 决策收件箱空可离开 → Publish
 
 ## 5. 确认后施工顺序
 
-1. **Auto 推进线框 / 交互定案 OK**（[pe-auto-advance-ui.md](pe-auto-advance-ui.md) + html v2）← 当前卡点
+1. **Auto 推进线框 / 交互定案 OK**（[pe-interaction-contract.md](../ui-design/pe-interaction-contract.md)）← 已定案
 2. 会话升格 CTA + 轻确认 + Promote/种子/停写（若有缺口补齐）
 3. 新建需求材料门禁文案与校验
 4. `pe` stage runner（单会话 + 章过门；升格跳过空 Intent）

@@ -1,5 +1,7 @@
 # Pieqi UI Design Specification
 
+> ⚠️ **已废弃（2026-12-05）**：本文写的是旧的三页形态（Dashboard / Session / Settings），与现行 10 个页面不一致。新的 design 规范落地前，视觉判断以代码与 [`START-ACTION-DESIGN.md`](../../ui-design/START-ACTION-DESIGN.md) 为准；本文件仅作历史参考。
+
 > 版本 v1.1 · 三页（Dashboard / Session Timeline / Settings）
 > 定位：**Linear 的克制 + GitHub 的信息密度 + AI Agent Console 的实时感**
 > 主题策略：**浅色优先，双主题对等**（浅色不再是深色的机械反转，独立调校）；

@@ -3,7 +3,7 @@
 > 来源：ZacharyZhang《在做精细化 UI 前…前端规范》+ 本次
 > `docs/notes/ui-mock-agent-pick.html` 实改。
 > 定位：**让 AI 第一版不那么丑**，不是精细化视觉规范。
-> 产品级视觉仍以 `docs/ui-design/UI-DESIGN-SPEC.md` 为准。
+> 产品级视觉规范**待新建**（旧 `docs/archive/ui-design/UI-DESIGN-SPEC.md` 已于 2026-12-05 废弃，勿照抄）。
 
 ## 结论：笔记 vs Skill
 
@@ -14,7 +14,7 @@
 
 不抽 Skill 的原因：
 
-1. 仓库已有 `UI-DESIGN-SPEC.md`（产品原则）和通用 `frontend-design` skill；再抽一层会三份打架。
+1. 仓库曾有一份 `UI-DESIGN-SPEC.md`（已废弃）和通用 `frontend-design` skill；再抽一层会三份打架。
 2. 本次增量是**清洗清单 + 实踩坑**，更适合笔记；Skill 适合「何时打开哪份文档」的编排，不是再抄一遍规则。
 3. 若之后每次 UI 改动都要强制跑同一套检查，再升成 thin skill：`读本笔记 → 对照清单改 → 窄屏截图`。
 
@@ -54,5 +54,5 @@
 ## 相关
 
 - 交互稿：`docs/notes/ui-mock-agent-pick.html`（可加 `#mobile` 强制窄屏样式）
-- 产品规范：`docs/ui-design/UI-DESIGN-SPEC.md`
+- 产品规范：**待新建**（旧 spec 已归档废弃）
 - 原文（外链）：https://zacharyzhang.com/blog/ai-frontend-design-rules

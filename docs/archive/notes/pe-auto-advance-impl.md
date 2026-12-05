@@ -1,5 +1,7 @@
 # PE 自动推进 v5.2 · 实现说明
 
+> ⚠️ **已归档（2026-12-05）**：现状与缺口已并入 [`docs/ui-design/pe-interaction-contract.md`](../../ui-design/pe-interaction-contract.md) §10。本文只作实现过程记录。
+
 | 字段 | 值 |
 |---|---|
 | 状态 | 已落地（新路由并存，旧页未动） |

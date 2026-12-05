@@ -129,7 +129,7 @@
 | 再降噪免审名单 | **否** | ADR-0015/0020 |
 | 协作平面 / SQLite | **否** | 已落地，本需求不改 |
 
-### 验收锚点（对应需求 AC，详见 `v2.0.1-flow-optimization-design.md`）
+### 验收锚点（对应需求 AC，详见 `archive/notes/v2.0.1-flow-optimization-design.md`）
 
 1. 卡住 L2 审批不点 → 宿主收轮后**不得**无原因 `completed`（应为 `failed` + 上表原因之一）。
 2. `approval shown` 后当前会话可见可点决策 UI；非当前会话有待办计数。
