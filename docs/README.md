@@ -14,6 +14,7 @@
 | 文档 | 内容 | 什么时候读 |
 |---|---|---|
 | [`CONTEXT.md`](CONTEXT.md) | 领域词汇表（Feedback + Collaboration Plane + Non-goals） | 任何改代码前 |
+| [`../DESIGN.md`](../DESIGN.md) | **项目设计入口**：产品定位 / 唯一真相（`tokens.css`）/ 主张规则 / 项目级约束 | 任何改 UI 前 |
 | [`notes/ssdd-chapters.md`](notes/ssdd-chapters.md) | **需求流程唯一口径**：Intent → Requirement → Design → Split 各出什么、落在哪 | 碰需求 / 拆分 / AC |
 | [`notes/branch-naming.md`](notes/branch-naming.md) | 需求分支 `feature/<年月日>/<短横线>` 与 `integration_branch` 语义 | 建需求分支 |
 | [`notes/windows-low-integrity-and-release-layout.md`](notes/windows-low-integrity-and-release-layout.md) | 发版落点判据（AGENTS 只留摘要）、Low 完整性坑 | 发版 |
@@ -129,6 +130,7 @@
 | 写的是什么 | 放哪 |
 |---|---|
 | 领域术语 / 明确不做 | `CONTEXT.md`（唯一真相，别另开一份） |
+| 项目设计约束 / 主张规则 | **仓库根 `DESIGN.md`**（唯一项目入口；全局规范在 `impeccable` skill，不复制进仓） |
 | 架构决策 | `adr/00NN-*.md`（冲突就新增，不改旧的） |
 | 需求流程口径 | `notes/ssdd-chapters.md`（改流程先改这里） |
 | 一次性的定案 / 复盘 / 提案 | `notes/<短横线名>.md`，顶部写「状态 / 日期 / 相关 / 代码」 |

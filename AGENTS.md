@@ -19,6 +19,7 @@
 11. **UI**：jsdom 绿灯 ≠ 验收；尺寸/遮挡/滚动必须真机量数字（`web/e2e`，`docs/testing/ui-e2e.md`）。
 12. **Preview 已删子路径**返回 410（勿改 404）；`/file` 的 html/svg 必须 CSP sandbox（CONTEXT「产物」）。
 13. **文件清单默认全展开**（不是收起；ADR-0019）。AGENTS 旧文曾写收起，以 CONTEXT / 代码为准。
+14. **UI 改动前先读 [`DESIGN.md`](DESIGN.md)** + `web/src/styles/tokens.css`。全局设计规范在 `impeccable` skill（`reference/craft-floor.md`），**不要复制进本仓**；引用过 ≠ 读过，打不开就问。
 
 ## 常用命令
 
@@ -172,6 +173,7 @@ curl --noproxy '*' -s http://127.0.0.1:3000/api/admin/restart   # staged=false
 | 要改… | 先读 |
 |---|---|
 | 不知道读哪份 | `docs/README.md`（三层路由表：常驻 / 按需 / 归档）；历史文档在 `docs/archive/` |
+| UI 设计约束 / 视觉 | `DESIGN.md`（项目入口）、`web/src/styles/tokens.css`（唯一真相）、`docs/ui-design/`（具体页面定案） |
 | 术语 / Feedback 边界 | `docs/CONTEXT.md`、`docs/adr/0001`～`0007` |
 | 需求四章 / 拆分 / AC | `docs/notes/ssdd-chapters.md`（唯一口径）、`docs/notes/split-acceptance-gate.md` |
 | PE 交互 / Auto 推进 | `docs/ui-design/pe-interaction-contract.md`（现行契约，取代 `archive/notes/pe-*`） |
