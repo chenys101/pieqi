@@ -492,6 +492,13 @@ html[data-theme='dark'] .ap {
   flex-direction: column;
   min-height: 0;
 }
+/* 文件行整行可点：右栏是速览，点一下就能读全文，别只留一个 11px 的小链接 */
+.cvdoc.clickable {
+  cursor: pointer;
+}
+.cvdoc.clickable:hover {
+  background: var(--inset);
+}
 /* 断言清单：与文档同栏、只读。过门仍由会话/拆票卡承担，这里不放入口。 */
 .aslist {
   display: flex;

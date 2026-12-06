@@ -18,10 +18,16 @@ defineProps<{
   <aside class="cvside">
     <div class="cvside-h">{{ title }}</div>
     <div class="cvside-b">
-      <div v-for="it in items" :key="it.name" class="cvdoc" :class="{ next: it.state === 'next' }">
+      <div
+        v-for="it in items"
+        :key="it.name"
+        class="cvdoc"
+        :class="{ next: it.state === 'next', clickable: !!it.open }"
+        @click="it.open && it.open()"
+      >
         <div class="dn">{{ it.name }}</div>
         <div class="dm" :class="{ miss: it.state === 'next' }">{{ it.meta }}</div>
-        <button v-if="it.open" class="link" style="margin-top: 5px; font-size: 11px" type="button" @click="it.open">
+        <button v-if="it.open" class="link" style="margin-top: 5px; font-size: 11px" type="button" @click.stop="it.open">
           {{ it.openLabel ?? '打开' }}
         </button>
       </div>

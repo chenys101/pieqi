@@ -1540,6 +1540,9 @@ const tabs = computed(() => {
   const [plan, build, deliver] = segTones.value
   const list: { key: ViewKey; label: string; tone?: SegTone }[] = [
     { key: 'session', label: '方案', tone: plan },
+    // 文档不能只留右栏的「看全文」：它还承载 AC 编辑与断言过门，是主路径。
+    // 右栏（本章产物 + 断言）是速览，不是替代品。
+    { key: 'doc', label: '需求文档' },
     { key: 'tickets', label: '任务', tone: build },
     { key: 'delivery', label: '交付', tone: deliver },
     { key: 'spec', label: '说明' },
