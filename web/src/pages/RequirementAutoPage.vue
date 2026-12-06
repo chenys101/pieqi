@@ -812,6 +812,29 @@ const splitAwaiting = computed(() => {
 
 const tickets = computed(() => buildTickets(nodes.value, workTasks.value))
 const changePoints = computed(() => buildChangePoints(tickets.value))
+/**
+ * 拆票卡上的「按节点指定执行 Agent」行。
+ *
+ * 数据源与任务 tab 的行**同源**（`changePoints`），不另建一份：同一事实写两遍
+ * 必然漂移。这里只挑拆票卡要的四样：节点 id / 票数 / 覆盖的 AC / 当前 Agent。
+ */
+const splitNodeRows = computed(() =>
+  changePoints.value.map((cp) => {
+    const first = cp.tickets[0]
+    const acs = [...new Set(cp.tickets.flatMap((t) => t.coversAC ?? []))]
+    // 与任务 tab 的 groupTicketCount 同一口径：内层票数为 0 时按组内票数算，
+    // 否则「一个节点 1 张票」会被报成「0 张票」
+    const inner = first?.tickets?.length || cp.tickets.length
+    return {
+      nodeId: first?.nodeId || cp.key,
+      taskId: first?.id || undefined,
+      title: cp.title,
+      tickets: inner,
+      ac: acs.join(' / '),
+      agent: first?.agent || '',
+    }
+  }),
+)
 const counts = computed(() => ticketCounts(tickets.value))
 const acRowList = computed(() => acRows(req.value, outcome.value, nodes.value, workTasks.value, changePoints.value))
 const acStat = computed(() => acCounts(acRowList.value))
@@ -822,8 +845,6 @@ const blockers = computed(() => selfCheckBlockers(checks.value))
 const publishBlocked = computed(() => plan.value?.publish_blocked ?? [])
 
 type SegTone = 'todo' | 'doing' | 'done'
-/** 方案段收口（拆票确认完成）—— 行动卡据此决定挂在方案页还是任务页 */
-const planSegDone = computed(() => segTones.value[0] === 'done')
 /** 状态词只给读屏与 tooltip；视觉上只有圆点（用户明确要求不要中文描述） */
 const TONE_TEXT: Record<SegTone, string> = { todo: '未处理', doing: '处理中', done: '已完成' }
 /**
@@ -1789,26 +1810,9 @@ const defaultView = computed<ViewKey>(() => {
           @update:plan-agent="planAgent = $event"
           @update:plan-model="planModel = $event"
         >
-          <template #action>
-            <ApOverviewAction
-              v-if="actionState && !planSegDone"
-              :state="actionState"
-              :nodes="draftNodeCount"
-              :tickets="draftTicketCount"
-              :blockers="publishBlocked"
-              :fail-step="startFailStep"
-              :steps="startSteps"
-              :busy="busy || syncBusy"
-              :preferred-agent="agentStore.defaultAgent"
-              :missing-agent-count="missingExecAgentCount"
-              @start="confirmAndStart"
-              @retry="confirmAndStart"
-              @open-doc="openDocFile('tasks.md')"
-              @open-settings="router.push('/settings')"
-              @open-tickets="go('tickets')"
-              @dismiss="receiptOpen = false"
-            />
-          </template>
+          <!-- 方案页不放「启动」：开工属于施工段，按钮在「任务」tab。
+               拆票与「谁来做」都在下面那张拆票卡里（会话流末尾），
+               同屏不出现第二个实心主按钮。 -->
           <template #split>
             <ApSplitCard
               v-model:agent="splitAgent"
@@ -1831,6 +1835,8 @@ const defaultView = computed<ViewKey>(() => {
               :awaiting="splitAwaiting"
               :planned-nodes="draft?.nodes?.length || 0"
               :planned-tickets="draftTicketCount"
+              :node-rows="splitNodeRows"
+              :ac-total="req?.acceptance?.length || 0"
               @suggest="runSuggest"
               @draft="runDraftAcceptance"
               @save="onPolishSave"
@@ -1839,14 +1845,17 @@ const defaultView = computed<ViewKey>(() => {
               @edit-acceptance="openDocDrawer()"
               @open-session="openSession"
               @open-tickets="go('tickets')"
+              @set-exec="setTicketExec"
+              @set-group-exec="setGroupExec"
             />
           </template>
         </SessionView>
 
         <template v-else-if="view === 'tickets'">
-          <!-- 方案段收口后，「开工」这一步属于施工：按钮跟着当前段走，
-               否则默认落在任务页却看不到启动入口（用户实测指出）。 -->
-          <div v-if="actionState && planSegDone" class="cvact cvact-page">
+          <!-- 「开工」只在这一个地方：方案页已经把拆票和「谁来做」做完了，
+               这里只剩按下去。不再用 planSegDone 兜门 —— 方案页没卡之后，
+               那会把「方案未收口但后端说可开工」的状态变成没有入口。 -->
+          <div v-if="actionState" class="cvact cvact-page">
             <ApOverviewAction
               :state="actionState"
               :nodes="draftNodeCount"

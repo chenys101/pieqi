@@ -10,10 +10,24 @@
 //   blocked   agent 自己说拆不了 —— 回答它的问题再重拆
 //   proposal  有提案 —— 打开泳道编辑器确认
 //   idle      什么都没有 —— 选 agent 直接拆
+import { computed } from 'vue'
 import ApCard from './components/ApCard.vue'
 import SplitBlockedPanel from '@/features/requirement/SplitBlockedPanel.vue'
 import type { AcceptanceItem, ProposedTaskNode, SplitBlock } from '@/types/requirement'
 import type { AgentModelDto } from '@/types/api'
+
+/** 已生成节点的一行：拆票后就在这里指定「谁来做」 */
+export interface SplitNodeRow {
+  nodeId: string
+  /** 该节点已物化的 planned 票 id（有就一起改，别只改 draft） */
+  taskId?: string
+  title: string
+  /** 节点内的票数 */
+  tickets: number
+  /** 覆盖的 AC，形如「AC-1.1 / AC-1.2」；空串 = 没覆盖 */
+  ac: string
+  agent: string
+}
 
 type SplitPhase = 'idle' | 'gate' | 'blocked' | 'proposal' | 'running' | 'planned'
 
@@ -53,6 +67,16 @@ const props = defineProps<{
    */
   plannedNodes?: number
   plannedTickets?: number
+  /**
+   * 已生成节点明细（含当前 Agent）。
+   *
+   * 为什么放在这张卡上：拆票和「谁来做」是同一个决策点。放任务 tab 的话，
+   * 方案页只留一句「去任务补」，人得先切走再回来确认自己拆得对不对。
+   * 但**启动仍然在任务 tab**：开工属于施工段，这张卡只回答「谁做」。
+   */
+  nodeRows?: SplitNodeRow[]
+  /** 需求里的 AC 总数，用来在卡头报「AC 覆盖 x/y」（窄屏把逐行 AC 收起来了） */
+  acTotal?: number
 }>()
 
 const emit = defineEmits<{
@@ -69,7 +93,36 @@ const emit = defineEmits<{
   openSession: [taskId: string]
   /** 去任务 tab 看已生成的执行节点 */
   openTickets: []
+  /** 指定某个节点的执行 Agent（与任务 tab 行内下拉同一套载荷） */
+  setExec: [payload: { nodeId: string; taskId?: string; agent: string; model: string }]
+  /** 全部节点统一 Agent */
+  setGroupExec: [payload: { nodeIds: string[]; agent: string }]
 }>()
+
+const missingAgents = computed(() => (props.nodeRows ?? []).filter((n) => !n.agent).length)
+/** 节点并集覆盖了几条 AC：窄屏不逐行报，收到卡头一行说清 */
+const coveredAcs = computed(() => {
+  const set = new Set<string>()
+  for (const n of props.nodeRows ?? []) {
+    if (!n.ac) continue
+    for (const part of n.ac.split(' / ')) if (part) set.add(part)
+  }
+  return set.size
+})
+
+function onPickNode(e: Event, n: SplitNodeRow) {
+  const agent = (e.target as HTMLSelectElement).value
+  emit('setExec', { nodeId: n.nodeId, taskId: n.taskId, agent, model: '' })
+}
+
+function onPickAll(e: Event) {
+  const el = e.target as HTMLSelectElement
+  const agent = el.value
+  el.value = ''
+  if (!agent) return
+  const nodeIds = (props.nodeRows ?? []).map((n) => n.nodeId)
+  if (nodeIds.length) emit('setGroupExec', { nodeIds, agent })
+}
 
 const headRight = () => {
   if (props.phase === 'planned')
@@ -186,6 +239,52 @@ const idleHint = (): string => {
         <b style="color: var(--text)">{{ plannedNodes ?? 0 }} 个执行节点 · {{ plannedTickets ?? 0 }} 张票</b>。
         节点是一次执行，票是其中的工作量；验收按票核。
       </p>
+
+      <!-- 拆票后就在这儿指定执行 Agent：拆票和「谁来做」是同一个决策点。
+           启动不在这里 —— 开工属于施工段，按钮在「任务」tab。 -->
+      <div v-if="nodeRows?.length" class="npick">
+        <div class="np-h">
+          <span class="np-ht">按节点指定执行 Agent</span>
+          <span class="np-sum">
+            {{ nodeRows.length }} 个节点<template v-if="missingAgents"> · {{ missingAgents }} 个缺</template>
+            <template v-if="acTotal"> · AC 覆盖 {{ coveredAcs }}/{{ acTotal }}</template>
+          </span>
+          <span style="flex: 1" />
+          <label class="np-all">
+            全部设为
+            <select class="agentsel" :disabled="busy" aria-label="全部节点统一 Agent" @change="onPickAll">
+              <option value="">选一项</option>
+              <option v-for="a in catalog" :key="a.id" :value="a.id">{{ a.name }}</option>
+            </select>
+          </label>
+        </div>
+        <ul class="np-list">
+          <li v-for="n in nodeRows" :key="n.nodeId" :class="{ miss: !n.agent }">
+            <span class="np-id">{{ n.nodeId }}</span>
+            <span class="np-t" :title="n.title">{{ n.title }}</span>
+            <span class="np-m">{{ n.tickets }} 张票<template v-if="n.ac"> · {{ n.ac }}</template></span>
+            <select
+              class="agentsel"
+              :value="n.agent || ''"
+              :disabled="busy"
+              :aria-label="`${n.nodeId} 执行 Agent`"
+              @change="onPickNode($event, n)"
+            >
+              <option value="">未指定</option>
+              <option v-for="a in catalog" :key="a.id" :value="a.id">{{ a.name }}</option>
+            </select>
+          </li>
+        </ul>
+        <p class="np-note">
+          <template v-if="missingAgents">还差 {{ missingAgents }} 个节点的执行 Agent。</template>
+          <template v-else>Agent 已齐。</template>
+          选完去「任务」tab 点「确认并开始」——启动属于施工段。
+          <button class="link" type="button" :disabled="busy" @click="emit('openTickets')">
+            去任务 tab →
+          </button>
+        </p>
+      </div>
+
       <div class="splrow">
         <!-- 降为 ghost：「看节点」是去看看，不是下一步该做的事；
              这一步的主按钮在概览页行动区（开工），同屏不摆第二个实心按钮。 -->
@@ -319,6 +418,120 @@ const idleHint = (): string => {
 @keyframes spl-spin {
   to {
     transform: rotate(360deg);
+  }
+}
+/* 拆票后的「谁来做」：一行一节点，Agent 下拉靠右。
+   这张卡在会话流末尾，宽度跟消息一致（不是整页宽），所以不设固定列宽。 */
+.npick {
+  margin: 0 0 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.np-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  background: var(--surface-subtle, transparent);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+  color: var(--text2);
+}
+.np-ht {
+  font-weight: 600;
+  color: var(--text);
+}
+.np-sum {
+  font-size: 11px;
+  color: var(--text3);
+  white-space: nowrap;
+}
+.np-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text3);
+  white-space: nowrap;
+}
+.np-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.np-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 9px;
+  min-width: 0;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.np-list li:last-child {
+  border-bottom: 0;
+}
+.np-list li.miss {
+  background: var(--warn-bg, transparent);
+}
+.np-id {
+  flex: none;
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 11px;
+  color: var(--text3);
+}
+.np-t {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+.np-m {
+  flex: none;
+  font-size: 11px;
+  color: var(--text3);
+  white-space: nowrap;
+}
+.np-note {
+  margin: 0;
+  padding: 7px 9px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text3);
+  background: var(--surface-subtle, transparent);
+}
+@media (max-width: 720px) {
+  /* 窄屏一行一节点：编号 + 标题（省略）+ 下拉。
+     逐行的「票数 · AC」收进卡头那一行 —— 否则一行变三行，6 个节点占掉一整屏。 */
+  .np-h {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .np-sum {
+    flex: 1 1 100%;
+    order: 3;
+    white-space: normal;
+  }
+  .np-list li {
+    flex-wrap: nowrap;
+    gap: 6px;
+    padding: 4px 9px;
+  }
+  .np-t {
+    flex: 1 1 auto;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .np-m {
+    display: none;
+  }
+  .np-list li .agentsel {
+    flex: 0 0 auto;
+    min-width: 92px;
+    max-width: 46%;
   }
 }
 </style>
