@@ -1596,15 +1596,20 @@ const defaultView = computed<ViewKey>(() => {
         </span>
       </div>
 
-      <div v-if="failed" class="sb bad">
-        <span class="dot" />加载失败：{{ failed }}
-        <span class="sp"><button class="link" type="button" @click="load()">重试</button></span>
-      </div>
+      <!-- 三态要占住内容区：失败时只留顶部一条、下面整片空白，人会以为需求没了 -->
+      <template v-if="failed">
+        <div class="cvfail" data-state="error" role="alert">
+          <div class="cvfail-t">读不出这条需求</div>
+          <div class="cvfail-d">{{ failed }}</div>
+          <button class="btn primary" type="button" @click="load()">重试</button>
+        </div>
+      </template>
 
       <template v-else-if="loading">
-        <div class="pad">
-          <div class="sk" style="width: 40%" />
-          <div class="sk" style="width: 70%" />
+        <div class="cvload" data-state="loading" aria-busy="true">
+          <div class="skrow" />
+          <div class="skrow w70" />
+          <div class="skrow" />
         </div>
       </template>
 

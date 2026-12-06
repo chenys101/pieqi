@@ -13,6 +13,9 @@
  */
 
 .ap {
+  /* UI-002：--text3 原值 #8A93A6 在白底只有 3.09:1，而它承载的全是「为什么」的信息
+     （章号、AC 号、耗时）。只在需求页收窄，不动全局 token。 */
+  --text3: #667085;
   --surface: rgb(var(--color-surface));
   --surface-subtle: rgb(var(--color-surface-subtle));
   --surface-muted: rgb(var(--color-surface-muted));
@@ -289,7 +292,11 @@ html[data-theme='dark'] .ap {
   flex: none;
   overflow-x: auto;
 }
+/* UI-001：触控靶。窄屏 44、桌面 32；不靠扩大外观，只给最小可点高度。 */
 .cvtab {
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
   font-size: 12px;
   color: var(--text3);
   padding: 8px 10px;
@@ -528,6 +535,89 @@ html[data-theme='dark'] .ap {
 }
 .asrow[data-state='defaulted'] .asdot {
   background: var(--text3);
+}
+/* UI-004：加载与失败都要占住内容区，且形状与真实内容一致（三行卡） */
+.cvload {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 18px;
+}
+.skrow {
+  height: 54px;
+  border-radius: 9px;
+  background: var(--inset);
+  border: 1px solid var(--border-subtle);
+}
+.skrow.w70 {
+  width: 70%;
+}
+.cvfail {
+  margin: 14px 18px;
+  padding: 14px 16px;
+  border: 1px solid var(--error-border, var(--border-subtle));
+  background: var(--error-bg);
+  border-radius: 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+}
+.cvfail-t {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.cvfail-d {
+  font-size: 12px;
+  color: var(--text2);
+  word-break: break-all;
+}
+.oact .btn,
+.cvact .btn {
+  min-height: 32px;
+}
+.cvside .link {
+  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
+}
+/* 其余小靶一并抬到 32：返回、行内链接、折叠头、ghost 小按钮。
+   纯 inline 的元素 min-height 不生效，必须先转 inline-flex。 */
+.ap .link,
+.ap .tlink,
+.ap .cvfold {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+}
+.ap .btn {
+  min-height: 32px;
+}
+/* 输入区的建议 chip 与发送按钮（最后两个小靶） */
+.cvchip {
+  min-height: 32px;
+}
+.cvsend {
+  min-width: 32px;
+  min-height: 32px;
+}
+@media (max-width: 720px) {
+  .cvtab,
+  .ap .link,
+  .ap .tlink,
+  .ap .cvfold,
+  .ap .btn,
+  .oact .btn,
+  .cvact .btn,
+  .cvside .link,
+  .cvchip,
+  .cvsend {
+    min-height: 44px;
+  }
+  .cvsend {
+    min-width: 44px;
+  }
 }
 .cvside-h {
   padding: 9px 12px;
