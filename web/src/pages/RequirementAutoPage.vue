@@ -1737,7 +1737,7 @@ const defaultView = computed<ViewKey>(() => {
             aria-label="文档与验收标准"
             @click="openDocDrawer($event)"
           >
-            文档
+            <span aria-hidden="true" style="margin-right: 4px">▤</span>文档
           </button>
           <span v-if="view === 'session' && draft" class="cvconv">
             {{ acStat.all }} 条标准 · {{ acStat.pending }} 条未确认

@@ -303,11 +303,20 @@ html[data-theme='dark'] .ap {
   border-bottom: 2px solid transparent;
   white-space: nowrap;
 }
+/* 未选中降一档：底色/字重/颜色三条差异叠加，一眼能分出在哪一页 */
+.cvtabs .cvtab:not(.on) {
+  color: var(--text3);
+  /* 未选中不该有下划线：透明，别留一条灰线冒充选中 */
+  border-bottom-color: transparent;
+}
 .cvtab.on {
   /* 选中=你在看哪；状态=圆点。两者不共用颜色，否则同排会读成两个「当前」 */
   color: var(--text);
   border-bottom-color: var(--accent);
   font-weight: 600;
+  /* 只靠下划线太弱（用户实测看不出在哪一页）⇒ 三重差异：底色 + 字重 + 下划线 */
+  background: var(--inset);
+  border-radius: 7px 7px 0 0;
 }
 /* 段状态圆点：细空心=未处理 / 粗环=处理中 / 实心=已完成。
    形状权重不同（不只靠颜色），灰度也能分。 */
@@ -563,11 +572,14 @@ html[data-theme='dark'] .ap {
   align-self: center;
   height: 32px;
   padding: 0 9px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--surface);
-  font-size: 11.5px;
-  color: var(--text2);
+  /* !important：这个按钮在 .cvtabs 里会被 tab 的按钮样式压掉（实测 border/bg/color 全被覆盖），
+     而它必须与 tab 视觉上区分开，不能靠运气。 */
+  border: 1px solid var(--border-strong) !important;
+  border-radius: 7px !important;
+  background: var(--inset) !important;
+  font-size: 11.5px !important;
+  font-weight: 600;
+  color: var(--text2) !important;
   cursor: pointer;
 }
 /* 右栏的隐藏条件是「窄屏 OR blank」，入口的显隐必须跟同一个条件，
