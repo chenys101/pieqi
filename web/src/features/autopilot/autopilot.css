@@ -297,9 +297,47 @@ html[data-theme='dark'] .ap {
   white-space: nowrap;
 }
 .cvtab.on {
-  color: var(--accent);
+  /* 选中=你在看哪；状态=圆点。两者不共用颜色，否则同排会读成两个「当前」 */
+  color: var(--text);
   border-bottom-color: var(--accent);
   font-weight: 600;
+}
+/* 段状态圆点：细空心=未处理 / 粗环=处理中 / 实心=已完成。
+   形状权重不同（不只靠颜色），灰度也能分。 */
+.cvtab .segdot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-left: 5px;
+  vertical-align: 1px;
+  box-sizing: border-box;
+}
+.cvtab .segdot[data-tone='todo'] {
+  border: 1px solid var(--border-strong);
+}
+.cvtab .segdot[data-tone='doing'] {
+  border: 2.5px solid var(--warning, #b45309);
+}
+.cvtab .segdot[data-tone='done'] {
+  background: var(--success, #1a7f45);
+}
+/* 行动区进内容区后吸顶：内容从卡片下缘滑过，投影收边 */
+.cvact {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+}
+/* `--warn-bg` 是半透明的（rgba 0.07），直接铺在内容上会透出下面的字。
+   卡片要吸顶就必须不透明：底色统一用 surface，色调只由左侧 3px 竖条表达。 */
+.cvact .oact {
+  /* !important：组件的 .oact/.oact.ok 是 scoped 样式（带 data-v 属性），
+     与这里同为 0-3-0 特异性，谁后加载谁赢 —— 吸顶卡必须不透明，不能赌顺序。 */
+  background: var(--surface) !important;
+  border: 1px solid var(--border-subtle);
+  border-left-width: 3px;
+  border-radius: 9px;
+  box-shadow: 0 8px 14px -8px rgba(16, 24, 40, 0.22);
 }
 .cvtab .cn {
   font-size: 10.5px;

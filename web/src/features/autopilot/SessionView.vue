@@ -336,6 +336,11 @@ const composerChips = computed<ApChip[]>(() => {
 <template>
   <div class="conv">
     <div ref="thr" class="cvthr">
+      <!-- 行动区是内容的一部分，不再单独占一条通栏：与消息同宽、滚动时吸顶。
+           一句话只在一个高度出现 —— 顶部不再有第二处报状态。 -->
+      <div v-if="$slots.action" class="cvact">
+        <slot name="action" />
+      </div>
       <!-- 规划会话：四章都该在这一条会话里推进。没有它的时候，下面那四段模板
            就是全部内容 —— 用户只能对着模板猜从哪开口。 -->
       <div class="plancard" :class="{ live: !!planSession }">

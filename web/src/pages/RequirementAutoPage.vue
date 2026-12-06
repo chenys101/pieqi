@@ -10,7 +10,7 @@
 //   · 拆票走 suggest + confirm（能出票的只有这条链；draft 那条还没有生成引擎）；
 //   · 后端还没有的（规划会话载体、合并/发布端点）→ 界面如实降级并标出来源，不补默认值。
 import '@/features/autopilot/autopilot.css'
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useNotificationStore } from '@/stores/notification'
 import { useAgentStore } from '@/stores/agent'
@@ -34,9 +34,7 @@ import type {
 } from '@/types/requirement'
 import type { Task } from '@/types/task'
 import ApSplitCard from '@/features/autopilot/ApSplitCard.vue'
-import ApReadyBanner from '@/features/autopilot/components/ApReadyBanner.vue'
 import ApStageBar from '@/features/autopilot/components/ApStageBar.vue'
-import ApStageRail from '@/features/autopilot/components/ApStageRail.vue'
 import ApOverviewAction from '@/features/autopilot/components/ApOverviewAction.vue'
 import DeliveryView from '@/features/autopilot/DeliveryView.vue'
 import DocView from '@/features/autopilot/DocView.vue'
@@ -61,7 +59,6 @@ import {
   buildPlanTrace,
   buildStages,
   buildTickets,
-  CHAPTERS,
   chapterDef,
   currentStage,
   delivery,
@@ -439,8 +436,18 @@ const view = computed<ViewKey>(() => {
   const v = String(route.query.v || '')
   if (v === 'doc' || v === 'tickets' || v === 'spec' || v === 'delivery') return v
   if (route.query.t) return 'ticket'
-  return 'session'
+  // 没带落点时，进「最需要你介入」的那一段（方案 / 任务 / 交付）
+  return defaultView.value
 })
+
+/** 「去指定」：票还没物化时任务 tab 是空的，只能把人送到拆票卡里逐票指派 */
+function focusAssign() {
+  if (view.value !== 'session') go('session')
+  nextTick(() => {
+    const el = document.querySelector('.spb')
+    if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  })
+}
 
 function go(v: ViewKey, extra: Record<string, string> = {}) {
   router.replace({ query: { ...(v === 'session' ? {} : { v }), ...extra } })
@@ -568,23 +575,7 @@ const syncSig = ref('')
 
 /** 四章都落盘了 —— 只说明文档写完，不代表已经有节点 */
 const docsReady = computed(() => docs.value.length > 0 && docs.value.every((d) => d.exists))
-/** 第一个没写的章，给「文档还没齐」那档文案用 */
-const missingChapter = computed(() => {
-  const i = docs.value.findIndex((d) => !d.exists)
-  if (i < 0) return ''
-  const c = CHAPTERS[i]
-  return c ? `第 ${i + 1} 章 ${c.label}` : ''
-})
 const draftNodeCount = computed(() => nodes.value.length)
-const runningTicketCount = computed(
-  () => activeWorkTasks.value.filter((t) => t.status === 'running' || t.status === 'waiting_input').length,
-)
-// planned 也算排队：物化出来但还没启动的票就是这个状态，漏了它横幅会写成「票已生成」，
-// 而实际上有一批票在等依赖 —— 那是最该让人看见的信息。
-const queuedTicketCount = computed(
-  () => activeWorkTasks.value.filter((t) => t.status === 'pending' || t.status === 'planned').length,
-)
-const failedTicketCount = computed(() => activeWorkTasks.value.filter((t) => t.status === 'failed').length)
 /** 只要派过活（哪怕全失败），横幅就不该再说「还没派活」 */
 const dispatchedTicketCount = computed(() => activeWorkTasks.value.length)
 
@@ -649,19 +640,6 @@ const bannerState = computed<
   if (docsReady.value) return 'importing' // 还没跑过同步：这一档几乎是过场，但比空白好
   if (planTask.value && RUNNING_STATUS.includes(planTask.value.status)) return 'writing'
   return null
-})
-
-/**
- * 概览页阶段轨的态。与 bannerState 同源（页面是唯一数据源），只做两侧语义映射：
- * `parsefail` 归到 blocked（出票段过不去），`started` 归到 running（票已经派出去）。
- */
-const railState = computed<'writing' | 'ready' | 'blocked' | 'running' | 'failed'>(() => {
-  const b = bannerState.value
-  if (b === 'startfail') return 'failed'
-  if (b === 'started') return 'running'
-  if (b === 'ready') return publishBlocked.value.length ? 'blocked' : 'ready'
-  if (b === 'parsefail') return 'blocked'
-  return 'writing'
 })
 
 /**
@@ -757,6 +735,31 @@ const blockers = computed(() => selfCheckBlockers(checks.value))
 /** 后端门禁（PublishBlockers）。null 与「缺失」在界面上都等于没有阻断 */
 const publishBlocked = computed(() => plan.value?.publish_blocked ?? [])
 
+type SegTone = 'todo' | 'doing' | 'done'
+/** 状态词只给读屏与 tooltip；视觉上只有圆点（用户明确要求不要中文描述） */
+const TONE_TEXT: Record<SegTone, string> = { todo: '未处理', doing: '处理中', done: '已完成' }
+/**
+ * 三段状态：方案 / 施工 / 交付。tab 是唯一载体，别再长出第二条轨。
+ *
+ * 判据只用两样东西：需求状态 + 票与 AC 的完成度。不要在这里叠加「有没有开过会」
+ * 这类间接信号 —— 两套判据必然漂移（ADR-0021 的教训）。
+ */
+const segTones = computed<[SegTone, SegTone, SegTone]>(() => {
+  const st = req.value?.status
+  const c = counts.value
+  const ac = acStat.value
+  if (st === 'done') return ['done', 'done', 'done']
+  const planDone = docsDone.value >= 4 && c.total > 0
+  if (st === 'active') {
+    const buildDone = c.total > 0 && c.done + c.cancelled >= c.total
+    const build: SegTone = buildDone ? 'done' : 'doing'
+    const deliver: SegTone = buildDone ? (ac.all > 0 && ac.ok >= ac.all ? 'done' : 'doing') : 'todo'
+    return ['done', build, deliver]
+  }
+  const planDoing = docsDone.value > 0 || draftNodeCount.value > 0
+  return [planDone ? 'done' : planDoing ? 'doing' : 'todo', 'todo', 'todo']
+})
+
 /**
  * 仓库体检的未通过项（P0-4）。
  *
@@ -782,9 +785,9 @@ const stages = computed(() =>
     stage: stage.value,
     assertions: draft.value?.assertions,
     nodes: nodes.value,
-    // 只有**物化出真实执行会话**之后才进执行段：计划里有 6 张票不等于已经在跑，
-    // 否则阶段条会在没人开始执行时写「执行 0/6」，读起来像卡住了。
-    tickets: tickets.value.some((t) => t.id) ? { total: counts.value.total, done: counts.value.done } : undefined,
+    // 不传 tickets：这一条只报**文档章**（5 章）。执行进度归「任务」tab 的段状态，
+    // 两处都报就又是一个「当前」——轨删掉之后这条尤其要守。
+
   }),
 )
 const groupSummary = computed(() => {
@@ -1521,12 +1524,6 @@ function closeMore() {
   if (moreRef.value) moreRef.value.open = false
 }
 
-/** 阶段轨点段：定方案→需求文档、施工→任务、验收合并→交付；出票段留在概览 */
-function onRailGo(page: 'doc' | 'tickets' | 'delivery' | 'session') {
-  if (page === 'session') return
-  go(page)
-}
-
 /** 规划记录里点「看会话」：那条会话（拆分 / AC 起草）自己的原文页 */
 function openSession(taskId: string) {
   router.push(`/sessions/${taskId}`)
@@ -1540,15 +1537,27 @@ watch(
 onMounted(readSeen)
 
 const tabs = computed(() => {
-  const openIssues = (req.value?.issues ?? []).filter((i) => i.status !== 'resolved').length
-  const list: { key: ViewKey; label: string; badge?: string }[] = [
-    { key: 'session', label: '概览' },
-    { key: 'doc', label: '需求文档', badge: acStat.value.all ? String(acStat.value.all) : undefined },
-    { key: 'tickets', label: '任务', badge: counts.value.total ? String(counts.value.total) : undefined },
-    { key: 'delivery', label: '交付', badge: openIssues ? String(openIssues) : undefined },
+  const [plan, build, deliver] = segTones.value
+  const list: { key: ViewKey; label: string; tone?: SegTone }[] = [
+    { key: 'session', label: '方案', tone: plan },
+    { key: 'doc', label: '需求文档' },
+    { key: 'tickets', label: '任务', tone: build },
+    { key: 'delivery', label: '交付', tone: deliver },
     { key: 'spec', label: '说明' },
   ]
   return list
+})
+
+/**
+ * 进需求时默认落在「最需要你介入」的那一段。
+ * 判据与 segTones 同源：方案没收口 → 方案；施工没收口 → 任务；其余 → 交付。
+ * 带 ?v= 进来（分享链接、返回上一页）时不抢用户的落点。
+ */
+const defaultView = computed<ViewKey>(() => {
+  const [plan, build] = segTones.value
+  if (plan !== 'done') return 'session'
+  if (build !== 'done') return 'tickets'
+  return 'delivery'
 })
 </script>
 
@@ -1609,58 +1618,8 @@ const tabs = computed(() => {
           </span>
         </div>
 
-        <!-- 就绪横幅：四章 → 节点这一跳的状态。放在标签页之上，因为「下一步」属于整条
-             需求；放在某个 tab 里就等于要求用户先猜到去哪个 tab 找。 -->
-        <!-- 概览页零横幅：态势由阶段轨报，动作就在轨正下方的行动区。
-             一句话不在两个高度各说一遍 —— 这是这一版信息架构的核心决定。 -->
-        <template v-if="view === 'session'">
-          <ApStageRail
-            v-if="!inherited && !blank && bannerState"
-            :state="railState"
-            :docs-done="docsDone"
-            :docs-total="4"
-            :nodes="draftNodeCount"
-            :tickets="draftTicketCount"
-            :running="runningTicketCount"
-            :queued="queuedTicketCount"
-            :failed="failedTicketCount"
-            :ac-total="acStat.all"
-            :ac-done="acStat.ok"
-            :blocked-count="publishBlocked.length"
-            @go="onRailGo"
-          />
-          <ApOverviewAction
-            v-if="actionState"
-            :state="actionState"
-            :nodes="draftNodeCount"
-            :tickets="draftTicketCount"
-            :blockers="publishBlocked"
-            :fail-step="startFailStep"
-            :steps="startSteps"
-            :busy="busy || syncBusy"
-            :preferred-agent="agentStore.defaultAgent"
-            :missing-agent-count="missingExecAgentCount"
-            @start="confirmAndStart"
-            @retry="confirmAndStart"
-            @open-doc="openDocFile('tasks.md')"
-            @open-settings="router.push('/settings')"
-            @open-tickets="go('tickets')"
-            @dismiss="receiptOpen = false"
-          />
-        </template>
-
-        <!-- 非概览 tab 看不到轨，才用一条兜底提示：只报一句话 + 回概览，恒无主按钮 -->
-        <ApReadyBanner
-          v-else-if="bannerState"
-          mode="hint"
-          :state="bannerState"
-          :chapter-label="missingChapter"
-          :nodes="draftNodeCount"
-          :tickets="draftTicketCount"
-          :fail-step="startFailStep"
-          @overview="go('session')"
-        />
-
+        <!-- 态势不再单开一条轨：三段状态由 tab 上的圆点承担（方案 / 任务 / 交付），
+             章条只报文档章。一句话不在两个高度各说一遍。 -->
         <!-- 继承来的规划没有章可指：bar 会写「Intent 当前 · 0 条」，
              而实际上 8 条标准已定、7 张票待确认。宁可不出这条 bar。 -->
         <ApStageBar v-if="!inherited && !blank" :items="stages" />
@@ -1670,10 +1629,12 @@ const tabs = computed(() => {
             :key="t.key"
             class="cvtab"
             :class="{ on: view === t.key || (view === 'ticket' && t.key === 'tickets') }"
+            :data-tone="t.tone"
+            :aria-label="t.tone ? `${t.label} ${TONE_TEXT[t.tone]}` : t.label"
             type="button"
             @click="go(t.key)"
           >
-            {{ t.label }}<span v-if="t.badge" class="cn">{{ t.badge }}</span>
+            {{ t.label }}<span v-if="t.tone" class="segdot" :data-tone="t.tone" aria-hidden="true" />
           </button>
           <span v-if="view === 'session' && draft" class="cvconv">
             {{ acStat.all }} 条标准 · {{ acStat.pending }} 条未确认
@@ -1724,6 +1685,27 @@ const tabs = computed(() => {
           @update:plan-agent="planAgent = $event"
           @update:plan-model="planModel = $event"
         >
+          <template #action>
+            <ApOverviewAction
+              v-if="actionState"
+              :state="actionState"
+              :nodes="draftNodeCount"
+              :tickets="draftTicketCount"
+              :blockers="publishBlocked"
+              :fail-step="startFailStep"
+              :steps="startSteps"
+              :busy="busy || syncBusy"
+              :preferred-agent="agentStore.defaultAgent"
+              :missing-agent-count="missingExecAgentCount"
+              @start="confirmAndStart"
+              @retry="confirmAndStart"
+              @open-doc="openDocFile('tasks.md')"
+              @open-settings="router.push('/settings')"
+              @open-tickets="go('tickets')"
+              @assign="focusAssign"
+              @dismiss="receiptOpen = false"
+            />
+          </template>
           <template #split>
             <ApSplitCard
               v-model:agent="splitAgent"

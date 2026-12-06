@@ -47,6 +47,7 @@ const emit = defineEmits<{
   openSettings: []
   dismiss: []
   openTickets: []
+  assign: []
 }>()
 
 const tone = computed(() => {
@@ -74,7 +75,7 @@ const startBlocked = computed(() => props.state === 'ready' && missingAgents.val
 const line2 = computed(() => {
   if (props.state === 'startfail') return '重试只重跑这一步，前几步不重复执行'
   if (props.state === 'ready' && missingAgents.value > 0) {
-    return `${missingAgents.value} 张票缺执行 Agent · 去任务补`
+    return `${missingAgents.value} 张票缺执行 Agent · 在下面逐票指定`
   }
   if (props.state === 'ready' && props.preferredAgent) {
     return `执行 Agent 默认首选 ${props.preferredAgent} · 去任务改单票`
@@ -105,8 +106,13 @@ function splitBlocker(text: string): { human: string; code: string } {
         <template v-if="line2IsTicketsLink">
           <template v-if="missingAgents > 0">{{ missingAgents }} 张票缺执行 Agent · </template>
           <template v-else>执行 Agent 默认首选 <b class="pref">{{ preferredAgent }}</b> · </template>
-          <button class="tlink" type="button" data-testid="overview-to-tickets" @click="emit('openTickets')">
-            {{ missingAgents > 0 ? '去任务补' : '去任务改单票' }}
+          <button
+            class="tlink"
+            type="button"
+            :data-testid="missingAgents > 0 ? 'overview-to-assign' : 'overview-to-tickets'"
+            @click="missingAgents > 0 ? emit('assign') : emit('openTickets')"
+          >
+            {{ missingAgents > 0 ? '去指定' : '去任务改单票' }}
           </button>
         </template>
         <template v-else>{{ line2 }}</template>
