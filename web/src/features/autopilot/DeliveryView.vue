@@ -252,15 +252,18 @@ function submitIssue() {
             </div>
             <ul>
               <li v-for="m in visibleMissing" :key="m.id">
-                <input
-                  type="checkbox"
-                  class="cb"
-                  :checked="selected.has(m.id)"
-                  :aria-label="`选择 ${m.id}`"
-                  @change="toggle(m.id)"
-                />
-                <span class="mid">{{ m.id }}</span>
-                <span class="mtx" :title="m.text">{{ m.text || '（需求文档里没有这一条的正文）' }}</span>
+                <!-- 整行是 label：13×13 的勾选框在手机上点不中，命中区要盖住整行 -->
+                <label class="cbrow">
+                  <input
+                    type="checkbox"
+                    class="cb"
+                    :checked="selected.has(m.id)"
+                    :aria-label="`选择 ${m.id}`"
+                    @change="toggle(m.id)"
+                  />
+                  <span class="mid">{{ m.id }}</span>
+                  <span class="mtx" :title="m.text">{{ m.text || '（需求文档里没有这一条的正文）' }}</span>
+                </label>
               </li>
             </ul>
             <button v-if="missingRows.length > PREVIEW" class="link more" type="button" @click="expanded = !expanded">
@@ -517,6 +520,25 @@ function submitIssue() {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+/* 勾选框那一行：整行可点（label 包住 input），窄屏补到 44 高 */
+.cbrow {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  gap: 8px;
+  align-items: baseline;
+  cursor: pointer;
+}
+@media (max-width: 720px) {
+  .cbrow {
+    min-height: 44px;
+    align-items: center;
+  }
+  /* 「合完后回收已合入的 worktree」这类整行勾选也一样，label 高 18 点不中 */
+  .chk {
+    min-height: 44px;
+  }
 }
 .miss .more {
   margin: 2px 0 0;

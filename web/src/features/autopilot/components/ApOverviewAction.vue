@@ -58,9 +58,14 @@ const tone = computed(() => {
   return 'you'
 })
 
+const missingAgents = computed(() => Math.max(0, props.missingAgentCount ?? 0))
+
 const line1 = computed(() => {
   switch (props.state) {
     case 'ready':
+      // 缺 Agent 时主按钮是禁用的（见 startBlocked）——这时不能再写「可开工」：
+      // 窄屏把第二行隐藏了，原因只剩这一行能承载，否则人看到「可开工」却点不动、也没原因。
+      if (missingAgents.value > 0) return `还差 ${missingAgents.value} 张票的执行 Agent`
       return `可开工 · ${props.nodes ?? 0} 个节点 / ${props.tickets ?? 0} 张票`
     case 'blocked':
       return `有 ${(props.blockers || []).length || 1} 项默认要你确认`
@@ -71,15 +76,13 @@ const line1 = computed(() => {
   }
 })
 
-const missingAgents = computed(() => Math.max(0, props.missingAgentCount ?? 0))
 const startBlocked = computed(() => props.state === 'ready' && missingAgents.value > 0)
 
 const line2 = computed(() => {
   if (props.state === 'startfail') return '重试只重跑这一步，前几步不重复执行'
   if (props.state === 'ready' && missingAgents.value > 0) {
-    return props.onTicketsPage
-      ? `${missingAgents.value} 张票缺执行 Agent · 在下面每行右侧指定`
-      : `${missingAgents.value} 张票缺执行 Agent · 去任务补`
+    // 票数已经在第一行说了（「还差 N 张票的执行 Agent」），这里只说去哪儿补
+    return props.onTicketsPage ? '在下面每行右侧指定' : '去任务补'
   }
   if (props.state === 'ready' && props.preferredAgent) {
     return props.onTicketsPage
@@ -113,8 +116,7 @@ function splitBlocker(text: string): { human: string; code: string } {
       <div class="l1">{{ line1 }}</div>
       <div v-if="line2" class="l2">
         <template v-if="line2IsTicketsLink">
-          <template v-if="missingAgents > 0">{{ missingAgents }} 张票缺执行 Agent · </template>
-          <template v-else>执行 Agent 默认首选 <b class="pref">{{ preferredAgent }}</b> · </template>
+          <template v-if="missingAgents === 0">执行 Agent 默认首选 <b class="pref">{{ preferredAgent }}</b> · </template>
           <button
             class="tlink"
             type="button"

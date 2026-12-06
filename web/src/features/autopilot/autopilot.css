@@ -2606,3 +2606,41 @@ table.ac code,
     max-width: none !important;
   }
 }
+
+/* ── 表单控件触控靶（第十二轮 · UI-022）────────────────────────────────
+   前几轮只把 button / a 抬到 44，select / checkbox / summary / 输入框
+   从未纳入扫描，于是 65 个 select 停在 23px、AC 勾选框停在 13×13。
+   覆盖按「控件类型」扫，别只按上次量到的选择器补。 */
+@media (max-width: 720px) {
+  .ap select,
+  .ap textarea,
+  .ap input:not([type='checkbox']):not([type='radio']),
+  .ap summary {
+    min-height: 44px;
+  }
+  /* select 的默认垂直居中靠的是原生控件，显式高度后仍居中；但行内 padding 太小会贴边 */
+  .ap select {
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+  /* ⋯ 只有 11px 宽：视觉保持小图标，命中区补到 44 */
+  .ap-top .apmore > summary {
+    min-width: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  /* 票行里的三个选择器：抬到 44 后占满一行，别被 max-width 挤成半截 */
+  .trow .tm select {
+    max-width: 100%;
+  }
+}
+
+/* ≤360 取消吸顶（UI-023 方案 B）：320×568 时吸顶卡占可视内容 37.9%（任务页 52.7%），
+   滚不动也看不全。这一档改成随内容滚动 —— 主按钮就在第一屏，不需要一直钉着。 */
+@media (max-width: 360px) {
+  .cvact,
+  .cvact-page {
+    position: static;
+  }
+}

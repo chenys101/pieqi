@@ -239,13 +239,18 @@ function onPick(key: string) {
 /* 吸底区会盖住上文：切章后要滚到底，焦点卡才落在吸底区上方。
    停在顶部等于把刚收到的那张卡藏在吸底区下面（v5 验收卡整张不可见就是这么来的）。 */
 const thr = ref<HTMLElement>()
+let firstScroll = true
 function toBottom() {
   nextTick(() => {
     const el = thr.value
     if (!el) return
     /* 继承来的规划是**一条记录**，要按时间从头读：滚到底等于把「提交需求」和
        「这些记录哪来的」一起藏掉，那一屏只剩过程行，还是像「什么都没有」。 */
-    el.scrollTop = props.inherited ? 0 : el.scrollHeight
+    /* ≤360 行动卡不再吸顶（autopilot.css）：首屏滚到底会把「确认并开始」整块藏掉，
+       所以这一档首屏回顶 —— 只做一次，中途发消息仍然跟到最新。 */
+    const noSticky = typeof window !== 'undefined' && window.matchMedia('(max-width: 360px)').matches
+    el.scrollTop = props.inherited || (firstScroll && noSticky) ? 0 : el.scrollHeight
+    firstScroll = false
   })
 }
 watch(() => [props.stage, ask.value?.id, props.changePoints.length], toBottom, { immediate: true })
@@ -321,14 +326,15 @@ const composerPlaceholder = computed(() => {
 })
 
 const composerChips = computed<ApChip[]>(() => {
+  // ★ 每颗 chip 必须有 fill：ApComposer 只负责 emit('chip')，而这里没有 @chip 监听者
+  //   （只监听 @send）—— 没有 fill 的 chip 点了就是一个字都不变的死控件。
   if (props.stage === 'split') {
-    // 「可以开始」是颗假 chip：它只 emit chip 事件、没有任何监听者。留着就是让用户点空。
-    return [{ label: '@ 改动点 1', fill: '@ 改动点 1 ' }, { label: '拆细一点' }]
+    return [{ label: '@ 改动点 1', fill: '@ 改动点 1 ' }, { label: '拆细一点', fill: '拆细一点：' }]
   }
-  if (props.stage === 'design') return [{ label: '先说代价' }, { label: '都可以' }]
+  if (props.stage === 'design') return [{ label: '先说代价', fill: '先说代价：' }, { label: '都可以', fill: '都可以，按你的建议' }]
   if (props.stage === 'requirement') {
     const p = props.acRows.find((r) => r.state === 'pending')
-    return p ? [{ label: `@ ${p.id}`, fill: `@ ${p.id} ` }, { label: '按默认就行' }] : [{ label: '按默认就行' }]
+    return p ? [{ label: `@ ${p.id}`, fill: `@ ${p.id} ` }, { label: '按默认就行', fill: '按默认就行' }] : [{ label: '按默认就行', fill: '按默认就行' }]
   }
   return [{ label: '@ 第 1 条', fill: '@ 第 1 条 ' }, { label: '这次不做什么', fill: '这次不做：' }]
 })
