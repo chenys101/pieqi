@@ -235,9 +235,9 @@ const headRight = () => {
           <template v-if="missingAgents && preferredName">
             {{ missingAgents }} 个节点没单独指定，按默认 {{ preferredName }} 跑。
           </template>
-          <template v-else-if="missingAgents">还没定执行 Agent，先去任务页指定。</template>
+          <template v-else-if="missingAgents">还没定执行 Agent，去任务页指定。</template>
           <template v-else>执行 Agent 都定了。</template>
-          去任务页启动开发。
+          <!-- 不再复述「去任务页启动开发」：那句话就是下面那颗按钮的标签 -->
         </p>
       </div>
 

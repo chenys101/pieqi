@@ -486,7 +486,6 @@ const composerChips = computed<ApChip[]>(() => {
             />
             <ChapterSplit
               v-else
-              :change-points="changePoints"
               :checks="checks"
               :blockers="blockers"
               :publish-blocked="publishBlocked"
