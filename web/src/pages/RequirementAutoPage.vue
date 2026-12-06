@@ -1633,6 +1633,9 @@ const defaultView = computed<ViewKey>(() => {
           >
             {{ t.label }}<span v-if="t.tone" class="segdot" :data-tone="t.tone" aria-hidden="true" />
           </button>
+          <!-- 右栏在窄屏隐藏（它会挤成竖排），入口跟着消失 ⇒ 文档与 AC 够不到。
+               这里补一个窄屏专用入口，桌面仍只由右栏提供，不用两处。 -->
+          <button class="cvtab cvside-open" type="button" @click="docDrawer = true">文档</button>
           <span v-if="view === 'session' && draft" class="cvconv">
             {{ acStat.all }} 条标准 · {{ acStat.pending }} 条未确认
           </span>

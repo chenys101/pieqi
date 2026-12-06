@@ -536,6 +536,16 @@ html[data-theme='dark'] .ap {
 .asrow[data-state='defaulted'] .asdot {
   background: var(--text3);
 }
+/* 窄屏专用入口：桌面有右栏，不需要第二个入口（同一条结论不摆两处） */
+.cvside-open {
+  display: none;
+  margin-left: auto;
+}
+@media (max-width: 820px) {
+  .cvside-open {
+    display: inline-flex;
+  }
+}
 /* 文档与 AC 抽屉：从右侧滑出，盖住内容但不改布局（tab 里那一格腾给「任务」） */
 .apdrawer {
   position: fixed;
