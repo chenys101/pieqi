@@ -79,6 +79,8 @@ const props = defineProps<{
    * 任务 tab 只负责执行。条件窄：前 3 章点它会报「tasks.md 不存在」。
    */
   canImportTasks?: boolean
+  /** tasks.md 已存在（用于「按文档重新生成」：节点已在、文档又改了时还有路可走） */
+  canResync?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -245,9 +247,23 @@ const headRight = () => {
         <button class="btn ghost sm" type="button" :disabled="busy" @click="emit('openTickets')">
           {{ started ? '去任务页看进度' : '去任务页启动开发' }}
         </button>
+        <!-- 改拆法＝回会话改 tasks.md，然后按文档重来一次。文档没变时服务端什么都不写。 -->
+        <button
+          v-if="canResync"
+          class="btn text"
+          type="button"
+          data-testid="resync-tasks"
+          :disabled="busy"
+          @click="emit('importTasks')"
+        >
+          按 tasks.md 重新生成
+        </button>
       </div>
-      <p style="margin: 6px 0 0; font-size: 11.5px; color: var(--text3); line-height: 1.6">
-        改拆法请回规划会话改 <code>tasks.md</code>，再回来「重新生成」；这里不提供单独改票的入口。
+      <p
+        v-if="canResync"
+        style="margin: 6px 0 0; font-size: 11.5px; color: var(--text3); line-height: 1.6"
+      >
+        改拆法请回规划会话改 <code>tasks.md</code>，回来点「按 tasks.md 重新生成」；这里不提供单独改票的入口。
       </p>
     </template>
 

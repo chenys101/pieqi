@@ -1212,6 +1212,8 @@ async function importAcceptance() {
 }
 
 /** 第 4 章产物在、系统里还没有执行节点 —— 这时「按文档生成节点」才有意义 */
+/** tasks.md 是否已落盘：节点已在、文档又改过时，「按文档重新生成」要能点 */
+const hasTasksDoc = computed(() => docs.value.some((d) => d.name === 'tasks.md' && d.exists))
 const canImportTasks = computed(
   () =>
     docs.value.some((d) => d.name === 'tasks.md' && d.exists) &&
@@ -1759,6 +1761,7 @@ const defaultView = computed<ViewKey>(() => {
               :preferred-agent="preferredAgentName"
               :started="workStarted"
               :can-import-tasks="canImportTasks"
+              :can-resync="hasTasksDoc"
               @draft="runDraftAcceptance"
               @save="onPolishSave"
               @discard="discardProposal"
