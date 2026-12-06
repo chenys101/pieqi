@@ -247,9 +247,11 @@ const headRight = () => {
         <button class="btn ghost sm" type="button" :disabled="busy" @click="emit('openTickets')">
           {{ started ? '去任务页看进度' : '去任务页启动开发' }}
         </button>
-        <!-- 改拆法＝回会话改 tasks.md，然后按文档重来一次。文档没变时服务端什么都不写。 -->
+        <!-- 改拆法＝回会话改 tasks.md，然后按文档重来一次。文档没变时服务端什么都不写。
+             开工之后不再给这颗按钮：sync-docs 只改 draft、不动在跑的票，
+             点下去只会让方案与执行对不上（方案 5 个节点、任务 6 张票）。 -->
         <button
-          v-if="canResync"
+          v-if="canResync && !started"
           class="btn text"
           type="button"
           data-testid="resync-tasks"
@@ -260,7 +262,7 @@ const headRight = () => {
         </button>
       </div>
       <p
-        v-if="canResync"
+        v-if="canResync && !started"
         style="margin: 6px 0 0; font-size: 11.5px; color: var(--text3); line-height: 1.6"
       >
         改拆法请回规划会话改 <code>tasks.md</code>，回来点「按 tasks.md 重新生成」；这里不提供单独改票的入口。
