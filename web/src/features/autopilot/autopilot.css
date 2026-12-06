@@ -573,7 +573,9 @@ html[data-theme='dark'] .ap {
   .cvside-open {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     height: 44px;
+    min-width: 44px;
     padding: 0 12px;
   }
 }
@@ -694,6 +696,40 @@ html[data-theme='dark'] .ap {
 .cvsend {
   min-width: 32px;
   min-height: 32px;
+}
+/* 判据：吸顶元素占可视内容 ≤25%。窄屏行动卡原 183px（34.6%），
+   靠「去掉图标 + 标题单行截断 + 次要按钮收进主按钮旁」收到两行。 */
+@media (max-width: 720px) {
+  .cvact .oact {
+    gap: 6px 8px;
+    padding: 8px 10px;
+  }
+  .cvact .oact .ic {
+    display: none;
+  }
+  .cvact .oact .l1 {
+    flex: 1 1 100%;
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* 窄屏不要第二行：它承载的是「去任务改单票」，而「任务」tab 就在同一屏顶部 */
+  .cvact .oact .l2 {
+    display: none;
+  }
+  /* 主按钮在窄屏要够 44 —— .btn 自带 height 会压过 min-height，这里显式抬高 */
+  .cvact .oact .ac .btn {
+    min-height: 44px;
+  }
+  .cvact .oact .ac {
+    flex: 1 1 100%;
+    justify-content: flex-end;
+  }
+  /* 「看 tasks.md」在窄屏收进抽屉/右栏，不占卡内一行 */
+  .cvact .oact .ac .btn.text {
+    display: none;
+  }
 }
 @media (max-width: 720px) {
   .cvtab,
