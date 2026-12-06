@@ -63,9 +63,9 @@ const missingAgents = computed(() => Math.max(0, props.missingAgentCount ?? 0))
 const line1 = computed(() => {
   switch (props.state) {
     case 'ready':
-      // 缺 Agent 时主按钮是禁用的（见 startBlocked）——这时不能再写「可开工」：
-      // 窄屏把第二行隐藏了，原因只剩这一行能承载，否则人看到「可开工」却点不动、也没原因。
-      if (missingAgents.value > 0) return `还差 ${missingAgents.value} 张票的执行 Agent`
+      // 没逐个指定不算拦路：`POST /plan/start` 里 materialize 之后会
+      // `fillPlannedAgent` 按启用列表首位补齐。只有**一个默认都没有**时才真的开不了。
+      if (startBlocked.value) return '没有可用的执行 Agent'
       return `可开工 · ${props.nodes ?? 0} 个节点 / ${props.tickets ?? 0} 张票`
     case 'blocked':
       return `有 ${(props.blockers || []).length || 1} 项默认要你确认`
@@ -76,13 +76,24 @@ const line1 = computed(() => {
   }
 })
 
-const startBlocked = computed(() => props.state === 'ready' && missingAgents.value > 0)
+/**
+ * 只有「一个默认 Agent 都没有」才算拦路。
+ *
+ * 上一版按 missingAgents > 0 直接禁用，等于让用户逐票点 6 次下拉去做后端
+ * 本来就会做的事（fillPlannedAgent）；而且禁用理由「还差 N 张票」和「按默认跑」
+ * 互相矛盾。
+ */
+const startBlocked = computed(
+  () => props.state === 'ready' && missingAgents.value > 0 && !props.preferredAgent,
+)
 
 const line2 = computed(() => {
   if (props.state === 'startfail') return '重试只重跑这一步，前几步不重复执行'
-  if (props.state === 'ready' && missingAgents.value > 0) {
-    // 票数已经在第一行说了（「还差 N 张票的执行 Agent」），这里只说去哪儿补
-    return props.onTicketsPage ? '在下面每行右侧指定' : '去任务补'
+  if (props.state === 'ready' && startBlocked.value) return '先去设置页启用一个 Agent'
+  if (props.state === 'ready' && missingAgents.value > 0 && props.preferredAgent) {
+    return props.onTicketsPage
+      ? `${missingAgents.value} 张票没指定 · 按默认 ${props.preferredAgent} 跑，可在下面每行改`
+      : `${missingAgents.value} 张票没指定 · 按默认 ${props.preferredAgent} 跑`
   }
   if (props.state === 'ready' && props.preferredAgent) {
     return props.onTicketsPage
@@ -93,10 +104,7 @@ const line2 = computed(() => {
 })
 
 const line2IsTicketsLink = computed(
-  () =>
-    props.state === 'ready' &&
-    !props.onTicketsPage &&
-    (!!props.preferredAgent || missingAgents.value > 0),
+  () => props.state === 'ready' && !props.onTicketsPage && !!props.preferredAgent,
 )
 
 /** 后端码（`assumption needs accepted_risk` 这类）在文案里出现时弱化处理 */
@@ -116,14 +124,15 @@ function splitBlocker(text: string): { human: string; code: string } {
       <div class="l1">{{ line1 }}</div>
       <div v-if="line2" class="l2">
         <template v-if="line2IsTicketsLink">
-          <template v-if="missingAgents === 0">执行 Agent 默认首选 <b class="pref">{{ preferredAgent }}</b> · </template>
+          <template v-if="missingAgents > 0">{{ missingAgents }} 张票没指定 · 按默认 <b class="pref">{{ preferredAgent }}</b> 跑 · </template>
+          <template v-else>执行 Agent 默认首选 <b class="pref">{{ preferredAgent }}</b> · </template>
           <button
             class="tlink"
             type="button"
             data-testid="overview-to-tickets"
             @click="emit('openTickets')"
           >
-            {{ missingAgents > 0 ? '去任务补' : '去任务改单票' }}
+            去任务改单票
           </button>
         </template>
         <template v-else>{{ line2 }}</template>
@@ -140,8 +149,8 @@ function splitBlocker(text: string): { human: string; code: string } {
           @click="emit('start')"
         >
           <!-- 禁用的按钮不能还叫「确认并开始」：不做事的东西不叫「可以开始」
-               （START-ACTION-DESIGN §原则 3）。原因在第一行（窄屏）或第二行（桌面）。 -->
-          {{ busy ? '正在开工…' : startBlocked ? '补齐后可开始' : '确认并开始' }}
+               （START-ACTION-DESIGN §原则 3）。只有「一个默认 Agent 都没有」才会走到这里。 -->
+          {{ busy ? '正在开工…' : startBlocked ? '先去启用 Agent' : '确认并开始' }}
         </button>
         <button class="btn text" type="button" @click="emit('openDoc')">看 tasks.md</button>
       </template>

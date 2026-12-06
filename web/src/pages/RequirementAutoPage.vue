@@ -192,6 +192,12 @@ const splitModel = ref('')
 const planAgent = ref('')
 const planModel = ref('')
 const catalog = computed(() => agentStore.catalog)
+/** 首选 Agent 的显示名：设置页给的是 id（cursor），直接写进文案像裸值 */
+const preferredAgentName = computed(() => {
+  const id = agentStore.defaultAgent
+  if (!id) return ''
+  return catalog.value.find((a) => a.id === id)?.name || id
+})
 const splitModels = computed(() => agentStore.modelsOf(splitAgent.value))
 const splitModelsLoaded = computed(() => !!agentStore.modelsLoaded[splitAgent.value])
 const planModels = computed(() => agentStore.modelsOf(planAgent.value))
@@ -551,7 +557,8 @@ const suggestTasks = computed(() => tasks.value.filter((t) => isSplitSuggestTitl
 const draftTasks = computed(() => tasks.value.filter((t) => isAcceptanceDraftTitle(t.title)))
 /** 执行节点里的票总数：与章节条、任务 tab、行内小字同一口径（16 张票别写成 9） */
 const draftTicketCount = computed(() =>
-  (draft.value?.nodes ?? []).reduce((n, x) => n + (x.tickets?.length ?? 0), 0),
+  // 老数据一个节点就是一票（没有 ticket 列表）——按 0 算会让卡头写「6 个节点 / 0 张票」
+  (draft.value?.nodes ?? []).reduce((n, x) => n + (x.tickets?.length || 1), 0),
 )
 const RUNNING = ['pending', 'running', 'waiting_input']
 const suggestRunning = computed(() => suggestTasks.value.some((t) => RUNNING.includes(t.status)))
@@ -836,6 +843,11 @@ const splitNodeRows = computed(() =>
   }),
 )
 const counts = computed(() => ticketCounts(tickets.value))
+/** 已经有票离开 planned（在跑/失败/排队/完成）—— 方案页的「去启动」提醒据此收起 */
+const workStarted = computed(() => {
+  const c = counts.value
+  return c.total > 0 && c.planned < c.total
+})
 const acRowList = computed(() => acRows(req.value, outcome.value, nodes.value, workTasks.value, changePoints.value))
 const acStat = computed(() => acCounts(acRowList.value))
 const acGroups = computed(() => groupAcceptance(acRowList.value, changePoints.value))
@@ -1837,6 +1849,8 @@ const defaultView = computed<ViewKey>(() => {
               :planned-tickets="draftTicketCount"
               :node-rows="splitNodeRows"
               :ac-total="req?.acceptance?.length || 0"
+              :preferred-agent="preferredAgentName"
+              :started="workStarted"
               @suggest="runSuggest"
               @draft="runDraftAcceptance"
               @save="onPolishSave"
@@ -1845,8 +1859,6 @@ const defaultView = computed<ViewKey>(() => {
               @edit-acceptance="openDocDrawer()"
               @open-session="openSession"
               @open-tickets="go('tickets')"
-              @set-exec="setTicketExec"
-              @set-group-exec="setGroupExec"
             />
           </template>
         </SessionView>
@@ -1864,7 +1876,7 @@ const defaultView = computed<ViewKey>(() => {
               :fail-step="startFailStep"
               :steps="startSteps"
               :busy="busy || syncBusy"
-              :preferred-agent="agentStore.defaultAgent"
+              :preferred-agent="preferredAgentName"
               :missing-agent-count="missingExecAgentCount"
               :on-tickets-page="true"
               @start="confirmAndStart"

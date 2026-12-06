@@ -77,6 +77,10 @@ const props = defineProps<{
   nodeRows?: SplitNodeRow[]
   /** 需求里的 AC 总数，用来在卡头报「AC 覆盖 x/y」（窄屏把逐行 AC 收起来了） */
   acTotal?: number
+  /** 设置页的首选 Agent：没逐票指定的按它跑（方案页只读，只负责说清这件事） */
+  preferredAgent?: string
+  /** 任务已经开跑/跑完 —— 方案页那句「去任务页启动」就不该再出现 */
+  started?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -93,10 +97,6 @@ const emit = defineEmits<{
   openSession: [taskId: string]
   /** 去任务 tab 看已生成的执行节点 */
   openTickets: []
-  /** 指定某个节点的执行 Agent（与任务 tab 行内下拉同一套载荷） */
-  setExec: [payload: { nodeId: string; taskId?: string; agent: string; model: string }]
-  /** 全部节点统一 Agent */
-  setGroupExec: [payload: { nodeIds: string[]; agent: string }]
 }>()
 
 const missingAgents = computed(() => (props.nodeRows ?? []).filter((n) => !n.agent).length)
@@ -109,19 +109,18 @@ const coveredAcs = computed(() => {
   }
   return set.size
 })
+/** 首选 Agent 的显示名：`agentStore.defaultAgent` 给的是 id（cursor），直接显示像裸值 */
+const preferredName = computed(() => {
+  const id = props.preferredAgent
+  if (!id) return ''
+  return props.catalog.find((a) => a.id === id)?.name || id
+})
 
-function onPickNode(e: Event, n: SplitNodeRow) {
-  const agent = (e.target as HTMLSelectElement).value
-  emit('setExec', { nodeId: n.nodeId, taskId: n.taskId, agent, model: '' })
-}
-
-function onPickAll(e: Event) {
-  const el = e.target as HTMLSelectElement
-  const agent = el.value
-  el.value = ''
-  if (!agent) return
-  const nodeIds = (props.nodeRows ?? []).map((n) => n.nodeId)
-  if (nodeIds.length) emit('setGroupExec', { nodeIds, agent })
+/** 这一行实际会用什么 Agent：指定过的用它，没指定的用首选，再没有就是「未指定」 */
+function agentLabel(n: SplitNodeRow): string {
+  if (n.agent) return props.catalog.find((a) => a.id === n.agent)?.name || n.agent
+  if (preferredName.value) return `${preferredName.value}（默认）`
+  return '未指定'
 }
 
 const headRight = () => {
@@ -248,41 +247,30 @@ const idleHint = (): string => {
 
       <!-- 拆票后就在这儿指定执行 Agent：拆票和「谁来做」是同一个决策点。
            启动不在这里 —— 开工属于施工段，按钮在「任务」tab。 -->
+      <!-- 只读：方案页负责「拆成什么样」，指定 Agent 与启动都在任务页。
+           同一份票在两处可改就会漂——这里只显示这一行实际会用谁。 -->
       <div v-if="nodeRows?.length" class="npick">
         <div class="np-h">
-          <span class="np-ht">按节点指定执行 Agent</span>
+          <span class="np-ht">节点与执行 Agent</span>
           <span class="np-sum">
             <template v-if="acTotal">AC 覆盖 {{ coveredAcs }}/{{ acTotal }}</template>
           </span>
-          <span style="flex: 1" />
-          <label class="np-all">
-            全部设为
-            <select class="agentsel" :disabled="busy" aria-label="全部节点统一 Agent" @change="onPickAll">
-              <option value="">选一项</option>
-              <option v-for="a in catalog" :key="a.id" :value="a.id">{{ a.name }}</option>
-            </select>
-          </label>
         </div>
         <ul class="np-list">
           <li v-for="n in nodeRows" :key="n.nodeId" :class="{ miss: !n.agent }">
             <span class="np-id">{{ n.nodeId }}</span>
             <span class="np-t" :title="n.title">{{ n.title }}</span>
             <span class="np-m">{{ n.tickets }} 张票<template v-if="n.ac"> · {{ n.ac }}</template></span>
-            <select
-              class="agentsel"
-              :value="n.agent || ''"
-              :disabled="busy"
-              :aria-label="`${n.nodeId} 执行 Agent`"
-              @change="onPickNode($event, n)"
-            >
-              <option value="">未指定</option>
-              <option v-for="a in catalog" :key="a.id" :value="a.id">{{ a.name }}</option>
-            </select>
+            <span class="np-a" :class="{ def: !n.agent }">{{ agentLabel(n) }}</span>
           </li>
         </ul>
-        <p class="np-note" :class="{ warn: missingAgents > 0 }">
-          <template v-if="missingAgents">还差 {{ missingAgents }} 个节点的执行 Agent。</template>
-          <template v-else>Agent 已齐。</template>
+        <p v-if="!started" class="np-note" :class="{ warn: missingAgents > 0 && !preferredName }">
+          <template v-if="missingAgents && preferredName">
+            {{ missingAgents }} 个节点没单独指定，按默认 {{ preferredName }} 跑。
+          </template>
+          <template v-else-if="missingAgents">还没定执行 Agent，先去任务页指定。</template>
+          <template v-else>执行 Agent 都定了。</template>
+          去任务页启动开发。
         </p>
       </div>
 
@@ -290,7 +278,7 @@ const idleHint = (): string => {
         <!-- 「去任务」只在这里出现一次：note 不再复述、页脚也不再提，
              同一句在同一张卡里说三遍是上一版的问题。 -->
         <button class="btn ghost sm" type="button" :disabled="busy" @click="emit('openTickets')">
-          去任务 tab 启动
+          {{ started ? '去任务页看进度' : '去任务页启动开发' }}
         </button>
         <button class="btn text" type="button" :disabled="busy" @click="emit('suggest')">
           重新拆（整表替换）
@@ -445,13 +433,18 @@ const idleHint = (): string => {
   color: var(--text3);
   white-space: nowrap;
 }
-.np-all {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11.5px;
-  color: var(--text3);
+/* 行尾那一格：谁来做。指定过的实色，走默认的弱一档（它是「没选」的结果，不是选择） */
+.np-a {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
   white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 11.5px;
+  color: var(--text2);
+}
+.np-a.def {
+  color: var(--text3);
 }
 .np-list {
   margin: 0;
@@ -531,9 +524,7 @@ const idleHint = (): string => {
   .np-m {
     display: none;
   }
-  .np-list li .agentsel {
-    flex: 0 0 auto;
-    min-width: 92px;
+  .np-a {
     max-width: 46%;
   }
 }
