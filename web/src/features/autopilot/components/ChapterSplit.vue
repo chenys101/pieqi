@@ -118,13 +118,16 @@ function blkTitle(text: string): string {
         </li>
       </ul>
       <div class="row">
-        <!-- 开工按钮不在这里：它在概览页行动区，且同屏只能有一个 -->
-        <button class="btn text" type="button" @click="emit('back')">回去改 Design</button>
+        <!-- 开工按钮不在这里：它在任务页行动区，且同屏只能有一个。
+             反悔出口指向 tasks.md —— 拆得不对要改的是这份文档（回规划会话改），不是 Design。 -->
+        <button class="btn text" type="button" data-testid="split-edit-tasks" @click="emit('back')">
+          改 tasks.md
+        </button>
         <span v-if="allBlockers.length" style="font-size: 11.5px; color: var(--text3)">
           还有 {{ allBlockers.length }} 项没过：{{ allBlockers[0].label }}
         </span>
         <span v-else-if="hasUnacceptedAssumption" style="font-size: 11.5px; color: var(--text3)">
-          有 agent 替你填的默认要确认 → 在概览页行动区点「接受默认并继续」
+          有 agent 替你填的默认要确认 → 去任务页点「接受默认并继续」
         </span>
       </div>
     </div>

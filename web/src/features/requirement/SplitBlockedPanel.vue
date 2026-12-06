@@ -118,7 +118,7 @@ const reasons = computed(() => (props.mode === 'blocked' ? props.block?.reasons 
 const questions = computed(() => (props.mode === 'blocked' ? props.block?.questions || [] : []))
 const missing = computed(() => (props.mode === 'blocked' ? props.block?.missing || [] : []))
 
-function onSave(resuggest: boolean) {
+function onSave() {
   const extra = answers.value.trim()
   const base = bodyText.value.trim()
   emit('save', {
@@ -126,7 +126,7 @@ function onSave(resuggest: boolean) {
     // 没有原说明时别留一个空段开头（agent 读到空白段落会当成「用户没说」）
     body: extra ? (base ? `${base}\n\n## 对拆分问题的回答\n${extra}` : `## 对拆分问题的回答\n${extra}`) : bodyText.value,
     acceptance: parseAcceptanceLines(acText.value),
-    resuggest,
+    resuggest: false,
   })
 }
 </script>
@@ -272,24 +272,24 @@ function onSave(resuggest: boolean) {
       </template>
       <span class="text-text-secondary">
         不想自己写就点「让 Agent 起草 AC」—— 它按需求说明与仓库已有行为起草，写完会标成
-        「Agent 起草」，你过一遍再拆。
+        「Agent 起草」，你过一遍再生成节点。
       </span>
     </p>
 
     <div class="flex flex-wrap gap-2 pt-0.5">
+      <!-- 只有「保存」：拆分不再由这里触发（B 方案：生成只走 tasks.md）。
+           填完前置条件后，回规划会话写第 4 章，再回方案页按文档生成节点。 -->
       <Button
         variant="primary"
         size="sm"
-        data-testid="split-polish-save-resuggest"
+        data-testid="split-polish-save"
         :disabled="busy || !branch.trim() || !acText.trim()"
-        @click="onSave(true)"
+        @click="onSave()"
       >
-        保存并重新拆分
+        保存
       </Button>
       <!-- 没有 AC 时给一条不用手写的路：让 Agent 读需求 + 仓库已有事实起草，
-           写回后自动重跑拆分。自动链路只跑一次，这里是人工再点。
-           放在「保存并重新拆分」右边而不是主按钮位：主按钮表达的是「我填好了」，
-           而这里是「我不想自己填」—— 两种意图互斥，不能让后者顶掉前者。 -->
+           写完标成「Agent 起草」，你过一遍再生成节点。 -->
       <Button
         v-if="!acText.trim()"
         variant="secondary"
@@ -299,9 +299,6 @@ function onSave(resuggest: boolean) {
         @click="emit('draft')"
       >
         {{ drafting ? '起草中…' : '让 Agent 起草 AC' }}
-      </Button>
-      <Button variant="ghost" size="sm" :disabled="busy || !branch.trim()" @click="onSave(false)">
-        仅保存
       </Button>
       <Button v-if="mode === 'blocked'" variant="ghost" size="sm" :disabled="busy" @click="emit('discard')">
         丢弃

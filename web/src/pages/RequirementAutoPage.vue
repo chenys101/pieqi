@@ -2,12 +2,13 @@
 // PE 自动推进：**这一页就是需求页**（旧版表单页已删，别再加回去）。
 //
 // 一条需求从「写下来」到「验收关单」都在这页走完：
-//   新建需求 → 让 Agent 拆分（提案）→ 逐张改/确认 → 票开跑 → 看会话 → 人验 → 关单。
+//   新建需求 → 规划会话写四份文档（含 tasks.md）→ 按文档生成节点 → 票开跑 → 看会话 → 人验 → 关单。
 //
 // 数据全部走真实接口（requirement / plan / suggest-outcome / outcome / tasks）：
 //   · 会话里每一条都从 PlanDraft.assertions 渲染 —— 不编文案；
 //   · 回答一条待定 = 把 open_question 落成 decision 并 PUT 回 draft，门禁真的会变；
-//   · 拆票走 suggest + confirm（能出票的只有这条链；draft 那条还没有生成引擎）；
+//   · 拆票只走 tasks.md → import-tasks → PlanDraft：能出票的是这条链（有 pin、可重放）。
+//     suggest + 内存提案那条旧链已从界面摘除（生成入口、重拆、逐张确认都不再有）；
 //   · 后端还没有的（规划会话载体、合并/发布端点）→ 界面如实降级并标出来源，不补默认值。
 import '@/features/autopilot/autopilot.css'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
@@ -24,7 +25,6 @@ import type {
   AcceptanceItem,
   PlanAssertion,
   PlanView,
-  ProposedTaskNode,
   Requirement,
   RequirementCleanupResult,
   RequirementGitStatus,
@@ -42,7 +42,6 @@ import SessionView from '@/features/autopilot/SessionView.vue'
 import SpecView from '@/features/autopilot/SpecView.vue'
 import TicketsView from '@/features/autopilot/TicketsView.vue'
 import TicketView from '@/features/autopilot/TicketView.vue'
-import SplitProposalEditor from '@/features/requirement/SplitProposalEditor.vue'
 import PlannedStartPanel from '@/features/session/components/PlannedStartPanel.vue'
 import { newRequirementTarget } from '@/features/requirement/newRequirementTarget'
 import {
@@ -230,13 +229,6 @@ watch(
   { immediate: true },
 )
 
-/** 泳道编辑器（复用旧页 SplitProposalEditor：改 agent/model、加票、删票、调依赖） */
-const editorOpen = ref(false)
-const editorNodes = ref<ProposedTaskNode[]>([])
-/** 手工补一票 */
-const adding = ref(false)
-const addTitle = ref('')
-const addPrompt = ref('')
 /** 缺 agent 的票：启动弹窗 */
 const startTarget = ref<Task | null>(null)
 /** 需求文档视图的编辑态开关（保存成功后要收起） */
@@ -522,7 +514,6 @@ onMounted(async () => {
 watch(id, async () => {
   gateOpen.value = false
   suggestTaskId.value = ''
-  editorOpen.value = false
   await load()
 })
 onUnmounted(stopPoll)
@@ -551,7 +542,6 @@ const activeWorkTasks = computed(() => workTasks.value.filter((t) => t.status !=
 // planned ＝ 执行节点已经在 draft 里（SSDD 第 4 章走的是文档 → import-tasks 这条链，
 // 不经过内存提案）。少了这一态，9 个节点躺在 draft 里，卡片还说「还没拆」。
 type SplitPhase = 'idle' | 'gate' | 'blocked' | 'proposal' | 'running' | 'planned'
-const proposalNodes = computed(() => suggest.value?.proposal?.nodes ?? [])
 const block = computed(() => suggest.value?.block)
 const suggestTasks = computed(() => tasks.value.filter((t) => isSplitSuggestTitle(t.title)))
 const draftTasks = computed(() => tasks.value.filter((t) => isAcceptanceDraftTitle(t.title)))
@@ -777,12 +767,15 @@ const gateMode = computed<'gate' | 'acceptance'>(() =>
 const splitPhase = computed<SplitPhase>(() => {
   if (gateOpen.value) return 'gate'
   if (suggest.value?.kind === 'blocked') return 'blocked'
-  if (suggest.value?.kind === 'proposal' && proposalNodes.value.length) return 'proposal'
+  // 提案不再是方案页的一态：生成只认 tasks.md。存量提案仍可「丢弃」，
+  // 但不会把页面切成「N 张待确认」—— 那会和 draft 的节点清单同屏打架。
   if (suggesting.value || metaRunning.value) return 'running'
   // 已经有执行节点＝拆过了。这是既成事实，不能被「重拆才需要的前置」（合入分支、AC）
   // 盖成 gate —— 用户看到「缺分支」会以为白拆了一遍。
   if ((draft.value?.nodes?.length ?? 0) > 0) return 'planned'
-  if (!req.value?.integration_branch || missingAcceptance.value) return 'gate'
+  // 这道门是 suggest 的前置（要分支写文档、要 AC 才有 covers_ac），不是导入的前置：
+  // tasks.md 已经在盘上时不吃它，否则「有文档、缺 AC」会卡在门面板上连导入都点不到。
+  if (!canImportTasks.value && (!req.value?.integration_branch || missingAcceptance.value)) return 'gate'
   return 'idle'
 })
 /**
@@ -1054,7 +1047,6 @@ async function patchDraft(next: Partial<{ assertions: PlanAssertion[]; nodes: Pl
 // ---------------------------------------------------------------- 拆票动作
 
 const willReplaceOnConfirm = computed(() => activeWorkTasks.value.length > 0)
-const hasProgressedWork = computed(() => activeWorkTasks.value.some((t) => t.status !== 'planned'))
 
 /** 让 Agent 拆分。缺分支 → 后端 409，转成 gate 面板（不弹 toast 了事）。 */
 async function runSuggest() {
@@ -1143,60 +1135,6 @@ async function onPolishSave(payload: {
   }
 }
 
-function openEditor(nodes: ProposedTaskNode[]) {
-  if (!nodes.length) return
-  editorNodes.value = nodes.map((n) => ({ ...n, depends_on: [...(n.depends_on || [])] }))
-  editorOpen.value = true
-}
-
-/**
- * 确认提案：票真的落地成 planned Task。
- *
- * 有旧票时整表替换（replace）；旧票已经开跑则必须 force —— 那是破坏性动作，
- * 二次确认留给用户，不在这里替他决定。
- */
-async function confirmProposal(nodes?: ProposedTaskNode[]) {
-  const payload = nodes?.length ? nodes : proposalNodes.value
-  if (!payload.length) return
-  const replace = willReplaceOnConfirm.value
-  if (replace) {
-    const ok = window.confirm(`确认后将废弃现有 ${activeWorkTasks.value.length} 张票，并以本提案整表替换。是否继续？`)
-    if (!ok) return
-  }
-  let force = false
-  if (replace && hasProgressedWork.value) {
-    force = window.confirm('已有票开跑或完成。覆盖会废弃这些票（含未合入需求分支的施工）。确定强制覆盖？')
-    if (!force) return
-  }
-  busy.value = true
-  try {
-    let result
-    try {
-      result = await api.confirmRequirement(id.value, payload, { replace, force })
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 400 && String(e.message).includes('max_nodes')) {
-        if (!window.confirm(`${e.message}\n\n强制确认？`)) return
-        result = await api.confirmRequirement(id.value, payload, { replace, force: true })
-      } else {
-        throw e
-      }
-    }
-    editorOpen.value = false
-    editorNodes.value = []
-    suggest.value = undefined
-    await load()
-    go('tickets')
-    notify.success(
-      result.abandoned ? `已落地 ${result.tasks?.length ?? 0} 张票，废弃旧票 ${result.abandoned} 张` : '已生成 planned 票',
-    )
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : '确认失败'
-    notify.error(msg)
-    await load({ soft: true })
-  } finally {
-    busy.value = false
-  }
-}
 
 async function discardProposal() {
   busy.value = true
@@ -1212,33 +1150,6 @@ async function discardProposal() {
   }
 }
 
-/** 手工补一票：没有票时走 confirm，已有票时走 expand（追加，不覆盖）。 */
-async function addTicket() {
-  const prompt = addPrompt.value.trim()
-  if (!prompt) return
-  busy.value = true
-  try {
-    const payload: ProposedTaskNode[] = [
-      {
-        temp_id: 'n1',
-        title: addTitle.value.trim() || undefined,
-        prompt,
-        covers_ac: (req.value?.acceptance ?? []).filter((a) => !a.deferred).map((a) => a.id),
-      },
-    ]
-    if (activeWorkTasks.value.length > 0) await api.expandRequirement(id.value, payload)
-    else await api.confirmRequirement(id.value, payload)
-    addTitle.value = ''
-    addPrompt.value = ''
-    adding.value = false
-    await load()
-    notify.success('已补一张票')
-  } catch (e) {
-    notify.error(e instanceof Error ? e.message : '补票失败')
-  } finally {
-    busy.value = false
-  }
-}
 
 /** 缺 agent 的票 → 选 agent 后启动（与新建任务同一个面板） */
 function startTicket(ticket: { id: string }) {
@@ -1827,22 +1738,18 @@ const defaultView = computed<ViewKey>(() => {
                同屏不出现第二个实心主按钮。 -->
           <template #split>
             <ApSplitCard
-              v-model:agent="splitAgent"
-              v-model:model="splitModel"
               :phase="splitPhase"
               :gate-mode="gateMode"
               :catalog="catalog"
               :models="splitModels"
               :models-loaded="splitModelsLoaded"
               :busy="busy"
-              :nodes="proposalNodes"
               :block="block"
               :branch="req?.integration_branch || ''"
               :candidate-branch="candidateBranch"
               :body="req?.body || ''"
               :acceptance="req?.acceptance"
               :drafting="draftRunning"
-              :has-tasks="willReplaceOnConfirm"
               :session-id="splitSessionId"
               :awaiting="splitAwaiting"
               :planned-nodes="draft?.nodes?.length || 0"
@@ -1852,15 +1759,13 @@ const defaultView = computed<ViewKey>(() => {
               :preferred-agent="preferredAgentName"
               :started="workStarted"
               :can-import-tasks="canImportTasks"
-              @suggest="runSuggest"
               @draft="runDraftAcceptance"
               @save="onPolishSave"
               @discard="discardProposal"
-              @confirm="openEditor(proposalNodes)"
               @edit-acceptance="openDocDrawer()"
               @open-session="openSession"
               @open-tickets="go('tickets')"
-                  @add-ticket="adding = true"
+              @import-tasks="importTasks"
             />
           </template>
         </SessionView>
@@ -1910,7 +1815,6 @@ const defaultView = computed<ViewKey>(() => {
           @start-ticket="startTicket"
           :catalog="catalog"
           :models-of="(a: string) => agentStore.modelsOf(a)"
-          @import-tasks="importTasks"
           @set-role="setNodeRole"
           @set-exec="setTicketExec"
           @set-group-exec="setGroupExec"
@@ -2020,33 +1924,6 @@ const defaultView = computed<ViewKey>(() => {
             <summary style="cursor: pointer; font-size: 11.5px; color: var(--text3)">预览 DoD</summary>
             <pre class="dlg-pre">{{ (packDetail?.dod_implement || '') + '\n---\n' + (packDetail?.dod_test || '') }}</pre>
           </details>
-        </div>
-      </Modal>
-
-      <!-- 泳道编辑器：复用旧页那一套（改 agent/model、加票删票、调依赖），两处用同一份 -->
-      <Modal :open="editorOpen" title="逐张看并确认" max-width="max-w-5xl" @close="editorOpen = false">
-        <SplitProposalEditor
-          :nodes="editorNodes"
-          :busy="busy"
-          :confirm-label="willReplaceOnConfirm ? '覆盖并落地（废弃旧票）' : '落地为 planned'"
-          @confirm="confirmProposal"
-          @discard="discardProposal"
-        />
-      </Modal>
-
-      <Modal :open="adding" title="手工补一票" max-width="max-w-lg" @close="adding = false">
-        <div style="display: flex; flex-direction: column; gap: 8px">
-          <input v-model="addTitle" class="dlg-in" placeholder="票标题（可选）" aria-label="票标题" />
-          <textarea v-model="addPrompt" class="dlg-in" rows="4" placeholder="这一票要 agent 做什么" aria-label="票内容" />
-          <p style="margin: 0; font-size: 11.5px; color: var(--text3); line-height: 1.6">
-            {{ activeWorkTasks.length ? `已有 ${activeWorkTasks.length} 张票：这次按追加（expand）落地，不会覆盖。` : '现在还没有票：这次会成为第一张 planned 票。' }}
-          </p>
-          <div style="display: flex; gap: 8px; justify-content: flex-end">
-            <button class="btn text" type="button" @click="adding = false">取消</button>
-            <button class="btn primary" type="button" :disabled="busy || !addPrompt.trim()" @click="addTicket">
-              {{ busy ? '落地中…' : '补一张票' }}
-            </button>
-          </div>
         </div>
       </Modal>
 

@@ -492,8 +492,7 @@ const composerChips = computed<ApChip[]>(() => {
               :publish-blocked="publishBlocked"
               :starting="starting"
               @start="emit('start')"
-              @back="emit('openDoc')"
-              @accept-defaults="emit('acceptDefaults')"
+              @back="emit('openDocFile', 'tasks.md')"
             />
             <!-- 过门：人点头才切章（后端没有 runner，见脚本里的注释）。
                  规划会话存在时不出现：它只改 draft.stage，推进不了规划会话。 -->

@@ -13,8 +13,7 @@
 import { computed } from 'vue'
 import ApCard from './components/ApCard.vue'
 import SplitBlockedPanel from '@/features/requirement/SplitBlockedPanel.vue'
-import type { AcceptanceItem, ProposedTaskNode, SplitBlock } from '@/types/requirement'
-import type { AgentModelDto } from '@/types/api'
+import type { AcceptanceItem, SplitBlock } from '@/types/requirement'
 
 /** 已生成节点的一行：拆票后就在这里指定「谁来做」 */
 export interface SplitNodeRow {
@@ -35,23 +34,15 @@ const props = defineProps<{
   phase: SplitPhase
   /** gate 面板走哪一态：缺分支 = gate，零 AC = acceptance */
   gateMode: 'gate' | 'acceptance'
-  agent: string
-  model: string
+  /** 只读渲染节点的执行 Agent 名（默认值取自设置页首选） */
   catalog: { id: string; name: string }[]
-  /** 可选模型：value 是不透明串必须原样回传，name 才是给人看的 */
-  models: AgentModelDto[]
-  modelsLoaded: boolean
   busy: boolean
-  /** 提案节点（用于列出前几条与张数） */
-  nodes: ProposedTaskNode[]
   block?: SplitBlock | null
   branch: string
   candidateBranch: string
   body: string
   acceptance?: AcceptanceItem[]
   drafting: boolean
-  /** 已有票：确认会整表覆盖 */
-  hasTasks: boolean
   /** 编排会话（拆分 / 起草）的 task id，running 时给「看会话」 */
   sessionId?: string
   /**
@@ -91,14 +82,9 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  'update:agent': [value: string]
-  'update:model': [value: string]
-  suggest: []
   draft: []
   save: [payload: { integration_branch: string; body: string; acceptance: AcceptanceItem[]; resuggest: boolean }]
   discard: []
-  /** 打开泳道编辑器 */
-  confirm: []
   /** 去需求文档补 AC */
   editAcceptance: []
   openSession: [taskId: string]
@@ -106,8 +92,6 @@ const emit = defineEmits<{
   openTickets: []
   /** 按 tasks.md 生成执行节点（票 + 节点 + 节点依赖） */
   importTasks: []
-  /** 手工补一票（不进提案，已有票时按 expand 追加） */
-  addTicket: []
 }>()
 
 const missingAgents = computed(() => (props.nodeRows ?? []).filter((n) => !n.agent).length)
@@ -145,78 +129,41 @@ const headRight = () => {
     }
     return `${props.plannedNodes ?? 0} 个节点 · ${props.plannedTickets ?? 0} 张票`
   }
-  if (props.phase === 'proposal') return `${props.nodes.length} 张待确认`
   if (props.phase === 'running') return props.awaiting ? '等你批准' : '进行中'
   if (props.phase === 'blocked') return '被拦住'
   return '还没拆'
 }
 
-/**
- * idle 分支的一句话提醒。
- *
- * 这里**不能**写死「零 AC 时拆不了」：能走到 idle 就说明合入分支和 AC 都齐了
- * （零 AC 走的是 gate / acceptance 那一支）。文案与实际条件相反时，用户会以为
- * 自己还有东西没填 —— 2026-11-28 在正式环境上就是这个错误：8 条 AC 的需求下面
- * 挂着「零 AC 时拆不了」。
- */
-const idleHint = (): string => {
-  if (!props.modelsLoaded && props.agent) return '模型列表拉取中，先不选也能拆（用 agent 默认）。'
-  const n = props.acceptance?.length ?? 0
-  if (!n) return '零 AC 时拆不了：票的 covers_ac 会全是悬空引用。先写标准，或让 Agent 起草。'
-  return `票的 covers_ac 会指向这 ${n} 条标准；拆完你点头才会真的开跑。`
-}
 </script>
 
 <template>
   <ApCard title="节点与票" :header-right="headRight()" tone="hot">
     <div class="spb">
-    <!-- 1. 什么都没有：选 agent 直接拆 -->
+    <!-- 1. 还没有节点：生成只有一条路 —— 规划会话写 tasks.md，回来按文档生成。
+         不再有「让 Agent 拆分 / 重新生成」：那会产出一份内存提案，与 tasks.md 是两代数据。 -->
     <template v-if="phase === 'idle'">
       <p style="margin: 0 0 10px; font-size: 12.5px; color: var(--text2); line-height: 1.7">
-        Agent 会读需求说明和仓库现状，拆成按依赖排好的票（design → fe → be → test），
-        每张票写清做什么、覆盖哪几条标准。<b>票要你点头才会真的开跑</b>。
+        第 4 章的产物是 <code>tasks.md</code>：让上面的规划会话把它写出来，回来这里按文档生成执行节点。
+        <b>要改拆法也是回会话改文档</b>，然后重新生成一次即可覆盖。
       </p>
-      <div class="splrow">
-        <label class="fld">
-          <span>Agent</span>
-          <select
-            class="sel"
-            :value="agent"
-            :disabled="busy"
-            aria-label="拆分 Agent"
-            @change="emit('update:agent', ($event.target as HTMLSelectElement).value)"
-          >
-            <option v-for="a in catalog" :key="a.id" :value="a.id">{{ a.name }}</option>
-          </select>
-        </label>
-        <label class="fld">
-          <span>模型</span>
-          <select
-            class="sel"
-            :value="model"
-            :disabled="busy"
-            aria-label="拆分模型"
-            @change="emit('update:model', ($event.target as HTMLSelectElement).value)"
-          >
-            <option value="">默认</option>
-            <option v-for="m in models" :key="m.value" :value="m.value">{{ m.name }}</option>
-          </select>
-        </label>
-        <button class="btn primary" type="button" :disabled="busy || !agent" @click="emit('suggest')">
-          让 Agent 拆分
+      <div v-if="canImportTasks" class="splrow">
+        <button
+          class="btn primary"
+          type="button"
+          data-testid="import-tasks"
+          :disabled="busy"
+          @click="emit('importTasks')"
+        >
+          从 tasks.md 生成节点
         </button>
+        <span style="font-size: 11.5px; color: var(--text3)">
+          票表与节点表由程序解析；改完文档再来一次就替换
+        </span>
       </div>
-      <p style="margin: 8px 0 0; font-size: 11.5px; color: var(--text3); line-height: 1.6">
-        {{ idleHint() }}
+      <p v-else style="margin: 0; font-size: 11.5px; color: var(--text3); line-height: 1.6">
+        还没检测到 <code>tasks.md</code>：先让规划会话写完第 4 章。
         <button class="link" type="button" style="margin-left: 6px" @click="emit('editAcceptance')">
           看验收标准
-        </button>
-      </p>
-      <!-- 文档先写完了（第 4 章落盘）：不必再让 Agent 拆一遍，按文档生成即可 -->
-      <p v-if="canImportTasks" style="margin: 6px 0 0; font-size: 11.5px; color: var(--text3); line-height: 1.6">
-        或者直接按已经写好的 tasks.md 生成：
-        <button class="link" type="button" data-testid="import-tasks" :disabled="busy" @click="emit('importTasks')">
-          从 tasks.md 生成节点 →
         </button>
       </p>
     </template>
@@ -233,7 +180,7 @@ const idleHint = (): string => {
       </p>
       <p v-else style="margin: 0; font-size: 12.5px; color: var(--text2); display: flex; align-items: center; gap: 8px">
         <span class="spin" />
-        {{ drafting ? 'Agent 正在起草验收标准，写完会自动重跑拆分…' : 'Agent 正在拆分，完成后提案出现在这里' }}
+        {{ drafting ? 'Agent 正在起草验收标准，写完会自动重跑拆分…' : 'Agent 正在写第 4 章；完成后按 tasks.md 生成节点' }}
         <button v-if="sessionId" class="link" type="button" style="margin-left: auto" @click="emit('openSession', sessionId)">
           看会话 →
         </button>
@@ -257,8 +204,8 @@ const idleHint = (): string => {
       />
     </template>
 
-    <!-- 5. 已有执行节点（tasks.md 生成，或发布前的 draft）：这条链不经过内存提案 -->
-    <template v-else-if="phase === 'planned'">
+    <!-- 2. 已有执行节点：只读展示，生成/修改都回规划会话改 tasks.md -->
+    <template v-else>
       <p style="margin: 0 0 10px; font-size: 12.5px; color: var(--text2); line-height: 1.6">
         来自 <code>tasks.md</code>：节点是一次执行，票是其中的工作量，验收按票核。
       </p>
@@ -298,37 +245,12 @@ const idleHint = (): string => {
         <button class="btn ghost sm" type="button" :disabled="busy" @click="emit('openTickets')">
           {{ started ? '去任务页看进度' : '去任务页启动开发' }}
         </button>
-        <button class="btn ghost sm" type="button" :disabled="busy" @click="emit('addTicket')">
-          + 手工补一票
-        </button>
-        <button class="btn text" type="button" :disabled="busy" @click="emit('suggest')">
-          重新拆（整表替换）
-        </button>
       </div>
+      <p style="margin: 6px 0 0; font-size: 11.5px; color: var(--text3); line-height: 1.6">
+        改拆法请回规划会话改 <code>tasks.md</code>，再回来「重新生成」；这里不提供单独改票的入口。
+      </p>
     </template>
 
-    <!-- 4. 有提案 -->
-    <template v-else>
-      <ul class="spllist">
-        <li v-for="(n, i) in nodes.slice(0, 6)" :key="n.temp_id">
-          <span class="n">{{ i + 1 }}</span>
-          <span class="t">{{ n.title || n.temp_id }}</span>
-          <span class="r">{{ n.role || 'other' }}</span>
-          <span v-if="n.covers_ac?.length" class="ac">{{ n.covers_ac.length }} AC</span>
-        </li>
-        <li v-if="nodes.length > 6" class="more">还有 {{ nodes.length - 6 }} 张</li>
-      </ul>
-      <p v-if="hasTasks" class="warnline">
-        已经有票了。确认这批会<b>整表替换</b>：旧票标为废弃（cancelled），不会追加。
-      </p>
-      <div class="splrow">
-        <button class="btn primary" type="button" :disabled="busy" @click="emit('confirm')">
-          逐张看并确认
-        </button>
-        <button class="btn ghost" type="button" :disabled="busy" @click="emit('suggest')">重新生成</button>
-        <button class="btn text" type="button" :disabled="busy" @click="emit('discard')">丢弃提案</button>
-      </div>
-    </template>
     </div>
   </ApCard>
 </template>
