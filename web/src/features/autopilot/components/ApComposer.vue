@@ -62,5 +62,8 @@ function onKeydown(e: KeyboardEvent) {
     <div v-if="disabled && disabledReason" class="empty-note" style="margin-top: 6px">
       {{ disabledReason }}
     </div>
+    <!-- 键盘语义只在有实体键盘时才是信息：手机软键盘上「Shift+Enter」不存在，
+         写出来只是噪音（窄屏由 CSS 隐藏）。 -->
+    <p v-else class="cvhint">Enter 发送 · Shift+Enter 换行</p>
   </div>
 </template>

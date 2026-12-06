@@ -125,8 +125,16 @@ function onPickAll(e: Event) {
 }
 
 const headRight = () => {
-  if (props.phase === 'planned')
+  if (props.phase === 'planned') {
+    // 有节点明细就以它为准：`plannedTickets` 数的是**已物化的 task**，
+    // 票还在 draft 里时它是 0，卡头就会写「0 张票」而每行写着「1 张票」。
+    if (props.nodeRows?.length) {
+      const n = props.nodeRows.length
+      const t = props.nodeRows.reduce((s, r) => s + r.tickets, 0)
+      return `${n} 个节点 · ${t} 张票`
+    }
     return `${props.plannedNodes ?? 0} 个节点 · ${props.plannedTickets ?? 0} 张票`
+  }
   if (props.phase === 'proposal') return `${props.nodes.length} 张待确认`
   if (props.phase === 'running') return props.awaiting ? '等你批准' : '进行中'
   if (props.phase === 'blocked') return '被拦住'
@@ -236,7 +244,7 @@ const idleHint = (): string => {
     <template v-else-if="phase === 'planned'">
       <p style="margin: 0 0 10px; font-size: 12.5px; color: var(--text2); line-height: 1.6">
         已按 <code>tasks.md</code> 生成
-        <b style="color: var(--text)">{{ plannedNodes ?? 0 }} 个执行节点 · {{ plannedTickets ?? 0 }} 张票</b>。
+        <b style="color: var(--text)">{{ headRight() }}</b>。
         节点是一次执行，票是其中的工作量；验收按票核。
       </p>
 

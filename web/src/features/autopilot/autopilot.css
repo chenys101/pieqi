@@ -1060,6 +1060,13 @@ html[data-theme='dark'] .ap {
   background: var(--surface);
   padding: 9px 13px 11px;
 }
+/* 键盘语义：只在有实体键盘时有意义（窄屏隐藏，见文件末尾的 720 段） */
+.cvhint {
+  margin: 6px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text4);
+}
 .cvcbox {
   border: 1px solid var(--border);
   border-radius: 9px;
@@ -2633,6 +2640,13 @@ table.ac code,
   /* 票行里的三个选择器：抬到 44 后占满一行，别被 max-width 挤成半截 */
   .trow .tm select {
     max-width: 100%;
+  }
+}
+
+/* 输入框的键盘提示：手机软键盘上没有 Shift，写出来只是噪音 */
+@media (max-width: 720px) {
+  .cvhint {
+    display: none;
   }
 }
 

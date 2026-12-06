@@ -139,7 +139,9 @@ function splitBlocker(text: string): { human: string; code: string } {
           :disabled="busy || startBlocked"
           @click="emit('start')"
         >
-          {{ busy ? '正在开工…' : '确认并开始' }}
+          <!-- 禁用的按钮不能还叫「确认并开始」：不做事的东西不叫「可以开始」
+               （START-ACTION-DESIGN §原则 3）。原因在第一行（窄屏）或第二行（桌面）。 -->
+          {{ busy ? '正在开工…' : startBlocked ? '补齐后可开始' : '确认并开始' }}
         </button>
         <button class="btn text" type="button" @click="emit('openDoc')">看 tasks.md</button>
       </template>
