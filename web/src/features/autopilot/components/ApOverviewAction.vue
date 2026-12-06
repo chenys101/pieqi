@@ -36,6 +36,8 @@ const props = defineProps<{
   busy?: boolean
   /** 设置页首选 Agent；ready 时提醒去任务 tab 改单票 */
   preferredAgent?: string
+  /** 已经在任务页：此时「去任务改单票」是自指，换成位置说明 */
+  onTicketsPage?: boolean
   /** planned 票里还缺执行 Agent 的数量；>0 时主按钮禁用 */
   missingAgentCount?: number
 }>()
@@ -75,16 +77,23 @@ const startBlocked = computed(() => props.state === 'ready' && missingAgents.val
 const line2 = computed(() => {
   if (props.state === 'startfail') return '重试只重跑这一步，前几步不重复执行'
   if (props.state === 'ready' && missingAgents.value > 0) {
-    return `${missingAgents.value} 张票缺执行 Agent · 去任务补`
+    return props.onTicketsPage
+      ? `${missingAgents.value} 张票缺执行 Agent · 在下面每行右侧指定`
+      : `${missingAgents.value} 张票缺执行 Agent · 去任务补`
   }
   if (props.state === 'ready' && props.preferredAgent) {
-    return `执行 Agent 默认首选 ${props.preferredAgent} · 去任务改单票`
+    return props.onTicketsPage
+      ? `执行 Agent 默认首选 ${props.preferredAgent} · 可在下面每行右侧改`
+      : `执行 Agent 默认首选 ${props.preferredAgent} · 去任务改单票`
   }
   return ''
 })
 
 const line2IsTicketsLink = computed(
-  () => props.state === 'ready' && (!!props.preferredAgent || missingAgents.value > 0),
+  () =>
+    props.state === 'ready' &&
+    !props.onTicketsPage &&
+    (!!props.preferredAgent || missingAgents.value > 0),
 )
 
 /** 后端码（`assumption needs accepted_risk` 这类）在文案里出现时弱化处理 */

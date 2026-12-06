@@ -337,6 +337,14 @@ html[data-theme='dark'] .ap {
 }
 /* `--warn-bg` 是半透明的（rgba 0.07），直接铺在内容上会透出下面的字。
    卡片要吸顶就必须不透明：底色统一用 surface，色调只由左侧 3px 竖条表达。 */
+/* 任务页里的行动卡：不是滚动容器子级，靠自身吸顶 */
+.cvact-page {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  padding: 10px 18px 0;
+  background: var(--surface);
+}
 .cvact .oact {
   /* !important：组件的 .oact/.oact.ok 是 scoped 样式（带 data-v 属性），
      与这里同为 0-3-0 特异性，谁后加载谁赢 —— 吸顶卡必须不透明，不能赌顺序。 */

@@ -822,6 +822,8 @@ const blockers = computed(() => selfCheckBlockers(checks.value))
 const publishBlocked = computed(() => plan.value?.publish_blocked ?? [])
 
 type SegTone = 'todo' | 'doing' | 'done'
+/** 方案段收口（拆票确认完成）—— 行动卡据此决定挂在方案页还是任务页 */
+const planSegDone = computed(() => segTones.value[0] === 'done')
 /** 状态词只给读屏与 tooltip；视觉上只有圆点（用户明确要求不要中文描述） */
 const TONE_TEXT: Record<SegTone, string> = { todo: '未处理', doing: '处理中', done: '已完成' }
 /**
@@ -1789,7 +1791,7 @@ const defaultView = computed<ViewKey>(() => {
         >
           <template #action>
             <ApOverviewAction
-              v-if="actionState"
+              v-if="actionState && !planSegDone"
               :state="actionState"
               :nodes="draftNodeCount"
               :tickets="draftTicketCount"
@@ -1841,8 +1843,30 @@ const defaultView = computed<ViewKey>(() => {
           </template>
         </SessionView>
 
-        <TicketsView
-          v-else-if="view === 'tickets'"
+        <template v-else-if="view === 'tickets'">
+          <!-- 方案段收口后，「开工」这一步属于施工：按钮跟着当前段走，
+               否则默认落在任务页却看不到启动入口（用户实测指出）。 -->
+          <div v-if="actionState && planSegDone" class="cvact cvact-page">
+            <ApOverviewAction
+              :state="actionState"
+              :nodes="draftNodeCount"
+              :tickets="draftTicketCount"
+              :blockers="publishBlocked"
+              :fail-step="startFailStep"
+              :steps="startSteps"
+              :busy="busy || syncBusy"
+              :preferred-agent="agentStore.defaultAgent"
+              :missing-agent-count="missingExecAgentCount"
+              :on-tickets-page="true"
+              @start="confirmAndStart"
+              @retry="confirmAndStart"
+              @open-doc="openDocFile('tasks.md')"
+              @open-settings="router.push('/settings')"
+              @open-tickets="go('tickets')"
+              @dismiss="receiptOpen = false"
+            />
+          </div>
+          <TicketsView
           :change-points="changePoints"
           :tickets="tickets"
           :counts="counts"
@@ -1871,7 +1895,8 @@ const defaultView = computed<ViewKey>(() => {
           @set-role="setNodeRole"
           @set-exec="setTicketExec"
           @set-group-exec="setGroupExec"
-        />
+          />
+        </template>
 
         <DeliveryView
           v-else-if="view === 'delivery'"
