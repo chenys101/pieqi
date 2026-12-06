@@ -576,7 +576,20 @@ html[data-theme='dark'] .ap {
     justify-content: center;
     height: 44px;
     min-width: 44px;
-    padding: 0 12px;
+    padding: 0 10px;
+    /* 390 下 tab 行很挤，不加 nowrap 会变成竖排「文/档」 */
+    white-space: nowrap;
+    flex: 0 0 auto;
+  }
+  /* 「12 条标准 · 2 条未确认」在窄屏被裁成「2 条未确」——要么换行要么藏，不能留半句 */
+  .cvtabs .cvconv {
+    display: none;
+  }
+  /* 抽屉里 AC 分组是 <summary>（335×35），窄屏也要够 44 */
+  .apdrawer summary {
+    min-height: 44px;
+    display: flex;
+    align-items: center;
   }
 }
 /* 文档与 AC 抽屉：从右侧滑出，盖住内容但不改布局（tab 里那一格腾给「任务」） */
