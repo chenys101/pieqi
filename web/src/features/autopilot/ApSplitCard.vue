@@ -243,9 +243,7 @@ const idleHint = (): string => {
     <!-- 5. 已有执行节点（tasks.md 生成，或发布前的 draft）：这条链不经过内存提案 -->
     <template v-else-if="phase === 'planned'">
       <p style="margin: 0 0 10px; font-size: 12.5px; color: var(--text2); line-height: 1.6">
-        已按 <code>tasks.md</code> 生成
-        <b style="color: var(--text)">{{ headRight() }}</b>。
-        节点是一次执行，票是其中的工作量；验收按票核。
+        来自 <code>tasks.md</code>：节点是一次执行，票是其中的工作量，验收按票核。
       </p>
 
       <!-- 拆票后就在这儿指定执行 Agent：拆票和「谁来做」是同一个决策点。
@@ -254,8 +252,7 @@ const idleHint = (): string => {
         <div class="np-h">
           <span class="np-ht">按节点指定执行 Agent</span>
           <span class="np-sum">
-            {{ nodeRows.length }} 个节点<template v-if="missingAgents"> · {{ missingAgents }} 个缺</template>
-            <template v-if="acTotal"> · AC 覆盖 {{ coveredAcs }}/{{ acTotal }}</template>
+            <template v-if="acTotal">AC 覆盖 {{ coveredAcs }}/{{ acTotal }}</template>
           </span>
           <span style="flex: 1" />
           <label class="np-all">
@@ -283,29 +280,22 @@ const idleHint = (): string => {
             </select>
           </li>
         </ul>
-        <p class="np-note">
+        <p class="np-note" :class="{ warn: missingAgents > 0 }">
           <template v-if="missingAgents">还差 {{ missingAgents }} 个节点的执行 Agent。</template>
           <template v-else>Agent 已齐。</template>
-          选完去「任务」tab 点「确认并开始」——启动属于施工段。
-          <button class="link" type="button" :disabled="busy" @click="emit('openTickets')">
-            去任务 tab →
-          </button>
         </p>
       </div>
 
       <div class="splrow">
-        <!-- 降为 ghost：「看节点」是去看看，不是下一步该做的事；
-             这一步的主按钮在概览页行动区（开工），同屏不摆第二个实心按钮。 -->
+        <!-- 「去任务」只在这里出现一次：note 不再复述、页脚也不再提，
+             同一句在同一张卡里说三遍是上一版的问题。 -->
         <button class="btn ghost sm" type="button" :disabled="busy" @click="emit('openTickets')">
-          去任务 tab 看节点
+          去任务 tab 启动
         </button>
         <button class="btn text" type="button" :disabled="busy" @click="emit('suggest')">
           重新拆（整表替换）
         </button>
       </div>
-      <p style="margin: 8px 0 0; font-size: 11.5px; color: var(--text3); line-height: 1.6">
-        还缺角色的节点在任务 tab 行右侧选；发布自检在页面底部。
-      </p>
     </template>
 
     <!-- 4. 有提案 -->
@@ -510,6 +500,11 @@ const idleHint = (): string => {
   line-height: 1.6;
   color: var(--text3);
   background: var(--surface-subtle, transparent);
+}
+/* 还差 Agent 是「现在不能开工」的原因，不是普通说明 —— 给橙色，与行内 miss 一致 */
+.np-note.warn {
+  color: var(--warning);
+  background: var(--warn-bg, transparent);
 }
 @media (max-width: 720px) {
   /* 窄屏一行一节点：编号 + 标题（省略）+ 下拉。
