@@ -10,7 +10,7 @@
 //   · 拆票走 suggest + confirm（能出票的只有这条链；draft 那条还没有生成引擎）；
 //   · 后端还没有的（规划会话载体、合并/发布端点）→ 界面如实降级并标出来源，不补默认值。
 import '@/features/autopilot/autopilot.css'
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useNotificationStore } from '@/stores/notification'
 import { useAgentStore } from '@/stores/agent'
@@ -439,15 +439,6 @@ const view = computed<ViewKey>(() => {
   // 没带落点时，进「最需要你介入」的那一段（方案 / 任务 / 交付）
   return defaultView.value
 })
-
-/** 「去指定」：票还没物化时任务 tab 是空的，只能把人送到拆票卡里逐票指派 */
-function focusAssign() {
-  if (view.value !== 'session') go('session')
-  nextTick(() => {
-    const el = document.querySelector('.spb')
-    if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' })
-  })
-}
 
 function go(v: ViewKey, extra: Record<string, string> = {}) {
   router.replace({ query: { ...(v === 'session' ? {} : { v }), ...extra } })
@@ -1709,7 +1700,6 @@ const defaultView = computed<ViewKey>(() => {
               @open-doc="openDocFile('tasks.md')"
               @open-settings="router.push('/settings')"
               @open-tickets="go('tickets')"
-              @assign="focusAssign"
               @dismiss="receiptOpen = false"
             />
           </template>
