@@ -436,14 +436,17 @@ async function changePack(wid: string) {
 type ViewKey = 'session' | 'doc' | 'tickets' | 'ticket' | 'delivery' | 'spec'
 const view = computed<ViewKey>(() => {
   const v = String(route.query.v || '')
-  if (v === 'doc' || v === 'tickets' || v === 'spec' || v === 'delivery') return v
+  // v=session 是**用户点了「方案」**，必须认；没有 v 才是「按状态挑默认落点」。
+  if (v === 'session' || v === 'doc' || v === 'tickets' || v === 'spec' || v === 'delivery') return v
   if (route.query.t) return 'ticket'
   // 没带落点时，进「最需要你介入」的那一段（方案 / 任务 / 交付）
   return defaultView.value
 })
 
 function go(v: ViewKey, extra: Record<string, string> = {}) {
-  router.replace({ query: { ...(v === 'session' ? {} : { v }), ...extra } })
+  // 不要为了「session 是默认」而清掉 v：清掉之后 view 又按 defaultView 算，
+  // 默认落点是「任务」时，点「方案」会原地弹回去（实测踩到）。
+  router.replace({ query: { v, ...extra } })
 }
 
 // ---------------------------------------------------------------- 加载
@@ -1635,7 +1638,15 @@ const defaultView = computed<ViewKey>(() => {
           </button>
           <!-- 右栏在窄屏隐藏（它会挤成竖排），入口跟着消失 ⇒ 文档与 AC 够不到。
                这里补一个窄屏专用入口，桌面仍只由右栏提供，不用两处。 -->
-          <button class="cvtab cvside-open" type="button" @click="docDrawer = true">文档</button>
+          <button
+            class="cvside-open"
+            :class="{ 'doc-anywhere': blank }"
+            type="button"
+            aria-label="文档与验收标准"
+            @click="docDrawer = true"
+          >
+            文档
+          </button>
           <span v-if="view === 'session' && draft" class="cvconv">
             {{ acStat.all }} 条标准 · {{ acStat.pending }} 条未确认
           </span>
