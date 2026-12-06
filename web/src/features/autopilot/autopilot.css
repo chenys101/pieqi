@@ -2549,3 +2549,60 @@ table.ac code,
 .sb.warn .link {
   white-space: nowrap;
 }
+
+/* 窄屏票行：状态徽章 + 标题一行，选择器另起一行。
+   原来 .tm（3 个 select，flex:none）把 .tn 挤到 ~30px，标题变成一行一个字。
+   横向溢出是 0，所以只测溢出永远发现不了。 */
+@media (max-width: 720px) {
+  .trow {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+  .trow .ts {
+    order: 1;
+    flex: none;
+  }
+  .trow .tn {
+    order: 2;
+    flex: 1 1 calc(100% - 56px);
+    min-width: 0;
+  }
+  .trow .tm {
+    order: 3;
+    flex: 1 1 100%;
+    justify-content: flex-start;
+    margin-top: 2px;
+  }
+  .trow .tm select {
+    max-width: 46vw;
+  }
+}
+
+/* 窄屏分组头：标题一行、批量选择器另起一行；否则「3 票」会被挤成竖排、
+   「本组统一…」被截断成省略号 */
+@media (max-width: 720px) {
+  .tgh {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  /* 标题与票数同一行（票数靠右），批量选择器独占一行且占满 —— 三行太散 */
+  .tgh > span:first-child {
+    flex: 1 1 auto;
+    min-width: 0;
+    line-height: 1.45;
+    letter-spacing: 0;
+  }
+  .tgh .cnt {
+    flex: none;
+    margin-left: auto;
+    white-space: nowrap;
+  }
+  .tgh .tbatch {
+    flex: 1 1 100%;
+  }
+  /* .agentsel 自带 max-width:130px，只改 width 无效 */
+  .tgh select {
+    width: 100% !important;
+    max-width: none !important;
+  }
+}
