@@ -25,15 +25,6 @@ const props = defineProps<{
   result?: { previewUrl?: string; files?: number; additions?: number; deletions?: number; commits?: number }
   onOpenTicket: (t: TicketVM) => void
   onOpenPlan: () => void
-  /** 拆分会话给出的票提案数（未确认 → 不进票列表）。0 = 没有提案 */
-  proposalCount?: number
-  /**
-   * tasks.md 已落盘且还没生成节点时，给「按文档生成节点」入口。
-   *
-   * 为什么不总是显示：SSDD 第 4 章的产物是文档，第 1–3 章阶段点它会报
-   * 「tasks.md 不存在」，把一个还没到那一步的动作摆在眼前只会造成无效点击。
-   */
-  canImportTasks?: boolean
   /** 启用中的 Agent 目录（开工前改执行配置） */
   catalog?: { id: string; name: string }[]
   /** 按 agent id 取模型清单 */
@@ -44,14 +35,8 @@ const emit = defineEmits<{
   verify: []
   /** 合并这一步按 D2 不新建后端能力：点开只给命令 */
   mergeHelp: []
-  /** 打开泳道编辑器确认提案 */
-  confirmProposal: []
   /** 缺 agent 的票：选 agent 后启动 */
   startTicket: [ticket: TicketVM]
-  /** 手工补一票 */
-  addTicket: []
-  /** 按 tasks.md 生成执行节点（票 + 节点 + 节点依赖） */
-  importTasks: []
   /** 给节点派角色（文档推不出角色，发布门禁却硬性要求） */
   setRole: [nodeId: string, role: string]
   /** 开工前改执行 Agent/模型 */
@@ -317,30 +302,15 @@ const allDone = computed(() => props.counts.total > 0 && props.counts.done === p
         </div>
       </div>
 
+      <!-- 生成任务列表是**方案**的一部分（拆票 / 导入 tasks.md / 补票都在那边）。
+           这里只负责「已经生成的票跑到哪了」，所以空态只给一个回方案的出口，
+           不放第二个生成按钮 —— 同一件事两个入口，早晚会长出两套判据。 -->
       <p v-if="!changePoints.length" class="empty-note">
-        <template v-if="proposalCount">
-          还没有票：拆分会话给了 {{ proposalCount }} 张提案，确认后才变成能跑的票。
-          <button class="link" type="button" style="margin-left: 4px" @click="emit('confirmProposal')">
-            逐张看并确认 →
-          </button>
-        </template>
-        <template v-else-if="canImportTasks">
-          还没有票。第 4 章已经把票和节点写进 <code>tasks.md</code> 了，按它生成执行节点即可。
-          <button class="link" type="button" data-testid="import-tasks" style="margin-left: 4px" @click="emit('importTasks')">
-            从 tasks.md 生成节点 →
-          </button>
-        </template>
-        <template v-else>
-          还没有票。回「会话」让 Agent 拆分，或手工补一票。
-        </template>
+        还没有票。票在「方案」页生成：让 Agent 拆分、按 tasks.md 导入，或手工补一票。
+        <button class="link" type="button" style="margin-left: 4px" @click="onOpenPlan()">
+          去方案页 →
+        </button>
       </p>
-
-      <div class="row" style="padding: 12px 0 0">
-        <button class="btn ghost sm" type="button" @click="emit('addTicket')">+ 手工补一票</button>
-        <span style="font-size: 11.5px; color: var(--text3)">
-          补的是单张票（不进提案），已有票时按 expand 追加
-        </span>
-      </div>
 
       <div class="tfoot">列表只回答「到哪了 / 谁等你」。点一票进它自己的会话，那里才有为什么。</div>
     </div>

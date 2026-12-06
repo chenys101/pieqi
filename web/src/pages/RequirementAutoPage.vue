@@ -1851,6 +1851,7 @@ const defaultView = computed<ViewKey>(() => {
               :ac-total="req?.acceptance?.length || 0"
               :preferred-agent="preferredAgentName"
               :started="workStarted"
+              :can-import-tasks="canImportTasks"
               @suggest="runSuggest"
               @draft="runDraftAcceptance"
               @save="onPolishSave"
@@ -1859,6 +1860,7 @@ const defaultView = computed<ViewKey>(() => {
               @edit-acceptance="openDocDrawer()"
               @open-session="openSession"
               @open-tickets="go('tickets')"
+                  @add-ticket="adding = true"
             />
           </template>
         </SessionView>
@@ -1891,7 +1893,6 @@ const defaultView = computed<ViewKey>(() => {
           :change-points="changePoints"
           :tickets="tickets"
           :counts="counts"
-          :proposal-count="proposalTitles.length"
           :delivery="deliveryVM"
           :finished="req?.status === 'done'"
           :changes="changes"
@@ -1906,10 +1907,7 @@ const defaultView = computed<ViewKey>(() => {
           :on-open-plan="() => go('session')"
           @verify="go('delivery')"
           @merge-help="go('delivery')"
-          @confirm-proposal="openEditor(proposalNodes)"
           @start-ticket="startTicket"
-          @add-ticket="adding = true"
-          :can-import-tasks="canImportTasks"
           :catalog="catalog"
           :models-of="(a: string) => agentStore.modelsOf(a)"
           @import-tasks="importTasks"

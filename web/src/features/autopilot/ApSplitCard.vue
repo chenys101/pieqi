@@ -81,6 +81,13 @@ const props = defineProps<{
   preferredAgent?: string
   /** 任务已经开跑/跑完 —— 方案页那句「去任务页启动」就不该再出现 */
   started?: boolean
+  /**
+   * tasks.md 已落盘且还没生成节点 —— 给「按文档生成」入口。
+   *
+   * 生成任务列表属于**方案**（拆票 / 导入 / 补票同一件事），所以入口长在这张卡上，
+   * 任务 tab 只负责执行。条件窄：前 3 章点它会报「tasks.md 不存在」。
+   */
+  canImportTasks?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -97,6 +104,10 @@ const emit = defineEmits<{
   openSession: [taskId: string]
   /** 去任务 tab 看已生成的执行节点 */
   openTickets: []
+  /** 按 tasks.md 生成执行节点（票 + 节点 + 节点依赖） */
+  importTasks: []
+  /** 手工补一票（不进提案，已有票时按 expand 追加） */
+  addTicket: []
 }>()
 
 const missingAgents = computed(() => (props.nodeRows ?? []).filter((n) => !n.agent).length)
@@ -201,6 +212,13 @@ const idleHint = (): string => {
           看验收标准
         </button>
       </p>
+      <!-- 文档先写完了（第 4 章落盘）：不必再让 Agent 拆一遍，按文档生成即可 -->
+      <p v-if="canImportTasks" style="margin: 6px 0 0; font-size: 11.5px; color: var(--text3); line-height: 1.6">
+        或者直接按已经写好的 tasks.md 生成：
+        <button class="link" type="button" data-testid="import-tasks" :disabled="busy" @click="emit('importTasks')">
+          从 tasks.md 生成节点 →
+        </button>
+      </p>
     </template>
 
     <!-- 2. 进行中 -->
@@ -279,6 +297,9 @@ const idleHint = (): string => {
              同一句在同一张卡里说三遍是上一版的问题。 -->
         <button class="btn ghost sm" type="button" :disabled="busy" @click="emit('openTickets')">
           {{ started ? '去任务页看进度' : '去任务页启动开发' }}
+        </button>
+        <button class="btn ghost sm" type="button" :disabled="busy" @click="emit('addTicket')">
+          + 手工补一票
         </button>
         <button class="btn text" type="button" :disabled="busy" @click="emit('suggest')">
           重新拆（整表替换）
