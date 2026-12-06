@@ -537,11 +537,23 @@ html[data-theme='dark'] .ap {
   background: var(--text3);
 }
 /* 窄屏专用入口：桌面有右栏，不需要第二个入口（同一条结论不摆两处） */
+/* 说明页的二级导航（会话规范/九项拍板…）：原 27px，是覆盖时漏掉的小靶 */
+.ap-tabs button {
+  min-height: 32px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+}
+@media (max-width: 720px) {
+  .ap-tabs button {
+    min-height: 44px;
+  }
+}
 .cvside-open {
   display: none;
   margin-left: auto;
   align-self: center;
-  height: 26px;
+  height: 32px;
   padding: 0 9px;
   border: 1px solid var(--border);
   border-radius: 7px;
@@ -555,6 +567,7 @@ html[data-theme='dark'] .ap {
 .cvside-open.doc-anywhere {
   display: inline-flex;
   align-items: center;
+  min-height: 32px;
 }
 @media (max-width: 820px) {
   .cvside-open {

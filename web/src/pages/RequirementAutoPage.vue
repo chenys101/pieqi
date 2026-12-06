@@ -10,7 +10,7 @@
 //   · 拆票走 suggest + confirm（能出票的只有这条链；draft 那条还没有生成引擎）；
 //   · 后端还没有的（规划会话载体、合并/发布端点）→ 界面如实降级并标出来源，不补默认值。
 import '@/features/autopilot/autopilot.css'
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useNotificationStore } from '@/stores/notification'
 import { useAgentStore } from '@/stores/agent'
@@ -93,6 +93,7 @@ const tasks = ref<Task[]>([])
 const loading = ref(true)
 /** 文档与 AC 抽屉：删掉「需求文档」tab 后，AC 编辑的落点 */
 const docDrawer = ref(false)
+const docDrawerEl = ref<HTMLElement | null>(null)
 const failed = ref('')
 const busy = ref(false)
 
@@ -653,6 +654,21 @@ function openReceipt() {
   }, 3000)
 }
 onUnmounted(() => window.clearTimeout(receiptTimer))
+
+/** 抽屉的键盘契约：Esc 关、打开后焦点进抽屉 —— 否则 Tab 会跑到背后的页面上 */
+function onDocDrawerKey(e: KeyboardEvent) {
+  if (!docDrawer.value) return
+  if (e.key === 'Escape') docDrawer.value = false
+}
+onMounted(() => window.addEventListener('keydown', onDocDrawerKey))
+onUnmounted(() => window.removeEventListener('keydown', onDocDrawerKey))
+watch(docDrawer, (open) => {
+  if (!open) return
+  nextTick(() => {
+    const el = docDrawerEl.value?.querySelector<HTMLElement>('.apdrawer-x')
+    el?.focus()
+  })
+})
 
 /** 概览页行动区该显示哪一态；null = 这一态不需要你，不渲染。 */
 const actionState = computed<'ready' | 'blocked' | 'started' | 'startfail' | null>(() => {
@@ -1935,7 +1951,7 @@ const defaultView = computed<ViewKey>(() => {
 
     <!-- 文档与 AC：从 tab 降为抽屉。删 tab 的前提是这里有落点，
          否则「按默认 / 待你定」这些编辑动作会无处可去。 -->
-    <div v-if="docDrawer" class="apdrawer" role="dialog" aria-modal="true" aria-label="需求文档与验收标准">
+    <div v-if="docDrawer" ref="docDrawerEl" class="apdrawer" role="dialog" aria-modal="true" aria-label="需求文档与验收标准">
       <div class="apdrawer-mask" @click="docDrawer = false" />
       <div class="apdrawer-b">
         <button class="apdrawer-x" type="button" aria-label="关闭" @click="docDrawer = false">×</button>
