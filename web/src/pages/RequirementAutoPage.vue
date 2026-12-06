@@ -1540,7 +1540,6 @@ const tabs = computed(() => {
   const [plan, build, deliver] = segTones.value
   const list: { key: ViewKey; label: string; tone?: SegTone }[] = [
     { key: 'session', label: '方案', tone: plan },
-    { key: 'doc', label: '需求文档' },
     { key: 'tickets', label: '任务', tone: build },
     { key: 'delivery', label: '交付', tone: deliver },
     { key: 'spec', label: '说明' },

@@ -492,6 +492,36 @@ html[data-theme='dark'] .ap {
   flex-direction: column;
   min-height: 0;
 }
+/* 断言清单：与文档同栏、只读。过门仍由会话/拆票卡承担，这里不放入口。 */
+.aslist {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.asrow {
+  display: flex;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text2);
+}
+.asdot {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  margin-top: 6px;
+  background: var(--border-strong);
+}
+.asrow[data-state='ok'] .asdot {
+  background: var(--success);
+}
+.asrow[data-state='open'] .asdot {
+  background: var(--warning);
+}
+.asrow[data-state='defaulted'] .asdot {
+  background: var(--text3);
+}
 .cvside-h {
   padding: 9px 12px;
   border-bottom: 1px solid var(--border-subtle);

@@ -5,7 +5,13 @@
 // 390px 下会话正文只剩 143px，字会被挤成竖排。
 import type { ApArtifactItem } from '../types'
 
-defineProps<{ title: string; items: ApArtifactItem[]; note?: string }>()
+defineProps<{
+  title: string
+  items: ApArtifactItem[]
+  note?: string
+  /** 断言清单：与文档同栏（文件在上、断言在下）。文档并进「方案」后，断言不能再占一个 tab */
+  assertions?: { text: string; state?: string }[]
+}>()
 </script>
 
 <template>
@@ -20,6 +26,16 @@ defineProps<{ title: string; items: ApArtifactItem[]; note?: string }>()
         </button>
       </div>
       <p v-if="note" class="empty-note mt12" style="font-size: 11px">{{ note }}</p>
+
+      <template v-if="assertions && assertions.length">
+        <div class="cvside-h mt12" style="padding: 0; border: 0">断言 · {{ assertions.length }}</div>
+        <div class="aslist">
+          <div v-for="(a, i) in assertions" :key="i" class="asrow" :data-state="a.state || 'open'">
+            <span class="asdot" aria-hidden="true" />
+            <span class="astx">{{ a.text }}</span>
+          </div>
+        </div>
+      </template>
     </div>
   </aside>
 </template>

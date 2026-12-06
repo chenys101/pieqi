@@ -524,7 +524,13 @@ const composerChips = computed<ApChip[]>(() => {
     </div>
 
     <!-- 空白需求没有四章，产物条跟着藏起来：不然页面上会多出「intent.md 0 条理解 · 未过门」这种空壳 -->
-    <ApArtifactRail v-if="!blank" title="本章产物" :items="artifacts" note="会话可以很长，过门只认这几份文档里的内容。" />
+    <ApArtifactRail
+      v-if="!blank"
+      title="本章产物"
+      :items="artifacts"
+      :assertions="assertions.map((a) => ({ text: a.text, state: a.state }))"
+      note="会话可以很长，过门只认这几份文档里的内容。"
+    />
   </div>
 
   <!-- 输入框是**唯一入口**：不设补充模式，没有第二个框、没有抽屉。
