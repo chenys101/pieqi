@@ -655,19 +655,93 @@ function openReceipt() {
 }
 onUnmounted(() => window.clearTimeout(receiptTimer))
 
-/** 抽屉的键盘契约：Esc 关、打开后焦点进抽屉 —— 否则 Tab 会跑到背后的页面上 */
+/** 抽屉的键盘契约：Esc 关、焦点进抽屉、Tab 在抽屉内循环、关闭后焦点回到触发处 */
 function onDocDrawerKey(e: KeyboardEvent) {
   if (!docDrawer.value) return
-  if (e.key === 'Escape') docDrawer.value = false
+  if (e.key === 'Escape') {
+    docDrawer.value = false
+    return
+  }
+  if (e.key !== 'Tab') return
+  const root = docDrawerEl.value
+  if (!root) return
+  // summary / [contenteditable] 也能获得焦点，漏了它们就会出现「按到最后一个还往外跑」
+  const list = [...root.querySelectorAll<HTMLElement>(
+    'button, [href], input, select, textarea, summary, [contenteditable="true"], [tabindex]:not([tabindex="-1"])',
+  )].filter((x) => x.offsetParent !== null && !x.hasAttribute('disabled'))
+  if (!list.length) return
+  const first = list[0]
+  const last = list[list.length - 1]
+  const active = document.activeElement as HTMLElement | null
+  const idx = active ? list.indexOf(active) : -1
+  // 焦点不在名单里（刚打开 / 落在遮罩 / 名单漏了某类元素）⇒ 一律收进第一个
+  if (idx === -1) {
+    e.preventDefault()
+    first.focus()
+    return
+  }
+  if (e.shiftKey && idx === 0) {
+    e.preventDefault()
+    last.focus()
+  } else if (!e.shiftKey && idx === list.length - 1) {
+    e.preventDefault()
+    first.focus()
+  }
 }
-onMounted(() => window.addEventListener('keydown', onDocDrawerKey))
-onUnmounted(() => window.removeEventListener('keydown', onDocDrawerKey))
+
+/** 关闭后把焦点还回触发它的按钮：键盘用户不该被丢到页首 */
+const docTrigger = ref<HTMLElement | null>(null)
+/** Tab 的边界判断只在「焦点还在抽屉内」时成立；一旦跑出去就再也收不回来。
+    用 focusin 兜底：任何跑到抽屉外的焦点都拉回关闭按钮。 */
+function onDocDrawerFocusIn(e: FocusEvent) {
+  if (!docDrawer.value) return
+  const root = docDrawerEl.value
+  if (!root) return
+  if (root.contains(e.target as Node)) return
+  root.querySelector<HTMLElement>('.apdrawer-x')?.focus()
+}
+/** 兜底二：Tab 走到尽头时焦点会落到 body，此时 keydown 不再经过抽屉。
+    用 focusout 在下一帧复查，仍在外面就拉回来。 */
+function onDocDrawerFocusOut(e: FocusEvent) {
+  if (!docDrawer.value) return
+  const root = docDrawerEl.value
+  if (!root) return
+  const next = e.relatedTarget as Node | null
+  if (next && root.contains(next)) return
+  setTimeout(() => {
+    if (!docDrawer.value) return
+    const el = docDrawerEl.value
+    if (el && !el.contains(document.activeElement)) el.querySelector<HTMLElement>('.apdrawer-x')?.focus()
+  }, 0)
+}
+onMounted(() => {
+  window.addEventListener('keydown', onDocDrawerKey)
+  document.addEventListener('focusin', onDocDrawerFocusIn)
+  document.addEventListener('focusout', onDocDrawerFocusOut)
+})
+onUnmounted(() => {
+  window.removeEventListener('keydown', onDocDrawerKey)
+  document.removeEventListener('focusin', onDocDrawerFocusIn)
+  document.removeEventListener('focusout', onDocDrawerFocusOut)
+})
+function openDocDrawer(ev?: Event) {
+  // 从子组件 emit 上来时没有 event：退回「打开那一刻的焦点元素」，
+  // 否则关闭后焦点无处可还，会掉到 body（实测过）
+  const fromEvent = ev?.currentTarget as HTMLElement | undefined
+  const active = document.activeElement as HTMLElement | null
+  docTrigger.value = fromEvent ?? (active && active !== document.body ? active : null)
+  docDrawer.value = true
+}
 watch(docDrawer, (open) => {
-  if (!open) return
-  nextTick(() => {
-    const el = docDrawerEl.value?.querySelector<HTMLElement>('.apdrawer-x')
-    el?.focus()
-  })
+  if (open) {
+    nextTick(() => {
+      const el = docDrawerEl.value?.querySelector<HTMLElement>('.apdrawer-x')
+      el?.focus()
+    })
+    return
+  }
+  docTrigger.value?.focus()
+  docTrigger.value = null
 })
 
 /** 概览页行动区该显示哪一态；null = 这一态不需要你，不渲染。 */
@@ -1659,7 +1733,7 @@ const defaultView = computed<ViewKey>(() => {
             :class="{ 'doc-anywhere': blank }"
             type="button"
             aria-label="文档与验收标准"
-            @click="docDrawer = true"
+            @click="openDocDrawer($event)"
           >
             文档
           </button>
@@ -1703,13 +1777,13 @@ const defaultView = computed<ViewKey>(() => {
           @start="confirmAndStart"
           @advance="advanceStage"
           @accept-defaults="acceptDefaults"
-          @open-doc="docDrawer = true"
+          @open-doc="openDocDrawer()"
           @open-tickets="go('tickets')"
           @open-session="openSession"
           @start-plan="startPlan"
           @open-plan="openSession"
           @open-doc-file="openDocFile"
-          @open-doc-pane="docDrawer = true"
+          @open-doc-pane="openDocDrawer()"
           @update:plan-agent="planAgent = $event"
           @update:plan-model="planModel = $event"
         >
@@ -1760,7 +1834,7 @@ const defaultView = computed<ViewKey>(() => {
               @save="onPolishSave"
               @discard="discardProposal"
               @confirm="openEditor(proposalNodes)"
-              @edit-acceptance="docDrawer = true"
+              @edit-acceptance="openDocDrawer()"
               @open-session="openSession"
               @open-tickets="go('tickets')"
             />
@@ -1818,7 +1892,7 @@ const defaultView = computed<ViewKey>(() => {
           @open-issue="openIssue"
           @confirm-fix="confirmFix"
           @resolve="resolveIssue"
-          @open-doc="docDrawer = true"
+          @open-doc="openDocDrawer()"
           @merge="mergeBranch"
           @preview-cleanup="previewCleanup"
           @run-cleanup="runCleanup"
@@ -1951,7 +2025,15 @@ const defaultView = computed<ViewKey>(() => {
 
     <!-- 文档与 AC：从 tab 降为抽屉。删 tab 的前提是这里有落点，
          否则「按默认 / 待你定」这些编辑动作会无处可去。 -->
-    <div v-if="docDrawer" ref="docDrawerEl" class="apdrawer" role="dialog" aria-modal="true" aria-label="需求文档与验收标准">
+    <div
+      v-if="docDrawer"
+      ref="docDrawerEl"
+      class="apdrawer"
+      role="dialog"
+      aria-modal="true"
+      aria-label="需求文档与验收标准"
+      @keydown="onDocDrawerKey"
+    >
       <div class="apdrawer-mask" @click="docDrawer = false" />
       <div class="apdrawer-b">
         <button class="apdrawer-x" type="button" aria-label="关闭" @click="docDrawer = false">×</button>

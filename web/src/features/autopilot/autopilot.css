@@ -682,6 +682,11 @@ html[data-theme='dark'] .ap {
 .ap .btn {
   min-height: 32px;
 }
+/* 需求页里混用了两套按钮（.btn 与 Tailwind 的 text-xs px-2.5 py-1）。
+   覆盖按「控件类型」扫，别只覆盖 .btn —— 否则拆票编辑器里的 30px 按钮会漏掉。 */
+.ap button {
+  min-height: 32px;
+}
 /* 输入区的建议 chip 与发送按钮（最后两个小靶） */
 .cvchip {
   min-height: 32px;
@@ -700,7 +705,8 @@ html[data-theme='dark'] .ap {
   .cvact .btn,
   .cvside .link,
   .cvchip,
-  .cvsend {
+  .cvsend,
+  .ap button {
     min-height: 44px;
   }
   .cvsend {

@@ -182,7 +182,7 @@ function onSave(resuggest: boolean) {
         <code class="min-w-0 flex-1 truncate font-mono text-[11.5px] text-text-secondary">{{ branch || '—' }}</code>
         <button
           type="button"
-          class="shrink-0 text-[11px] text-accent hover:underline"
+          class="shrink-0 inline-flex items-center justify-center min-h-[32px] min-w-[32px] px-2 text-[11px] text-accent hover:underline"
           @click="editing.branch = true"
         >改</button>
       </div>
@@ -214,7 +214,7 @@ function onSave(resuggest: boolean) {
         <span class="min-w-0 flex-1 truncate text-[11.5px] text-text-secondary">{{ bodyLines }} 行 · 已填</span>
         <button
           type="button"
-          class="shrink-0 text-[11px] text-accent hover:underline"
+          class="shrink-0 inline-flex items-center justify-center min-h-[32px] min-w-[32px] px-2 text-[11px] text-accent hover:underline"
           @click="editing.body = true"
         >改</button>
       </div>
@@ -232,7 +232,7 @@ function onSave(resuggest: boolean) {
         <span class="min-w-0 flex-1 truncate text-[11.5px] text-text-secondary">{{ acCount }} 条 · 已填</span>
         <button
           type="button"
-          class="shrink-0 text-[11px] text-accent hover:underline"
+          class="shrink-0 inline-flex items-center justify-center min-h-[32px] min-w-[32px] px-2 text-[11px] text-accent hover:underline"
           @click="editing.ac = true"
         >改</button>
       </div>
