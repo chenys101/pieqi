@@ -21,6 +21,8 @@ const props = defineProps<{
   /** 起草中 / 已冻结 */
   stateLabel: string
   onBack: () => void
+  /** 返回按钮文案：在 tab 里是「回会话」，在抽屉里就是「关闭」 */
+  backLabel?: string
   /** 原始验收条目（编辑用；缺省 = 不给编辑入口） */
   acceptance?: AcceptanceItem[]
   busy?: boolean
@@ -175,7 +177,7 @@ defineExpose({ done })
     <div class="dochead">
       <span class="fn">requirement.md</span>
       <span class="st2">{{ stateLabel }}</span>
-      <button class="link" type="button" @click="onBack">← 回会话</button>
+      <button class="link" type="button" @click="onBack">{{ backLabel }}</button>
       <span class="sum">
         {{ counts.all }} 条<template v-if="ucCount"> · {{ ucCount }} 个用例</template> · {{ counts.ok }} 已定 ·
         {{ counts.defaulted }} 按默认 · {{ counts.pending }} 待你定

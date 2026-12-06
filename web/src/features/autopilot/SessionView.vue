@@ -104,6 +104,7 @@ const emit = defineEmits<{
   openPlan: [taskId: string]
   /** 看某份文档全文 */
   openDocFile: [name: string]
+  openDocPane: []
   'update:planAgent': [value: string]
   'update:planModel': [value: string]
 }>()
@@ -529,6 +530,7 @@ const composerChips = computed<ApChip[]>(() => {
       title="本章产物"
       :items="artifacts"
       :assertions="assertions.map((a) => ({ text: a.text, state: a.state }))"
+      @open-doc="emit('openDocPane')"
       note="会话可以很长，过门只认这几份文档里的内容。"
     />
   </div>

@@ -5,6 +5,8 @@
 // 390px 下会话正文只剩 143px，字会被挤成竖排。
 import type { ApArtifactItem } from '../types'
 
+const emit = defineEmits<{ openDoc: [] }>()
+
 defineProps<{
   title: string
   items: ApArtifactItem[]
@@ -42,6 +44,10 @@ defineProps<{
           </div>
         </div>
       </template>
+
+      <button class="link mt12" style="font-size: 11.5px" type="button" @click="emit('openDoc')">
+        文档与 AC ›
+      </button>
     </div>
   </aside>
 </template>

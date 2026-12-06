@@ -536,6 +536,53 @@ html[data-theme='dark'] .ap {
 .asrow[data-state='defaulted'] .asdot {
   background: var(--text3);
 }
+/* 文档与 AC 抽屉：从右侧滑出，盖住内容但不改布局（tab 里那一格腾给「任务」） */
+.apdrawer {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  justify-content: flex-end;
+}
+.apdrawer-mask {
+  position: absolute;
+  inset: 0;
+  background: rgba(16, 24, 40, 0.28);
+}
+.apdrawer-b {
+  position: relative;
+  width: min(560px, 92vw);
+  height: 100%;
+  background: var(--surface);
+  border-left: 1px solid var(--border);
+  box-shadow: -12px 0 32px -16px rgba(16, 24, 40, 0.4);
+  overflow: auto;
+}
+.apdrawer-x {
+  position: sticky;
+  top: 8px;
+  float: right;
+  margin: 8px 10px 0 0;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 16px;
+  line-height: 1;
+  color: var(--text2);
+  cursor: pointer;
+  z-index: 2;
+}
+@media (max-width: 720px) {
+  .apdrawer-b {
+    width: 100%;
+  }
+  .apdrawer-x {
+    width: 44px;
+    height: 44px;
+  }
+}
 /* UI-004：加载与失败都要占住内容区，且形状与真实内容一致（三行卡） */
 .cvload {
   display: flex;

@@ -91,6 +91,8 @@ const outcome = ref<RequirementOutcome>()
 const suggest = ref<SuggestOutcome>()
 const tasks = ref<Task[]>([])
 const loading = ref(true)
+/** 文档与 AC 抽屉：删掉「需求文档」tab 后，AC 编辑的落点 */
+const docDrawer = ref(false)
 const failed = ref('')
 const busy = ref(false)
 
@@ -1531,9 +1533,6 @@ const tabs = computed(() => {
   const [plan, build, deliver] = segTones.value
   const list: { key: ViewKey; label: string; tone?: SegTone }[] = [
     { key: 'session', label: '方案', tone: plan },
-    // 文档不能只留右栏的「看全文」：它还承载 AC 编辑与断言过门，是主路径。
-    // 右栏（本章产物 + 断言）是速览，不是替代品。
-    { key: 'doc', label: '需求文档' },
     { key: 'tickets', label: '任务', tone: build },
     { key: 'delivery', label: '交付', tone: deliver },
     { key: 'spec', label: '说明' },
@@ -1674,12 +1673,13 @@ const defaultView = computed<ViewKey>(() => {
           @start="confirmAndStart"
           @advance="advanceStage"
           @accept-defaults="acceptDefaults"
-          @open-doc="go('doc')"
+          @open-doc="docDrawer = true"
           @open-tickets="go('tickets')"
           @open-session="openSession"
           @start-plan="startPlan"
           @open-plan="openSession"
           @open-doc-file="openDocFile"
+          @open-doc-pane="docDrawer = true"
           @update:plan-agent="planAgent = $event"
           @update:plan-model="planModel = $event"
         >
@@ -1730,27 +1730,12 @@ const defaultView = computed<ViewKey>(() => {
               @save="onPolishSave"
               @discard="discardProposal"
               @confirm="openEditor(proposalNodes)"
-              @edit-acceptance="go('doc')"
+              @edit-acceptance="docDrawer = true"
               @open-session="openSession"
               @open-tickets="go('tickets')"
             />
           </template>
         </SessionView>
-
-        <DocView
-          v-else-if="view === 'doc'"
-          ref="docRef"
-          :rows="acRowList"
-          :counts="acStat"
-          :groups="acGroups"
-          :state-label="stage === 'requirement' ? '起草中' : '已冻结'"
-          :acceptance="req?.acceptance"
-          :busy="busy"
-          :on-back="() => go('session')"
-          @save="saveAcceptance"
-          @verify="verifyAC"
-          @import-doc="importAcceptance"
-        />
 
         <TicketsView
           v-else-if="view === 'tickets'"
@@ -1803,7 +1788,7 @@ const defaultView = computed<ViewKey>(() => {
           @open-issue="openIssue"
           @confirm-fix="confirmFix"
           @resolve="resolveIssue"
-          @open-doc="go('doc')"
+          @open-doc="docDrawer = true"
           @merge="mergeBranch"
           @preview-cleanup="previewCleanup"
           @run-cleanup="runCleanup"
@@ -1932,6 +1917,31 @@ const defaultView = computed<ViewKey>(() => {
           @started="onPlannedStarted"
         />
       </Modal>
+    </div>
+
+    <!-- 文档与 AC：从 tab 降为抽屉。删 tab 的前提是这里有落点，
+         否则「按默认 / 待你定」这些编辑动作会无处可去。 -->
+    <div v-if="docDrawer" class="apdrawer" role="dialog" aria-modal="true" aria-label="需求文档与验收标准">
+      <div class="apdrawer-mask" @click="docDrawer = false" />
+      <div class="apdrawer-b">
+        <button class="apdrawer-x" type="button" aria-label="关闭" @click="docDrawer = false">×</button>
+<DocView
+          v-if="docDrawer"
+          ref="docRef"
+          :rows="acRowList"
+          :counts="acStat"
+          :groups="acGroups"
+          :state-label="stage === 'requirement' ? '起草中' : '已冻结'"
+          :acceptance="req?.acceptance"
+          :busy="busy"
+          :on-back="() => (docDrawer = false)"
+          back-label="← 关闭"
+          @save="saveAcceptance"
+          @verify="verifyAC"
+          @import-doc="importAcceptance"
+        />
+
+              </div>
     </div>
   </div>
 </template>
