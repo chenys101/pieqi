@@ -33,7 +33,7 @@
 
 | 条目 | 结论 | 依据 | 已落地 / 缺口 |
 |---|---|---|---|
-| UI-006 | **采纳**，转 I-1 / UC-1 / UC-6；票数口径按默认值统一节点级；阶段条只消除自相矛盾、不改写 stage 事实，stage 缺失须显式标注 | 报告 DOM（b42c84c7 四处结论冲突）+ `TicketsView.vue:133-135`、`DeliveryView.vue:205`、`vm.ts:817-827`；`RequirementAutoPage.vue:897-905`；判据 G-09 / F-06 | 缺口 → AC-1.1～1.5、AC-6.1、AC-6.2 |
+| UI-006 | **采纳**，转 I-1 / UC-1 / UC-6；票数口径按默认值统一节点级；阶段条只消除自相矛盾、不改写 stage 事实，**（done 需求）** stage 缺失须显式标注；进行中需求保留 `currentStage` 空 stage → `intent` 兜底（第三轮限定） | 报告 DOM（b42c84c7 四处结论冲突）+ `TicketsView.vue:133-135`、`DeliveryView.vue:205`、`vm.ts:817-827`；`RequirementAutoPage.vue:897-905`；判据 G-09 / F-06 | 缺口 → AC-1.1～1.5、AC-6.1、AC-6.2 |
 | UI-007 | **采纳**，转 I-2 / UC-2；按默认值接同源真值、保留两格、取不到显示未知；**且必须写明行为约束**（见 A / AC-2.5，AC 不写实现结构） | `vm.ts:825-826` 两个字面量；`RequirementAutoPage.vue:251-253`、`:477`、`:1838`；任务页与交付页恒相反 | 缺口 → AC-2.1～2.5 |
 | UI-008 | **采纳**，转 I-3 / UC-3；「免验」不新增，历史 done+AC=0 数据单独按事实呈现；合并闸门一并补 | `DeliveryView.vue:186` 分母 0 未特判；`TicketsView.vue:207` `0<0` 恒假；API 返回体无 `acceptance`；判据 G-07 / G-09 | 缺口 → AC-3.1～3.7 |
 | UI-009 | **采纳**，转 I-4 / UC-4；按默认值「读取中」+ 中性色，不做骨架延迟 | `DeliveryView.vue:290-295`；首帧 `不能合` 与正文「正在读仓库状态…」同屏 | 缺口 → AC-4.1～4.4 |
@@ -64,14 +64,14 @@
 
 ### 2.1 第一轮复核结论（A–F）
 
-> 逐条判定：**采纳 / 反驳（带证据）/ 退回第几章**。证据均为本会话在本地代码基线复核所得；远端数据分两类：用户直连 API 已核的（P-9 / §7.3，见 §2.2）与仍待本地复核的（5 条 done 的 stage 分布，C 行 / P-3），分别标注，不伪造。
+> 逐条判定：**采纳 / 反驳（带证据）/ 退回第几章**。证据均为本会话在本地代码基线复核所得；远端数据**均已由用户直连 API 复核（2026-12-07）**：实例状态见 P-9 / §7.3，5 条 done 的 stage 分布见 C 行 / P-3（第三轮补核，见 §2.3），不伪造。
 
 | 条目 | 判定 | 证据（本会话复核） | 落地 / 退回 |
 |---|---|---|---|
 | A | **采纳** | `RequirementAutoPage.vue:251-253` 注释「这三块只在交付视图里用得到，按视图懒拉」；`:477` `if (view.value === 'delivery') void refreshGit()`；`:1838` `:git="gitStatus"` 只给 `DeliveryView`；`:1803-1804` `TicketsView` 只收 `counts` / `delivery`；`vm.ts:817` `delivery(tickets, rows)` 无 git 入参 ⇒ 任务 tab 上 `gitStatus` 恒为 `null`，删两个字面量仍取不到真值 | 已改 AC-2.2 / 2.3，新增 AC-2.5 把行为约束写进 AC（第二轮 5 已去掉实现名）；同步改 `intent.md` §8 的 R-2。**不退回** |
 | B | **采纳（降级）** | `types/requirement.ts:283-303` `PlanNodeRevision` 只有 `node_id/title/role/prompt/tickets/covers_ac/…`，无 `status`/`state`/`done`；`RequirementAutoPage.vue:524` `nodes = draft.nodes`、`:813` `buildTickets(nodes, workTasks)`、`:838` `ticketCounts(tickets)`、`:901` 阶段条用 `nodes` ⇒ 4 与 6 不是同一集合。**共识**：R-4 纯前端成立 —— `TicketVM.state` 已由 `workTasks → buildTickets` 供到前端（`vm.ts:420` `TicketState` 六值、`:466-473`、`:813`），无需新后端接口；用户第二轮已撤回「执行侧供给 ⇒ R-4 不成立」（§2.2） | 已把 AC-1.2 降级为「含未完成票的节点标题」（按 `TicketVM.state !== 'ok'` 分组取 `title`）；补 §6「两个节点集合」口径。**不退回** |
 | B.1 | **采纳（用户撤回后共识）** | `TicketsView.vue:207` `:disabled="delivery.acGreen < delivery.acTotal"`，AC=0 时 `0<0` 恒假 ⇒ 可点。**共识**：`:1817` `@merge-help="go('delivery')"` 是**跳交付页的导航**、不是真动作；真动作在 `DeliveryView.vue:326-329`「一键合入」（`:disabled="busy || !canMerge"`，`canMerge` 见 `:159` 只判 `gitState`/`error`/`gitBlocked`，同样不看 AC）；关单走 `RequirementAutoPage.vue:1507` `api.markRequirementDone`。用户第二轮已撤回「可点 ⇒ 真动作被放行」（§2.2） | 新增 AC-3.7：只约束交付页「一键合入」真动作不可达 + 任务页给同源原因，与 AC-3.3 关单门禁同源；**任务页导航入口不单独设禁**（第二轮 2）。**不退回** |
-| C | **采纳** | `RequirementAutoPage.vue:896-905`：`stage = currentStage(draft)`、`buildStages({stage, assertions, nodes})` 且注释「不传 tickets：这一条只报文档章」；远端 5 条 done 的 `plan_draft.stage` 为 split×4 / 空×1（**用户提供、本会话未复核**）⇒ `Split=cur` / `发布=todo` 是既有产品决定的产物 | 已重写 AC-1.5：只约束「`Intent=cur` 与其余段 `todo` 并存」的自相矛盾，保持 split / 发布 todo 的事实，不强制四章全 done；第二轮复评补正向要求「stage 缺失须显式『无规划记录 / 阶段未知』，不得四段全 todo」（§2.2 第 6 条）；「终态另给标记」列 §7.2 未定问题（默认不新增）；同步改 `intent.md` §2 I-1 与 §8 stage 行。**不退回** |
+| C | **采纳** | `RequirementAutoPage.vue:896-905`：`stage = currentStage(draft)`、`buildStages({stage, assertions, nodes})` 且注释「不传 tickets：这一条只报文档章」；远端 5 条 done 的 `plan_draft.stage` 为 split×4 / 空×1（**用户直连 API 复核，2026-12-07**：4 条 `split` + bb2f5ab5 空，无一条到 publish，明细见 §2.3）⇒ `Split=cur` / `发布=todo` 是既有产品决定的产物 | 已重写 AC-1.5：只约束「`Intent=cur` 与其余段 `todo` 并存」的自相矛盾，保持 split / 发布 todo 的事实，不强制四章全 done；第二轮复评补正向要求「**（done 需求）** stage 缺失须显式『无规划记录 / 阶段未知』，不得四段全 todo」（§2.2 第 6 条）；第三轮补「限定 done，进行中需求保留 `currentStage` 兜底」（§2.3）；「终态另给标记」列 §7.2 未定问题（默认不新增）；同步改 `intent.md` §2 I-1 与 §8 stage 行。**不退回** |
 | D | **采纳（第二轮已修正）** | 修订前 §4 有 21/27 为「观察点」；`docs/testing/ui-e2e.md` 明确 jsdom / vitest 不替代真机数值层；上一轮 UI-001 / UI-005 原样复现即「人眼看 + 手改文案」的后果 | §4 把 AC-1.1 / 2.2 / 3.1 升为「命令（web/e2e 断言）」，并加约束：其余「观察点」在第 3 章也必须落到 `page.evaluate` / DOM 文本断言，不得只写人眼看；**AC-6.2 当时误升为 web/e2e，第二轮复评已退回「命令（静态检查）」**（§2.2 第 1 条）。第一轮未改 AC 文本，第二轮按 §2.2 改了 6 条。**不退回** |
 | E | **采纳（结构）+ 精确化** | H-06 / H-07 / git 实时读原都记在 §7「待验证、不阻断」，未绑 AC 编号 | §7 拆为 7.1「AC 前提假设」（逐条绑 AC 编号 + 不成立时改的是 AC）、7.2「未定问题」、7.3「交付前置」；H-06 改判为「根因假设而非 AC 前提」，H-07 因 AC-1.2 降级解除绑定。**不退回** |
 | F | **采纳（流程事实），退回第 4 章执行前** | `docs/notes/split-acceptance-gate.md`：`checkACCoverage` 零 AC → `ErrAcceptanceRequired` fail-closed；远端实例 `status=draft` / `acceptance=0` / `plan_draft` 空 / body 仍是 11k 报告（**用户直连 API 复核，2026-12-07**，见 §2.2）；本文件只落在 worktree | §7.3 记为**交付前置**：第 4 章拆票导入前须先把本章 29 条 AC import 到远端实例。本轮**不执行**（工作区外写 + 改运行期数据，须用户批准；规划期不碰代码 / 数据）。**退回第 4 章执行前**，不是退回重写本章 |
@@ -87,10 +87,31 @@
 | 3（措辞） | **采纳** | `DeliveryView.vue:186` 用模板拼串、`DeliveryView.vue:213` chip 结构为 `<i>{{ c.k }}</i>{{ c.v }}`；精确串 `100%（0/0）` 换成 `100% (0/0)` / `100%（0 / 0）` 即绕过，e2e 照样绿灯 | AC-3.1 改为「`acceptance_total === 0` 时度量行不出现任何百分比形式（含 100% / 0%），改用『无验收标准』类空态；e2e 按 chip 的 key 取值断言 `/^\d+\s*%/` 不匹配」；§4 汇总、§6 数据口径同步改。**不改产品行为** |
 | 4（措辞） | **采纳** | `≈56px` 不可断言；`clientHeight` 是 DOM 可量数字。第一轮 C 项已提、上一轮未处理 | AC-5.4 改为「非编辑态 composer 单行高度 clientHeight ≤ 64（现状 136），点开后恢复原高」；§4 验法同步升为**「命令（web/e2e 断言）」**（可验文本不再标观察点）。**不改产品行为** |
 | 5（措辞） | **采纳** | `refreshGit()` 是 `RequirementAutoPage.vue:258` 内部函数、`gitStatus` 是 `:253` 的 ref；写进 AC 会锁死第 3 章实现（提到 store / 换 fetcher 即冲突），而第 3 章禁改 AC | AC-2.5 行为化为「首次进入即具真值、同源一致、停留期间不因 2.5s 软刷新产生额外 git 调用（按调用次数观测）、写动作后刷新」；清掉 §6 数据口径 / 容量口径、§7.1 P-1、§7.2、§2 结论表 R-2 里把这两个名字当要求的表述；证据引用保留（描述现状）。**不改产品行为** |
-| 6（措辞） | **采纳** | bb2f5ab5 是 done + stage 空 + 0 文档 0 节点 0 AC；只禁「`Intent=cur` 且其余全 todo」，实现把 `cur` 整个去掉（四段全 todo）字面即合规，仍是「什么都没开始」的假陈述 | AC-1.5 补正向要求：「done 需求不得呈现为『全部未开始』，`plan_draft.stage` 缺失时须显式给出『无规划记录 / 阶段未知』，不得以 `Intent=cur` 或四段全 todo 代替」；§2.1 C、§2 结论表 UI-006、§4 汇总、§6 默认值、§7.1 P-3 同步改。**不改产品行为** |
+| 6（措辞） | **采纳（第三轮补限定）** | bb2f5ab5 是 done + stage 空 + 0 文档 0 节点 0 AC；只禁「`Intent=cur` 且其余全 todo」，实现把 `cur` 整个去掉（四段全 todo）字面即合规，仍是「什么都没开始」的假陈述 | AC-1.5 补正向要求：「done 需求不得呈现为『全部未开始』，`plan_draft.stage` 缺失时须显式给出『无规划记录 / 阶段未知』，不得以 `Intent=cur` 或四段全 todo 代替」；§2.1 C、§2 结论表 UI-006、§4 汇总、§6 默认值、§7.1 P-3 同步改。**第三轮确认该要求限定 done**，见 §2.3。**不改产品行为** |
 | 撤回① | **用户撤回，共识：R-4 纯前端成立** | `vm.ts:420` `TicketState = 'ok'|'run'|'wait'|'queue'|'bad'|'cancelled'`、`:466-473` `TicketVM.state`、`:813` `buildTickets(nodes, workTasks)`；执行侧状态已供到前端，无需新后端接口 | §2.1 B 行判定改为「采纳（降级）」、证据补 `:420`、「反驳」改「共识」；§2 结论表 R-4 补 `:420` |
 | 撤回② | **用户撤回，共识：任务页入口是导航** | `:1817` `go('delivery')`；真动作在 `DeliveryView.vue:326-329` + `canMerge`（`:159`） | §2.1 B.1 行判定改为「采纳（用户撤回后共识）」、「证据修正」改「共识」；AC-3.7 不再给导航设禁 |
-| P-9 / §7.3 复核状态 | **事实成立，去掉「未复核」** | 用户直连 API 复核：`status=draft`、`acceptance=0`、`plan_draft` 为空、body 仍是 11k 字 UI-REVIEW 报告 | §2.1 F 行、§7.1 P-9、§7.3 事实行改标「用户直连 API 复核，2026-12-07」；**§2.1 C 行 / §7.1 P-3 的 5 条 done stage 分布未核，保留「未复核」标注**，不混为一谈 |
+| P-9 / §7.3 复核状态 | **事实成立，去掉「未复核」** | 用户直连 API 复核：`status=draft`、`acceptance=0`、`plan_draft` 为空、body 仍是 11k 字 UI-REVIEW 报告 | §2.1 F 行、§7.1 P-9、§7.3 事实行改标「用户直连 API 复核，2026-12-07」；**§2.1 C 行 / §7.1 P-3 的 5 条 done stage 分布当时未核、保留标注** —— 第三轮已补核并去掉标注（§2.3），至此远端数据全部为已核 |
+
+### 2.3 第三轮复评（2026-12-07）
+
+> 判定：**采纳**（用户认领上一轮所给文本缺限定，非文档错误）。3 处只加限定、**不改行为**；1 项标注更新。**AC 编号与总数不变（29 条）**。
+
+| 项 | 判定 | 证据 | 落地 |
+|---|---|---|---|
+| 遗留 1：AC-1.5 末句范围会砍掉进行中需求的 Intent 兜底 | **采纳** | `vm.ts:100-110` 注释：「`intent` 也是写过，不能当成『没写』——否则用户在 Intent 里写第一条断言，章就自己跳到 Business，他刚写的那句立刻被折进『已过章』里看不见了」；`:111-118` `currentStage`：`raw === '' && nodes==0 && assertions==0 → 'intent'`。刚 import、stage 空、0 断言的新需求正是靠该兜底才有可输入的章；改成「阶段未知」是功能倒退，且正踩注释警告的坑 | AC-1.5 末句加括号「限定 done；进行中需求保留 `currentStage` 对空 stage 的推导，理由见 `vm.ts:100-108`，不得改为『阶段未知』」；§6 数据口径第 11 条、§6 默认值表「阶段条 stage 事实」行补「（done 需求）」并写明进行中不得改；另把 §2 结论表 UI-006、§4 汇总 AC-1.5、§7.2 三处同语气口径一并补限定，避免残留全局语气；`intent.md` §2 I-1 与 §8 stage 行同步 |
+| 标注：5 条 done 的 stage 分布 | **采纳**，去掉「未复核」 | 用户直连 API 复核（2026-12-07），明细见下表 | §2.1 C 行、§7.1 P-3 改标「用户直连 API 复核，2026-12-07」；§2.1 表头、§2.2 P-9 行的「分两类 / 保留标注」表述同步改；与 P-9 同格式 |
+
+**用户直连 API 复核的 5 条 done 需求（2026-12-07）**
+
+| 需求 | `plan_draft.stage` | 节点 | 票 | AC |
+|---|---|---|---|---|
+| b42c84c7 | split | 4 | 7 | 7 |
+| 9c2460a9 | split | 7 | 11 | 30 |
+| 5afc8691 | split | 6 | 6 | 6 |
+| 16a2b972 | split | 5 | 6 | 11 |
+| bb2f5ab5 | （空） | 0 | 0 | 0 |
+
+> split×4、空×1，**无一条到过 publish** —— 这正是 AC-1.5「保持 split 事实、不改写四章全 done」的依据。需要「阶段未知」的是 bb2f5ab5（done + stage 空），**不是**进行中需求。
 
 ## 3. UserCase
 
@@ -107,7 +128,7 @@
 - **AC-1.2** 存在未完成票时（b42c84c7 `票 5 / 6 完成`），任务汇总条不再写「全部完成」，而是指出**含未完成票的节点标题**（按 `TicketVM.state !== 'ok'` 分组取 `title`）；不引用 `plan_draft.nodes` 的状态字段（该结构无 `status` / `state` / `done`）。
 - **AC-1.3** 「验收待确认」只在 `acGreen < acTotal` 时出现；`acGreen === acTotal` 时不出现该词。
 - **AC-1.4** 完成度统一用节点级 `taskDone/taskTotal`；票级数字只出现在名词短语里（如「6 个节点 · 7 张票」的 7），不参与完成度判断；阶段条 `nodes` 数不参与完成度判断。
-- **AC-1.5** done 需求阶段条不再出现「`Intent=cur` 且其余段全 `todo`」这种与「已关单」并存的自相矛盾；`plan_draft.stage` 报 `split` 时保持 `Split=cur` 与「发布 `todo`」的既有事实，不改写为四章全 done、也不因 `AC=0` 强制改为 done / 免验；done 需求不得呈现为「全部未开始」，`plan_draft.stage` 缺失时须显式给出「无规划记录 / 阶段未知」，不得以 `Intent=cur` 或四段全 `todo` 代替。
+- **AC-1.5** done 需求阶段条不再出现「`Intent=cur` 且其余段全 `todo`」这种与「已关单」并存的自相矛盾；`plan_draft.stage` 报 `split` 时保持 `Split=cur` 与「发布 `todo`」的既有事实，不改写为四章全 done、也不因 `AC=0` 强制改为 done / 免验；done 需求不得呈现为「全部未开始」，`plan_draft.stage` 缺失时须显式给出「无规划记录 / 阶段未知」，不得以 `Intent=cur` 或四段全 `todo` 代替（限定 done；进行中需求保留 currentStage 对空 stage 的推导，理由见 vm.ts:100-108，不得改为「阶段未知」）。
 
 ### UC-2 核对「能不能合 / 发布了没有」
 
@@ -193,7 +214,7 @@
 | AC-1.2 | 有未完成票时指出含未完成票的节点标题 | 观察点 |
 | AC-1.3 | 「验收待确认」按 `acGreen < acTotal` 判 | 观察点 |
 | AC-1.4 | 完成度统一节点级，票级 / 阶段条 nodes 只作名词短语 | 观察点 |
-| AC-1.5 | 消除 `Intent=cur` + 全 todo 矛盾、保持 stage 事实；stage 缺失显式标注，不得全 todo | 命令（web/e2e 断言） |
+| AC-1.5 | 消除 `Intent=cur` + 全 todo 矛盾、保持 stage 事实；**（done 需求）** stage 缺失显式标注，不得全 todo；进行中保留 `currentStage` 兜底 | 命令（web/e2e 断言） |
 | AC-2.1 | `delivery()` 无 `merge`/`publish` 字面量 `'none'` | 命令（静态检查） |
 | AC-2.2 | 具备真值后任务页与交付页一致 | 命令（web/e2e 断言） |
 | AC-2.3 | git 取不到显示「未知 / 读取中」且能收敛 | 观察点 |
@@ -242,7 +263,7 @@
 - `acceptance` 字段缺省 = 空清单；`acceptance_total === 0` 时度量行不出现任何百分比形式，走「无验收标准」类空态（AC-3.1）。
 - 合并 / 发布状态以真值为唯一来源；`merged` / `published` / 未知 / 读取中四态显式，未知 ≠ 没有。
 - **git 状态原是视图懒拉的**（证据：`RequirementAutoPage.vue:251-253`、`:477`、`:1838`）：本轮要求任务 tab 首次进入即具备合并 / 发布真值、与交付视图同源（AC-2.5），页面停留期间不因 2.5s 软刷新产生额外 git 调用；**不改变**既有「不随软刷新重跑 git」的约束。**AC 不绑定具体函数 / ref 名**，第 3 章可换 store 或 fetcher（第二轮 5）。
-- done 需求的 stage 仍取 `PlanDraft.Stage`（后端自由串，`vm.ts:101` 注明缺口）；`buildStages` 不传 `tickets` 是既有产品决定（「这一条只报文档章」），**阶段条事实不得为让页面「看起来完成」而改写**；stage 缺失时须显式给出「无规划记录 / 阶段未知」，不得呈现「全部未开始」（AC-1.5）；本轮不改后端映射、不新增终态标记。
+- done 需求的 stage 仍取 `PlanDraft.Stage`（后端自由串，`vm.ts:101` 注明缺口）；`buildStages` 不传 `tickets` 是既有产品决定（「这一条只报文档章」），**阶段条事实不得为让页面「看起来完成」而改写**；**（done 需求）** stage 缺失时须显式给出「无规划记录 / 阶段未知」，不得呈现「全部未开始」（AC-1.5）；**进行中需求必须保留 `currentStage` 对空 stage 的推导（0 节点 0 断言 → `intent`，`vm.ts:100-118`），不得改为「阶段未知」**——注释 `:104-106` 明确该兜底是为了让用户在 Intent 里写第一条断言时章不会自己跳走；本轮不改后端映射、不新增终态标记。
 - 库里已存在的 done + `AC=0` 历史数据不回写、不迁移，只按事实呈现（AC-3.6）。
 
 **权限 / 安全**
@@ -276,7 +297,7 @@
 | UI-009 | 「读取中…」+ 中性色，不做骨架延迟（R-5） |
 | UI-010 | stages 并 tabs + composer 收一行（`clientHeight ≤ 64`）；阈值 0.40 / 0.55（R-6 + 第二轮 4） |
 | 阶段条改动面 | `ApStageBar.vue` + `vm.ts:buildStages()`；`ApStageRail.vue` 只核对（R-7） |
-| 阶段条 stage 事实 | 只消除 `Intent=cur` + 全 todo 矛盾，保持 split / 发布 todo；stage 缺失须显式「无规划记录 / 阶段未知」，不得全 todo（C + 第二轮 6 → AC-1.5） |
+| 阶段条 stage 事实 | 只消除 `Intent=cur` + 全 todo 矛盾，保持 split / 发布 todo；**（done 需求）** stage 缺失须显式「无规划记录 / 阶段未知」，不得全 todo；进行中需求保留 `currentStage` 空 stage → `intent` 兜底（第三轮限定，C + 第二轮 6 → AC-1.5） |
 | 未取证三态 / 深色 / 触控 | 明确不做（R-8） |
 | git 实时读 | 2 秒窗口 + 隔离夹具（R-9；§7.1 绑定 AC-2.2 / 2.3 / 2.5） |
 | 关键 AC 的验法 | AC-1.1 / 2.2 / 3.1 为 web/e2e 断言；**AC-6.2 为静态检查（第二轮 1 退回）**；AC-5.4 为数值断言（第二轮 4）；其余「观察点」第 3 章也须可执行（D） |
@@ -293,7 +314,7 @@
 |---|---|---|---|
 | P-1 任务 tab 上 `gitStatus` 恒为 `null`（按视图懒拉，只在 delivery 拉） | AC-2.2、AC-2.3、**AC-2.5** | **已实证**（`RequirementAutoPage.vue:251-253`、`:477`、`:1838`；`vm.ts:817`） | 已在本章改：不再假设「删字面量就有真值」，把**行为约束**（首次进入即具真值、同源一致、无额外调用）写进 AC-2.5，并改写 AC-2.2 / 2.3；AC 不绑定 `refreshGit()` / `gitStatus` 等实现名（第二轮 5）；不是记一条注释了事 |
 | P-2 `plan_draft.nodes` 无节点状态字段，且与 `ticketCounts().total` 不同集合 | AC-1.2、AC-1.4 | **已实证**（`types/requirement.ts:283-303`；`:524`、`:813`、`:838`、`:901`） | 已在本章改：AC-1.2 降级为「含未完成票的节点标题」，AC-1.4 明确阶段条 nodes 不参与完成度；不引入后端 |
-| P-3 `plan_draft.stage` 是规划事实，`buildStages` 不传 `tickets` | AC-1.5、AC-3.6 | **已实证**（`:896-905` 注释；远端 5 条 done 的 stage 分布仍为**用户提供、未复核**） | 已在本章改：AC-1.5 只消除自相矛盾、不强制四章全 done；第二轮复评补正向要求「stage 缺失须显式『无规划记录 / 阶段未知』，不得四段全 todo」；若产品要求阶段条另给终态标记 → **退回本章补一条 AC** |
+| P-3 `plan_draft.stage` 是规划事实，`buildStages` 不传 `tickets` | AC-1.5、AC-3.6 | **已实证**（`:896-905` 注释；远端 5 条 done 的 stage 分布**用户直连 API 复核，2026-12-07**：split×4 / 空×1，无一条到 publish，明细见 §2.3） | 已在本章改：AC-1.5 只消除自相矛盾、不强制四章全 done；第二轮补正向要求「**（done 需求）** stage 缺失须显式『无规划记录 / 阶段未知』，不得四段全 todo」；第三轮补「限定 done，进行中需求保留 `currentStage` 空 stage → `intent` 兜底（`vm.ts:100-118`）」；若产品要求阶段条另给终态标记 → **退回本章补一条 AC** |
 | P-4 `acGreen < acTotal` 在 `0/0` 恒假 ⇒ AC=0 时合并入口可点 | AC-3.3、**AC-3.7** | **已实证**（`TicketsView.vue:207`；`DeliveryView.vue:159`、`:326`；`:1817`） | 已在本章改：AC-3.7 只约束交付页「一键合入」真动作不可达 + 任务页给同源原因，**任务页导航入口不单独设禁**（第二轮 2）；若产品允许「免验合并」→ **退回本章改 AC-3.3 / 3.7** |
 | P-5 H-06 后端 `evidence_coverage` 在 `acceptance_total=0` 返回 1.0 | AC-3.1（**根因假设，不是前提**） | 待验证 | AC-3.1 是前端兜底，不以后端取值为前提；若证实后端也返回 1.0 且要求后端修 → **退回本章补一条后端 AC**（R-4 随之重议） |
 | P-6 H-07 那 1 个未完成节点是 `failed` 还是 `cancelled` | AC-1.2（**已解除绑定**） | 待验证 | AC-1.2 降级后不需要具体状态；若产品要按状态给不同文案 → **退回本章补一条 AC** |
@@ -307,7 +328,7 @@
 
 | 问题 | 我按什么默认值写的 | 什么情况下要改 |
 |---|---|---|
-| 阶段条要不要另给「终态标记」（C 的建议） | **不新增**；关单事实由交付结论条「已关单」表达，阶段条保持 `plan_draft.stage` 事实；stage 缺失按 AC-1.5 给「无规划记录 / 阶段未知」，与终态标记是两回事 | 产品要求阶段条也表达终态 → 退回本章补一条 AC（P-3） |
+| 阶段条要不要另给「终态标记」（C 的建议） | **不新增**；关单事实由交付结论条「已关单」表达，阶段条保持 `plan_draft.stage` 事实；**（done 需求）** stage 缺失按 AC-1.5 给「无规划记录 / 阶段未知」，与终态标记是两回事；进行中需求不改 `currentStage` 兜底 | 产品要求阶段条也表达终态 → 退回本章补一条 AC（P-3） |
 | 任务 tab 真值的行为口径（首次进入 vs 每次进 tab 都拉） | 首次进入即具真值、同源一致；停留期间不因软刷新增加 git 调用，写动作后刷新（AC-2.5，行为口径、不绑定实现） | 产品要求每次进 tab 都重拉 → 退回本章改 AC-2.5，并同步 §6 容量口径 |
 | 合并闸门口径 | AC=0 时交付页「一键合入」不可达、任务页给同源原因，与关单门禁同源（AC-3.3 / 3.7）；任务页导航入口不设禁 | 产品允许「免验合并」→ 退回本章改两条 AC（P-4） |
 | 库里已有的 done + `AC=0` 历史数据要不要回写 / 迁移 | 不回写、不迁移，只按事实呈现（AC-3.6）；本轮不改数据 | 产品要求清理历史脏数据 → 另开需求，本轮 AC 不变 |
