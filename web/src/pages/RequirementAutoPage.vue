@@ -463,9 +463,6 @@ function go(v: ViewKey, extra: Record<string, string> = {}) {
   router.replace({ query: { v, ...extra } })
 }
 
-// 切到任务 / 交付 tab 时按需补一次 git（非 immediate：首屏由 load() 末尾负责）。
-watch(view, () => ensureGitForView())
-
 // ---------------------------------------------------------------- 加载
 
 /** soft：轮询用 —— 不动 loading，否则每 2.5 秒整页闪一次 */
@@ -1634,6 +1631,14 @@ const defaultView = computed<ViewKey>(() => {
   if (build !== 'done') return 'tickets'
   return 'delivery'
 })
+
+// 切到任务 / 交付 tab 时按需补一次 git（非 immediate：首屏由 load() 末尾负责）。
+//
+// ⚠️ 注册位置有讲究：`watch(computedRef, …)` 会在**注册时立刻**跑一次 getter 取旧值，
+// 而 `view` 的 getter 会读 `defaultView`。把这条 watch 放在 `view` 声明处（defaultView
+// 还在文件末尾）会在 setup 阶段触发 TDZ —— `Cannot access 'defaultView' before
+// initialization`，整个详情页白屏。所以它必须留在 `defaultView` 之后。
+watch(view, () => ensureGitForView())
 </script>
 
 <template>
