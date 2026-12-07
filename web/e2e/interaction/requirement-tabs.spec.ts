@@ -30,6 +30,11 @@ async function open(page: Page, v = 'tickets') {
 
 test('四 tab 真点击：URL 的 v 与高亮 tab 同步，且没有任何写请求', async ({ page }) => {
   await open(page, 'tickets')
+  // RequirementAutoPage 挂载时会因 docs ready + 无节点自动同步一次 tasks.md（POST
+  // /plan/sync-docs），那是**加载期**写请求，不是「切 tab」写请求。多文件合跑时
+  // 它可能跨过 beforeEach 的清空才落地 ⇒ 这里在页面稳定后再清一次，判据仍只覆盖
+  // 后面的真点击区间（design §5「四 tab 无写请求」）。
+  await page.request.delete('/__writes')
   const cases: [string, string][] = [
     ['方案', 'session'],
     ['任务', 'tickets'],

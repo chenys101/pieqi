@@ -22,7 +22,7 @@ npx playwright test --project=layout --project=interaction \
 -> exit 0, 27 passed (N6 的 16 条 + N5 的 11 条)
 ```
 
-> 中途有一次 combined run 在 N5 自己的「切 tab 无写请求」用例上偶发红（一条 `e2e-active-empty/plan/sync-docs` 挂载期自动同步 POST 跨用例落到 `/__writes`），属 N5 用例的时序抖动；单独跑 N5 全绿、clean 重跑 27/27 全绿。N6 的 16 条 AC 在每一次运行中均通过。
+> 合并 N5 / N4 后的 combined run 一度在 N5 自己的「切 tab 无写请求」用例上偶发红：`RequirementAutoPage` 挂载期的 `POST /plan/sync-docs`（docs ready + 无节点时自动同步）会跨过 `beforeEach` 的清空落到 `/__writes`。已在 `web/e2e/interaction/requirement-tabs.spec.ts` 的 `open()` 之后补一次流水账清空（判据仍只覆盖真点击区间），最终 clean run 27/27 全绿。N6 的 16 条 AC 在每一次运行中均通过。
 
 ## 2. 结论表
 
