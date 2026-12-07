@@ -8,7 +8,7 @@
 //   · 人验支持批量，依据文本落进每条 AC 的证据。
 import { computed, ref } from 'vue'
 import ApCard from './components/ApCard.vue'
-import type { DeliveryVM } from './vm'
+import type { CompletionVM, DeliveryVM } from './vm'
 import type {
   Issue,
   RequirementCleanupResult,
@@ -19,6 +19,8 @@ import type {
 
 const props = defineProps<{
   delivery: DeliveryVM
+  /** 需求级完成态唯一派生结果（与任务页同源） */
+  completion: CompletionVM
   outcome?: RequirementOutcome
   issues: Issue[]
   branch?: string
@@ -202,7 +204,7 @@ function submitIssue() {
     <!-- 结论条：一眼看到「离关单还差什么」 -->
     <div class="sum" :class="finished ? 'ok' : ''">
       <b>{{ finished ? '已关单' : doneBlocked }}</b>
-      <span class="si">验收 {{ counts.green }} / {{ counts.total }} 已验 · 票 {{ delivery.taskDone }} / {{ delivery.taskTotal }} 完成</span>
+      <span class="si">验收 {{ counts.green }} / {{ counts.total }} 已验 · 票 {{ completion.taskDone }} / {{ completion.taskTotal }} 完成</span>
       <span class="sp">
         <button class="link" type="button" @click="emit('openDoc')">逐条人验 →</button>
       </span>

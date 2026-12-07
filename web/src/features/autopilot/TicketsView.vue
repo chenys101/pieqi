@@ -8,14 +8,16 @@
 //   · 不显示百分比/进度条。6 张票里 2 张完成的「33%」没有信息量，还会掩盖「1 张卡住」。
 //   · 这里没有输入框。列表不是会话，要说话就进票。
 import { computed } from 'vue'
-import type { ChangePointVM, DeliveryVM, TicketCounts, TicketVM } from './vm'
-import { humanDuration, ticketAction, ticketLabel, ticketStateLabel } from './vm'
+import type { ChangePointVM, CompletionVM, DeliveryVM, TicketCounts, TicketVM } from './vm'
+import { humanDuration, mergePublishLabel, ticketAction, ticketLabel, ticketStateLabel } from './vm'
 
 const props = defineProps<{
   changePoints: ChangePointVM[]
   tickets: TicketVM[]
   counts: TicketCounts
   delivery: DeliveryVM
+  /** 需求级完成态唯一派生结果：完成度 / 验收 / 合并发布结论都读它 */
+  completion: CompletionVM
   /** 执行期是否已收尾（全部票完结且验收通过） */
   finished: boolean
   /** 离开期间的「变了什么」；空数组 = 不显示那一条 */
@@ -124,15 +126,19 @@ const sumbarText = computed(() => {
   return parts.join(' · ')
 })
 
-const allDone = computed(() => props.counts.total > 0 && props.counts.done === props.counts.total)
+/** 结果卡：已关单（时态）或节点全完成都要给；「全部完成」文案只认 completion.allDone。 */
+const showResult = computed(() => {
+  if (props.completion.finished) return true
+  return props.completion.allDone
+})
 </script>
 
 <template>
   <div style="display: flex; flex-direction: column; min-height: 0; flex: 1">
     <!-- 汇总条：完成态换成绿色结论 -->
-    <div v-if="finished || allDone" class="sumbar" style="background: var(--ok-bg); border-bottom-color: var(--ok-border)">
+    <div v-if="completion.allDone" class="sumbar" style="background: var(--ok-bg); border-bottom-color: var(--ok-border)">
       <span style="width: 7px; height: 7px; border-radius: 50%; background: var(--success); flex: none" />
-      <b style="color: var(--success)">{{ unit }}全部完成 · 验收待确认</b>
+      <b style="color: var(--success)">{{ unit }}全部完成{{ completion.acceptancePending ? ' · 验收待确认' : '' }}</b>
       <span v-if="delivery.acTotal" class="si">{{ delivery.acGreen }} / {{ delivery.acTotal }} 条标准有检查</span>
       <span class="sp"><button class="link" style="font-size: 11.5px" type="button" @click="onOpenPlan">规划记录</button></span>
     </div>
@@ -162,7 +168,7 @@ const allDone = computed(() => props.counts.total > 0 && props.counts.done === p
 
     <div class="twrap">
       <!-- 完成态的结果摘要：可访问的结果 + 改动量 + 逐条验收 -->
-      <div v-if="finished || allDone" class="card" style="border-color: var(--ok-border); margin-bottom: 14px">
+      <div v-if="showResult" class="card" style="border-color: var(--ok-border); margin-bottom: 14px">
         <div class="grid2">
           <div>
             <div class="card-h" style="margin-bottom: 4px">结果</div>
@@ -195,11 +201,11 @@ const allDone = computed(() => props.counts.total > 0 && props.counts.done === p
             <span class="dl">验收</span>
             <b>{{ delivery.acGreen }} / {{ delivery.acTotal }} 已验</b>
           </div>
-          <div class="dv" :class="{ done: delivery.merge === 'merged' }">
-            <span class="dl">合并</span><b>{{ delivery.merge === 'merged' ? '已合并' : '未合并' }}</b>
+          <div class="dv" :class="{ done: completion.merge === 'merged' }">
+            <span class="dl">合并</span><b>{{ mergePublishLabel(completion.merge) }}</b>
           </div>
-          <div class="dv" :class="{ done: delivery.publish === 'published' }">
-            <span class="dl">发布</span><b>{{ delivery.publish === 'published' ? '已发布' : '未发布' }}</b>
+          <div class="dv" :class="{ done: completion.publish === 'published' }">
+            <span class="dl">发布</span><b>{{ mergePublishLabel(completion.publish) }}</b>
           </div>
         </div>
         <div class="row mt12">

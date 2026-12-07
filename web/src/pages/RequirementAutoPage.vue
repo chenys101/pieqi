@@ -59,6 +59,7 @@ import {
   buildStages,
   buildTickets,
   chapterDef,
+  completionVM,
   currentStage,
   delivery,
   groupAcceptance,
@@ -974,6 +975,15 @@ const currentTask = computed(() => {
 })
 
 const deliveryVM = computed(() => delivery(tickets.value, acRowList.value))
+/** 完成态唯一派生结果：任务 / 交付两视图消费同一份，组件内不再各自推导布尔。 */
+const completion = computed(() =>
+  completionVM({
+    req: req.value,
+    tickets: tickets.value,
+    acRows: acRowList.value,
+    gitState: gitStatus.value,
+  }),
+)
 
 // ---------------------------------------------------------------- 「你回来时」的变化
 //
@@ -1802,6 +1812,7 @@ const defaultView = computed<ViewKey>(() => {
           :tickets="tickets"
           :counts="counts"
           :delivery="deliveryVM"
+          :completion="completion"
           :finished="req?.status === 'done'"
           :changes="changes"
           :away-minutes="awayMinutes"
@@ -1827,6 +1838,7 @@ const defaultView = computed<ViewKey>(() => {
         <DeliveryView
           v-else-if="view === 'delivery'"
           :delivery="deliveryVM"
+          :completion="completion"
           :outcome="outcome"
           :issues="req?.issues ?? []"
           :branch="req?.integration_branch"
