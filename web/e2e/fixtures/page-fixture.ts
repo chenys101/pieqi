@@ -24,6 +24,9 @@ import AgentsPage from '@/pages/AgentsPage.vue'
 import SettingsPage from '@/pages/SettingsPage.vue'
 import NewTaskPage from '@/pages/NewTaskPage.vue'
 import SessionPage from '@/pages/SessionPage.vue'
+// N6：挂**生产**需求详情页，不另造精简版。design §4 的 git 时机 / 加载态断言
+// 验的是 RequirementAutoPage 自己的 refreshGit / ensureGitForView，精简版等于空转。
+import RequirementAutoPage from '@/pages/RequirementAutoPage.vue'
 import { useAgentStore } from '@/stores/agent'
 import { getSettings } from '@/services/api/settings'
 import { useSessionStore } from '@/stores/session'
@@ -370,9 +373,36 @@ async function primeStores(to: { query: Record<string, unknown> }): Promise<void
  *     ready 元素等不到、用例立刻红 —— **失败是响亮的**。
  *
  */
+/**
+ * N6 需求详情夹具的 store 准备。
+ *
+ * 与 seed() 不同：这里**不灌任务清单**（RequirementAutoPage 自己按 requirement_id 拉），
+ * 只把全局横幅清掉（生产里 auth/status 回来后置位，夹具不打那条接口）。
+ * 刻意不 `setActivePinia(createPinia())`：复用 App 已安装的 pinia，
+ * 避免另起一个实例让页面组件读到空 store。
+ */
+function seedRequirement(): void {
+  useAppStore().banner = null
+  useTaskStore().loaded = true
+}
+
 export const fixtureRouter = createRouter({
   history: createWebHistory(),
   routes: [
+    /**
+     * N6 需求详情：直接挂生产 RequirementAutoPage（`?v=tickets|delivery` 切 tab）。
+     * id 走路由参数 ⇒ 页面的 `route.params.id` 拿到真值，与生产 /requirements/:id 同构；
+     * 夹具 mock-api 按这个 id 选场景（merged / pending / ac0 / gitblocked）。
+     * 独立路由记录 = 掉不进主路由的兜底重定向，失败是响亮的。
+     */
+    {
+      path: '/__e2e/requirement/:id',
+      component: RequirementAutoPage,
+      beforeEnter: () => {
+        seedRequirement()
+        return true
+      },
+    },
     /**
      * **整页会话详情**的专用入口：`/__e2e/detail/<id>/sessionpage`。
      *

@@ -22,6 +22,8 @@ import {
   authStatusResponse,
   botsResponse,
   feedbackResponse,
+  cachedRequirementScenario,
+  requirementDocsResponse,
   larkRegStatusResponse,
   LONG_TASK_ID,
   settingsResponse,
@@ -56,7 +58,50 @@ function json(res, body, status = 200) {
 function route(url, soloId = '') {
   const p = url.pathname.replace(/\/+$/, '')
 
+  // N6：按需求筛任务（RequirementAutoPage.listTasksForRequirement）。
+  // 必须先于通用 /api/tasks 分支——参数在 query 上，路径只看 p 会漏掉。
+  const reqIdFilter = url.searchParams.get('requirement_id')
+  if (p === '/api/tasks' && reqIdFilter) {
+    const s = cachedRequirementScenario(reqIdFilter)
+    if (!s) return { status: 404, body: { error: `requirement ${reqIdFilter} not found` } }
+    return {
+      body: {
+        projects: [
+          {
+            project_id: 'e2e-req-project',
+            project_path: 'D:/code/go/pieqi-e2e',
+            counts: {},
+            tasks: s.tasks,
+          },
+        ],
+      },
+    }
+  }
   if (p === '/api/tasks') return { body: tasksResponse(soloId) }
+  // ---- N6 需求详情夹具（TK-10 / 11 / 12）----------------------------------
+  // 路径分段匹配，与 /api/tasks/:id 同口径：一个未覆盖的子路径必须显式 404，
+  // 不能静默落到某个"成功空响应"上（那会让断言测到的是空壳而不是真值）。
+  if (p === '/api/requirements/capacity') {
+    return { body: { high_stakes_pending: 0, blocked: false } }
+  }
+  const requirement = /^\/api\/requirements\/([^/]+)(\/.*)?$/.exec(p)
+  if (requirement) {
+    const id = decodeURIComponent(requirement[1])
+    const rest = requirement[2] ?? ''
+    const s = cachedRequirementScenario(id)
+    if (!s) return { status: 404, body: { error: `requirement ${id} not found` } }
+    switch (rest) {
+      case '': return { body: s.requirement }
+      case '/plan': return { body: s.plan }
+      case '/outcome': return { body: s.outcome }
+      case '/suggest-outcome': return { body: s.suggest ?? { kind: 'none' } }
+      case '/git': return { body: s.git }
+      case '/metrics': return { body: s.metrics }
+      case '/docs': return { body: requirementDocsResponse() }
+      default: return { status: 404, body: { error: `requirement route ${rest} not implemented` } }
+    }
+  }
+
   if (p === '/api/agents') return { body: agentsResponse }
   // 模型清单：对**每个** agent 都下发夹具目录里那份（查不到就给空清单）。
   //
