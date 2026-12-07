@@ -24,6 +24,8 @@ import AgentsPage from '@/pages/AgentsPage.vue'
 import SettingsPage from '@/pages/SettingsPage.vue'
 import NewTaskPage from '@/pages/NewTaskPage.vue'
 import SessionPage from '@/pages/SessionPage.vue'
+// 需求详情自动推进页：1440 完成态一致性 / 阶段条的 e2e 挂载点。
+import RequirementAutoPage from '@/pages/RequirementAutoPage.vue'
 import { useAgentStore } from '@/stores/agent'
 import { getSettings } from '@/services/api/settings'
 import { useSessionStore } from '@/stores/session'
@@ -126,8 +128,10 @@ const Shell = defineComponent({
      * 而且因为 session 分支要 `route.params.id`，页面只剩一句「加载中…」。
      * 2026-10-24 实测踩过（点了"新建任务"看起来没反应）。
      */
-    const currentMode = (): 'session' | 'approval' | 'dashboard' | 'agents' | 'settings' | 'newtask' | 'sessionpage' => {
+    const currentMode = (): 'session' | 'approval' | 'dashboard' | 'agents' | 'settings' | 'newtask' | 'sessionpage' | 'autopilot' => {
       const raw = new URLSearchParams(location.search).get('mode')
+      // 需求详情页走独立路径 `/__e2e/requirement/<id>`：路径本身就是模式判据。
+      if (location.pathname.startsWith('/__e2e/requirement/')) return 'autopilot'
       // 整页会话详情走独立路径 `/__e2e/detail/<id>/sessionpage`：路径本身就是模式判据
       if (location.pathname.endsWith('/sessionpage')) return 'sessionpage'
       // ⚠️ `/tasks/new` 这条必须排在 `/__e2e/detail` 的**查询参数判据之前**：
@@ -176,7 +180,9 @@ const Shell = defineComponent({
         h(
           'main',
           { class: 'flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto', 'data-e2e': 'main' },
-          m === 'newtask'
+          m === 'autopilot'
+            ? [h('div', { 'data-e2e': 'autopilot' }, [h(RequirementAutoPage)])]
+            : m === 'newtask'
             ? [
                 // 新建任务页：项目选择器 + 执行 Agent + 输入条。
                 //
@@ -381,6 +387,15 @@ export const fixtureRouter = createRouter({
      * `?mode=sessionpage` 由 beforeEach 改写成这条路径（见上）。
      * id 走路由参数 ⇒ SessionPage 的 `route.params.id` 拿到真值，与生产 /sessions/:id 同构。
      */
+    {
+      // 需求详情自动推进页：`/__e2e/requirement/<id>?v=<tab>`，挂真实组件。
+      path: '/__e2e/requirement/:id',
+      component: Shell,
+      beforeEnter: async (to) => {
+        await primeStores(to)
+        return true
+      },
+    },
     {
       path: '/__e2e/detail/:id/sessionpage',
       component: Shell,
