@@ -1,6 +1,19 @@
 import { describe, expect, it } from 'vitest'
-import { buildChangePoints, buildPlanTrace, isDocDrop, roleLabel, selfChecks, ticketLabel } from './vm'
-import type { PlanNodeRevision, Requirement, RequirementEvent } from '@/types/requirement'
+import {
+  buildChangePoints,
+  buildPlanTrace,
+  completionVM,
+  coveringAC,
+  currentStage,
+  delivery,
+  isDocDrop,
+  mergePublishLabel,
+  roleLabel,
+  selfChecks,
+  ticketLabel,
+} from './vm'
+import type { AcRowVM, TicketVM } from './vm'
+import type { PlanNodeRevision, Requirement, RequirementEvent, RequirementGitStatus } from '@/types/requirement'
 
 function ev(seq: number, text: string, type = 'status'): RequirementEvent {
   return { seq, type, text, at: `2026-11-27T2${seq}:00:00+08:00` }
@@ -182,5 +195,169 @@ describe('ticketLabel', () => {
     expect(ticketLabel(tk('N10', 'docs: p0-report and regression audit', 'review', ['go.mod；docs/x.md']))).toBe(
       '评审 · docs: p0-report and regression audit',
     )
+  })
+})
+
+// ---------------------------------------------------------------- 完成态派生层
+describe('delivery / completionVM（单一派生层）', () => {
+  const reqActive = { status: 'active' } as unknown as Requirement
+  const reqDone = { status: 'done' } as unknown as Requirement
+  const gitMerged = { merged: true } as unknown as RequirementGitStatus
+
+  const tk = (state: TicketVM['state'], nodeId = 'N1'): TicketVM =>
+    ({
+      id: '',
+      nodeId,
+      title: `${nodeId} 标题`,
+      role: 'backend',
+      state,
+      status: state === 'ok' ? 'completed' : 'running',
+      coversAC: [],
+      dependsOn: [],
+      runs: [],
+      prompt: '',
+    }) as unknown as TicketVM
+
+  /** 被票覆盖的 AC 才进 acTotal；green 看 outcome.state */
+  const row = (id: string, green: boolean): AcRowVM => ({
+    id,
+    text: id,
+    usecase: '',
+    state: green ? 'ok' : 'pending',
+    verifiable: true,
+    covering: ['TK-01'],
+    groups: [],
+    outcome: { id, text: id, state: green ? 'green' : 'pending' },
+  })
+
+  const half = [tk('ok', 'N1'), tk('run', 'N2')]
+
+  it('delivery(tickets, rows) 返回值不含 merge / publish 键（签名不变、不再碰 git）', () => {
+    const d = delivery(half, [row('AC-1', true)])
+    expect(Object.keys(d).sort()).toEqual(['acGreen', 'acTotal', 'taskDone', 'taskTotal'])
+    expect(d).not.toHaveProperty('merge')
+    expect(d).not.toHaveProperty('publish')
+  })
+
+  it('acceptancePending === (acGreen < acTotal)，与 finished 无关（AC-1.3）', () => {
+    const rows = [row('AC-1', true), row('AC-2', false)] // 1 / 2
+    const active = completionVM({ req: reqActive, tickets: [], acRows: rows, gitState: null })
+    const done = completionVM({ req: reqDone, tickets: [], acRows: rows, gitState: null })
+    expect(active.acceptancePending).toBe(true)
+    expect(active.acceptancePending).toBe(active.acGreen < active.acTotal)
+    expect(done.finished).toBe(true)
+    expect(done.acceptancePending).toBe(true) // 时态变了，验收结论不变
+
+    const allGreen = completionVM({ req: reqDone, tickets: [], acRows: [row('AC-1', true)], gitState: null })
+    expect(allGreen.acGreen).toBe(allGreen.acTotal)
+    expect(allGreen.acceptancePending).toBe(false)
+    expect(allGreen.acceptancePending).toBe(allGreen.acGreen < allGreen.acTotal)
+  })
+
+  it('completionVM.allDone 只用节点级 taskDone/taskTotal（AC-1.4）', () => {
+    const a = completionVM({ req: reqActive, tickets: half, acRows: [], gitState: null })
+    expect(a.taskDone).toBe(1)
+    expect(a.taskTotal).toBe(2)
+    expect(a.allDone).toBe(false)
+    // 时态 / 验收 / git 都变了，但节点级完成度没变 ⇒ 结论不变
+    const b = completionVM({
+      req: reqDone,
+      tickets: half,
+      acRows: [row('AC-1', true)],
+      gitState: gitMerged,
+    })
+    expect(b.finished).toBe(true)
+    expect(b.acceptancePending).toBe(false)
+    expect(b.merge).toBe('merged')
+    expect(b.allDone).toBe(false)
+
+    const full = completionVM({
+      req: reqActive,
+      tickets: [tk('ok', 'N1'), tk('ok', 'N2')],
+      acRows: [],
+      gitState: null,
+    })
+    expect(full.allDone).toBe(true)
+    expect(full.allDone).toBe(full.taskTotal > 0 && full.taskDone === full.taskTotal)
+    // 没有节点时不能说「全部完成」
+    expect(completionVM({ req: reqDone, tickets: [], acRows: [], gitState: null }).allDone).toBe(false)
+  })
+
+  it('merge / publish 来自 git 真值；真值没落地一律 unknown，不写「未合并 / 未发布」（AC-6.3）', () => {
+    const unread = completionVM({ req: reqDone, tickets: [], acRows: [], gitState: null })
+    expect(unread.merge).toBe('unknown')
+    expect(unread.publish).toBe('unknown')
+    expect(mergePublishLabel(unread.merge)).toContain('读取中')
+    expect(mergePublishLabel(unread.merge)).not.toContain('未合并')
+    // none / unknown 默认值都归「未知 / 读取中」
+    expect(mergePublishLabel('none')).toContain('未知')
+    expect(mergePublishLabel('unknown')).toContain('未知')
+
+    const merged = completionVM({ req: reqDone, tickets: [], acRows: [], gitState: gitMerged })
+    expect(mergePublishLabel(merged.merge)).toBe('已合并')
+    expect(mergePublishLabel(merged.publish)).toBe('已发布')
+  })
+
+  it('未完成节点标题只来自 TicketVM.state !== ok（AC-1.2 的数据源）', () => {
+    const c = completionVM({
+      req: reqDone,
+      tickets: [tk('ok', 'N1'), tk('bad', 'N2'), tk('wait', 'N3')],
+      acRows: [],
+      gitState: null,
+    })
+    expect(c.unfinishedTitles).toEqual(['N2 标题', 'N3 标题'])
+  })
+
+  it('acTotal === 0 时给同源 blockedReason；有验收标准时为空', () => {
+    const empty = completionVM({ req: reqDone, tickets: [], acRows: [], gitState: null })
+    expect(empty.acTotal).toBe(0)
+    expect(empty.blockedReason).toContain('无验收标准')
+    const withAc = completionVM({ req: reqDone, tickets: [], acRows: [row('AC-1', true)], gitState: null })
+    expect(withAc.blockedReason).toBe('')
+  })
+})
+
+// ---------------------------------------------------------------- 阶段兜底（AC-1.5）
+describe('currentStage（进行中需求空 stage 的 intent 兜底）', () => {
+  // AC-1.5 只限定 done 需求呈现「阶段未知」；进行中需求必须保留这段推导，
+  // 否则用户在 Intent 里写第一条断言时章会自己跳到 Requirement（vm.ts:100-108）。
+  it('stage 为空、无节点无断言 ⇒ intent，不得改成「阶段未知」', () => {
+    expect(currentStage({ stage: '', nodes: [], assertions: [] } as never)).toBe('intent')
+    expect(currentStage(undefined)).toBe('intent')
+  })
+
+  it('stage 明确写过就信它：split 保持 Split=cur、发布 todo 的事实', () => {
+    expect(currentStage({ stage: 'split', nodes: [], assertions: [] } as never)).toBe('split')
+  })
+
+  it('空 stage 时按已有结构推导：有节点 ⇒ split，有断言 ⇒ requirement', () => {
+    expect(currentStage({ stage: '', nodes: [{ node_id: 'N1' }], assertions: [] } as never)).toBe('split')
+    expect(currentStage({ stage: '', nodes: [], assertions: [{ id: 'A1' }] } as never)).toBe('requirement')
+  })
+})
+
+// ---------------------------------------------------------------- 覆盖 acN 同源过滤（AC-3.4 / 3.5）
+describe('coveringAC', () => {
+  const rows = (ids: string[]): AcRowVM[] =>
+    ids.map((id) => ({
+      id,
+      text: id,
+      usecase: '',
+      state: 'pending',
+      verifiable: true,
+      covering: [],
+      groups: [],
+    })) as AcRowVM[]
+
+  it('AC 清单为空 ⇒ 过滤结果为空（票上的脏 acN 一个都不渲染，AC-3.4）', () => {
+    expect(coveringAC(['ac1', 'ac9'], [])).toEqual([])
+  })
+
+  it('只保留清单内的编号，清单外的 acN 不出现（AC-3.5 同源）', () => {
+    expect(coveringAC(['AC-1', 'acX', 'AC-2'], rows(['AC-1', 'AC-2', 'AC-3']))).toEqual(['AC-1', 'AC-2'])
+  })
+
+  it('covers 为 undefined 也不炸', () => {
+    expect(coveringAC(undefined, rows(['AC-1']))).toEqual([])
   })
 })

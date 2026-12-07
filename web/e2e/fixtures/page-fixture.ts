@@ -24,6 +24,10 @@ import AgentsPage from '@/pages/AgentsPage.vue'
 import SettingsPage from '@/pages/SettingsPage.vue'
 import NewTaskPage from '@/pages/NewTaskPage.vue'
 import SessionPage from '@/pages/SessionPage.vue'
+// 需求详情自动推进页：N4（375 视口不回退）、N5（1440 完成态 / 阶段条）、
+// N6（git 时机 / 加载态四帧）共用同一个挂载点，挂的是**生产 RequirementAutoPage**。
+// 自搭精简壳会让设计 §4 的 git 断言变成空转，也会让 375 量到的不是生产尺寸。
+import RequirementAutoPage from '@/pages/RequirementAutoPage.vue'
 import { useAgentStore } from '@/stores/agent'
 import { getSettings } from '@/services/api/settings'
 import { useSessionStore } from '@/stores/session'
@@ -126,9 +130,12 @@ const Shell = defineComponent({
      * 而且因为 session 分支要 `route.params.id`，页面只剩一句「加载中…」。
      * 2026-10-24 实测踩过（点了"新建任务"看起来没反应）。
      */
-    const currentMode = (): 'session' | 'approval' | 'dashboard' | 'agents' | 'settings' | 'newtask' | 'sessionpage' => {
+    const currentMode = (): 'session' | 'approval' | 'dashboard' | 'agents' | 'settings' | 'newtask' | 'sessionpage' | 'autopilot' => {
       const raw = new URLSearchParams(location.search).get('mode')
+      // 需求详情页走独立路径 `/__e2e/requirement/<id>`：路径本身就是模式判据。
+      if (location.pathname.startsWith('/__e2e/requirement/')) return 'autopilot'
       // 整页会话详情走独立路径 `/__e2e/detail/<id>/sessionpage`：路径本身就是模式判据
+      if (location.pathname.startsWith('/__e2e/auto/')) return 'autopilot'
       if (location.pathname.endsWith('/sessionpage')) return 'sessionpage'
       // ⚠️ `/tasks/new` 这条必须排在 `/__e2e/detail` 的**查询参数判据之前**：
       // 点击详情页的入口后 SPA 复用同一个 Shell 实例，`?project=…` 旁边**没有** `mode=`
@@ -176,7 +183,9 @@ const Shell = defineComponent({
         h(
           'main',
           { class: 'flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto', 'data-e2e': 'main' },
-          m === 'newtask'
+          m === 'autopilot' && location.pathname.startsWith('/__e2e/requirement/')
+            ? [h('div', { 'data-e2e': 'autopilot' }, [h(RequirementAutoPage)])]
+            : m === 'newtask'
             ? [
                 // 新建任务页：项目选择器 + 执行 Agent + 输入条。
                 //
@@ -195,6 +204,12 @@ const Shell = defineComponent({
                   //（夹具 Shell 不经过路由 props，只能自己从 location 取，见 projectParam）。
                   h(NewTaskPage, { initialProjectPath: projectParam() }),
                 ]),
+              ]
+            : m === 'autopilot'
+            ? [
+                // AC-5：直接挂生产需求页（含 .cvthr / .cvtabs / .cvcomposer / .stages），
+                // 数据由用例侧 page.route 喂真实的接口形状；夹具不另造一套简化壳。
+                h('div', { class: 'h-full', 'data-e2e': 'autopilot' }, [h(RequirementAutoPage)]),
               ]
             : m === 'sessionpage'
             ? [
@@ -374,6 +389,20 @@ export const fixtureRouter = createRouter({
   history: createWebHistory(),
   routes: [
     /**
+     * AC-5 375 视口回归：生产需求页的夹具入口 `/__e2e/auto/:id?v=session`。
+     * RequirementAutoPage 从 route.params.id / route.query.v 取值，与生产
+     * `/requirements/:id?v=session` 同构；数据由用例侧 page.route 注入。
+     */
+    {
+      path: '/__e2e/auto/:id',
+      component: Shell,
+      beforeEnter: async (to) => {
+        // seed() 清掉顶栏 banner：它是 2 行 12~36px 的橙条，会让 375 的量测漂移。
+        await primeStores(to)
+        return true
+      },
+    },
+    /**
      * **整页会话详情**的专用入口：`/__e2e/detail/<id>/sessionpage`。
      *
      * 必须是**独立的路由记录**而不是"在 Shell 里再套一层 RouterView"：
@@ -381,6 +410,15 @@ export const fixtureRouter = createRouter({
      * `?mode=sessionpage` 由 beforeEach 改写成这条路径（见上）。
      * id 走路由参数 ⇒ SessionPage 的 `route.params.id` 拿到真值，与生产 /sessions/:id 同构。
      */
+    {
+      // 需求详情自动推进页：`/__e2e/requirement/<id>?v=<tab>`，挂真实组件。
+      path: '/__e2e/requirement/:id',
+      component: Shell,
+      beforeEnter: async (to) => {
+        await primeStores(to)
+        return true
+      },
+    },
     {
       path: '/__e2e/detail/:id/sessionpage',
       component: Shell,

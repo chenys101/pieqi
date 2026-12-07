@@ -282,6 +282,35 @@ html[data-theme='dark'] .ap {
   font-size: 10px;
   flex: none;
 }
+/* done + 无规划记录：前 4 段灰化 + 显式「阶段未知」（AC-1.5）。
+   unknown 叠在 s.state 之上（:class 数组形式），颜色只用既有 token，不新增。 */
+.stages .st.unknown {
+  color: var(--text4);
+}
+.stages .st.unknown small {
+  color: var(--text4);
+}
+.stages .st.unknown i {
+  border-color: var(--border-subtle);
+  background: var(--surface);
+}
+.stg-unknown {
+  flex: none;
+  font-size: 10px;
+  color: var(--text4);
+  padding: 2px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  white-space: nowrap;
+  margin-right: 4px;
+}
+/* AC-5.3：阶段条并进 .cvtabs 行，不再单占一行（省 37px）。
+   5 段 v-for、data-brief 摘要、.expanded 折法全部保留，只去掉它自己的行底与底色。 */
+.cvtabs > .stages {
+  padding: 0 10px;
+  border-bottom: 0;
+  background: transparent;
+}
 
 /* ---------------------------------------------------------------- 章节 tab */
 .cvtabs {
@@ -1787,6 +1816,14 @@ table.ac code,
 .deliv .cur b {
   color: var(--accent);
 }
+/* 合并格里与交付页同源的不可合并原因（AC-3.7）：acTotal>0 时为空串，占位但不占视觉。 */
+.deliv .dv .why {
+  display: block;
+  margin-top: 3px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--text3);
+}
 
 /* ---------------------------------------------------------------- 文档面 */
 .chaptermap {
@@ -2315,11 +2352,38 @@ table.ac code,
   .stages {
     padding: 9px 14px;
   }
+  /* AC-1.5 的「无规划记录 / 阶段未知」说明：折起态不占位，展开态才铺开，
+     免得窄屏摘要行被它撑宽（桌面仍由 .stg-unknown 正常显示）。 */
+  .stages .stg-unknown {
+    display: none;
+  }
+  .stages.expanded .stg-unknown {
+    display: inline-flex;
+    flex: 0 0 100%;
+  }
   .cvtabs {
     padding: 0 12px;
   }
   .cvcomposer {
     padding: 8px 11px 10px;
+  }
+  /* AC-5.4：非编辑态收成单行（clientHeight ≤ 64），点开后摘掉 collapsed 类即恢复原高。
+     只压留白 / 隐藏辅助行，不删输入框；特异性高于 .ap textarea 的 44px 触控靶。 */
+  .cvcomposer.collapsed {
+    padding: 5px 11px 6px;
+  }
+  .cvcomposer.collapsed .cvcbox {
+    padding: 4px 9px;
+  }
+  .cvcomposer.collapsed .cvcbox textarea {
+    min-height: 22px;
+    max-height: 22px;
+    overflow: hidden;
+  }
+  .cvcomposer.collapsed .cvcbox .cr,
+  .cvcomposer.collapsed .cvhint,
+  .cvcomposer.collapsed .empty-note {
+    display: none;
   }
   .askdock {
     padding: 9px 14px 12px;

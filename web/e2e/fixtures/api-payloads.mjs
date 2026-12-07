@@ -455,3 +455,267 @@ export const botsResponse = { bots: [] }
 export const larkRegStatusResponse = { registered: false }
 
 export const tunnelStatusResponse = { active: false }
+
+// ---------------------------------------------------------------------------
+// N6 桌面功能测夹具（TK-10 / TK-11 / TK-12）
+//
+// 为什么单开一组：上面那批夹具是「会话 / 审批 / 设置」形状，没有「需求详情 + 交付」
+// 的 DTO。design §4 的 16 条 AC 全部落在 RequirementAutoPage 的两个 tab 上，
+// 必须喂真的 Requirement / Outcome / Git / Metrics 才能量到生产组件。
+//
+// 形状对齐 web/src/types/requirement.ts（组件直接消费，不经 adaptTask）：
+//   · acceptance 是 AcceptanceItem[]；outcome.acceptance 是 ACOutcome[]；
+//   · missing_evidence 决定「缺证据」勾选清单；can_mark_done 只是后端意见，
+//     AC-3.3 的前端硬拦不得依赖它；
+//   · git.merged 决定合并卡结论；git.error 非空视为「读失败」；
+//   · metrics.acceptance_total === 0 走度量行的空态分支。
+//
+// 四个场景各测一件事，互不为对方兜底：
+//   e2e-req-merged    → AC-2.2 / 2.3（延迟）/ 2.4 / 6.3 的真值落地态
+//   e2e-req-pending   → AC-2.5 的 git 调用次数（1 → 1 → 2）、AC-6.3 的 unknown 态
+//   e2e-req-ac0       → AC-3.1～3.7 的 AC=0 闸门与空态（含 bb2f5ab5 历史数据形状）
+//   e2e-req-gitblocked→ AC-4.1～4.4 的「读取中 → 不能合」帧序列
+const REQ_T0 = '2026-12-06T10:00:00Z'
+
+function acItem(id, text, usecase = 'UC-1 交付') {
+  return { id, text, usecase, verifiable: true, evidence_ref: `evidence/${id.toLowerCase()}` }
+}
+
+function reqTask(id, nodeId, title, coversAc, status = 'completed') {
+  return {
+    id,
+    node_id: nodeId,
+    title,
+    prompt: title,
+    status,
+    project_id: 'e2e-req-project',
+    project_path: 'D:/code/go/pieqi-e2e',
+    worktree_path: 'D:/code/go/pieqi-e2e',
+    requirement_id: '', // 由路线注入当前需求 id
+    covers_ac: coversAc,
+    agent: 'claude',
+    created_at: REQ_T0,
+    updated_at: REQ_T0,
+    started_at: REQ_T0,
+    finished_at: REQ_T0,
+    diff_stat: { files: 2, additions: 40, deletions: 8, captured_at: REQ_T0 },
+  }
+}
+
+function gitStatus(id, merged, extra = {}) {
+  return {
+    repo_path: 'D:/code/go/pieqi-e2e',
+    branch: `feature/20261207/${id}`,
+    base: 'main',
+    integration_branch: `feature/20261207/${id}`,
+    branch_exists: true,
+    base_exists: true,
+    merged,
+    ahead: merged ? 0 : 2,
+    behind: 0,
+    on_base: true,
+    dirty: false,
+    dirty_files: 0,
+    untracked: 0,
+    worktrees: 1,
+    note: merged ? '已合入 main' : '在需求分支上，2 个提交待合入',
+    ...extra,
+  }
+}
+
+function reqMetrics(id, total, withEvidence) {
+  return {
+    requirement_id: id,
+    status: 'active',
+    duration_sec: 291 * 3600 + 46 * 60,
+    tickets: 12,
+    approvals: 176,
+    human_verifies: 7,
+    retries: 3,
+    acceptance_total: total,
+    with_evidence: withEvidence,
+    evidence_coverage: total ? withEvidence / total : 0,
+    manual_fixes: 2,
+    failed_tickets: 1,
+  }
+}
+
+const REQ_FIXTURES = {
+  'e2e-req-merged': () => {
+    const id = 'e2e-req-merged'
+    const list = [
+      acItem('AC-2.1'), acItem('AC-2.2'), acItem('AC-2.3'), acItem('AC-2.4'), acItem('AC-2.5'),
+    ]
+    return {
+      requirement: {
+        id,
+        title: 'E2E 已合入需求',
+        project_path: 'D:/code/go/pieqi-e2e',
+        integration_branch: `feature/20261207/${id}`,
+        status: 'done',
+        acceptance: list,
+        graph_version: 1,
+        created_at: REQ_T0,
+        updated_at: REQ_T0,
+      },
+      plan: { draft: { stage: 'split', nodes: [], assertions: [] }, publish_blocked: null },
+      outcome: {
+        requirement_id: id,
+        status: 'done',
+        acceptance: list.map((a) => ({ id: a.id, text: a.text, state: 'green', has_evidence: true })),
+        missing_evidence: [],
+        can_mark_done: true,
+      },
+      suggest: undefined,
+      tasks: [
+        reqTask('e2e-req-merged-t1', 'n-merge-1', '实现票：交付四条', ['AC-2.1', 'AC-2.2', 'AC-2.3']),
+        reqTask('e2e-req-merged-t2', 'n-merge-2', '测试票：git 时机', ['AC-2.4', 'AC-2.5']),
+      ],
+      git: gitStatus(id, true),
+      metrics: reqMetrics(id, 5, 5),
+    }
+  },
+  'e2e-req-pending': () => {
+    const id = 'e2e-req-pending'
+    const list = [acItem('AC-2.1'), acItem('AC-2.2'), acItem('AC-2.3')]
+    return {
+      requirement: {
+        id,
+        title: 'E2E 待合入需求',
+        project_path: 'D:/code/go/pieqi-e2e',
+        integration_branch: `feature/20261207/${id}`,
+        status: 'active',
+        acceptance: list,
+        graph_version: 1,
+        created_at: REQ_T0,
+        updated_at: REQ_T0,
+      },
+      plan: { draft: { stage: 'split', nodes: [], assertions: [] }, publish_blocked: null },
+      outcome: {
+        requirement_id: id,
+        status: 'active',
+        acceptance: [
+          { id: 'AC-2.1', text: '真值一', state: 'green', has_evidence: true },
+          { id: 'AC-2.2', text: '真值二', state: 'green', has_evidence: true },
+          { id: 'AC-2.3', text: '待补证据', state: 'pending', has_evidence: false },
+        ],
+        missing_evidence: ['AC-2.3'],
+        can_mark_done: false,
+      },
+      suggest: undefined,
+      tasks: [
+        reqTask('e2e-req-pending-t1', 'n-pending-1', '实现票：合并真值', ['AC-2.1', 'AC-2.2']),
+        reqTask('e2e-req-pending-t2', 'n-pending-2', '测试票：拉取时机', ['AC-2.3']),
+      ],
+      git: gitStatus(id, false),
+      metrics: reqMetrics(id, 3, 2),
+    }
+  },
+  'e2e-req-ac0': () => {
+    const id = 'e2e-req-ac0'
+    return {
+      // bb2f5ab5 历史数据形状：done + 没有 acceptance 字段 + outcome 空清单
+      // （后端 can_mark_done=true —— 故意给错，验的是前端硬拦）
+      requirement: {
+        id,
+        title: 'E2E 历史数据：done 且 AC=0',
+        project_path: 'D:/code/go/pieqi-e2e',
+        integration_branch: `feature/20261207/${id}`,
+        status: 'done',
+        graph_version: 1,
+        created_at: REQ_T0,
+        updated_at: REQ_T0,
+      },
+      plan: { draft: { stage: 'split', nodes: [], assertions: [] }, publish_blocked: null },
+      outcome: {
+        requirement_id: id,
+        status: 'done',
+        acceptance: [],
+        missing_evidence: [],
+        can_mark_done: true,
+      },
+      suggest: undefined,
+      // 清单外编号 AC-9.9：coveredAC() 必须把它过滤掉（AC-3.4 / 3.5）
+      tasks: [reqTask('e2e-req-ac0-t1', 'n-ac0-1', '历史票：清单外编号', ['AC-9.9'])],
+      git: gitStatus(id, false),
+      metrics: reqMetrics(id, 0, 0),
+    }
+  },
+  // 同一个 AC=0 形状但 status=active：AC-3.3 要验的是「标记完成」按钮不可达，
+  // done 需求只会显示「已关单」，量不到那个按钮。bb2f5ab5 的 done 形态由 e2e-req-ac0 覆盖。
+  'e2e-req-ac0-active': () => {
+    const id = 'e2e-req-ac0-active'
+    const s = REQ_FIXTURES['e2e-req-ac0']()
+    return {
+      ...s,
+      requirement: {
+        ...s.requirement,
+        id,
+        title: 'E2E 进行中：AC=0',
+        status: 'active',
+        integration_branch: `feature/20261207/${id}`,
+      },
+      outcome: { ...s.outcome, requirement_id: id, status: 'active' },
+      git: { ...s.git, branch: `feature/20261207/${id}`, integration_branch: `feature/20261207/${id}` },
+      metrics: { ...s.metrics, requirement_id: id },
+    }
+  },
+  'e2e-req-gitblocked': () => {
+    const id = 'e2e-req-gitblocked'
+    const list = [acItem('AC-4.1'), acItem('AC-4.2')]
+    return {
+      requirement: {
+        id,
+        title: 'E2E 仓库脏：合并卡加载态',
+        project_path: 'D:/code/go/pieqi-e2e',
+        integration_branch: `feature/20261207/${id}`,
+        status: 'active',
+        acceptance: list,
+        graph_version: 1,
+        created_at: REQ_T0,
+        updated_at: REQ_T0,
+      },
+      plan: { draft: { stage: 'split', nodes: [], assertions: [] }, publish_blocked: null },
+      outcome: {
+        requirement_id: id,
+        status: 'active',
+        acceptance: list.map((a) => ({ id: a.id, text: a.text, state: 'green', has_evidence: true })),
+        missing_evidence: [],
+        can_mark_done: true,
+      },
+      suggest: undefined,
+      tasks: [reqTask('e2e-req-gitblocked-t1', 'n-git-1', '实现票：加载态', ['AC-4.1', 'AC-4.2'])],
+      git: gitStatus(id, false, { dirty: true, dirty_files: 3, note: '工作区有 3 处未提交改动' }),
+      metrics: reqMetrics(id, 2, 2),
+    }
+  },
+}
+
+/** 需求 id → 该场景的全部响应体（mock 与断言共用同一份）。 */
+export function requirementScenario(id) {
+  const build = REQ_FIXTURES[id]
+  if (!build) return null
+  const s = build()
+  // 任务上的 requirement_id 由场景注入：让「按需求筛任务」这条链是真的。
+  s.tasks = s.tasks.map((t) => ({ ...t, requirement_id: id }))
+  return s
+}
+
+/** 初始化一次后的场景缓存：写动作不改数据，所以同一场景全程同一份真值。 */
+const scenarioCache = new Map()
+export function cachedRequirementScenario(id) {
+  if (!scenarioCache.has(id)) scenarioCache.set(id, requirementScenario(id))
+  return scenarioCache.get(id)
+}
+
+/** GET /api/requirements/:id/docs —— 四章都存在时 segTones 判「方案已收口」。 */
+export function requirementDocsResponse() {
+  const names = ['intent.md', 'requirement.md', 'design.md', 'tasks.md']
+  return {
+    dir: 'docs/changes/e2e-req',
+    docs: names.map((name) => ({ name, exists: true, size: 120 })),
+    generated: 0,
+    total: names.length,
+  }
+}
+

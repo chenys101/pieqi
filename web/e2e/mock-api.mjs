@@ -22,6 +22,8 @@ import {
   authStatusResponse,
   botsResponse,
   feedbackResponse,
+  cachedRequirementScenario,
+  requirementDocsResponse,
   larkRegStatusResponse,
   LONG_TASK_ID,
   settingsResponse,
@@ -29,6 +31,9 @@ import {
   tasksResponse,
   tunnelStatusResponse,
 } from './fixtures/api-payloads.mjs'
+// 需求详情自动推进页（RequirementAutoPage）的内存夹具：1440 完成态一致性 / 阶段条用例共用。
+// 与 api-payloads 同源同形（只读、不落盘、不碰 ~/.pieqi）。
+import { REQUIREMENT_FIXTURES } from './fixtures/requirement-payloads.mjs'
 
 const PORT = Number(process.env.E2E_MOCK_PORT || 3101)
 const HOST = '127.0.0.1'
@@ -53,10 +58,85 @@ function json(res, body, status = 200) {
  * `soloId`（来自请求头 `x-e2e-solo: 1`，见 server 里那处注释）：任务清单只回这一条，
  * 用来复现"只有一个在途任务 ⇒ 头部不渲染「其他任务」按钮"的生产形态。
  */
+/** 需求详情夹具：按 pathname 拆出 id + 子路径；未命中 = 不是需求夹具请求。 */
+function requirementFixture(p) {
+  const m = /^\/api\/requirements\/([^/]+)(\/.*)?$/.exec(p)
+  if (!m) return undefined
+  const id = decodeURIComponent(m[1])
+  const f = REQUIREMENT_FIXTURES[id]
+  if (!f) return undefined
+  return { f, rest: m[2] ?? '' }
+}
+
 function route(url, soloId = '') {
   const p = url.pathname.replace(/\/+$/, '')
 
-  if (p === '/api/tasks') return { body: tasksResponse(soloId) }
+  // ---- 需求详情夹具：N5（TK-09）与 N6（TK-10~12）共用 -------------------
+  // 两组场景 id 不重叠：先认 N5 的 REQUIREMENT_FIXTURES，再认 N6 的 api-payloads 场景。
+  {
+    const rf = requirementFixture(p)
+    if (rf) {
+      const { f, rest } = rf
+      if (rest === '') return { body: f.requirement }
+      if (rest === '/plan') return { body: f.plan }
+      if (rest === '/outcome') return { body: f.outcome }
+      if (rest === '/suggest-outcome') return { body: f.suggest }
+      if (rest === '/git') return { body: f.git }
+      if (rest === '/metrics') return { body: f.metrics }
+      if (rest === '/docs') return { body: f.docs }
+      if (rest.startsWith('/docs/')) {
+        const name = decodeURIComponent(rest.slice('/docs/'.length))
+        const doc = f.docs.docs.find((d) => d.name === name)
+        return { text: doc ? `# ${name}\n\n(e2e 内存夹具)` : '' }
+      }
+      return { status: 404, body: { error: `e2e mock: unknown requirement subpath ${rest}` } }
+    }
+  }
+  if (p === '/api/requirements/capacity') return { body: { high_stakes_pending: 0, blocked: false } }
+  if (p === '/api/workflows') return { body: { workflows: [], default_id: '', user_dir: '' } }
+
+  // N6 场景：git / metrics / plan / outcome / docs 与 N5 同形，但 scenario id 不同。
+  const requirement = /^\/api\/requirements\/([^/]+)(\/.*)?$/.exec(p)
+  if (requirement) {
+    const id = decodeURIComponent(requirement[1])
+    const rest = requirement[2] ?? ''
+    const sc = cachedRequirementScenario(id)
+    if (!sc) return { status: 404, body: { error: `requirement ${id} not found` } }
+    switch (rest) {
+      case '': return { body: sc.requirement }
+      case '/plan': return { body: sc.plan }
+      case '/outcome': return { body: sc.outcome }
+      case '/suggest-outcome': return { body: sc.suggest ?? { kind: 'none' } }
+      case '/git': return { body: sc.git }
+      case '/metrics': return { body: sc.metrics }
+      case '/docs': return { body: requirementDocsResponse() }
+      default: return { status: 404, body: { error: `requirement route ${rest} not implemented` } }
+    }
+  }
+
+  // 按需求筛任务（RequirementAutoPage.listTasksForRequirement）：两组 fixture 都认。
+  if (p === '/api/tasks') {
+    const reqId = url.searchParams.get('requirement_id')
+    const n5 = reqId ? REQUIREMENT_FIXTURES[reqId] : undefined
+    if (n5) return { body: { projects: [{ id: 'e2e-project', name: 'e2e', tasks: n5.tasks }] } }
+    const n6 = reqId ? cachedRequirementScenario(reqId) : undefined
+    if (n6) {
+      return {
+        body: {
+          projects: [
+            {
+              project_id: 'e2e-req-project',
+              project_path: 'D:/code/go/pieqi-e2e',
+              counts: {},
+              tasks: n6.tasks,
+            },
+          ],
+        },
+      }
+    }
+    return { body: tasksResponse(soloId) }
+  }
+
   if (p === '/api/agents') return { body: agentsResponse }
   // 模型清单：对**每个** agent 都下发夹具目录里那份（查不到就给空清单）。
   //
@@ -251,7 +331,16 @@ const server = createServer((req, res) => {
   const soloId = req.headers['x-e2e-solo'] === '1' ? LONG_TASK_ID : ''
   const send = () => {
     if (failFor) return json(res, { error: 'e2e mock: fault injected' }, 500)
-    const { status, body } = route(url, soloId)
+    const { status, body, text } = route(url, soloId)
+    if (text !== undefined) {
+      const buf = Buffer.from(text)
+      res.writeHead(status ?? 200, {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Content-Length': buf.length,
+        'Cache-Control': 'no-store',
+      })
+      return res.end(buf)
+    }
     json(res, body, status)
   }
   if (delayMs > 0) setTimeout(send, delayMs)

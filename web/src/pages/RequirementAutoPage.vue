@@ -59,6 +59,7 @@ import {
   buildStages,
   buildTickets,
   chapterDef,
+  completionVM,
   currentStage,
   delivery,
   groupAcceptance,
@@ -70,6 +71,7 @@ import {
   ticketCounts,
   toAssertions,
   type AssertionVM,
+  type StageItem,
 } from '@/features/autopilot/vm'
 import { isAcceptanceDraftTitle, isMetaTaskTitle, isPlanSessionTitle, isSplitSuggestTitle } from '@/utils/metaTask'
 
@@ -248,12 +250,15 @@ const capacity = ref<{ blocked: boolean; high_stakes_pending: number }>({ blocke
 
 // ---------------------------------------------------------------- 交付段（git / 回收 / 度量）
 //
-// 这三块只在「交付」视图里用得到，按视图懒拉：git 状态每次要跑几条 git 命令，
-// 2.5 秒一次的软刷新里没必要每次都跑。
+// AC-2.5：任务 tab / 交付 tab **首次进入各拉一次** GET /api/requirements/:id/git，
+// 用已加载标记防重复，不随 2.5s 软刷新重拉；只在合并 / 回收 / 批量人验等写动作后
+// 显式刷新。gitStatus 仍是本页一个 ref（不为一次调用引入全局 store），任务页与交付页
+// 的 completion 消费同一份，天然同源、同一时刻一致。
 const gitStatus = ref<RequirementGitStatus | null>(null)
 const metrics = ref<RequirementMetrics | null>(null)
 const cleanupPlan = ref<RequirementCleanupResult | null>(null)
 const cleanupBusy = ref(false)
+const gitLoaded = ref<{ tickets: boolean; delivery: boolean }>({ tickets: false, delivery: false })
 
 async function refreshGit() {
   if (!req.value) return
@@ -263,6 +268,16 @@ async function refreshGit() {
   ])
   gitStatus.value = g
   metrics.value = m
+}
+
+/** 首次进入任务 / 交付 tab 各拉一次；2.5s 软刷新命中已加载标记直接跳过。 */
+function ensureGitForView() {
+  const v = view.value
+  if (v !== 'tickets' && v !== 'delivery') return
+  if (!req.value) return // load() 还没落地，交给 load() 末尾再调
+  if (gitLoaded.value[v]) return
+  gitLoaded.value[v] = true // 先置位，防并发重复拉
+  void refreshGit()
 }
 
 async function mergeBranch(cleanup: boolean) {
@@ -448,6 +463,9 @@ function go(v: ViewKey, extra: Record<string, string> = {}) {
   router.replace({ query: { v, ...extra } })
 }
 
+// 切到任务 / 交付 tab 时按需补一次 git（非 immediate：首屏由 load() 末尾负责）。
+watch(view, () => ensureGitForView())
+
 // ---------------------------------------------------------------- 加载
 
 /** soft：轮询用 —— 不动 loading，否则每 2.5 秒整页闪一次 */
@@ -473,8 +491,8 @@ async function load(opts?: { soft?: boolean }) {
     if (r.integration_branch) gateOpen.value = false
     // 文档每次都刷（会话可能刚写完一章）；流程包与容量只在硬加载时拉
     void refreshDocs()
-    // 交付视图要 git 状态与度量（只在这个视图拉，避免每 2.5 秒软刷新都跑 git）
-    if (view.value === 'delivery') void refreshGit()
+    // 任务 / 交付 tab 首次进入各拉一次；软刷新（2.5s）命中已加载标记直接跳过（AC-2.5）。
+    ensureGitForView()
     if (!soft) await Promise.all([refreshPack(), refreshCapacity()])
   } catch (e) {
     failed.value = e instanceof Error ? e.message : '加载失败'
@@ -514,6 +532,10 @@ onMounted(async () => {
 watch(id, async () => {
   gateOpen.value = false
   suggestTaskId.value = ''
+  // 换了需求，已加载标记与 git 真值都要清掉，load() 末尾会为当前 tab 重新拉一次。
+  gitLoaded.value = { tickets: false, delivery: false }
+  gitStatus.value = null
+  metrics.value = null
   await load()
 })
 onUnmounted(stopPoll)
@@ -894,16 +916,27 @@ const preflightProblems = computed(() => {
     })
 })
 const stage = computed(() => currentStage(draft.value))
-const stages = computed(() =>
-  buildStages({
+/**
+ * done + plan_draft.stage 空 ⇒ 没有规划记录可指。AC-1.5 要显式「无规划记录 / 阶段未知」，
+ * 不能以 Intent=cur 或四段光秃秃 todo 代替。
+ * 进行中需求（status !== 'done'）不置位，保留 currentStage 对空 stage 的 intent 兜底
+ * （vm.ts:100-108：否则用户在 Intent 写第一条断言时章会自己跳到 Requirement）。
+ */
+const stageUnknown = computed(() => req.value?.status === 'done' && !(draft.value?.stage ?? '').trim())
+const STAGE_UNKNOWN_NOTE = '无规划记录 / 阶段未知'
+const stages = computed(() => {
+  const items = buildStages({
     stage: stage.value,
     assertions: draft.value?.assertions,
     nodes: nodes.value,
     // 不传 tickets：这一条只报**文档章**（5 章）。执行进度归「任务」tab 的段状态，
     // 两处都报就又是一个「当前」——轨删掉之后这条尤其要守。
-
-  }),
-)
+  })
+  if (!stageUnknown.value) return items
+  // 呈现层归一：前 4 段 state 全 todo（DOM 上不再有 cur），第 5 段占位原样。
+  // buildStages 一行不动、items 数量不变（375 折法依赖 5 段结构）。
+  return items.map((s, i): StageItem => (i < 4 ? { ...s, state: 'todo' } : s))
+})
 const groupSummary = computed(() => {
   if (!acGroups.value.length) return '还没有分组依据：票链为空时不编分类'
   return '与票链同构：' + acGroups.value.map((g) => `${g.title}（${g.total}）`).join(' · ')
@@ -974,6 +1007,15 @@ const currentTask = computed(() => {
 })
 
 const deliveryVM = computed(() => delivery(tickets.value, acRowList.value))
+/** 完成态唯一派生结果：任务 / 交付两视图消费同一份，组件内不再各自推导布尔。 */
+const completion = computed(() =>
+  completionVM({
+    req: req.value,
+    tickets: tickets.value,
+    acRows: acRowList.value,
+    gitState: gitStatus.value,
+  }),
+)
 
 // ---------------------------------------------------------------- 「你回来时」的变化
 //
@@ -1660,7 +1702,6 @@ const defaultView = computed<ViewKey>(() => {
              章条只报文档章。一句话不在两个高度各说一遍。 -->
         <!-- 继承来的规划没有章可指：bar 会写「Intent 当前 · 0 条」，
              而实际上 8 条标准已定、7 张票待确认。宁可不出这条 bar。 -->
-        <ApStageBar v-if="!inherited && !blank" :items="stages" />
         <div class="cvtabs">
           <button
             v-for="t in tabs"
@@ -1688,6 +1729,13 @@ const defaultView = computed<ViewKey>(() => {
           <span v-if="view === 'session' && draft" class="cvconv">
             {{ acStat.all }} 条标准 · {{ acStat.pending }} 条未确认
           </span>
+          <!-- 阶段条并进 tab 行（AC-5.3，省 37px），仍保留 5 段 / data-brief / .expanded 折法。
+               done + stage 空时把 unknownNote 交给 ApStageBar 呈现「阶段未知」（AC-1.5）。 -->
+          <ApStageBar
+            v-if="!inherited && !blank"
+            :items="stages"
+            :unknown-note="stageUnknown ? STAGE_UNKNOWN_NOTE : undefined"
+          />
         </div>
 
         <SessionView
@@ -1802,6 +1850,8 @@ const defaultView = computed<ViewKey>(() => {
           :tickets="tickets"
           :counts="counts"
           :delivery="deliveryVM"
+          :completion="completion"
+          :ac-rows="acRowList"
           :finished="req?.status === 'done'"
           :changes="changes"
           :away-minutes="awayMinutes"
@@ -1827,6 +1877,7 @@ const defaultView = computed<ViewKey>(() => {
         <DeliveryView
           v-else-if="view === 'delivery'"
           :delivery="deliveryVM"
+          :completion="completion"
           :outcome="outcome"
           :issues="req?.issues ?? []"
           :branch="req?.integration_branch"

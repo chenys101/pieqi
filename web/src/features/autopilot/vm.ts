@@ -20,6 +20,7 @@ import type {
   PlanTicket,
   Requirement,
   RequirementEvent,
+  RequirementGitStatus,
   RequirementOutcome,
 } from '@/types/requirement'
 import type { Task } from '@/types/task'
@@ -413,6 +414,18 @@ export function acCounts(rows: AcRowVM[]): AcCounts {
   const c: AcCounts = { all: rows.length, ok: 0, pending: 0, defaulted: 0, bad: 0 }
   for (const r of rows) c[r.state] += 1
   return c
+}
+
+/**
+ * 票行「覆盖 acN」只保留 **AC 清单里真实存在**的编号（AC-3.4 / 3.5）。
+ *
+ * 票上的 covers_ac 是规划期写进去的，可能指向早已删掉的 AC，也可能整条清单
+ * 本来就为空（bb2f5ab5 这类历史数据）。直接照着渲染会冒出清单里根本没有的
+ * acN，让「验收标准」看起来比实际多 —— 所以过滤口径就是 AC 清单本身，同源。
+ */
+export function coveringAC(covers: string[] | undefined, rows: AcRowVM[]): string[] {
+  const ids = new Set(rows.map((r) => r.id))
+  return (covers ?? []).filter((c) => ids.has(c))
 }
 
 // ---------------------------------------------------------------- 票 / 改动点
@@ -810,10 +823,14 @@ export interface DeliveryVM {
   /** 验收：有几条 AC（有票覆盖的那些）拿到 green */
   acGreen: number
   acTotal: number
-  merge: 'merged' | 'none'
-  publish: 'published' | 'none'
+  /** merge / publish 需要 git 真值，归 completionVM 提供，不在本接口里（P1-1 选 A） */
 }
 
+/**
+ * 交付四态的纯计算部分：签名真不变，只吃 tickets + rows。
+ * merge / publish 需要 git 真值，归到下面的 completionVM；两个写死的默认值已删，
+ * 免得任务页恒「未合并 / 未发布」、与交付页的真值相反。
+ */
 export function delivery(tickets: TicketVM[], rows: AcRowVM[]): DeliveryVM {
   const c = ticketCounts(tickets)
   const relevant = rows.filter((r) => r.covering.length > 0)
@@ -822,8 +839,81 @@ export function delivery(tickets: TicketVM[], rows: AcRowVM[]): DeliveryVM {
     taskTotal: c.total,
     acGreen: relevant.filter((r) => r.outcome?.state === 'green').length,
     acTotal: relevant.length,
-    merge: 'none',
-    publish: 'none',
+  }
+}
+
+// ---------------------------------------------------------------- 完成态（需求级派生层）
+
+/**
+ * 合并 / 发布状态，四态显式（requirement.md「数据口径」）：
+ *   · merged / published = git 真值说做过了；
+ *   · unknown = 真值没读到（git 状态还没落地 / 读失败）；
+ *   · none = 旧默认值字面量，completionVM 不再产出，保留只为渲染层明确它归「未知」。
+ * **未知 ≠ 没有**：gitState 为空时绝不能写成「未合并 / 未发布」。
+ */
+export type MergePublishState = 'merged' | 'published' | 'none' | 'unknown'
+
+/** 状态 → 文案。none / unknown 都归「未知 / 读取中」，不写「没有 / 未开始」（AC-6.3）。 */
+export function mergePublishLabel(state: MergePublishState): string {
+  if (state === 'merged') return '已合并'
+  if (state === 'published') return '已发布'
+  return '未知 / 读取中'
+}
+
+export interface CompletionInput {
+  req: Requirement | undefined
+  tickets: TicketVM[]
+  acRows: AcRowVM[]
+  gitState: RequirementGitStatus | null | undefined
+}
+
+/**
+ * 需求级完成态的**唯一**派生结果：完成度 / 验收 / 合并发布结论一次算出，全页消费同一份。
+ * 组件里不再混用「已关单」时态与完成度布尔，也不再各自算第二个「是否全部完成」。
+ *
+ * 完成度只认节点级 ticketCounts.done/total（票级 ticketSum 只作名词短语、不参与结论）；
+ * finished 只是「已关单」的时态，不参与任何布尔结论。
+ */
+export interface CompletionVM {
+  taskDone: number
+  taskTotal: number
+  acGreen: number
+  acTotal: number
+  /** 全页唯一「是否全部完成」布尔：taskTotal > 0 && taskDone === taskTotal */
+  allDone: boolean
+  /** req.status === 'done'，仅作「已关单」文案时态 */
+  finished: boolean
+  /** 验收待确认：只看 acGreen < acTotal，与 finished 无关 */
+  acceptancePending: boolean
+  merge: MergePublishState
+  publish: MergePublishState
+  /** acTotal === 0 时同源的不可关单 / 不可合并原因 */
+  blockedReason: string
+  /** 含未完成票的节点标题（TicketVM.state !== 'ok'）；AC-1.2 的数据源 */
+  unfinishedTitles: string[]
+}
+
+export function completionVM(input: CompletionInput): CompletionVM {
+  const d = delivery(input.tickets, input.acRows)
+  const allDone = d.taskTotal > 0 && d.taskDone === d.taskTotal
+  const finished = input.req?.status === 'done'
+  const acceptancePending = d.acGreen < d.acTotal
+  // 真值落地才给结论；没落地一律 unknown（渲染「未知 / 读取中」），不把 null 说成「未合并」。
+  const merged = !!input.gitState && !input.gitState.error && input.gitState.merged
+  const merge: MergePublishState = merged ? 'merged' : 'unknown'
+  const publish: MergePublishState = merged ? 'published' : 'unknown'
+  return {
+    taskDone: d.taskDone,
+    taskTotal: d.taskTotal,
+    acGreen: d.acGreen,
+    acTotal: d.acTotal,
+    allDone,
+    finished,
+    acceptancePending,
+    merge,
+    publish,
+    blockedReason: d.acTotal === 0 ? '无验收标准，不能关单 / 合并' : '',
+    unfinishedTitles: uniq(input.tickets.filter((t) => t.state !== 'ok').map((t) => t.title)),
   }
 }
 

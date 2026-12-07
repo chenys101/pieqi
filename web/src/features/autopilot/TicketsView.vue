@@ -8,14 +8,18 @@
 //   · 不显示百分比/进度条。6 张票里 2 张完成的「33%」没有信息量，还会掩盖「1 张卡住」。
 //   · 这里没有输入框。列表不是会话，要说话就进票。
 import { computed } from 'vue'
-import type { ChangePointVM, DeliveryVM, TicketCounts, TicketVM } from './vm'
-import { humanDuration, ticketAction, ticketLabel, ticketStateLabel } from './vm'
+import type { AcRowVM, ChangePointVM, CompletionVM, DeliveryVM, TicketCounts, TicketVM } from './vm'
+import { coveringAC, humanDuration, mergePublishLabel, ticketAction, ticketLabel, ticketStateLabel } from './vm'
 
 const props = defineProps<{
   changePoints: ChangePointVM[]
   tickets: TicketVM[]
   counts: TicketCounts
   delivery: DeliveryVM
+  /** 需求级完成态唯一派生结果：完成度 / 验收 / 合并发布结论都读它 */
+  completion: CompletionVM
+  /** AC 清单：票行「覆盖 acN」按它同源过滤（AC-3.4 / 3.5） */
+  acRows: AcRowVM[]
   /** 执行期是否已收尾（全部票完结且验收通过） */
   finished: boolean
   /** 离开期间的「变了什么」；空数组 = 不显示那一条 */
@@ -97,6 +101,11 @@ function groupTicketCount(cp: ChangePointVM): number {
   return inner || cp.tickets.length
 }
 
+/** 票行「覆盖 acN」只显示 AC 清单里真实存在的编号（AC-3.4 / 3.5 同源过滤）。 */
+function coveredAC(t: TicketVM): string[] {
+  return coveringAC(t.coversAC, props.acRows)
+}
+
 /** 节点内票的总数（SSDD Split 章：多票合成一个节点；老数据为 0） */
 const ticketSum = computed(() => props.tickets.reduce((n, t) => n + (t.tickets?.length ?? 0), 0))
 /**
@@ -124,16 +133,27 @@ const sumbarText = computed(() => {
   return parts.join(' · ')
 })
 
-const allDone = computed(() => props.counts.total > 0 && props.counts.done === props.counts.total)
+/** 结果卡：已关单（时态）或节点全完成都要给；「全部完成」文案只认 completion.allDone。 */
+const showResult = computed(() => {
+  if (props.completion.finished) return true
+  return props.completion.allDone
+})
 </script>
 
 <template>
   <div style="display: flex; flex-direction: column; min-height: 0; flex: 1">
-    <!-- 汇总条：完成态换成绿色结论 -->
-    <div v-if="finished || allDone" class="sumbar" style="background: var(--ok-bg); border-bottom-color: var(--ok-border)">
+    <!-- 汇总条：只在 completion.allDone 时写「全部完成」。已关单只是时态，
+         不参与布尔结论 —— 关了单但还有未完成票，必须指出节点标题（AC-1.2），
+         不能把时态混进完成度判据。 -->
+    <div v-if="completion.allDone" class="sumbar" style="background: var(--ok-bg); border-bottom-color: var(--ok-border)">
       <span style="width: 7px; height: 7px; border-radius: 50%; background: var(--success); flex: none" />
-      <b style="color: var(--success)">{{ unit }}全部完成 · 验收待确认</b>
+      <b style="color: var(--success)">{{ unit }}全部完成{{ completion.acceptancePending ? ' · 验收待确认' : '' }}</b>
       <span v-if="delivery.acTotal" class="si">{{ delivery.acGreen }} / {{ delivery.acTotal }} 条标准有检查</span>
+      <span class="sp"><button class="link" style="font-size: 11.5px" type="button" @click="onOpenPlan">规划记录</button></span>
+    </div>
+    <div v-else-if="completion.finished" class="sumbar" style="background: var(--warn-bg); border-bottom-color: var(--warn-border)">
+      <span style="width: 7px; height: 7px; border-radius: 50%; background: var(--warning); flex: none" />
+      <b>已关单，但有 {{ completion.unfinishedTitles.length }} 个节点未完成<template v-if="completion.unfinishedTitles.length">：{{ completion.unfinishedTitles.join(' / ') }}</template></b>
       <span class="sp"><button class="link" style="font-size: 11.5px" type="button" @click="onOpenPlan">规划记录</button></span>
     </div>
     <div v-else class="sumbar">
@@ -162,7 +182,7 @@ const allDone = computed(() => props.counts.total > 0 && props.counts.done === p
 
     <div class="twrap">
       <!-- 完成态的结果摘要：可访问的结果 + 改动量 + 逐条验收 -->
-      <div v-if="finished || allDone" class="card" style="border-color: var(--ok-border); margin-bottom: 14px">
+      <div v-if="showResult" class="card" style="border-color: var(--ok-border); margin-bottom: 14px">
         <div class="grid2">
           <div>
             <div class="card-h" style="margin-bottom: 4px">结果</div>
@@ -195,16 +215,19 @@ const allDone = computed(() => props.counts.total > 0 && props.counts.done === p
             <span class="dl">验收</span>
             <b>{{ delivery.acGreen }} / {{ delivery.acTotal }} 已验</b>
           </div>
-          <div class="dv" :class="{ done: delivery.merge === 'merged' }">
-            <span class="dl">合并</span><b>{{ delivery.merge === 'merged' ? '已合并' : '未合并' }}</b>
+          <div class="dv" :class="{ done: completion.merge === 'merged' }">
+            <span class="dl">合并</span><b>{{ mergePublishLabel(completion.merge) }}</b>
+            <!-- 与交付页 .why / 按钮旁 .why 同取 completion.blockedReason（AC-3.7 承载位） -->
+            <small class="why">{{ completion.blockedReason }}</small>
           </div>
-          <div class="dv" :class="{ done: delivery.publish === 'published' }">
-            <span class="dl">发布</span><b>{{ delivery.publish === 'published' ? '已发布' : '未发布' }}</b>
+          <div class="dv" :class="{ done: completion.publish === 'published' }">
+            <span class="dl">发布</span><b>{{ mergePublishLabel(completion.publish) }}</b>
           </div>
         </div>
         <div class="row mt12">
           <button class="btn primary sm" type="button" @click="emit('verify')">验收通过</button>
-          <button class="btn ghost sm" type="button" :disabled="delivery.acGreen < delivery.acTotal" @click="emit('mergeHelp')">
+          <!-- 导航到交付 tab，不是合并动作：不设禁（AC-3.7）。真正的闸门在交付页「一键合入」。 -->
+          <button class="btn ghost sm" type="button" @click="emit('mergeHelp')">
             合并到 main
           </button>
           <span style="font-size: 11.5px; color: var(--text3)">验收要你点头 · 合并给命令，不在界面上动 git</span>
@@ -241,7 +264,7 @@ const allDone = computed(() => props.counts.total > 0 && props.counts.done === p
             {{ ticketLabel(t) }}
             <small>
               <template v-if="t.tickets && t.tickets.length">含 {{ t.tickets.length }} 票（{{ t.tickets.map((x) => x.id).join(' / ') }}）· </template>
-              <template v-if="t.coversAC.length">覆盖 {{ t.coversAC.slice(0, 3).join(' / ') }} · </template>
+              <template v-if="coveredAC(t).length">覆盖 {{ coveredAC(t).slice(0, 3).join(' / ') }} · </template>
               <template v-if="t.files !== undefined">改 {{ t.files }} 个文件 · </template>
               <template v-if="t.durationSec">{{ humanDuration(t.durationSec) }} · </template>
               {{ t.state === 'wait' ? '有决定要你选' : t.state === 'bad' ? '需要处理' : t.state === 'queue' ? '等前置完成' : '' }}
