@@ -24,8 +24,9 @@ import AgentsPage from '@/pages/AgentsPage.vue'
 import SettingsPage from '@/pages/SettingsPage.vue'
 import NewTaskPage from '@/pages/NewTaskPage.vue'
 import SessionPage from '@/pages/SessionPage.vue'
-// N6：挂**生产**需求详情页，不另造精简版。design §4 的 git 时机 / 加载态断言
-// 验的是 RequirementAutoPage 自己的 refreshGit / ensureGitForView，精简版等于空转。
+// 需求详情自动推进页：N5（1440 完成态 / 阶段条）与 N6（git 时机 / 加载态四帧）
+// 共用同一个挂载点。design §4 的 git 断言验的是 RequirementAutoPage 自己的
+// refreshGit / ensureGitForView，精简版等于空转 —— 两边都挂生产组件。
 import RequirementAutoPage from '@/pages/RequirementAutoPage.vue'
 import { useAgentStore } from '@/stores/agent'
 import { getSettings } from '@/services/api/settings'
@@ -129,8 +130,10 @@ const Shell = defineComponent({
      * 而且因为 session 分支要 `route.params.id`，页面只剩一句「加载中…」。
      * 2026-10-24 实测踩过（点了"新建任务"看起来没反应）。
      */
-    const currentMode = (): 'session' | 'approval' | 'dashboard' | 'agents' | 'settings' | 'newtask' | 'sessionpage' => {
+    const currentMode = (): 'session' | 'approval' | 'dashboard' | 'agents' | 'settings' | 'newtask' | 'sessionpage' | 'autopilot' => {
       const raw = new URLSearchParams(location.search).get('mode')
+      // 需求详情页走独立路径 `/__e2e/requirement/<id>`：路径本身就是模式判据。
+      if (location.pathname.startsWith('/__e2e/requirement/')) return 'autopilot'
       // 整页会话详情走独立路径 `/__e2e/detail/<id>/sessionpage`：路径本身就是模式判据
       if (location.pathname.endsWith('/sessionpage')) return 'sessionpage'
       // ⚠️ `/tasks/new` 这条必须排在 `/__e2e/detail` 的**查询参数判据之前**：
@@ -179,7 +182,9 @@ const Shell = defineComponent({
         h(
           'main',
           { class: 'flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto', 'data-e2e': 'main' },
-          m === 'newtask'
+          m === 'autopilot'
+            ? [h('div', { 'data-e2e': 'autopilot' }, [h(RequirementAutoPage)])]
+            : m === 'newtask'
             ? [
                 // 新建任务页：项目选择器 + 执行 Agent + 输入条。
                 //
@@ -373,36 +378,9 @@ async function primeStores(to: { query: Record<string, unknown> }): Promise<void
  *     ready 元素等不到、用例立刻红 —— **失败是响亮的**。
  *
  */
-/**
- * N6 需求详情夹具的 store 准备。
- *
- * 与 seed() 不同：这里**不灌任务清单**（RequirementAutoPage 自己按 requirement_id 拉），
- * 只把全局横幅清掉（生产里 auth/status 回来后置位，夹具不打那条接口）。
- * 刻意不 `setActivePinia(createPinia())`：复用 App 已安装的 pinia，
- * 避免另起一个实例让页面组件读到空 store。
- */
-function seedRequirement(): void {
-  useAppStore().banner = null
-  useTaskStore().loaded = true
-}
-
 export const fixtureRouter = createRouter({
   history: createWebHistory(),
   routes: [
-    /**
-     * N6 需求详情：直接挂生产 RequirementAutoPage（`?v=tickets|delivery` 切 tab）。
-     * id 走路由参数 ⇒ 页面的 `route.params.id` 拿到真值，与生产 /requirements/:id 同构；
-     * 夹具 mock-api 按这个 id 选场景（merged / pending / ac0 / gitblocked）。
-     * 独立路由记录 = 掉不进主路由的兜底重定向，失败是响亮的。
-     */
-    {
-      path: '/__e2e/requirement/:id',
-      component: RequirementAutoPage,
-      beforeEnter: () => {
-        seedRequirement()
-        return true
-      },
-    },
     /**
      * **整页会话详情**的专用入口：`/__e2e/detail/<id>/sessionpage`。
      *
@@ -411,6 +389,15 @@ export const fixtureRouter = createRouter({
      * `?mode=sessionpage` 由 beforeEach 改写成这条路径（见上）。
      * id 走路由参数 ⇒ SessionPage 的 `route.params.id` 拿到真值，与生产 /sessions/:id 同构。
      */
+    {
+      // 需求详情自动推进页：`/__e2e/requirement/<id>?v=<tab>`，挂真实组件。
+      path: '/__e2e/requirement/:id',
+      component: Shell,
+      beforeEnter: async (to) => {
+        await primeStores(to)
+        return true
+      },
+    },
     {
       path: '/__e2e/detail/:id/sessionpage',
       component: Shell,

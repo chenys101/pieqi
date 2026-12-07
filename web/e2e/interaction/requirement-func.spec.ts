@@ -36,43 +36,39 @@ test('AC-2.4 导航「合并到 main」只切 tab、不写 git', async ({ page }
   console.log(`[AC-2.4] PASS tab=delivery mergeWrites=0 totalWrites=${log.length}`)
 })
 
-test('AC-2.5 首次进入拉 1 次、停留 6s 仍 1 次、写动作后 2 次', async ({ context }) => {
-  // 两张全新的 page：① 任务 tab 验「1 → 1」；② 交付 tab 验「写后 2」。
-  // 不能在同一 page 上切 tab：切到交付 tab 本身就会触发它的首次拉取（design 约定），
-  // 那次请求会被误记成「写动作后」的那一次，判据就空转了。
-  const tickets = await context.newPage()
-  const ticketsCalls: string[] = []
-  tickets.on('request', (r) => {
-    if (r.method() === 'GET' && /\/api\/requirements\/[^/]+\/git$/.test(r.url())) ticketsCalls.push(r.url())
+test('AC-2.5 首次进入拉 1 次、停留 6s 仍 1 次、写动作后 2 次', async ({ page }) => {
+  const gitCalls: string[] = []
+  page.on('request', (r) => {
+    if (r.method() === 'GET' && /\/api\/requirements\/[^/]+\/git$/.test(r.url())) gitCalls.push(r.url())
   })
-  await openRequirement(tickets, 'e2e-req-pending', 'tickets')
-  await expect(tickets.locator('.deliv .dv').nth(0).locator('b')).toBeVisible()
-  for (let i = 0; i < 50 && ticketsCalls.length < 1; i++) await tickets.waitForTimeout(100)
-  expect(ticketsCalls.length, `首次进入应恰好 1 次 git 调用，实际 ${ticketsCalls.length}`).toBe(1)
-  await tickets.waitForTimeout(6_000)
-  expect(ticketsCalls.length, `停留 6s 后不应因 2.5s 软刷新重拉，实际 ${ticketsCalls.length}`).toBe(1)
-  const afterLoad = ticketsCalls.length
-  const afterIdle = ticketsCalls.length
 
-  const delivery = await context.newPage()
-  const deliveryCalls: string[] = []
-  delivery.on('request', (r) => {
-    if (r.method() === 'GET' && /\/api\/requirements\/[^/]+\/git$/.test(r.url())) deliveryCalls.push(r.url())
-  })
-  await openRequirement(delivery, 'e2e-req-pending', 'delivery')
-  for (let i = 0; i < 50 && deliveryCalls.length < 1; i++) await delivery.waitForTimeout(100)
-  expect(deliveryCalls.length, `交付 tab 首次进入也应恰好 1 次，实际 ${deliveryCalls.length}`).toBe(1)
+  // ① 任务 tab：首次进入 1 次 + 停留 6s 仍 1 次（跨两次 2.5s 软刷新）
+  await openRequirement(page, 'e2e-req-pending', 'tickets')
+  await expect(page.locator('.deliv .dv').nth(0).locator('b')).toBeVisible()
+  for (let i = 0; i < 50 && gitCalls.length < 1; i++) await page.waitForTimeout(100)
+  expect(gitCalls.length, `首次进入应恰好 1 次 git 调用，实际 ${gitCalls.length}`).toBe(1)
+  await page.waitForTimeout(6_000)
+  const afterLoad = 1
+  const afterIdle = gitCalls.length
+  expect(afterIdle, `停留 6s 后不应因 2.5s 软刷新重拉，实际 ${afterIdle}`).toBe(1)
+
+  // ② 重新导航到交付 tab（独立首次进入）。计数器归零只统计这一轮，
+  //    避免把 tab 切换本身的那次拉取误记成「写动作后」的那一次。
+  gitCalls.length = 0
+  await openRequirement(page, 'e2e-req-pending', 'delivery')
+  for (let i = 0; i < 50 && gitCalls.length < 1; i++) await page.waitForTimeout(100)
+  expect(gitCalls.length, `交付 tab 首次进入也应恰好 1 次，实际 ${gitCalls.length}`).toBe(1)
 
   // 写动作：批量人验成功后 batchVerify 显式 refreshGit() ⇒ 第 2 次调用。
-  await delivery.getByLabel('选择 AC-2.3').check()
-  await delivery.getByRole('button', { name: '批量通过' }).click()
-  await expect.poll(() => deliveryCalls.length, { timeout: 10_000 }).toBe(2)
-  const writesLog = await writes(delivery)
+  await page.getByLabel('选择 AC-2.3').check()
+  await page.getByRole('button', { name: '批量通过' }).click()
+  await expect.poll(() => gitCalls.length, { timeout: 10_000 }).toBe(2)
+  const writesLog = await writes(page)
   const batchWrite = writesLog.find((w) => /acceptance\/verify/.test(w.path))
   expect(batchWrite, '批量人验写请求未发出').toBeTruthy()
 
   console.log(
-    `[AC-2.5] PASS tickets afterLoad=${afterLoad} after6s=${afterIdle} deliveryAfterWrite=${deliveryCalls.length} batchWrite=${batchWrite!.path}`,
+    `[AC-2.5] PASS tickets afterLoad=${afterLoad} after6s=${afterIdle} deliveryAfterWrite=${gitCalls.length} batchWrite=${batchWrite!.path}`,
   )
 })
 
