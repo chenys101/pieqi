@@ -3,6 +3,8 @@ import {
   buildChangePoints,
   buildPlanTrace,
   completionVM,
+  coveringAC,
+  currentStage,
   delivery,
   isDocDrop,
   mergePublishLabel,
@@ -312,5 +314,50 @@ describe('delivery / completionVM（单一派生层）', () => {
     expect(empty.blockedReason).toContain('无验收标准')
     const withAc = completionVM({ req: reqDone, tickets: [], acRows: [row('AC-1', true)], gitState: null })
     expect(withAc.blockedReason).toBe('')
+  })
+})
+
+// ---------------------------------------------------------------- 阶段兜底（AC-1.5）
+describe('currentStage（进行中需求空 stage 的 intent 兜底）', () => {
+  // AC-1.5 只限定 done 需求呈现「阶段未知」；进行中需求必须保留这段推导，
+  // 否则用户在 Intent 里写第一条断言时章会自己跳到 Requirement（vm.ts:100-108）。
+  it('stage 为空、无节点无断言 ⇒ intent，不得改成「阶段未知」', () => {
+    expect(currentStage({ stage: '', nodes: [], assertions: [] } as never)).toBe('intent')
+    expect(currentStage(undefined)).toBe('intent')
+  })
+
+  it('stage 明确写过就信它：split 保持 Split=cur、发布 todo 的事实', () => {
+    expect(currentStage({ stage: 'split', nodes: [], assertions: [] } as never)).toBe('split')
+  })
+
+  it('空 stage 时按已有结构推导：有节点 ⇒ split，有断言 ⇒ requirement', () => {
+    expect(currentStage({ stage: '', nodes: [{ node_id: 'N1' }], assertions: [] } as never)).toBe('split')
+    expect(currentStage({ stage: '', nodes: [], assertions: [{ id: 'A1' }] } as never)).toBe('requirement')
+  })
+})
+
+// ---------------------------------------------------------------- 覆盖 acN 同源过滤（AC-3.4 / 3.5）
+describe('coveringAC', () => {
+  const rows = (ids: string[]): AcRowVM[] =>
+    ids.map((id) => ({
+      id,
+      text: id,
+      usecase: '',
+      state: 'pending',
+      verifiable: true,
+      covering: [],
+      groups: [],
+    })) as AcRowVM[]
+
+  it('AC 清单为空 ⇒ 过滤结果为空（票上的脏 acN 一个都不渲染，AC-3.4）', () => {
+    expect(coveringAC(['ac1', 'ac9'], [])).toEqual([])
+  })
+
+  it('只保留清单内的编号，清单外的 acN 不出现（AC-3.5 同源）', () => {
+    expect(coveringAC(['AC-1', 'acX', 'AC-2'], rows(['AC-1', 'AC-2', 'AC-3']))).toEqual(['AC-1', 'AC-2'])
+  })
+
+  it('covers 为 undefined 也不炸', () => {
+    expect(coveringAC(undefined, rows(['AC-1']))).toEqual([])
   })
 })

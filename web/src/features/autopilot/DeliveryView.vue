@@ -97,6 +97,9 @@ const counts = computed(() => {
 /** 关单被什么挡住。空串 = 可以关。原因写在按钮左边，不放 tooltip */
 const doneBlocked = computed(() => {
   if (props.finished) return ''
+  // AC-3.3：AC 清单为空时前端硬拦，不能只看后端 can_mark_done（字段缺失时它会误放行），
+  // 也不新增「免验」类放行规则。与任务页 small.why / 合并按钮旁 .why 同取一个字段（AC-3.7）。
+  if (props.completion.acTotal === 0) return props.completion.blockedReason
   if (!props.outcome) return '验收结论还没加载出来'
   if (props.outcome.can_mark_done) return ''
   if (props.outcome.open_issues?.length) return `还有 ${props.outcome.open_issues.length} 个 Issue 没解决`
@@ -158,7 +161,12 @@ const gitBlocked = computed(() => {
   if (!g.on_base) return `当前在 ${g.branch}，先切到 ${g.base} 再合入`
   return ''
 })
-const canMerge = computed(() => !!gitState.value && !gitState.value.error && !gitBlocked.value)
+/** 验收清单总数以后端总账为准（design §3.1：counts.total 口径）。 */
+const acTotal = computed(() => counts.value.total)
+/** AC-3.7：清单为空时前端硬拦，不因 acGreen < acTotal 在 0 < 0 恒假而放行。 */
+const canMerge = computed(() => acTotal.value > 0 && !!gitState.value && !gitState.value.error && !gitBlocked.value)
+/** 按钮旁不可合并原因：AC=0 时优先给同源 blockedReason，否则给 git 原因（AC-3.7 / 4.3）。 */
+const mergeWhy = computed(() => props.completion.blockedReason || gitBlocked.value)
 
 const wouldRemove = computed(
   () => (props.cleanupPlan?.items ?? []).filter((i) => i.action === 'would_remove'),
@@ -179,14 +187,17 @@ function humanDuration(sec: number): string {
 const metricChips = computed(() => {
   const m = props.metrics
   if (!m) return []
+  // 分母 0 走独立空态分支：不拼任何百分比（含 100%（0/0）/ 0%）、也不写「0 / 0」
+  // 这种分数，明确写「0 条验收标准」（AC-3.1 / 3.6）。其余 chip 结构不变。
+  const coverage =
+    m.acceptance_total === 0
+      ? '无验收标准 · 0 条验收标准'
+      : `${Math.round((m.evidence_coverage ?? 0) * 100)}%（${m.with_evidence}/${m.acceptance_total}）`
   return [
     { k: '耗时', v: humanDuration(m.duration_sec) },
     { k: '人工介入', v: `${m.approvals} 次审批 · ${m.human_verifies} 次人验` },
     { k: '重试', v: `${m.retries} 次` },
-    {
-      k: '证据覆盖',
-      v: `${Math.round((m.evidence_coverage ?? 0) * 100)}%（${m.with_evidence}/${m.acceptance_total}）`,
-    },
+    { k: '证据覆盖', v: coverage },
     { k: '人工修复', v: `${m.manual_fixes} 条 Issue` },
   ]
 })
@@ -201,18 +212,20 @@ function submitIssue() {
 
 <template>
   <div class="dlv">
-    <!-- 结论条：一眼看到「离关单还差什么」 -->
-    <div class="sum" :class="finished ? 'ok' : ''">
-      <b>{{ finished ? '已关单' : doneBlocked }}</b>
+    <!-- 结论条：一眼看到「离关单还差什么」。时态与完成度都读 completion（AC-1.1），
+         不再各算一份「是否已关单 / 是否全部完成」。 -->
+    <div class="sum" :class="completion.finished ? 'ok' : ''">
+      <b>{{ completion.finished ? '已关单' : doneBlocked }}</b>
       <span class="si">验收 {{ counts.green }} / {{ counts.total }} 已验 · 票 {{ completion.taskDone }} / {{ completion.taskTotal }} 完成</span>
       <span class="sp">
         <button class="link" type="button" @click="emit('openDoc')">逐条人验 →</button>
       </span>
     </div>
 
-    <!-- 度量：这轮跑多久、人被打扰几次、证据覆盖多少。复盘看数，不靠回忆 -->
+    <!-- 度量：这轮跑多久、人被打扰几次、证据覆盖多少。复盘看数，不靠回忆。
+         标签在 <i>、数值是独立文本节点且前置空格 ⇒ 不粘连（AC-3.2）。 -->
     <div v-if="metricChips.length" class="metrics" aria-label="执行度量">
-      <span v-for="c in metricChips" :key="c.k" class="mc"><i>{{ c.k }}</i>{{ c.v }}</span>
+      <span v-for="c in metricChips" :key="c.k" class="mc"><i>{{ c.k }}</i>{{ ' ' + c.v }}</span>
     </div>
 
     <!-- 审批容量：满了以后新实现票开不了，先说，别让人点了才发现 -->
@@ -228,6 +241,9 @@ function submitIssue() {
             <span class="k">有检查的标准</span>
             <span class="v">{{ counts.green }} / {{ counts.total }}</span>
           </div>
+          <!-- done + AC=0 历史数据（bb2f5ab5）：显式写「0 条验收标准」这一事实（AC-3.6），
+               不写「全部完成 / 验收通过」类结论。 -->
+          <p v-if="counts.total === 0" class="hint">0 条验收标准 · 无验收标准，不能关单 / 合并</p>
           <div v-if="missing.length" class="miss">
             <div class="mh">缺证据的 {{ missing.length }} 条</div>
             <div class="hv">
@@ -287,10 +303,12 @@ function submitIssue() {
         </div>
       </ApCard>
 
+      <!-- gitState === null 的任意一帧：卡头「读取中…」+ 中性 tone，不写「不能合」、
+           也不取 hot（AC-4.1 / 4.2）。状态落地后由同一表达式同步为真实结论（AC-4.4）。 -->
       <ApCard
         title="合并与发布"
-        :header-right="gitState?.merged ? '已合入' : canMerge ? '可合入' : '不能合'"
-        :tone="gitState?.merged ? 'ok' : canMerge ? 'ok' : 'hot'"
+        :header-right="!gitState ? '读取中…' : gitState.merged ? '已合入' : canMerge ? '可合入' : '不能合'"
+        :tone="!gitState ? '' : gitState.merged ? 'ok' : canMerge ? 'ok' : 'hot'"
         subline="合并是真动作（受约束）；推送远端仍要你自己来 —— 本机没有凭据上下文。"
       >
         <div class="pb">
@@ -320,7 +338,8 @@ function submitIssue() {
               已在 {{ gitState.base }} 里，没有待合内容 —— 不需要再执行合并命令。
             </div>
             <template v-else>
-              <p v-if="gitBlocked" class="why">{{ gitBlocked }}</p>
+              <!-- 不可合并原因始终在「一键合入」上方（AC-4.3），且与任务页 small.why 同源（AC-3.7）。 -->
+              <p v-if="mergeWhy" class="why">{{ mergeWhy }}</p>
               <div class="row">
                 <button
                   class="btn primary"

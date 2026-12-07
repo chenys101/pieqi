@@ -416,6 +416,18 @@ export function acCounts(rows: AcRowVM[]): AcCounts {
   return c
 }
 
+/**
+ * 票行「覆盖 acN」只保留 **AC 清单里真实存在**的编号（AC-3.4 / 3.5）。
+ *
+ * 票上的 covers_ac 是规划期写进去的，可能指向早已删掉的 AC，也可能整条清单
+ * 本来就为空（bb2f5ab5 这类历史数据）。直接照着渲染会冒出清单里根本没有的
+ * acN，让「验收标准」看起来比实际多 —— 所以过滤口径就是 AC 清单本身，同源。
+ */
+export function coveringAC(covers: string[] | undefined, rows: AcRowVM[]): string[] {
+  const ids = new Set(rows.map((r) => r.id))
+  return (covers ?? []).filter((c) => ids.has(c))
+}
+
 // ---------------------------------------------------------------- 票 / 改动点
 
 export type TicketState = 'ok' | 'run' | 'wait' | 'queue' | 'bad' | 'cancelled'
