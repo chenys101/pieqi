@@ -7,7 +7,7 @@
 //
 // 基线：e2e/baseline/layout-baseline.json（进 git）。更新方式见 e2e/lib/baseline.ts 顶部。
 
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page } from '@playwright/test'
 import { measure, stabilize, summarize, VIEWPORTS, type Metrics } from '../lib/measure'
 import { keyOf, loadBaseline, toEntry, writeBaseline, type BaselineEntry } from '../lib/baseline'
 
@@ -869,4 +869,276 @@ test.describe('session plan sticky layout', () => {
       expect(geo.overflowX, '计划 sticky 导致横向溢出').toBe(false)
     })
   }
+})
+
+
+// ---------------------------------------------------------------- AC-5 375 视口回归（TK-08 / N4）
+//
+// 性质：**不回退守门**，不是「优化到达标」。安装条可见场景是新增夹具
+// （不注入时 ≥0.40 恒真、零区分度）；无安装条是用户实测基线。
+// 全部用 page.evaluate 取真机数值，不产图（jsdom 量不出 clientHeight）。
+test.describe('AC-5 @375 视口不回退守门', () => {
+  const REQ_ID = 'b42c84c7'
+  const VH = 667
+  const BASE = `/api/requirements/${REQ_ID}`
+
+  const requirement = {
+    id: REQ_ID,
+    title: '【pieqi】需求详情UI优化',
+    body: '需求详情 UI 优化',
+    project_path: 'D:/code/go/pieqi',
+    integration_branch: 'feature/20261207/pieqi-ui',
+    status: 'active',
+    graph_version: 1,
+    created_at: '2026-12-07T00:00:00Z',
+    updated_at: '2026-12-07T00:00:00Z',
+    acceptance: [1, 2, 3, 4, 5].map((i) => ({ id: `AC-5.${i}`, text: `验收标准 ${i}`, verifiable: true })),
+    preflight: {
+      project_path: 'D:/code/go/pieqi',
+      checked_at: '2026-12-07T00:00:00Z',
+      ready: true,
+      checks: [],
+    },
+  }
+  const plan = {
+    draft: {
+      stage: 'split',
+      assertions: [],
+      nodes: [1, 2, 3, 4, 5].map((i) => ({
+        node_id: `N${i}`,
+        title: `执行节点 ${i}`,
+        role: i === 5 ? 'test' : 'frontend',
+        covers_ac: [`AC-5.${i}`],
+        verify: 'e2e',
+        tickets: [],
+      })),
+      updated_at: '2026-12-07T00:00:00Z',
+    },
+    publish_blocked: null,
+  }
+  const gitStatus = {
+    repo_path: 'D:/code/go/pieqi',
+    branch: REQ_ID,
+    base: 'main',
+    integration_branch: 'feature/20261207/pieqi-ui',
+    branch_exists: true,
+    base_exists: true,
+    merged: false,
+    ahead: 1,
+    behind: 0,
+    on_base: true,
+    dirty: false,
+    dirty_files: 0,
+    untracked: 0,
+    worktrees: 1,
+  }
+  const metrics = {
+    requirement_id: REQ_ID,
+    status: 'active',
+    duration_sec: 0,
+    tickets: 5,
+    approvals: 0,
+    human_verifies: 0,
+    retries: 0,
+    acceptance_total: 5,
+    with_evidence: 0,
+    evidence_coverage: 0,
+    manual_fixes: 0,
+    failed_tickets: 0,
+  }
+
+  /** 夹具 API：只喂需求页自己打的接口；其余（agents/settings/auth）继续走 :3101 的 mock。 */
+  async function armApi(page: Page): Promise<void> {
+    await page.route('**/api/**', async (route) => {
+      const p = new URL(route.request().url()).pathname
+      let body: unknown
+      if (p === BASE) body = requirement
+      else if (p === `${BASE}/plan`) body = plan
+      else if (p === `${BASE}/outcome`)
+        body = { requirement_id: REQ_ID, status: 'active', acceptance: [], can_mark_done: false }
+      else if (p === `${BASE}/suggest-outcome`) body = { kind: 'none' }
+      else if (p === `${BASE}/docs`) body = { docs: [], dir: '' }
+      else if (p === `${BASE}/git`) body = gitStatus
+      else if (p === `${BASE}/metrics`) body = metrics
+      else if (p === '/api/tasks') body = { projects: [] }
+      else if (p === '/api/workflows') body = { workflows: [], default_id: '', user_dir: '' }
+      else if (p === '/api/requirements/capacity') body = { high_stakes_pending: 0, blocked: false }
+      if (body !== undefined) {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
+      }
+      return route.continue()
+    })
+  }
+
+  /** 注入 PWA 安装条（浏览器真实 beforeinstallprompt 事件），让它像用户手机上一样占住底部一行。 */
+  async function showInstallBar(page: Page): Promise<void> {
+    await page.evaluate(() => {
+      const ev = new Event('beforeinstallprompt', { cancelable: true })
+      Object.defineProperty(ev, 'prompt', { value: () => Promise.resolve() })
+      Object.defineProperty(ev, 'userChoice', { value: Promise.resolve({ outcome: 'dismissed' }) })
+      window.dispatchEvent(ev)
+    })
+    await expect(page.getByText('添加到主屏幕，像 App 一样打开')).toBeVisible()
+    // 安装条把主区压矮是同步布局，但给一帧余量避免量到中间态
+    await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => r())))
+  }
+
+  async function openAuto(page: Page, installBar: boolean): Promise<void> {
+    await page.setViewportSize({ width: 375, height: VH })
+    await armApi(page)
+    await page.goto(`/__e2e/auto/${REQ_ID}?v=session`, { waitUntil: 'domcontentloaded' })
+    await page.waitForSelector('.cvthr', { state: 'visible', timeout: 15_000 })
+    await stabilize(page)
+    if (installBar) await showInstallBar(page)
+  }
+
+  interface AC5Numbers {
+    vh: number
+    cvthr: number
+    apTop: number
+    sbNote: number
+    cvtabs: number
+    composer: number
+    wrap: number
+    stagesTop: number
+    cvtabsTop: number
+    brief: string
+    installBar: boolean
+    scrollWidth: number
+    innerWidth: number
+  }
+
+  async function numbers(page: Page): Promise<AC5Numbers> {
+    await page.evaluate(
+      () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))),
+    )
+    return page.evaluate(() => {
+      const h = (s: string) => (document.querySelector(s) as HTMLElement | null)?.clientHeight ?? 0
+      const top = (s: string) => Math.round((document.querySelector(s) as HTMLElement | null)?.getBoundingClientRect().top ?? -1)
+      const stages = document.querySelector('.cvtabs .stages') as HTMLElement | null
+      return {
+        vh: innerHeight,
+        cvthr: h('.cvthr'),
+        apTop: h('.ap-top'),
+        sbNote: h('.sb.note'),
+        cvtabs: h('.cvtabs'),
+        composer: h('.cvcomposer'),
+        wrap: h('.wrap'),
+        stagesTop: top('.cvtabs .stages'),
+        cvtabsTop: top('.cvtabs'),
+        brief: stages ? getComputedStyle(stages, '::before').content : '',
+        installBar: document.body.innerText.includes('添加到主屏幕'),
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth,
+      }
+    })
+  }
+
+  function logNumbers(tag: string, n: AC5Numbers): void {
+    const fixed = n.apTop + n.sbNote + n.cvtabs + n.composer
+    console.log(
+      `\n[AC-5] ${tag}: cvthr=${n.cvthr}/${n.vh}=${(n.cvthr / n.vh).toFixed(3)}` +
+        ` fixed=(apTop ${n.apTop}+note ${n.sbNote}+tabs ${n.cvtabs}+composer ${n.composer})=${fixed}/${n.vh}=${(fixed / n.vh).toFixed(3)}` +
+        ` wrap=${n.wrap}/${n.vh}=${(n.wrap / n.vh).toFixed(3)}` +
+        ` brief=${n.brief} stagesTop=${n.stagesTop} cvtabsTop=${n.cvtabsTop} installBar=${n.installBar}`,
+    )
+  }
+
+  test('@375 AC-5.1 AC-5.2 安装条可见场景', async ({ page }, testInfo) => {
+    await openAuto(page, true)
+    const n = await numbers(page)
+    logNumbers('install-bar', n)
+    await testInfo.attach('ac5-install-bar.json', {
+      body: JSON.stringify(n, null, 2),
+      contentType: 'application/json',
+    })
+    expect(n.installBar, '安装条没出现，这组场景无效').toBe(true)
+    expect(n.cvthr / n.vh, 'AC-5.1 安装条场景 .cvthr/667 不得回退到 0.40 以下').toBeGreaterThanOrEqual(0.4)
+    expect(
+      (n.apTop + n.sbNote + n.cvtabs + n.composer) / n.vh,
+      'AC-5.2 安装条场景 (固定区+composer)/667 不得超过 0.55',
+    ).toBeLessThanOrEqual(0.55)
+  })
+
+  test('@375 AC-5.1 AC-5.2 无安装条基线', async ({ page }, testInfo) => {
+    await openAuto(page, false)
+    const n = await numbers(page)
+    logNumbers('no-install-bar', n)
+    await testInfo.attach('ac5-no-install-bar.json', {
+      body: JSON.stringify(n, null, 2),
+      contentType: 'application/json',
+    })
+    expect(n.installBar, '基线场景不该有安装条').toBe(false)
+    expect(n.cvthr / n.vh, 'AC-5.1 无安装条基线不得低于用户实测 0.405').toBeGreaterThanOrEqual(0.405)
+    expect(
+      (n.apTop + n.sbNote + n.cvtabs + n.composer) / n.vh,
+      'AC-5.2 无安装条基线 (固定区+composer)/667 不得高于用户实测 0.361',
+    ).toBeLessThanOrEqual(0.361)
+  })
+
+  test('@375 AC-5.3 stages 并进 cvtabs 且可点开', async ({ page }, testInfo) => {
+    await openAuto(page, false)
+    const n = await numbers(page)
+    logNumbers('stages-merge', n)
+    await testInfo.attach('ac5-stages.json', {
+      body: JSON.stringify(n, null, 2),
+      contentType: 'application/json',
+    })
+    expect(n.stagesTop, 'AC-5.3 .stages 应与 .cvtabs 同一行').toBe(n.cvtabsTop)
+    expect(n.brief, 'AC-5.3 ::before 摘要应含「第 n/5 段」').toMatch(/第 \d\/5 段/)
+    await page.locator('.cvtabs .stages').click()
+    await expect(page.locator('.cvtabs .stages')).toHaveClass(/expanded/)
+    const expanded = await page.evaluate(() => {
+      const first = document.querySelector('.cvtabs .stages .st') as HTMLElement | null
+      return {
+        display: first ? getComputedStyle(first).display : 'none',
+        count: document.querySelectorAll('.cvtabs .stages .st').length,
+      }
+    })
+    expect(expanded.count, 'AC-5.3 展开后应是 5 段').toBe(5)
+    expect(expanded.display, 'AC-5.3 展开后 .st 应可见').not.toBe('none')
+  })
+
+  test('@375 AC-5.4 composer 单行且点开恢复', async ({ page }, testInfo) => {
+    await openAuto(page, false)
+    const collapsed = await page.evaluate(() => (document.querySelector('.cvcomposer') as HTMLElement).clientHeight)
+    console.log(`\n[AC-5] composer collapsed=${collapsed}`)
+    await testInfo.attach('ac5-composer.json', {
+      body: JSON.stringify({ collapsed }, null, 2),
+      contentType: 'application/json',
+    })
+    expect(collapsed, 'AC-5.4 非编辑态 composer.clientHeight 应 ≤ 64').toBeLessThanOrEqual(64)
+    await page.locator('.cvcomposer').click()
+    await expect(page.locator('.cvcomposer')).not.toHaveClass(/collapsed/)
+    const expanded = await page.evaluate(() => (document.querySelector('.cvcomposer') as HTMLElement).clientHeight)
+    console.log(`[AC-5] composer expanded=${expanded}`)
+    expect(expanded, 'AC-5.4 点开后应恢复到 ≥ 130（现状 136）').toBeGreaterThanOrEqual(130)
+  })
+
+  test('@375 @1264 AC-5.5 wrap 占比与四 tab 横向溢出', async ({ page }, testInfo) => {
+    await openAuto(page, false)
+    // .wrap 在交付 tab（SessionView 的 .cvthr 是另一个容器，别量错对象）
+    await page.locator('.cvtabs .cvtab', { hasText: '交付' }).click()
+    await page.waitForSelector('.wrap', { state: 'visible', timeout: 15_000 })
+    await stabilize(page)
+    const n = await numbers(page)
+    logNumbers('delivery-wrap', n)
+    expect(n.wrap / n.vh, 'AC-5.5 交付页 .wrap/667 不得低于 0.40').toBeGreaterThanOrEqual(0.4)
+
+    // 1264×625：逐个切四个 tab，横向溢出必须为 0
+    await page.setViewportSize({ width: 1264, height: 625 })
+    await stabilize(page)
+    const overflow: Record<string, number> = {}
+    for (const label of ['方案', '任务', '交付', '说明']) {
+      await page.locator('.cvtabs .cvtab', { hasText: label }).click()
+      await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => r())))
+      overflow[label] = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)
+      expect(overflow[label], `AC-5.5 ${label} tab 横向溢出`).toBeLessThanOrEqual(0)
+    }
+    console.log(`[AC-5] @1264 overflow=${JSON.stringify(overflow)}`)
+    await testInfo.attach('ac5-overflow-1264.json', {
+      body: JSON.stringify({ wrap: n.wrap / n.vh, overflow }, null, 2),
+      contentType: 'application/json',
+    })
+  })
 })
