@@ -5,7 +5,7 @@
 > 本票 worktree 分支：`task/c79b1634-6f6f-4076-9ada-b70f4a281144`
 > covers_ac：AC-2.1、AC-6.1、AC-6.2（只列本票三条）
 > 依赖：TK-01（N1）→ 已合入 req 分支（`d32a10b`）
-> 报告生成时间：2026-12-07 20:14 +0800
+> 报告生成时间：2026-12-07 20:14 +0800 · 修订：2026-12-07 20:26 +0800（§4 触发判据）
 
 ## 1. 验收环境与前置
 
@@ -51,10 +51,17 @@
 
 ## 4. N2 合入后重跑（本次状态：未执行）
 
-- **首跑时间**：2026-12-07 20:09–20:14 +0800；被测 commit `d32a10b`。
-- **N2 状态**：截至报告生成（20:14 +0800），`git rev-parse feature/20261207/pieqi-ui` = `d32a10b`，`git log --all` 无 TK-02～06 / N2 的提交 ⇒ **N2 尚未合入 req 分支**。
+- **首跑时间**：2026-12-07 20:09–20:14 +0800；被测源码 commit `d32a10b`。
+- **N2 状态**：截至报告生成（20:14 +0800），`git log --all` 无 TK-02～06 / N2 的提交，`TicketsView.vue` / `DeliveryView.vue` 相对 `d32a10b` 无差异 ⇒ **N2 尚未合入 req 分支**。报告随后以 fast-forward 合入 req 分支（tip `2687c45`，仅含本票新增的 `report-tk07.md` 与 `check-derived-layer.mjs`，**不含 N2 改动**）。
 - **为何必须重跑**：AC-6.1 / 6.2 的 grep 针对最终代码；N2 的 TK-02 同样改 `TicketsView.vue` / `DeliveryView.vue`，并行窗口内可能新引入一处 `allDone =` 或 `finished` 推导。
-- **重跑时间：待 N2 合入后填入**（本次未执行，触发条件未满足；触发判据 `git rev-parse feature/20261207/pieqi-ui` ≠ `d32a10b`）。
+- **重跑时间：待 N2 合入后填入**（本次未执行，触发条件未满足）。
+- **触发判据**（不要用「req tip ≠ `d32a10b`」——本票自身提交已使 tip 变化，会误触发；要看 N2 是否真改到那两个视图）：
+
+```
+git diff d32a10b feature/20261207/pieqi-ui -- web/src/features/autopilot/TicketsView.vue web/src/features/autopilot/DeliveryView.vue
+```
+
+  输出非空 ⇒ N2 的 TK-02 已合入，立即执行重跑。
 - **重跑命令**（先把 req 分支更新合入本票 worktree，再原样执行 4 条）：
 
 ```
