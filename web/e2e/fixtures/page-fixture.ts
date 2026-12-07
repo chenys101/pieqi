@@ -24,7 +24,9 @@ import AgentsPage from '@/pages/AgentsPage.vue'
 import SettingsPage from '@/pages/SettingsPage.vue'
 import NewTaskPage from '@/pages/NewTaskPage.vue'
 import SessionPage from '@/pages/SessionPage.vue'
-// 需求详情自动推进页：1440 完成态一致性 / 阶段条的 e2e 挂载点。
+// 需求详情自动推进页：1440 完成态一致性 / 阶段条的 e2e 挂载点（N5/TK-09）。
+// AC-5 375 视口回归：夹具直接挂**生产的需求页**，量到的 .cvthr / .cvtabs / .cvcomposer
+// 才是生产尺寸（自搭一份壳会让"不回退守门"失去意义）（N4/TK-08）。
 import RequirementAutoPage from '@/pages/RequirementAutoPage.vue'
 import { useAgentStore } from '@/stores/agent'
 import { getSettings } from '@/services/api/settings'
@@ -133,6 +135,7 @@ const Shell = defineComponent({
       // 需求详情页走独立路径 `/__e2e/requirement/<id>`：路径本身就是模式判据。
       if (location.pathname.startsWith('/__e2e/requirement/')) return 'autopilot'
       // 整页会话详情走独立路径 `/__e2e/detail/<id>/sessionpage`：路径本身就是模式判据
+      if (location.pathname.startsWith('/__e2e/auto/')) return 'autopilot'
       if (location.pathname.endsWith('/sessionpage')) return 'sessionpage'
       // ⚠️ `/tasks/new` 这条必须排在 `/__e2e/detail` 的**查询参数判据之前**：
       // 点击详情页的入口后 SPA 复用同一个 Shell 实例，`?project=…` 旁边**没有** `mode=`
@@ -180,7 +183,7 @@ const Shell = defineComponent({
         h(
           'main',
           { class: 'flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto', 'data-e2e': 'main' },
-          m === 'autopilot'
+          m === 'autopilot' && location.pathname.startsWith('/__e2e/requirement/')
             ? [h('div', { 'data-e2e': 'autopilot' }, [h(RequirementAutoPage)])]
             : m === 'newtask'
             ? [
@@ -201,6 +204,12 @@ const Shell = defineComponent({
                   //（夹具 Shell 不经过路由 props，只能自己从 location 取，见 projectParam）。
                   h(NewTaskPage, { initialProjectPath: projectParam() }),
                 ]),
+              ]
+            : m === 'autopilot'
+            ? [
+                // AC-5：直接挂生产需求页（含 .cvthr / .cvtabs / .cvcomposer / .stages），
+                // 数据由用例侧 page.route 喂真实的接口形状；夹具不另造一套简化壳。
+                h('div', { class: 'h-full', 'data-e2e': 'autopilot' }, [h(RequirementAutoPage)]),
               ]
             : m === 'sessionpage'
             ? [
@@ -379,6 +388,20 @@ async function primeStores(to: { query: Record<string, unknown> }): Promise<void
 export const fixtureRouter = createRouter({
   history: createWebHistory(),
   routes: [
+    /**
+     * AC-5 375 视口回归：生产需求页的夹具入口 `/__e2e/auto/:id?v=session`。
+     * RequirementAutoPage 从 route.params.id / route.query.v 取值，与生产
+     * `/requirements/:id?v=session` 同构；数据由用例侧 page.route 注入。
+     */
+    {
+      path: '/__e2e/auto/:id',
+      component: Shell,
+      beforeEnter: async (to) => {
+        // seed() 清掉顶栏 banner：它是 2 行 12~36px 的橙条，会让 375 的量测漂移。
+        await primeStores(to)
+        return true
+      },
+    },
     /**
      * **整页会话详情**的专用入口：`/__e2e/detail/<id>/sessionpage`。
      *
