@@ -221,11 +221,22 @@ function submitIssue() {
         <button class="link" type="button" @click="emit('openDoc')">逐条人验 →</button>
       </span>
     </div>
-    <!-- 证据分级：只改展示，不改 counts / doneBlocked / acHasEvidence。
+    <!-- 验证状态：主指标是四态（验到什么程度），证据类型降为第二行（用什么验）。
+         只改展示，不改 counts / doneBlocked / acHasEvidence。
          单独一行而不是塞进 .sum，避免 375 下把结论条撑成两行以上。 -->
-    <div class="evsum" aria-label="证据分级">
-      证据分级：可执行 {{ completion.evidence.exec }} · 人验 {{ completion.evidence.human }} · 无证据
-      {{ completion.evidence.none }}
+    <div class="evsum" aria-label="验证状态">
+      <div class="evline">
+        <span class="evst evst-verified">已验证 {{ completion.verification.verified }}</span>
+        <span class="evst evst-unproven">未证 {{ completion.verification.unproven }}</span>
+        <span class="evst evst-exempt">豁免 {{ completion.verification.exempt }}</span>
+        <span v-if="completion.verification.blocked" class="evst evst-blocked">
+          拦截 {{ completion.verification.blocked }}
+        </span>
+      </div>
+      <div class="evline evtypes">
+        验法：命令 {{ completion.evidence.exec }} · 人验 {{ completion.evidence.human }} · 无
+        {{ completion.evidence.none }}
+      </div>
     </div>
 
     <!-- 度量：这轮跑多久、人被打扰几次、证据覆盖多少。复盘看数，不靠回忆。
@@ -459,14 +470,54 @@ function submitIssue() {
 .sum .sp {
   margin-left: auto;
 }
-/* 证据分级（只改展示）：比结论条低一级，不抢「离关单还差什么」的位置。 */
+/* 验证状态（只改展示）：主指标四态在前，证据类型在后。
+   「未证」用 warn 色，不能缩成灰色小字 —— 它正是要让人看见的那一格。 */
 .evsum {
-  padding: 5px 14px 7px;
-  font-size: 11px;
+  padding: 6px 14px 8px;
+  font-size: 12px;
   line-height: 1.5;
-  color: var(--text3);
   background: var(--surface);
   border-bottom: 1px solid var(--border-subtle);
+}
+.evline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.evtypes {
+  margin-top: 3px;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text3);
+}
+.evst {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-weight: 600;
+}
+.evst-verified {
+  color: var(--success);
+  background: var(--ok-bg);
+  border-color: var(--ok-border);
+}
+.evst-unproven {
+  color: var(--warning);
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+}
+.evst-exempt {
+  color: var(--text2);
+  background: var(--surface-muted);
+  border-color: var(--border);
+}
+.evst-blocked {
+  color: var(--error);
+  background: var(--error-bg);
+  border-color: var(--error-border);
 }
 /* 容量告警：明确写「会被拦」，不藏在 tooltip 里 */
 .capwarn {

@@ -12,6 +12,7 @@ import {
   roleLabel,
   selfChecks,
   ticketLabel,
+  verificationStatus,
 } from './vm'
 import type { AcRowVM, TicketVM } from './vm'
 import type { PlanNodeRevision, Requirement, RequirementEvent, RequirementGitStatus } from '@/types/requirement'
@@ -229,6 +230,7 @@ describe('delivery / completionVM（单一派生层）', () => {
     covering: ['TK-01'],
     groups: [],
     evidenceGrade: 'none',
+    verification: 'blocked',
     outcome: { id, text: id, state: green ? 'green' : 'pending' },
   })
 
@@ -336,6 +338,27 @@ describe('delivery / completionVM（单一派生层）', () => {
     expect(c.acGreen).toBe(2)
     expect(c.acTotal).toBe(3)
   })
+
+  it('四态：命令只算未证，不能进已验证；豁免 / 拦截单独计', () => {
+    expect(verificationStatus({ verifiable: true, state: 'ok', evidenceGrade: 'exec' })).toBe('unproven')
+    expect(verificationStatus({ verifiable: true, state: 'ok', evidenceGrade: 'human' })).toBe('verified')
+    expect(verificationStatus({ verifiable: true, state: 'defaulted', evidenceGrade: 'exec' })).toBe('exempt')
+    expect(verificationStatus({ verifiable: false, state: 'pending', evidenceGrade: 'none' })).toBe('blocked')
+
+    const rows: AcRowVM[] = [
+      { ...row('AC-1', true), evidence: 'npx playwright test', evidenceGrade: 'exec' },
+      { ...row('AC-2', true), evidence: '人验：点了按钮', evidenceGrade: 'human' },
+      { ...row('AC-3', true), state: 'defaulted', evidence: 'npx playwright test', evidenceGrade: 'exec' },
+      { ...row('AC-4', false), evidence: undefined, evidenceGrade: 'none' },
+    ]
+    const c = completionVM({ req: reqDone, tickets: [], acRows: rows, gitState: null })
+    expect(c.verification).toEqual({ verified: 1, unproven: 1, exempt: 1, blocked: 1 })
+    // 未证 ≠ 已验证：只有人验那条进 verified，命令那条只算未证
+    expect(c.verification.verified).toBe(1)
+    expect(c.verification.unproven).toBe(1)
+    // 证据类型只是次要分布，不随状态改写
+    expect(c.evidence).toEqual({ exec: 2, human: 1, none: 1 })
+  })
 })
 
 // ---------------------------------------------------------------- 阶段兜底（AC-1.5）
@@ -369,6 +392,7 @@ describe('coveringAC', () => {
       covering: [],
       groups: [],
       evidenceGrade: 'none',
+      verification: 'blocked',
     })) as AcRowVM[]
 
   it('AC 清单为空 ⇒ 过滤结果为空（票上的脏 acN 一个都不渲染，AC-3.4）', () => {

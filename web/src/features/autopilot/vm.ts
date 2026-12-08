@@ -273,6 +273,31 @@ export function evidenceGrade(evidence: string | undefined): EvidenceGrade {
   return 'human'
 }
 
+/**
+ * 验证状态（主指标，展示用；不参与放行）。
+ *
+ * 与证据类型分开：类型回答「用什么验」，状态回答「验到什么程度」。
+ * 有命令 ≠ 验过了 —— 命令只证明验法可执行，证明不了改前是红的。
+ *
+ *   verified  人验记录（人写的结论；executor 是 agent，reviewer 是人）
+ *   unproven  有可执行断言，但前端拿不到「改前失败」的原始输出
+ *   exempt    显式豁免（deferred：本期不做验收）
+ *   blocked   缺验法 / 没有证据
+ *
+ * 为什么不在这里判「已验证」的命令分支：改前红的原始输出只存在于审计声明，
+ * 运行期数据没有这个字段；宁可记未证，也不把「有命令」冒充「验过了」。
+ */
+export type VerificationStatus = 'verified' | 'unproven' | 'exempt' | 'blocked'
+
+export function verificationStatus(
+  row: Pick<AcRowVM, 'verifiable' | 'state' | 'evidenceGrade'>,
+): VerificationStatus {
+  if (row.state === 'defaulted') return 'exempt'
+  if (!row.verifiable || row.evidenceGrade === 'none') return 'blocked'
+  if (row.evidenceGrade === 'human') return 'verified'
+  return 'unproven'
+}
+
 export interface AcRowVM {
   id: string
   text: string
@@ -287,6 +312,8 @@ export interface AcRowVM {
   evidence?: string
   /** 证据分级（展示用；不参与 state / 放行） */
   evidenceGrade: EvidenceGrade
+  /** 验证状态四态（展示用；不参与 state / 放行） */
+  verification: VerificationStatus
   /** 执行期才有：该条 AC 的验收结论 */
   outcome?: ACOutcome
 }
@@ -318,16 +345,20 @@ export function acRows(
     if (out?.state === 'red') state = 'bad'
     else if (it.deferred) state = 'defaulted'
     else if (it.verifiable === false) state = 'pending'
+    const evidence = it.evidence_ref || it.human_result || undefined
+    const grade = evidenceGrade(evidence)
+    const verifiable = it.verifiable !== false
     return {
       id: it.id,
       text: it.text,
       usecase: (it.usecase || '').trim(),
       state,
-      verifiable: it.verifiable !== false,
+      verifiable,
       covering: uniq(coveringTasks.map((t) => t.title)),
       groups,
-      evidence: it.evidence_ref || it.human_result || undefined,
-      evidenceGrade: evidenceGrade(it.evidence_ref || it.human_result),
+      evidence,
+      evidenceGrade: grade,
+      verification: verificationStatus({ verifiable, state, evidenceGrade: grade }),
       outcome: out,
     }
   })
@@ -919,6 +950,8 @@ export interface CompletionVM {
   unfinishedTitles: string[]
   /** 证据分级（展示用；不改 acGreen / allDone / 放行） */
   evidence: { exec: number; human: number; none: number }
+  /** 验证状态四态计数（展示用；不改 acGreen / allDone / 放行） */
+  verification: { verified: number; unproven: number; exempt: number; blocked: number }
 }
 
 export function completionVM(input: CompletionInput): CompletionVM {
@@ -931,7 +964,11 @@ export function completionVM(input: CompletionInput): CompletionVM {
   const merge: MergePublishState = merged ? 'merged' : 'unknown'
   const publish: MergePublishState = merged ? 'published' : 'unknown'
   const evidence = { exec: 0, human: 0, none: 0 }
-  for (const r of input.acRows) evidence[r.evidenceGrade ?? 'none']++
+  const verification = { verified: 0, unproven: 0, exempt: 0, blocked: 0 }
+  for (const r of input.acRows) {
+    evidence[r.evidenceGrade ?? 'none']++
+    verification[verificationStatus(r)]++
+  }
   return {
     taskDone: d.taskDone,
     taskTotal: d.taskTotal,
@@ -945,6 +982,7 @@ export function completionVM(input: CompletionInput): CompletionVM {
     blockedReason: d.acTotal === 0 ? '无验收标准，不能关单 / 合并' : '',
     unfinishedTitles: uniq(input.tickets.filter((t) => t.state !== 'ok').map((t) => t.title)),
     evidence,
+    verification,
   }
 }
 
