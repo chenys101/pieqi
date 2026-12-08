@@ -61,11 +61,13 @@ const filterBar = computed(() =>
 
 const LABEL: Record<AcState, string> = { ok: '已定', pending: '待你定', defaulted: '按默认', bad: '未过' }
 
-/** 验证状态只改展示：不改 AcState，也不影响后端 acHasEvidence 的放行。 */
+/**
+ * 验证状态只改展示：不改 AcState，也不影响后端 acHasEvidence 的放行。
+ * 不含「豁免」：审计的 `preRed=na` 运行期拿不到，页面不自己推断；deferred 行为 undefined。
+ */
 const STATUS_LABEL: Record<VerificationStatus, string> = {
   verified: '已验证',
   unproven: '未证',
-  exempt: '豁免',
   blocked: '拦截',
 }
 
@@ -263,7 +265,7 @@ defineExpose({ done })
               <div class="lb3" style="margin-top: 8px">验法</div>
               <div v-if="r.verifiable">
                 有验法：由覆盖它的票声明（{{ r.covering.length }} 张）<template v-if="r.evidence">· 证据 <code>{{ r.evidence }}</code></template>
-                <span class="eg" :class="'eg-' + r.verification">{{ STATUS_LABEL[r.verification] }}</span>
+                <span v-if="r.verification" class="eg" :class="'eg-' + r.verification">{{ STATUS_LABEL[r.verification] }}</span>
                 <span class="egtype">验法：{{ TYPE_LABEL[r.evidenceGrade] }}</span>
               </div>
               <div v-else class="miss">缺验法 —— 这条没人能验收。Engineering 的自检第 2 项会拦它。</div>

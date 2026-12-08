@@ -2000,11 +2000,6 @@ table.ac code,
   border-color: var(--warn-border);
   background: var(--warn-bg);
 }
-.acdet .eg-exempt {
-  color: var(--text2);
-  border-color: var(--border);
-  background: var(--surface-muted);
-}
 .acdet .eg-blocked {
   color: var(--error);
   border-color: var(--error-border);

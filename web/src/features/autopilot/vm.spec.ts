@@ -339,10 +339,12 @@ describe('delivery / completionVM（单一派生层）', () => {
     expect(c.acTotal).toBe(3)
   })
 
-  it('四态：命令只算未证，不能进已验证；豁免 / 拦截单独计', () => {
+  it('页面两态：命令只算未证，不能进已验证；豁免运行期算不出，deferred 不进计数', () => {
     expect(verificationStatus({ verifiable: true, state: 'ok', evidenceGrade: 'exec' })).toBe('unproven')
     expect(verificationStatus({ verifiable: true, state: 'ok', evidenceGrade: 'human' })).toBe('verified')
-    expect(verificationStatus({ verifiable: true, state: 'defaulted', evidenceGrade: 'exec' })).toBe('exempt')
+    // 「豁免通过」的判据是审计声明表的 preRed=na；运行期 acceptance 没有这个字段，
+    // 页面不自己推断；deferred 由 AcState「按默认」表达，不再是验证状态。
+    expect(verificationStatus({ verifiable: true, state: 'defaulted', evidenceGrade: 'exec' })).toBeUndefined()
     expect(verificationStatus({ verifiable: false, state: 'pending', evidenceGrade: 'none' })).toBe('blocked')
 
     const rows: AcRowVM[] = [
@@ -352,12 +354,13 @@ describe('delivery / completionVM（单一派生层）', () => {
       { ...row('AC-4', false), evidence: undefined, evidenceGrade: 'none' },
     ]
     const c = completionVM({ req: reqDone, tickets: [], acRows: rows, gitState: null })
-    expect(c.verification).toEqual({ verified: 1, unproven: 1, exempt: 1, blocked: 1 })
+    expect(c.verification).toEqual({ verified: 1, unproven: 1, blocked: 1 })
+    expect(c.verification).not.toHaveProperty('exempt')
     // 未证 ≠ 已验证：只有人验那条进 verified，命令那条只算未证
     expect(c.verification.verified).toBe(1)
     expect(c.verification.unproven).toBe(1)
-    // 证据类型只是次要分布，不随状态改写
-    expect(c.evidence).toEqual({ exec: 2, human: 1, none: 1 })
+    // deferred 不是验证状态：验证计数与验法分布都不含它
+    expect(c.evidence).toEqual({ exec: 1, human: 1, none: 1 })
   })
 })
 

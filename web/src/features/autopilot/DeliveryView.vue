@@ -221,14 +221,15 @@ function submitIssue() {
         <button class="link" type="button" @click="emit('openDoc')">逐条人验 →</button>
       </span>
     </div>
-    <!-- 验证状态：主指标是四态（验到什么程度），证据类型降为第二行（用什么验）。
+    <!-- 验证状态：主指标是页面**算得出**的状态（验到什么程度），证据类型降为第二行。
+         不显示「豁免」：运行期 acceptance 没有 preRed，永远算不出 0 豁免（假精确）；
+         豁免类改由末尾一行指向审计报告，信息不丢。
          只改展示，不改 counts / doneBlocked / acHasEvidence。
          单独一行而不是塞进 .sum，避免 375 下把结论条撑成两行以上。 -->
     <div class="evsum" aria-label="验证状态">
       <div class="evline">
         <span class="evst evst-verified">{{ completion.verification.verified }} 已验证</span>
         <span class="evst evst-unproven">{{ completion.verification.unproven }} 未证</span>
-        <span class="evst evst-exempt">{{ completion.verification.exempt }} 豁免</span>
         <span v-if="completion.verification.blocked" class="evst evst-blocked">
           {{ completion.verification.blocked }} 拦截
         </span>
@@ -237,6 +238,7 @@ function submitIssue() {
         验法：命令 {{ completion.evidence.exec }} · 人验 {{ completion.evidence.human }} · 无
         {{ completion.evidence.none }}
       </div>
+      <p class="evnote">豁免类（不回退守门）需看审计报告</p>
     </div>
 
     <!-- 度量：这轮跑多久、人被打扰几次、证据覆盖多少。复盘看数，不靠回忆。
@@ -509,15 +511,17 @@ function submitIssue() {
   background: var(--warn-bg);
   border-color: var(--warn-border);
 }
-.evst-exempt {
-  color: var(--text2);
-  background: var(--surface-muted);
-  border-color: var(--border);
-}
 .evst-blocked {
   color: var(--error);
   background: var(--error-bg);
   border-color: var(--error-border);
+}
+/* 豁免不在页面里计数（运行期算不出），但不能丢信息：小字指到审计报告。 */
+.evnote {
+  margin: 2px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text3);
 }
 /* 容量告警：明确写「会被拦」，不藏在 tooltip 里 */
 .capwarn {

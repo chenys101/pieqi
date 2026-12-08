@@ -119,6 +119,9 @@ test('四态汇总：未证不计入已验证，证据类型只作次要分布',
   assert.equal(s.未证, 1)
   assert.equal(s.豁免通过, 1)
   assert.equal(s.拦截, 1)
+  // 审计读声明表、有 preRed，四态里必须保留「豁免通过」这一列；
+  // 产品页面读运行期 acceptance、没有 preRed，只显示算得出的状态（见 DeliveryView.spec.ts）。
+  assert.ok(Object.hasOwn(s, '豁免通过'))
   // 证据类型按条目声明统计，不因拦截 / 状态而改写；四类相加仍等于总数
   assert.deepEqual(s.evidence, { command: 3, human: 1, none: 0 })
 })

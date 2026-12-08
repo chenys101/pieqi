@@ -280,19 +280,26 @@ export function evidenceGrade(evidence: string | undefined): EvidenceGrade {
  * 有命令 ≠ 验过了 —— 命令只证明验法可执行，证明不了改前是红的。
  *
  *   verified  人验记录（人写的结论；executor 是 agent，reviewer 是人）
- *   unproven  有可执行断言，但前端拿不到「改前失败」的原始输出
- *   exempt    显式豁免（deferred：本期不做验收）
+ *   unproven  有可执行断言，但运行期拿不到「改前失败」的原始输出
  *   blocked   缺验法 / 没有证据
+ *
+ * 页面**不显示「豁免」**：审计里的「豁免通过」判据是声明表的 `preRed=na`
+ * （不回退守门），运行期 acceptance 没有这个字段，页面永远算不出来。
+ * 产品页面写 `0 豁免` 是假精确；豁免类要看审计报告
+ * （`docs/changes/pieqi-ui/ac-audit-report.md`）。
+ *
+ * `state === 'defaulted'`（deferred：本期不做验收）不是验证状态，
+ * 已单独由 AcState「按默认」表达，这里返回 undefined，不进任何计数。
  *
  * 为什么不在这里判「已验证」的命令分支：改前红的原始输出只存在于审计声明，
  * 运行期数据没有这个字段；宁可记未证，也不把「有命令」冒充「验过了」。
  */
-export type VerificationStatus = 'verified' | 'unproven' | 'exempt' | 'blocked'
+export type VerificationStatus = 'verified' | 'unproven' | 'blocked'
 
 export function verificationStatus(
   row: Pick<AcRowVM, 'verifiable' | 'state' | 'evidenceGrade'>,
-): VerificationStatus {
-  if (row.state === 'defaulted') return 'exempt'
+): VerificationStatus | undefined {
+  if (row.state === 'defaulted') return undefined
   if (!row.verifiable || row.evidenceGrade === 'none') return 'blocked'
   if (row.evidenceGrade === 'human') return 'verified'
   return 'unproven'
@@ -312,8 +319,8 @@ export interface AcRowVM {
   evidence?: string
   /** 证据分级（展示用；不参与 state / 放行） */
   evidenceGrade: EvidenceGrade
-  /** 验证状态四态（展示用；不参与 state / 放行） */
-  verification: VerificationStatus
+  /** 验证状态（展示用；不参与 state / 放行）；deferred 行为 undefined */
+  verification?: VerificationStatus
   /** 执行期才有：该条 AC 的验收结论 */
   outcome?: ACOutcome
 }
@@ -950,8 +957,8 @@ export interface CompletionVM {
   unfinishedTitles: string[]
   /** 证据分级（展示用；不改 acGreen / allDone / 放行） */
   evidence: { exec: number; human: number; none: number }
-  /** 验证状态四态计数（展示用；不改 acGreen / allDone / 放行） */
-  verification: { verified: number; unproven: number; exempt: number; blocked: number }
+  /** 验证状态计数（展示用；不改 acGreen / allDone / 放行）。没有「豁免」：运行期算不出。 */
+  verification: { verified: number; unproven: number; blocked: number }
 }
 
 export function completionVM(input: CompletionInput): CompletionVM {
@@ -964,10 +971,13 @@ export function completionVM(input: CompletionInput): CompletionVM {
   const merge: MergePublishState = merged ? 'merged' : 'unknown'
   const publish: MergePublishState = merged ? 'published' : 'unknown'
   const evidence = { exec: 0, human: 0, none: 0 }
-  const verification = { verified: 0, unproven: 0, exempt: 0, blocked: 0 }
+  const verification = { verified: 0, unproven: 0, blocked: 0 }
   for (const r of input.acRows) {
+    const v = verificationStatus(r)
+    // deferred 不是验证状态（AcState 已说「按默认」），不进验证计数，也不进验法分布
+    if (!v) continue
     evidence[r.evidenceGrade ?? 'none']++
-    verification[verificationStatus(r)]++
+    verification[v]++
   }
   return {
     taskDone: d.taskDone,
