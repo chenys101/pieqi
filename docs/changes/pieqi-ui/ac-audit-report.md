@@ -1,5 +1,6 @@
 # AC 可执行性审计报告（2026-12-08）
 
+> **收尾复跑见 §8**：三条拦截已改验法，现为 0 拦截 / 27 未证。§1~§7 是首轮原样记录。
 > 对象：`docs/changes/pieqi-ui/requirement.md` §3 的 29 条 AC
 > 审计器：`3f72a4a`（`web/e2e/ac-audit/`）
 > 命令：`cd web && npm run audit:ac`
@@ -151,3 +152,47 @@ EXIT=1
 - **未给** adapted 留正式档位；AC-1.1 的 Adaptation 只作为待处置问题记录，不是一种“通过”状态。
 - **未补**历史 29 条证据；24 条未证就是未证。
 - 审计器只诊断，不自动改 AC、不改产品、不写 `~/.pieqi`。
+
+## 8. 收尾复跑（2026-12-08）
+
+> §1~§7 是 `3f72a4a` / `73ad211` 的首轮结论，保留原样。本节只记第二轮：
+> AC 文本加固定验法块，静态解析器认四个键；三条被拦的 AC 从「拦截」变为「未证」。
+
+### 8.1 三条的变化
+
+| AC | 首轮 | 收尾后 | 为什么 |
+|---|---|---|---|
+| AC-1.1 | 拦截（规则6 跨 tab 不同帧） | 未证 | 原验法要求单帧取四处，但 `.sum .si` 在交付 tab、`.sumbar b` / `.deliv .dv` 在任务 tab，互斥；改两次取样 + 2s 窗口（`；` 分 step） |
+| AC-5.3 | 拦截（规则3 伪元素未配几何） | 未证 | 验法块补 `cvtabs.scrollWidth <= cvtabs.clientWidth` 与 `stages.getBoundingClientRect().right <= 363` |
+| AC-5.5 | 拦截（规则7 改前即绿） | 未证 | 删文档级 `documentElement.scrollWidth - innerWidth` 恒真断言（改前即 -10），改容器级 `.cvtabs.scrollWidth <= clientWidth`；新断言无改前原始输出 |
+
+AC-5.5 的 `preRed` 从 `green` 回到 `unproven`，不是放宽：`green` 判的是被删掉的文档级断言；
+容器级断言没有改前的原始失败输出，只能记未证。
+
+### 8.2 命令与输出
+
+```text
+$ cd web && npm run audit:ac
+审计条目：29；验法块覆盖：AC-1.1, AC-5.3, AC-5.5
+审计：29 条 = 通过 2 + 拦截 0 + 未证 27
+拦截：无
+证据分级（仅展示）：可执行 27 + 人验 2 + 无证据 0
+[audit] 结论：通过 2 / 拦截 0 / 未证 27
+EXIT=0
+```
+
+全表其余 26 行与 §2 逐行一致（均为「未证」）；没有新增拦截，也没有把未证折成通过。
+
+容器级判据的实际读数（AC-5.5）：
+
+```text
+[AC-5] delivery-wrap: ... wrap=326/667=0.489 ...
+[AC-5] @1264 cvtabsOverflow={"方案":{"scrollWidth":973,"clientWidth":973},"任务":{"scrollWidth":973,"clientWidth":973},"交付":{"scrollWidth":973,"clientWidth":973},"说明":{"scrollWidth":973,"clientWidth":973}}
+1 passed
+```
+
+### 8.3 边界
+
+- 未改 `model.AcceptanceItem` / SQLite / API / 前端渲染；未改 `acHasEvidence` 放行。
+- 存量 29 条里只有这 3 条写了验法块；其余 26 条回扫仍用声明表兜底。
+  闸门（`npm run audit:ac:md`）是给**新需求拆票**用的，不要求回填历史。

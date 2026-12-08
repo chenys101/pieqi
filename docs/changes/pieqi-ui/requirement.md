@@ -125,7 +125,12 @@
 - 对应诉求：I-1、I-6。
 - 验收标准：
 
-- **AC-1.1** 同一条 done 需求在同一时刻（2 秒内取完 DOM），交付结论条、任务汇总条、任务状态行、阶段条对「完成度」给出的数值与结论一致，不出现「全部完成」与「5/6 完成」并存。
+- **AC-1.1** 同一条 done 需求按 tab 分两次取样（两次间隔 ≤ 2s）：交付 tab 取 `.sum .si`，任务 tab 取 `.sumbar b` 与 `.deliv .dv`；两处给出的完成度数值相等，不出现「全部完成」与「5/6 完成」并存。（原验法要求单次 `page.evaluate` 取四处，但 `.sum .si` 只在交付 tab，`.sumbar b` / `.deliv .dv` 只在任务 tab，两 tab 互斥、单帧取不到；交付 tab 不渲染 `.deliv .dv`，故改为两次取样 + 2s 窗口。）
+
+  - 验法：`e2e/ac-audit/audit.spec.mjs` @1440（两次取样）
+  - reach：`/__e2e/requirement/b42c84c7?v=delivery`；`/__e2e/requirement/b42c84c7?v=tickets`
+  - probe：`.sum .si`；`.sumbar b`、`.deliv .dv`
+  - assert：`sumSi.includes('票 5 / 6 完成')`；`sumbar.includes('5 个完成') && deliv[0].includes('5/6')`
 - **AC-1.2** 存在未完成票时（b42c84c7 `票 5 / 6 完成`），任务汇总条不再写「全部完成」，而是指出**含未完成票的节点标题**（按 `TicketVM.state !== 'ok'` 分组取 `title`）；不引用 `plan_draft.nodes` 的状态字段（该结构无 `status` / `state` / `done`）。
 - **AC-1.3** 「验收待确认」只在 `acGreen < acTotal` 时出现；`acGreen === acTotal` 时不出现该词。
 - **AC-1.4** 完成度统一用节点级 `taskDone/taskTotal`；票级数字只出现在名词短语里（如「6 个节点 · 7 张票」的 7），不参与完成度判断；阶段条 `nodes` 数不参与完成度判断。
@@ -188,9 +193,19 @@
 
 - **AC-5.1** 375×667「方案」tab：`cvthr.clientHeight / 667 ≥ 0.40`（报告实测 0.337），用真机数值断言量出。
 - **AC-5.2** 375×667「方案」tab：`(固定区 + composer) / 667 ≤ 0.55`（报告实测 0.508）。
-- **AC-5.3** 375 下 `stages` 与 `cvtabs` 合为一行（省 37px）；窄屏摘要「第 n/5 段 · 展开」折法保留且可点开。
+- **AC-5.3** 375 下 `stages` 与 `cvtabs` 合为一行，`.cvtabs` 不成为横向滚动区（`cvtabs.scrollWidth <= cvtabs.clientWidth`，改前 435 > 365）；窄屏摘要「第 n/5 段 · 展开」折法保留且可点开，`.stages` 右缘不出视口安全边（`stages.getBoundingClientRect().right <= 363`）。
+
+  - 验法：`e2e/layout/fixture.spec.ts` @375
+  - reach：`/__e2e/requirement/b42c84c7?v=session`
+  - probe：`.cvtabs`、`.cvtabs > .stages`、`.cvtabs .stages::before`
+  - assert：`cvtabs.scrollWidth <= cvtabs.clientWidth && stages.scrollWidth <= stages.clientWidth && stages.getBoundingClientRect().right <= 363`
 - **AC-5.4** 非编辑态 composer 单行高度 clientHeight ≤ 64（现状 136），点开后恢复原高。
-- **AC-5.5** 交付页 375 下 `.wrap` 内容区占比不因本次改动回退（≥ 0.40）；1264×625 中间宽度下四个 tab 无横向溢出。
+- **AC-5.5** 交付页 375 下 `.wrap` 内容区占比不因本次改动回退（≥ 0.40）；375 下 `.cvtabs` 不成为横向滚动区（`scrollWidth <= clientWidth`）；1264×625 中间宽度下四个 tab 的 `.cvtabs` 无横向溢出。容器级判据取代文档级 `documentElement.scrollWidth - innerWidth`——后者改前即 -10，恒真，证明不了本次改动有效。
+
+  - 验法：`e2e/layout/fixture.spec.ts` @375 @1264
+  - reach：`/__e2e/requirement/b42c84c7?v=delivery`
+  - probe：`.wrap`、`.cvtabs`
+  - assert：`wrap.clientHeight / 667 >= 0.40 && cvtabs.scrollWidth <= cvtabs.clientWidth`
 
 ### UC-6 完成态结论只有一处推导
 

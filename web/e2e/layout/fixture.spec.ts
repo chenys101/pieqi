@@ -1190,19 +1190,37 @@ test.describe('AC-5 @375 视口不回退守门', () => {
     logNumbers('delivery-wrap', n)
     expect(n.wrap / n.vh, 'AC-5.5 交付页 .wrap/667 不得低于 0.40').toBeGreaterThanOrEqual(0.4)
 
-    // 1264×625：逐个切四个 tab，横向溢出必须为 0
+    // AC-5.5：文档级 scrollWidth - innerWidth 改前就是 -10（恒真），证明不了
+    // 「本次改动有效」；改量容器 .cvtabs 自身是否成为横向滚动区。
+    const tabs375 = await page.evaluate(() => {
+      const tabs = document.querySelector('.cvtabs') as HTMLElement
+      return { scrollWidth: tabs.scrollWidth, clientWidth: tabs.clientWidth }
+    })
+    expect(
+      tabs375.scrollWidth,
+      `AC-5.5 375 下 .cvtabs 不应成为横向滚动区（scrollWidth=${tabs375.scrollWidth} > clientWidth=${tabs375.clientWidth}）`,
+    ).toBeLessThanOrEqual(tabs375.clientWidth)
+
+    // 1264×625：逐个切四个 tab，.cvtabs 容器不得横向溢出
     await page.setViewportSize({ width: 1264, height: 625 })
     await stabilize(page)
-    const overflow: Record<string, number> = {}
+    const cvtabsOverflow: Record<string, { scrollWidth: number; clientWidth: number }> = {}
     for (const label of ['方案', '任务', '交付', '说明']) {
       await page.locator('.cvtabs .cvtab', { hasText: label }).click()
       await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => r())))
-      overflow[label] = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)
-      expect(overflow[label], `AC-5.5 ${label} tab 横向溢出`).toBeLessThanOrEqual(0)
+      const m = await page.evaluate(() => {
+        const tabs = document.querySelector('.cvtabs') as HTMLElement
+        return { scrollWidth: tabs.scrollWidth, clientWidth: tabs.clientWidth }
+      })
+      cvtabsOverflow[label] = m
+      expect(
+        m.scrollWidth,
+        `AC-5.5 ${label} tab .cvtabs 横向溢出（scrollWidth=${m.scrollWidth} > clientWidth=${m.clientWidth}）`,
+      ).toBeLessThanOrEqual(m.clientWidth)
     }
-    console.log(`[AC-5] @1264 overflow=${JSON.stringify(overflow)}`)
-    await testInfo.attach('ac5-overflow-1264.json', {
-      body: JSON.stringify({ wrap: n.wrap / n.vh, overflow }, null, 2),
+    console.log(`[AC-5] @1264 cvtabsOverflow=${JSON.stringify(cvtabsOverflow)}`)
+    await testInfo.attach('ac5-cvtabs-overflow-1264.json', {
+      body: JSON.stringify({ wrap: n.wrap / n.vh, tabs375, cvtabsOverflow }, null, 2),
       contentType: 'application/json',
     })
   })

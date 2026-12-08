@@ -28,12 +28,23 @@ export const MANIFEST = [
     text: '四处完成度数值与结论一致',
     kind: 'e2e',
     viewport: DESKTOP,
-    reach: [REQ('b42c84c7', 'tickets'), REQ('b42c84c7', 'delivery')],
-    probe: ['.sumbar b', '.deliv .dv b', '.sum .si', '.stages .st'],
-    assert: 'sumbar && deliv.length === 4 && sumSi && stages.length === 5',
+    // 验证法以 requirement.md 的块为准（块优先）；这里保留同一形态作兜底。
+    // 两次取样：交付 tab 的 .sum .si、任务 tab 的 .sumbar b + .deliv .dv。
+    steps: [
+      {
+        reach: REQ('b42c84c7', 'delivery'),
+        probe: ['.sum .si'],
+        assert: "sumSi.includes('票 5 / 6 完成')",
+      },
+      {
+        reach: REQ('b42c84c7', 'tickets'),
+        probe: ['.sumbar b', '.deliv .dv'],
+        assert: "sumbar.includes('5 个完成') && deliv[0].includes('5/6')",
+      },
+    ],
     preRed: 'unproven',
     evidence: 'command',
-    note: 'design §4 要求单帧取四处；.sum 在交付 tab、.sumbar/.deliv 在任务 tab，单帧不可能（报告已记 Adaptation）',
+    note: '原写法要求单帧取四处；.sum 在交付 tab、.sumbar/.deliv 在任务 tab，单帧不可能，已改两次取样 + 2s 窗口',
   },
   {
     id: 'AC-1.2',
@@ -302,11 +313,13 @@ export const MANIFEST = [
     kind: 'e2e',
     viewport: NARROW,
     reach: REQ('b42c84c7', 'session'),
-    probe: ['.cvtabs .stages', '.cvtabs .stages::before'],
-    assert: "brief.includes('第') && expanded === true",
+    // 验证法以 requirement.md 的块为准（块优先）：伪元素文本 + 容器几何。
+    probe: ['.cvtabs', '.cvtabs > .stages', '.cvtabs .stages::before'],
+    assert:
+      'cvtabs.scrollWidth <= cvtabs.clientWidth && stages.scrollWidth <= stages.clientWidth && stages.getBoundingClientRect().right <= 363',
     preRed: 'unproven',
     evidence: 'command',
-    note: '伪元素内容单独作证，未配几何；40a20f1 的测试已补 scrollWidth/right，但声明未同步',
+    note: '伪元素配几何（scrollWidth + getBoundingClientRect）；40a20f1 测试已有同判据',
   },
   {
     id: 'AC-5.4',
@@ -321,15 +334,28 @@ export const MANIFEST = [
   },
   {
     id: 'AC-5.5',
-    text: '交付页 375 .wrap ≥ 0.40；1264 四 tab 无横向溢出',
+    text: '交付页 375 .wrap ≥ 0.40；375 / 1264 .cvtabs 不横向溢出',
     kind: 'human',
     viewport: MID,
-    reach: REQ('b42c84c7', 'delivery'),
-    probe: ['document.documentElement'],
-    assert: 'document.documentElement.scrollWidth <= window.innerWidth',
-    preRed: 'green',
+    // 验证法以 requirement.md 的块为准（块优先）：容器级判据。
+    // 文档级 scrollWidth-innerWidth 改前即 -10（恒真），已删；新断言无改前原始输出。
+    steps: [
+      {
+        viewport: NARROW,
+        reach: REQ('b42c84c7', 'delivery'),
+        probe: ['.wrap', '.cvtabs'],
+        assert: 'wrap.clientHeight / 667 >= 0.40 && cvtabs.scrollWidth <= cvtabs.clientWidth',
+      },
+      {
+        viewport: MID,
+        reach: REQ('b42c84c7', 'delivery'),
+        probe: ['.cvtabs'],
+        assert: 'cvtabs.scrollWidth <= cvtabs.clientWidth',
+      },
+    ],
+    preRed: 'unproven',
     evidence: 'command',
-    note: '文档级横向溢出在改前即 -10（恒真），不满足「改前必须红」',
+    note: '容器级 .cvtabs 取代文档级恒真断言；改前红不可回溯，记未证',
   },
   {
     id: 'AC-6.1',
