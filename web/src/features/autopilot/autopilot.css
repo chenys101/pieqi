@@ -1974,7 +1974,8 @@ table.ac code,
   background: var(--surface);
   white-space: nowrap;
 }
-/* 证据分级（只改展示）：可执行 / 人验 / 无证据，不改 AcState 与放行。 */
+/* 验证状态（只改展示）：主徽标四态，证据类型降为后面的「验法：命令」。
+   未证用 warn 色 —— 它是「有命令但没证明改前红」，不是通过，不能做成灰色小字。 */
 .acdet .eg {
   display: inline-block;
   margin-left: 6px;
@@ -1982,21 +1983,38 @@ table.ac code,
   border: 1px solid var(--border);
   border-radius: 4px;
   font-size: 10px;
+  font-weight: 600;
   line-height: 1.6;
   color: var(--text3);
   background: var(--surface);
   white-space: nowrap;
   vertical-align: 1px;
 }
-.acdet .eg-exec {
+.acdet .eg-verified {
   color: var(--success);
   border-color: var(--ok-border);
   background: var(--ok-bg);
 }
-.acdet .eg-human {
+.acdet .eg-unproven {
   color: var(--warning);
   border-color: var(--warn-border);
   background: var(--warn-bg);
+}
+.acdet .eg-exempt {
+  color: var(--text2);
+  border-color: var(--border);
+  background: var(--surface-muted);
+}
+.acdet .eg-blocked {
+  color: var(--error);
+  border-color: var(--error-border);
+  background: var(--error-bg);
+}
+.acdet .egtype {
+  margin-left: 6px;
+  font-size: 10px;
+  color: var(--text3);
+  white-space: nowrap;
 }
 .docfoot {
   padding: 8px 14px;
