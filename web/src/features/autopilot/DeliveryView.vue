@@ -221,6 +221,12 @@ function submitIssue() {
         <button class="link" type="button" @click="emit('openDoc')">逐条人验 →</button>
       </span>
     </div>
+    <!-- 证据分级：只改展示，不改 counts / doneBlocked / acHasEvidence。
+         单独一行而不是塞进 .sum，避免 375 下把结论条撑成两行以上。 -->
+    <div class="evsum" aria-label="证据分级">
+      证据分级：可执行 {{ completion.evidence.exec }} · 人验 {{ completion.evidence.human }} · 无证据
+      {{ completion.evidence.none }}
+    </div>
 
     <!-- 度量：这轮跑多久、人被打扰几次、证据覆盖多少。复盘看数，不靠回忆。
          标签在 <i>、数值是独立文本节点且前置空格 ⇒ 不粘连（AC-3.2）。 -->
@@ -452,6 +458,15 @@ function submitIssue() {
 }
 .sum .sp {
   margin-left: auto;
+}
+/* 证据分级（只改展示）：比结论条低一级，不抢「离关单还差什么」的位置。 */
+.evsum {
+  padding: 5px 14px 7px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text3);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border-subtle);
 }
 /* 容量告警：明确写「会被拦」，不藏在 tooltip 里 */
 .capwarn {

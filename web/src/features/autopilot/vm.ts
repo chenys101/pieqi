@@ -250,6 +250,29 @@ export function openQuestions(list: AssertionVM[]): AssertionVM[] {
  */
 export type AcState = 'ok' | 'defaulted' | 'pending' | 'bad'
 
+/**
+ * 证据分级（只用于展示，不参与放行）。
+ *
+ * 判据是 evidence_ref 的形态，不是“测试跑没跑绿”：
+ *   exec  证据里写了可复跑的命令（npx / go test / grep / EXIT= …）
+ *   human 只有人写的结论（人验 pass、手点记录、自由文本）
+ *   none  没有证据
+ *
+ * 为什么不改 acHasEvidence：历史 done 需求按“人验 pass 或非空 evidence_ref”判绿，
+ * 收紧会让它们当场掉绿；分级只回答“这条证据有多硬”，不改关单闸门。
+ */
+export type EvidenceGrade = 'exec' | 'human' | 'none'
+
+export function evidenceGrade(evidence: string | undefined): EvidenceGrade {
+  const s = (evidence ?? '').trim()
+  if (!s) return 'none'
+  // 命令类证据：保留原始命令 + 退出码 / 日志路径的写法。
+  if (/(^|\s)(npx|node|go\s+test|grep|playwright|vitest|EXIT=|exit\s*0|->\s*exit)\b/i.test(s)) {
+    return 'exec'
+  }
+  return 'human'
+}
+
 export interface AcRowVM {
   id: string
   text: string
@@ -262,6 +285,8 @@ export interface AcRowVM {
   /** 覆盖它的改动点名（文档面分组依据） */
   groups: string[]
   evidence?: string
+  /** 证据分级（展示用；不参与 state / 放行） */
+  evidenceGrade: EvidenceGrade
   /** 执行期才有：该条 AC 的验收结论 */
   outcome?: ACOutcome
 }
@@ -302,6 +327,7 @@ export function acRows(
       covering: uniq(coveringTasks.map((t) => t.title)),
       groups,
       evidence: it.evidence_ref || it.human_result || undefined,
+      evidenceGrade: evidenceGrade(it.evidence_ref || it.human_result),
       outcome: out,
     }
   })
@@ -891,6 +917,8 @@ export interface CompletionVM {
   blockedReason: string
   /** 含未完成票的节点标题（TicketVM.state !== 'ok'）；AC-1.2 的数据源 */
   unfinishedTitles: string[]
+  /** 证据分级（展示用；不改 acGreen / allDone / 放行） */
+  evidence: { exec: number; human: number; none: number }
 }
 
 export function completionVM(input: CompletionInput): CompletionVM {
@@ -902,6 +930,8 @@ export function completionVM(input: CompletionInput): CompletionVM {
   const merged = !!input.gitState && !input.gitState.error && input.gitState.merged
   const merge: MergePublishState = merged ? 'merged' : 'unknown'
   const publish: MergePublishState = merged ? 'published' : 'unknown'
+  const evidence = { exec: 0, human: 0, none: 0 }
+  for (const r of input.acRows) evidence[r.evidenceGrade ?? 'none']++
   return {
     taskDone: d.taskDone,
     taskTotal: d.taskTotal,
@@ -914,6 +944,7 @@ export function completionVM(input: CompletionInput): CompletionVM {
     publish,
     blockedReason: d.acTotal === 0 ? '无验收标准，不能关单 / 合并' : '',
     unfinishedTitles: uniq(input.tickets.filter((t) => t.state !== 'ok').map((t) => t.title)),
+    evidence,
   }
 }
 

@@ -1974,6 +1974,30 @@ table.ac code,
   background: var(--surface);
   white-space: nowrap;
 }
+/* 证据分级（只改展示）：可执行 / 人验 / 无证据，不改 AcState 与放行。 */
+.acdet .eg {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 1.6;
+  color: var(--text3);
+  background: var(--surface);
+  white-space: nowrap;
+  vertical-align: 1px;
+}
+.acdet .eg-exec {
+  color: var(--success);
+  border-color: var(--ok-border);
+  background: var(--ok-bg);
+}
+.acdet .eg-human {
+  color: var(--warning);
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+}
 .docfoot {
   padding: 8px 14px;
   font-size: 11px;

@@ -12,7 +12,7 @@
 //   · 人验过/拒按行给，调后端 humanVerifyAC，不走整表保存（那会覆盖掉别人刚写的证据）。
 import { computed, ref, watch } from 'vue'
 import type { AcceptanceItem } from '@/types/requirement'
-import type { AcCounts, AcGroupVM, AcRowVM, AcState } from './vm'
+import type { AcCounts, AcGroupVM, AcRowVM, AcState, EvidenceGrade } from './vm'
 
 const props = defineProps<{
   rows: AcRowVM[]
@@ -60,6 +60,9 @@ const filterBar = computed(() =>
 )
 
 const LABEL: Record<AcState, string> = { ok: '已定', pending: '待你定', defaulted: '按默认', bad: '未过' }
+
+/** 证据分级只改展示：不改 AcState，也不影响后端 acHasEvidence 的放行。 */
+const GRADE_LABEL: Record<EvidenceGrade, string> = { exec: '可执行', human: '人验', none: '无证据' }
 
 interface GroupView extends AcGroupVM {
   /** 命中筛选的行 */
@@ -252,6 +255,7 @@ defineExpose({ done })
               <div class="lb3" style="margin-top: 8px">验法</div>
               <div v-if="r.verifiable">
                 有验法：由覆盖它的票声明（{{ r.covering.length }} 张）<template v-if="r.evidence">· 证据 <code>{{ r.evidence }}</code></template>
+                <span class="eg" :class="'eg-' + r.evidenceGrade">{{ GRADE_LABEL[r.evidenceGrade] }}</span>
               </div>
               <div v-else class="miss">缺验法 —— 这条没人能验收。Engineering 的自检第 2 项会拦它。</div>
               <div class="lb3" style="margin-top: 8px">覆盖它的票</div>

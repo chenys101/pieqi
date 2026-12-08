@@ -6,6 +6,7 @@ import {
   coveringAC,
   currentStage,
   delivery,
+  evidenceGrade,
   isDocDrop,
   mergePublishLabel,
   roleLabel,
@@ -227,6 +228,7 @@ describe('delivery / completionVM（单一派生层）', () => {
     verifiable: true,
     covering: ['TK-01'],
     groups: [],
+    evidenceGrade: 'none',
     outcome: { id, text: id, state: green ? 'green' : 'pending' },
   })
 
@@ -315,6 +317,25 @@ describe('delivery / completionVM（单一派生层）', () => {
     const withAc = completionVM({ req: reqDone, tickets: [], acRows: [row('AC-1', true)], gitState: null })
     expect(withAc.blockedReason).toBe('')
   })
+
+  it('证据分级只按 evidence 形态分 exec / human / none，不改 acGreen', () => {
+    expect(evidenceGrade('npx playwright test --project=layout -> EXIT=0')).toBe('exec')
+    expect(evidenceGrade('go test ./internal/... -> exit 0')).toBe('exec')
+    expect(evidenceGrade('人验：375 下点开摘要，5 段可见')).toBe('human')
+    expect(evidenceGrade('pass')).toBe('human')
+    expect(evidenceGrade(undefined)).toBe('none')
+
+    const rows: AcRowVM[] = [
+      { ...row('AC-1', true), evidence: 'npx playwright test', evidenceGrade: 'exec' },
+      { ...row('AC-2', true), evidence: '人验：点了按钮', evidenceGrade: 'human' },
+      { ...row('AC-3', false), evidence: undefined, evidenceGrade: 'none' },
+    ]
+    const c = completionVM({ req: reqDone, tickets: [], acRows: rows, gitState: null })
+    expect(c.evidence).toEqual({ exec: 1, human: 1, none: 1 })
+    // 分级是展示字段：验收计数仍按 outcome.state，不因证据形态变化
+    expect(c.acGreen).toBe(2)
+    expect(c.acTotal).toBe(3)
+  })
 })
 
 // ---------------------------------------------------------------- 阶段兜底（AC-1.5）
@@ -347,6 +368,7 @@ describe('coveringAC', () => {
       verifiable: true,
       covering: [],
       groups: [],
+      evidenceGrade: 'none',
     })) as AcRowVM[]
 
   it('AC 清单为空 ⇒ 过滤结果为空（票上的脏 acN 一个都不渲染，AC-3.4）', () => {
