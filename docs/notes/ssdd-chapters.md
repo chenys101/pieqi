@@ -201,6 +201,24 @@ AC 按「规则1 缺 assert」拦**；块在但缺 `reach` / `probe` / `assert` 
 **为什么暂时不落到 `model.AcceptanceItem`**：加字段要动 SQLite + API + 前端，存量
 需求还得等迁移；改文档格式对新需求立刻生效。等模型真要承载验法时再迁移。
 
+**运行时闸门挂在哪**：`RequirementStore.PutProposal`（`internal/core/ac_gate.go`），
+以及 `applyProposal` 里 `ValidateSplitProposal` 之后那一步；**不是**
+`ValidateSplitProposal` 内部。判据要读 `requirement.md` 全文，只有 store 能
+`ReadPlanDoc`；结构校验保持纯函数，不给所有单测强行加磁盘依赖。confirm 再查一次，
+覆盖「提案暂存之后文档才补 / 才改坏」的窗口。
+
+**两种失败分开口径**（这是要害，不要改成一律拦）：
+
+| 情况 | 行为 | 为什么 |
+|---|---|---|
+| CLI 跑通，但有 AC 缺块 / 块不可执行 | **fail-closed**：报错逐条点名 AC、缺哪个键，并指回本节 | 这正是闸门的目的：没验法的 AC 不许进提案、不许开票 |
+| node 不在 PATH / 脚本缺失 / 5s 超时 / stdout 非 JSON / `requirement.md` 还没生成 | **fail-open**：放行 + `logger.Warn` | 校验器自身故障（或文档还没写）不该把所有人的拆票堵死；漏拦能事后按 warn 复核，堵死没有替代路径 |
+
+**绕过**：显式 `skip_ac_gate=true`（`PUT /proposal`、`POST /confirm` 都收），默认关闭。
+绕过会 ① 打 warn（需求 id、入口、时间）；② 在提案上打 `ac_gate_skipped` 标记 ——
+confirm 时提案整份快照进 requirement 事件，所以「绕过几次、绕的是哪次拆分」事后能数。
+留痕是刻意设计：闸门可以被绕过，但不能被静默绕过。
+
 ---
 
 ## 3. Design · 设计（`design.md`）
