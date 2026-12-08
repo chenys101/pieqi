@@ -8,11 +8,11 @@
 // 退出码：0 = 全部通过；1 = 有静态拦截（可接拆票闸门）。
 // 规则 5~7 属于动态档，见 npm run audit:ac。
 
-import { MANIFEST } from './manifest.mjs'
+import { ENTRIES } from './entries.mjs'
 import { auditStaticEntry } from './static.mjs'
 
 const json = process.argv.includes('--json')
-const rows = MANIFEST.map((entry) => {
+const rows = ENTRIES.map((entry) => {
   const result = auditStaticEntry(entry)
   return { id: entry.id, kind: entry.kind, ...result }
 })

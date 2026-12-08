@@ -5,6 +5,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { auditStaticEntry, verdictOf } from './static.mjs'
+import { entryFromAc, parseAcBlocks, stepsFromBlock, MISSING_BLOCK } from './md.mjs'
 
 const base = {
   id: 'T-1',
@@ -101,3 +102,67 @@ test('规则7：未证不算通过；恒真算拦截', () => {
   assert.equal(verdictOf({ staticResult: passStatic, dynamicResult: passDynamic, preRed: 'green' }), '拦截')
   assert.equal(verdictOf({ staticResult: passStatic, dynamicResult: passDynamic, preRed: 'na' }), '通过')
 })
+
+// ── 验法块（requirement.md 的四个键） ────────────────────────────────
+
+const md = `### UC-5 窄屏
+
+- **AC-5.3** stages 并进 cvtabs。
+
+  - 验法：\`e2e/layout/fixture.spec.ts\` @375
+  - reach：\`/__e2e/requirement/x?v=session\`
+  - probe：\`.cvtabs\`、\`.cvtabs > .stages\`、\`.cvtabs .stages::before\`
+  - assert：\`tabs.scrollWidth <= tabs.clientWidth && stages.getBoundingClientRect().right <= 363\`
+
+- **AC-5.5** 没写验法块。
+`
+
+test('验法块：四个键解析成静态档条目', () => {
+  const acs = parseAcBlocks(md)
+  assert.equal(acs.length, 2)
+  const block = acs[0].block
+  assert.equal(block.verifier, 'e2e/layout/fixture.spec.ts @375')
+  assert.deepEqual(block.reach, ['/__e2e/requirement/x?v=session'])
+  assert.deepEqual(block.probe, [['.cvtabs', '.cvtabs > .stages', '.cvtabs .stages::before']])
+  const entry = entryFromAc(acs[0])
+  assert.equal(entry.kind, 'e2e')
+  assert.equal(entry.steps.length, 1)
+  assert.equal(entry.steps[0].viewport.width, 375)
+  assert.equal(auditStaticEntry(entry).pass, true)
+})
+
+test('验法块：缺块时按规则1 缺 assert 拦（闸门不放过自然语言）', () => {
+  const acs = parseAcBlocks(md)
+  assert.equal(acs[1].block, null)
+  const violations = acs[1].block ? [] : [MISSING_BLOCK]
+  assert.ok(violations[0].startsWith('规则1 缺 assert'))
+})
+
+test('验法块：；分隔两个取样 step（跨 tab 不再挤进同一帧）', () => {
+  const [ac] = parseAcBlocks(`- **AC-1.1** 两次取样。
+
+  - 验法：\`e2e/ac-audit/audit.spec.mjs\` @1440
+  - reach：\`/x?v=delivery\`；\`/x?v=tickets\`
+  - probe：\`.sum .si\`；\`.sumbar b\`、\`.deliv .dv\`
+  - assert：\`sumSi.includes('票 5 / 6 完成')\`；\`deliv[0].includes('5/6')\`
+`)
+  const steps = stepsFromBlock(ac.block)
+  assert.equal(steps.length, 2)
+  assert.deepEqual(steps[0].probe, ['.sum .si'])
+  assert.deepEqual(steps[1].probe, ['.sumbar b', '.deliv .dv'])
+  assert.equal(steps[1].viewport.width, 1440)
+})
+
+test('验法块：@375 @1264 生成两个视口 step', () => {
+  const [ac] = parseAcBlocks(`- **AC-5.5** 两个宽度。
+
+  - 验法：\`e2e/layout/fixture.spec.ts\` @375 @1264
+  - reach：\`/x?v=delivery\`
+  - probe：\`.wrap\`、\`.cvtabs\`
+  - assert：\`wrap.clientHeight / 667 >= 0.40 && cvtabs.scrollWidth <= cvtabs.clientWidth\`
+`)
+  const steps = stepsFromBlock(ac.block)
+  assert.deepEqual(steps.map((s) => s.viewport.width), [375, 1264])
+  assert.deepEqual(steps.map((s) => s.viewport.height), [667, 625])
+})
+

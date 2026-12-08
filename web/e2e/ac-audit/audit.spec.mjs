@@ -11,7 +11,8 @@
 import { test, expect } from '@playwright/test'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { MANIFEST, stepsOf, reachesOf } from './manifest.mjs'
+import { ENTRIES } from './entries.mjs'
+import { stepsOf, reachesOf } from './manifest.mjs'
 import { auditStaticEntry, mergeRows, formatTable, summarize } from './static.mjs'
 import { OUT_PATH } from './out.mjs'
 
@@ -70,7 +71,7 @@ async function auditDynamic(page, entry) {
   for (const [i, step] of stepsOf(entry).entries()) {
     const pages = []
     for (const reach of reachesOf(step)) {
-      await open(page, reach, entry.viewport)
+      await open(page, reach, step.viewport ?? entry.viewport)
       const obs = await observe(page, step.probe)
       pages.push({ reach, obs })
     }
@@ -154,16 +155,19 @@ test('AC 审计（静态 + 动态）', async ({ page }) => {
   expect(self6?.dynamic.violations.some((v) => v.startsWith('规则6')), '规则6 自测未拦住跨 tab 的 probe').toBe(true)
   expect(self7?.verdict, '规则7 自测未拦住改前即绿的断言').toBe('拦截')
 
-  // ── 29 条：静态 + 动态 ──────────────────────────────────────────────
-  const staticRows = MANIFEST.map((entry) => ({ id: entry.id, ...auditStaticEntry(entry) }))
+  // ── 29 条：静态 + 动态（声明表 + requirement.md 验法块，块优先） ──────
+  const staticRows = ENTRIES.map((entry) => ({ id: entry.id, ...auditStaticEntry(entry) }))
   const dynamicById = new Map()
-  for (const entry of MANIFEST) {
+  for (const entry of ENTRIES) {
     if (entry.kind === 'static') continue
     dynamicById.set(entry.id, await auditDynamic(page, entry))
   }
 
-  const rows = mergeRows(MANIFEST, staticRows, dynamicById)
+  const rows = mergeRows(ENTRIES, staticRows, dynamicById)
   const summary = summarize(rows)
+
+  const fromMd = ENTRIES.filter((e) => e.source === 'md').map((e) => e.id)
+  console.log(`\n审计条目：${ENTRIES.length}；验法块覆盖：${fromMd.join(', ') || '无'}`)
 
   mkdirSync(dirname(OUT_PATH), { recursive: true })
   writeFileSync(OUT_PATH, JSON.stringify({ generatedAt: new Date().toISOString(), summary, rows }, null, 2))
