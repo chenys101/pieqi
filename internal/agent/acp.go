@@ -2279,7 +2279,8 @@ func (a *ACPAgent) RequestPermission(ctx context.Context, params acp.RequestPerm
 // ReadTextFile 实现 acp.Client：按会话 workDir 代读文本文件。
 //
 // 握手已声明 Fs.ReadTextFile=true；若仍返回不支持，codebuddy / Cursor 等走
-// client FS 的 Read 会直接 Internal error。路径必须落在 workDir 内（含 workDir 本身）。
+// client FS 的 Read 会直接 Internal error。路径必须落在 workDir（或 agent 自有数据根，
+// 见 fsExtraRoots）内。
 //
 // ★ 行尾归一化（CRLF → LF，2026-12-08）：codebuddy 的 Edit 是
 // `readTextFile → 精确 indexOf(old_string) → writeTextFile` 三步，匹配器**不做任何
@@ -2291,11 +2292,11 @@ func (a *ACPAgent) ReadTextFile(ctx context.Context, params acp.ReadTextFileRequ
 	_ = ctx
 	path, err := a.resolveSessionPath(params.Path)
 	if err != nil {
-		return acp.ReadTextFileResponse{}, err
+		return acp.ReadTextFileResponse{}, toACPFileError(err)
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return acp.ReadTextFileResponse{}, fmt.Errorf("acp: read %s: %w", path, err)
+		return acp.ReadTextFileResponse{}, toACPFileError(fmt.Errorf("read %s: %w", path, err))
 	}
 	content := normalizeLineEndings(string(b))
 	if params.Line != nil || params.Limit != nil {
@@ -2308,7 +2309,8 @@ func (a *ACPAgent) ReadTextFile(ctx context.Context, params acp.ReadTextFileRequ
 //
 // 握手已声明 Fs.WriteTextFile=true。codebuddy 的 Write 工具经 client FS 落盘；
 // 旧 stub 返回 ErrNotSupported ⇒ 时间线上 Write 全是 "Internal error"，真实写入被迫改走 Bash，
-// 反馈面板 FileChange 也跟着空（Bash 不纳入派生）。路径同样锁在 workDir 内。
+// 反馈面板 FileChange 也跟着空（Bash 不纳入派生）。路径锁在 workDir + agent 自有数据根内
+// （见 fsExtraRoots：它写自己的 memory 目录是正常行为，不该被当成越界）。
 //
 // 落盘前按原文件行尾风格还原（见 restoreLineEndings）：读侧把 CRLF 折成 LF 给 agent，
 // 写侧必须折回去，否则一次 Edit 就把整文件行尾翻成 LF。
@@ -2316,16 +2318,16 @@ func (a *ACPAgent) WriteTextFile(ctx context.Context, params acp.WriteTextFileRe
 	_ = ctx
 	path, err := a.resolveSessionPath(params.Path)
 	if err != nil {
-		return acp.WriteTextFileResponse{}, err
+		return acp.WriteTextFileResponse{}, toACPFileError(err)
 	}
 	if dir := filepath.Dir(path); dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return acp.WriteTextFileResponse{}, fmt.Errorf("acp: mkdir %s: %w", dir, err)
+			return acp.WriteTextFileResponse{}, toACPFileError(fmt.Errorf("mkdir %s: %w", dir, err))
 		}
 	}
 	content := restoreLineEndings(path, params.Content)
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		return acp.WriteTextFileResponse{}, fmt.Errorf("acp: write %s: %w", path, err)
+		return acp.WriteTextFileResponse{}, toACPFileError(fmt.Errorf("write %s: %w", path, err))
 	}
 	a.logger.Debug("acp writeTextFile",
 		zap.String("path", path),
@@ -2370,24 +2372,102 @@ func restoreLineEndings(path, content string) string {
 
 // resolveSessionPath 把 agent 给的路径规范成绝对路径，并拒绝逃出 workDir。
 // 相对路径相对 workDir 解析；workDir 未落定（NewSession 之前）直接拒绝。
+//
+// 允许的根有两个：**workDir**（任务项目/worktree）和 **agent 自有数据根**（fsExtraRoots）。
+// 后者是 2026-12-08 补的：codebuddy 会把经验沉淀写进
+// `~/.codebuddy/projects/<slug>/memory/*.md`，按"只认 workDir"判就是越界 ⇒ Write 报
+// "Write error: Internal error"（模型看不到原因），它只能再探目录、再用 Bash 兜底写。
+// 这条锁本来就挡不住它（Bash 工具是它自己 spawn 的，权限完整），拦住 client FS
+// 只让最该用的工具不可用。
 func (a *ACPAgent) resolveSessionPath(p string) (string, error) {
 	p = strings.TrimSpace(p)
 	if p == "" {
-		return "", fmt.Errorf("acp: empty file path")
+		return "", fmt.Errorf("empty file path")
 	}
 	workDir := strings.TrimSpace(a.workDir)
 	if workDir == "" {
-		return "", fmt.Errorf("acp: no workDir for fs path %q", p)
+		return "", fmt.Errorf("no workspace yet for fs path %q", p)
 	}
 	abs := p
 	if !filepath.IsAbs(abs) {
 		abs = filepath.Join(workDir, filepath.FromSlash(p))
 	}
 	abs = filepath.Clean(abs)
-	if !cursorPathWithin(workDir, abs) {
-		return "", fmt.Errorf("acp: path %q outside workDir %q", abs, workDir)
+	if cursorPathWithin(workDir, abs) {
+		return abs, nil
 	}
-	return abs, nil
+	roots := a.fsExtraRoots()
+	for _, root := range roots {
+		if cursorPathWithin(root, abs) {
+			return abs, nil
+		}
+	}
+	return "", &fsPathError{path: abs, workDir: workDir, roots: roots}
+}
+
+// fsExtraRoots 返回除 workDir 外允许 agent 读写的自有目录。
+//
+// 只认**当前 agent 自己的**那一个：不放行别的 agent 的家目录（跨 agent 越权），
+// 也不放行任意 TEMP（那才是真的放开手）。映射缺失（未知 agent 类型）时返回 nil，
+// 行为与修复前完全一致。
+func (a *ACPAgent) fsExtraRoots() []string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return nil
+	}
+	var dir string
+	switch a.cfg.AgentType {
+	case "codebuddy":
+		dir = ".codebuddy"
+	case "claude":
+		dir = ".claude"
+	case "qoder":
+		dir = ".qoder"
+	case "cursor":
+		dir = ".cursor"
+	case "dsh":
+		dir = ".dsh"
+	}
+	if dir == "" {
+		return nil
+	}
+	return []string{filepath.Join(home, dir)}
+}
+
+// fsPathError：agent 要读写的路径既不在 workDir、也不在它的自有数据根内。
+//
+// 单独成型是为了把它翻成**可读的 JSON-RPC 错误**（见 toACPFileError）。此前一律
+// 走 fmt.Errorf，被 SDK 的 toReqErr 包成 `{"message":"Internal error","data":{"error":...}}`，
+// 而 agent 侧只取 message ⇒ 它看到的永远是 "Internal error"，只能靠猜。
+type fsPathError struct {
+	path    string
+	workDir string
+	roots   []string
+}
+
+func (e *fsPathError) Error() string {
+	allowed := e.workDir
+	if len(e.roots) > 0 {
+		allowed += ", " + strings.Join(e.roots, ", ")
+	}
+	return fmt.Sprintf("path %q is outside the writable workspace; allowed roots: %s", e.path, allowed)
+}
+
+// toACPFileError 把内部错误翻成 JSON-RPC 错误，**原因写进 message**。
+//
+// 为什么必须进 message：codebuddy 的 callRead/callWrite 只取 error.message 拼成
+// "Write error: …"（dist/codebuddy.js 的 catch 分支），data 里的细节它不展示；
+// SDK 的 toReqErr 又固定把 message 写成 "Internal error"。两者叠加的结果是
+// 模型永远不知道自己为什么写不进去。
+func toACPFileError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var re *acp.RequestError
+	if errors.As(err, &re) {
+		return re
+	}
+	return &acp.RequestError{Code: -32602, Message: err.Error()}
 }
 
 // sliceTextLines 按 1-based line / limit 切文本（ACP ReadTextFile 语义；与 SDK 示例一致）。

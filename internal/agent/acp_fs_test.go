@@ -126,9 +126,87 @@ func TestReadTextFile_RejectsOutsideWorkDir(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected outside-workDir error")
 	}
-	if !strings.Contains(err.Error(), "outside workDir") && !errors.Is(err, ErrNotSupported) {
-		// 只要拒绝即可；文案带 outside workDir 更稳。
-		t.Logf("err=%v", err)
+	var re *acp.RequestError
+	if !errors.As(err, &re) {
+		t.Fatalf("越界错误应翻成 *acp.RequestError（否则 agent 只看到 Internal error），got %T: %v", err, err)
+	}
+	if !strings.Contains(re.Message, "outside the writable workspace") {
+		t.Fatalf("message 必须说明原因，got %q", re.Message)
+	}
+}
+
+// TestWriteTextFile_AllowsAgentDataRoot 回归（2026-12-08）：codebuddy 把经验沉淀写进
+// `~/.codebuddy/projects/<slug>/memory/*.md` 是它的正常行为，按"只认 workDir"判就是越界
+// ⇒ 3 次 Write 全报 "Write error: Internal error"，它只能再探目录、再用 Bash 兜底写。
+// agent 自有数据根必须放行。
+func TestWriteTextFile_AllowsAgentDataRoot(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("USERPROFILE", home) // Windows
+	t.Setenv("HOME", home)        // 其他平台兜底
+
+	a := NewACPAgent(config.ACPConfig{AgentType: "codebuddy"}, nil)
+	a.workDir = t.TempDir()
+
+	target := filepath.Join(home, ".codebuddy", "projects", "p1", "memory", "MEMORY.md")
+	if _, err := a.WriteTextFile(context.Background(), acp.WriteTextFileRequest{
+		Path: target, Content: "- 记忆条目\n",
+	}); err != nil {
+		t.Fatalf("写 agent 自有数据根应放行，got %v", err)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil || string(got) != "- 记忆条目\n" {
+		t.Fatalf("content=%q err=%v", string(got), err)
+	}
+}
+
+// TestWriteTextFile_OtherAgentRootStillRejected 放行只认"自己的"那个根：
+// claude 会话不得写 ~/.codebuddy（跨 agent 越权）。
+func TestWriteTextFile_OtherAgentRootStillRejected(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("HOME", home)
+
+	a := NewACPAgent(config.ACPConfig{AgentType: "claude"}, nil)
+	a.workDir = t.TempDir()
+
+	target := filepath.Join(home, ".codebuddy", "projects", "p1", "memory", "MEMORY.md")
+	_, err := a.WriteTextFile(context.Background(), acp.WriteTextFileRequest{Path: target, Content: "x"})
+	if err == nil {
+		t.Fatal("别的 agent 的家目录必须仍然拒绝")
+	}
+	if _, statErr := os.Stat(target); !os.IsNotExist(statErr) {
+		t.Fatalf("不得创建文件，statErr=%v", statErr)
+	}
+}
+
+// TestFileErrorsCarryReason 错误必须能解释给模型听：SDK 的 toReqErr 会把普通 error
+// 固定写成 "Internal error"（原因塞进 data，而 codebuddy 只读 message）。
+// 所以越界/IO 失败都要自己包成 *acp.RequestError，把原因写进 message。
+func TestFileErrorsCarryReason(t *testing.T) {
+	a := NewACPAgent(config.ACPConfig{AgentType: "codebuddy"}, nil)
+	a.workDir = t.TempDir()
+
+	// ① 越界：message 要给出允许的根，模型才知道该往哪写。
+	_, err := a.WriteTextFile(context.Background(), acp.WriteTextFileRequest{
+		Path: filepath.Join(t.TempDir(), "x.md"), Content: "x",
+	})
+	var re *acp.RequestError
+	if !errors.As(err, &re) {
+		t.Fatalf("want *acp.RequestError, got %T", err)
+	}
+	if !strings.Contains(re.Message, "allowed roots") || !strings.Contains(re.Message, a.workDir) {
+		t.Fatalf("message 缺允许根: %q", re.Message)
+	}
+
+	// ② IO 失败：读不存在的文件要报 ENOENT 语义，而不是 "Internal error"。
+	_, err = a.ReadTextFile(context.Background(), acp.ReadTextFileRequest{
+		Path: filepath.Join(a.workDir, "nope.txt"),
+	})
+	if !errors.As(err, &re) {
+		t.Fatalf("want *acp.RequestError, got %T: %v", err, err)
+	}
+	if !strings.Contains(strings.ToLower(re.Message), "nope.txt") {
+		t.Fatalf("message 必须带路径: %q", re.Message)
 	}
 }
 
