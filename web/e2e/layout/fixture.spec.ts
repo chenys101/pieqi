@@ -1086,6 +1086,49 @@ test.describe('AC-5 @375 视口不回退守门', () => {
     })
     expect(n.stagesTop, 'AC-5.3 .stages 应与 .cvtabs 同一行').toBe(n.cvtabsTop)
     expect(n.brief, 'AC-5.3 ::before 摘要应含「第 n/5 段」').toMatch(/第 \d\/5 段/)
+    // AC-5.3 判据分工（三条，别再把第 3 条当主判据）：
+    //   ① 主判据：.cvtabs 自身不横向溢出（scrollWidth ≤ clientWidth）。改前红 435 > 365，改后绿。
+    //   ② 位置判据：.stages 右缘不出视口安全边（right ≤ 363）。改前红 423，改后绿 355。
+    //   ③ 防回归：.stages 自己不裁摘要（scrollWidth ≤ clientWidth）。改前改后都绿 ——
+    //      它守的是将来 .stages 吃剩余宽度后摘要被压窄的回归，**不参与「改前必须红」**。
+    //   另：stagesWidth ≥ 121.5 是第 1 步验收的第四个数字（摘要完整所需宽），只作达标值。
+    const geo = await page.evaluate(() => {
+      const tabs = document.querySelector('.cvtabs') as HTMLElement
+      const stages = document.querySelector('.cvtabs .stages') as HTMLElement
+      const r = stages.getBoundingClientRect()
+      return {
+        tabsScrollWidth: tabs.scrollWidth,
+        tabsClientWidth: tabs.clientWidth,
+        stagesScrollWidth: stages.scrollWidth,
+        stagesClientWidth: stages.clientWidth,
+        stagesRight: r.right,
+        stagesWidth: r.width,
+        // 触控靶：窄屏收留白后每个 tab 的实际命中区（UI-001 要求 ≥44×44）
+        tabRects: Array.from(document.querySelectorAll('.cvtabs > .cvtab')).map((el) => {
+          const b = el.getBoundingClientRect()
+          return { label: (el.textContent ?? '').trim(), w: b.width, h: b.height }
+        }),
+      }
+    })
+    console.log(`[AC-5] AC-5.3 geo=${JSON.stringify(geo)}`)
+    await testInfo.attach('ac5-stages-geo.json', {
+      body: JSON.stringify(geo, null, 2),
+      contentType: 'application/json',
+    })
+    expect(geo.tabsScrollWidth, '① 主判据：AC-5.3 .cvtabs 不应横向溢出（改前 435 > 365）').toBe(
+      geo.tabsClientWidth,
+    )
+    expect(geo.stagesRight, '② 位置判据：AC-5.3 .stages 右缘 ≤ 363（改前 423）').toBeLessThanOrEqual(363)
+    expect(geo.stagesWidth, '达标值：AC-5.3 .stages 可用宽 ≥ 121.5（摘要完整所需）').toBeGreaterThanOrEqual(121.5)
+    expect(
+      geo.stagesScrollWidth,
+      `③ 防回归：摘要不得被裁（改前改后都绿，不参与改前必红）：stages.scrollWidth=${geo.stagesScrollWidth} > clientWidth=${geo.stagesClientWidth}`,
+    ).toBeLessThanOrEqual(geo.stagesClientWidth)
+    // UI-001 触控靶：窄屏收 12px 留白后，四个 tab 命中区仍须 ≥44×44（实测 59/59/59/46 × 44）。
+    for (const t of geo.tabRects) {
+      expect(t.w, `UI-001 触控靶「${t.label}」宽 ${t.w} < 44`).toBeGreaterThanOrEqual(44)
+      expect(t.h, `UI-001 触控靶「${t.label}」高 ${t.h} < 44`).toBeGreaterThanOrEqual(44)
+    }
     await page.locator('.cvtabs .stages').click()
     await expect(page.locator('.cvtabs .stages')).toHaveClass(/expanded/)
     const expanded = await page.evaluate(() => {
@@ -1097,6 +1140,28 @@ test.describe('AC-5 @375 视口不回退守门', () => {
     })
     expect(expanded.count, 'AC-5.3 展开后应是 5 段').toBe(5)
     expect(expanded.display, 'AC-5.3 展开后 .st 应可见').not.toBe('none')
+  })
+
+  test('@1440 四 tab 与文档入口可达，关闭后焦点回到 ⋯', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await armApi(page)
+    await page.goto(`/__e2e/auto/${REQ_ID}?v=session`, { waitUntil: 'domcontentloaded' })
+    await page.waitForSelector('.cvthr', { state: 'visible', timeout: 15_000 })
+    await stabilize(page)
+    for (const label of ['方案', '任务', '交付', '说明']) {
+      await expect(page.locator('.cvtabs .cvtab', { hasText: label }), `1440 下「${label}」tab 不可见`).toBeVisible()
+    }
+    // 入口从 tab 行移进「更多」：桌面也必须点得到，且仍是同一个抽屉。
+    await page.locator('.apmore > summary').click()
+    const entry = page.getByTestId('auto-doc-open')
+    await expect(entry, '1440 下「更多」里应有文档入口').toBeVisible()
+    await entry.click()
+    const drawer = page.locator('#ap-doc-drawer')
+    await expect(drawer).toBeVisible()
+    await expect(page.locator('.apdrawer-x')).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(drawer).toHaveCount(0)
+    await expect(page.locator('.apmore > summary'), '关闭抽屉后焦点应回到 ⋯').toBeFocused()
   })
 
   test('@375 AC-5.4 composer 单行且点开恢复', async ({ page }, testInfo) => {
