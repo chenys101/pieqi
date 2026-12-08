@@ -572,6 +572,7 @@ func main() {
 		// Collaboration Plane：与 Task 同库（ADR-0022），禁止另开连接。
 		reqStore := core.NewRequirementStore(store.Backend())
 		reqStore.SetTaskStore(store) // confirm 落地 planned Task
+		reqStore.SetLogger(logger)   // AC 闸门 fail-open / 跳过留痕
 		// 自动起草 AC / 自动重跑拆分要能自己把会话跑起来：注入启动能力，
 		// 否则「补齐 → 重拆」还要人手点两下，自动推进只走半程。
 		reqStore.SetLauncher(runner.Start)

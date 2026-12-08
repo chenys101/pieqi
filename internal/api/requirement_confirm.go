@@ -12,6 +12,8 @@ import (
 
 type proposalReq struct {
 	Nodes []model.ProposedTaskNode `json:"nodes" binding:"required"`
+	// SkipACGate 显式跳过 AC 验法块闸门（会留 warn 日志与提案标记；默认 false）。
+	SkipACGate bool `json:"skip_ac_gate"`
 }
 
 type confirmReq struct {
@@ -21,6 +23,8 @@ type confirmReq struct {
 	Replace bool `json:"replace"`
 	// Force 与 Replace 联用：已有离开 planned 的工作票时必须为 true，否则 409。
 	Force bool `json:"force"`
+	// SkipACGate 同 proposalReq：只在「本次确认」显式跳过文档闸门。
+	SkipACGate bool `json:"skip_ac_gate"`
 }
 
 // putRequirementProposal PUT /api/requirements/:id/proposal
@@ -34,7 +38,7 @@ func (s *Server) putRequirementProposal(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	p, err := s.requirements.PutProposal(c.Param("id"), req.Nodes)
+	p, err := s.requirements.PutProposal(c.Param("id"), req.Nodes, core.SplitOptions{SkipACGate: req.SkipACGate})
 	if err != nil {
 		status := http.StatusBadRequest
 		if strings.Contains(err.Error(), "not found") {
@@ -120,14 +124,15 @@ func (s *Server) confirmRequirement(c *gin.Context) {
 				_ = s.runner.Cancel(tid)
 			}
 		}
-		result, err = s.requirements.ConfirmReplace(rid, req.Nodes, req.Force)
+		opts := core.SplitOptions{SkipACGate: req.SkipACGate}
+		result, err = s.requirements.ConfirmReplace(rid, req.Nodes, req.Force, opts)
 		if result != nil && result.Abandoned < len(oldIDs) {
 			result.Abandoned = len(oldIDs)
 		}
 	} else if req.Force {
-		result, err = s.requirements.ConfirmForce(rid, req.Nodes, true)
+		result, err = s.requirements.ConfirmForce(rid, req.Nodes, true, core.SplitOptions{SkipACGate: req.SkipACGate})
 	} else {
-		result, err = s.requirements.Confirm(rid, req.Nodes)
+		result, err = s.requirements.Confirm(rid, req.Nodes, core.SplitOptions{SkipACGate: req.SkipACGate})
 	}
 	if err != nil {
 		status := http.StatusBadRequest

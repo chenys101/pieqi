@@ -255,10 +255,14 @@ type RequirementEvent struct {
 // SplitProposal 拆分/展开的短暂结构化草案（ADR-0021）。
 // confirm 前不进 Task 表；拒则丢弃；通过则创建 planned Task + 依赖边。
 type SplitProposal struct {
-	ID            string              `json:"id"`
-	RequirementID string              `json:"requirement_id"`
-	Nodes         []ProposedTaskNode  `json:"nodes"`
-	CreatedAt     time.Time           `json:"created_at"`
+	ID            string             `json:"id"`
+	RequirementID string             `json:"requirement_id"`
+	Nodes         []ProposedTaskNode `json:"nodes"`
+	CreatedAt     time.Time          `json:"created_at"`
+	// ACGateSkipped 这次提案是否显式绕过了 AC 验法块闸门（skip_ac_gate=true）。
+	// 只在内存里；confirm 时提案整份快照进 requirement 事件，于是「绕过几次、绕的
+	// 是哪次拆分」可以事后从事件里数出来。默认 false（闸门生效）。
+	ACGateSkipped bool `json:"ac_gate_skipped,omitempty"`
 }
 
 // SplitBlock 拆分助手判定「需求不够明确、禁止硬拆」时的内存结果（与 SplitProposal 互斥）。

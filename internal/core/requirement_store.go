@@ -13,6 +13,7 @@ import (
 	"pieqi/internal/workflow"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 )
 
 // RequirementStore 需求 CRUD + SplitProposal/confirm（ADR-0021）。
@@ -27,11 +28,23 @@ type RequirementStore struct {
 	// launch 启动会话（Runner.Start）；nil = 只建 Task 不跑（测试/未接线）。
 	// 自动起草 AC 要能自己把链子走完，否则「补 AC → 重拆」还得人手点两下。
 	launch func(ctx context.Context, t *model.Task)
+	// logger 只用于**本来会被静默吞掉**的诊断：AC 闸门 fail-open 与跳过留痕。
+	logger *zap.Logger
 }
 
 // NewRequirementStore 包装已打开的 Store（通常来自 TaskStore.Backend()）。
 func NewRequirementStore(backend store.Store) *RequirementStore {
 	return &RequirementStore{backend: backend}
+}
+
+// SetLogger 注入日志（main 启动时接线）；未接线时用 Nop，闸门行为不变。
+func (s *RequirementStore) SetLogger(l *zap.Logger) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.logger = l
 }
 
 // ErrDuplicateRequirement 同文案 active/draft 已存在。

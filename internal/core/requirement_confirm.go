@@ -22,7 +22,10 @@ func (s *RequirementStore) SetTaskStore(ts *TaskStore) {
 
 // PutProposal 校验并暂存提案（内存；拒确认则丢弃，ADR-0021）。
 // 写入时清掉同需求的 SplitBlock（互斥）。
-func (s *RequirementStore) PutProposal(requirementID string, nodes []model.ProposedTaskNode) (*model.SplitProposal, error) {
+//
+// 闸门顺序：结构（ValidateSplitProposal）→ 文档（AC 验法块）→ 落内存。
+// opt 只承载显式绕过（SplitOptions.SkipACGate），零值 = 闸门全开。
+func (s *RequirementStore) PutProposal(requirementID string, nodes []model.ProposedTaskNode, opt ...SplitOptions) (*model.SplitProposal, error) {
 	if s == nil || s.backend == nil {
 		return nil, fmt.Errorf("requirement store not wired")
 	}
@@ -37,6 +40,9 @@ func (s *RequirementStore) PutProposal(requirementID string, nodes []model.Propo
 		CreatedAt:     time.Now(),
 	}
 	if err := ValidateSplitProposal(r, p); err != nil {
+		return nil, err
+	}
+	if err := s.acGateForProposal(r, p, firstSplitOptions(opt), "put_proposal"); err != nil {
 		return nil, err
 	}
 	// Pack 闸门在 Confirm 时 enforce（超节点可 force）；暂存提案只做结构校验。
@@ -201,16 +207,17 @@ type ConfirmResult struct {
 // Confirm 接受首次拆分提案：创建 planned Task、改写 depends_on 为真实 id、graph_version++。
 //
 // nodes 非空则先替换暂存提案再确认；为空则用已 Put 的提案。
-func (s *RequirementStore) Confirm(requirementID string, nodes []model.ProposedTaskNode) (*ConfirmResult, error) {
-	return s.applyProposal(requirementID, nodes, false, false)
+func (s *RequirementStore) Confirm(requirementID string, nodes []model.ProposedTaskNode, opt ...SplitOptions) (*ConfirmResult, error) {
+	return s.applyProposal(requirementID, nodes, false, false, opt...)
 }
 
 // ConfirmForce 同 Confirm，但 forceSkipMaxNodes 跳过 Pack max_nodes 硬拦。
-func (s *RequirementStore) ConfirmForce(requirementID string, nodes []model.ProposedTaskNode, forceSkipMaxNodes bool) (*ConfirmResult, error) {
-	return s.applyProposal(requirementID, nodes, false, forceSkipMaxNodes)
+func (s *RequirementStore) ConfirmForce(requirementID string, nodes []model.ProposedTaskNode, forceSkipMaxNodes bool, opt ...SplitOptions) (*ConfirmResult, error) {
+	return s.applyProposal(requirementID, nodes, false, forceSkipMaxNodes, opt...)
 }
 
 // Expand 渐进追加 planned Task（ADR-0021）：DependsOn 可挂已有 Task；事件类型 expand。
+// 不跑 AC 闸门：需求已确认过，追加票不再要求整篇文档重新合格。
 func (s *RequirementStore) Expand(requirementID string, nodes []model.ProposedTaskNode) (*ConfirmResult, error) {
 	return s.applyProposal(requirementID, nodes, true, false)
 }
@@ -285,7 +292,7 @@ func (s *RequirementStore) AbandonWorkTasks(requirementID string) (int, error) {
 
 // ConfirmReplace 覆盖确认：先废弃旧工作任务，再按首次 Confirm 落地新提案（不走 expand）。
 // force=false 时若已有离开 planned 的工作票则拒绝（避免未交付施工被默默废弃）。
-func (s *RequirementStore) ConfirmReplace(requirementID string, nodes []model.ProposedTaskNode, force bool) (*ConfirmResult, error) {
+func (s *RequirementStore) ConfirmReplace(requirementID string, nodes []model.ProposedTaskNode, force bool, opt ...SplitOptions) (*ConfirmResult, error) {
 	if !force && s.HasProgressedWork(requirementID) {
 		return nil, errReplaceNeedsForce
 	}
@@ -293,7 +300,7 @@ func (s *RequirementStore) ConfirmReplace(requirementID string, nodes []model.Pr
 	if err != nil {
 		return nil, err
 	}
-	out, err := s.applyProposal(requirementID, nodes, false, force)
+	out, err := s.applyProposal(requirementID, nodes, false, force, opt...)
 	if err != nil {
 		return nil, err
 	}
@@ -301,7 +308,7 @@ func (s *RequirementStore) ConfirmReplace(requirementID string, nodes []model.Pr
 	return out, nil
 }
 
-func (s *RequirementStore) applyProposal(requirementID string, nodes []model.ProposedTaskNode, expand bool, forceSkipMaxNodes bool) (*ConfirmResult, error) {
+func (s *RequirementStore) applyProposal(requirementID string, nodes []model.ProposedTaskNode, expand bool, forceSkipMaxNodes bool, opt ...SplitOptions) (*ConfirmResult, error) {
 	if s == nil || s.backend == nil {
 		return nil, fmt.Errorf("requirement store not wired")
 	}
@@ -317,7 +324,7 @@ func (s *RequirementStore) applyProposal(requirementID string, nodes []model.Pro
 			if _, err := s.putExpandProposal(requirementID, nodes); err != nil {
 				return nil, err
 			}
-		} else if _, err := s.PutProposal(requirementID, nodes); err != nil {
+		} else if _, err := s.PutProposal(requirementID, nodes, opt...); err != nil {
 			return nil, err
 		}
 	}
@@ -341,6 +348,14 @@ func (s *RequirementStore) applyProposal(requirementID string, nodes []model.Pro
 		}
 	} else {
 		if err := ValidateSplitProposal(r, p); err != nil {
+			return nil, err
+		}
+		// 文档闸门在 confirm 再查一次：提案可能是闸门上线前暂存的，或是人工补完
+		// requirement.md 之前写入的；确认才是真正开票的一刻。已在写入时显式绕过
+		// 的提案不重问（同一个决定只留一次痕）。
+		if p.ACGateSkipped || firstSplitOptions(opt).SkipACGate {
+			s.markACGateSkipped(requirementID)
+		} else if err := s.enforceACGate(r); err != nil {
 			return nil, err
 		}
 		if err := s.validatePackGates(r, p.Nodes, forceSkipMaxNodes); err != nil {
