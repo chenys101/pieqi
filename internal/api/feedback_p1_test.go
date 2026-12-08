@@ -24,7 +24,7 @@ import (
 func setupP1Test(t *testing.T) (*Server, *core.TaskStore, *gin.Engine) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	store, _ := core.NewTaskStore(t.TempDir())
+	store := openTaskStore(t, t.TempDir())
 	bus := core.NewEventBus()
 	hooks := core.NewHookService(0)
 	wm := core.NewWorktreeManager(zap.NewNop(), t.TempDir())

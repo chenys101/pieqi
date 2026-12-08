@@ -22,7 +22,7 @@ func TestAPI_ListSkills(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "my-skill", "SKILL.md"),
 		[]byte("---\nname: my-skill\ndescription: a test skill\n---\n"), 0644)
 
-	store, _ := core.NewTaskStore(t.TempDir())
+	store := openTaskStore(t, t.TempDir())
 	bus := core.NewEventBus()
 	hooks := core.NewHookService(0)
 	wm := core.NewWorktreeManager(zap.NewNop(), t.TempDir())

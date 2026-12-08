@@ -20,7 +20,7 @@ import (
 func setupWSTest(t *testing.T) (*gin.Engine, *core.TaskStore, *core.EventBus) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	store, _ := core.NewTaskStore(t.TempDir())
+	store := openTaskStore(t, t.TempDir())
 	bus := core.NewEventBus()
 	hooks := core.NewHookService(5 * time.Second)
 	wm := core.NewWorktreeManager(zap.NewNop(), t.TempDir())

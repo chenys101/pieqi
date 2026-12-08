@@ -60,7 +60,9 @@ func setupReqAPI(t *testing.T) (*Server, *core.RequirementStore, *core.TaskStore
 	rs.SetTaskStore(store)
 	srv.SetRequirementStore(rs)
 	srv.runner.SetRequirementStore(rs)
-	t.Cleanup(func() { _ = store.Close() })
+	// 不在这里 Close：requirement 用例会真的 Start 任务（publish?materialize / confirm），
+	// 异步轮可能活过测试；闭库会让它在 failTask 里打到 nil backend 而 panic。
+	// 目录由 apiTestTempDir 尽力清理（见 setupAPITest 的同款说明）。
 	return srv, rs, store, r
 }
 

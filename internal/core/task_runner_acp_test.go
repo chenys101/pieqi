@@ -1035,9 +1035,16 @@ func TestRunACP_Resume_SessionLost(t *testing.T) {
 	}
 
 	// 至少两次 Open：resume 失败一次 + 全新成功一次；终态 completed。
+	//
+	// 必须再等 turn 队列空闲：runACP 的顺序是"先 ensureACPSession（Open 计数达标）
+	// 再 runACPTurn→setRunning"。只看 completed+openCount 会在「新会话已开、本轮
+	// 还没 setRunning」的窗口内提前返回，此时状态仍是上一轮的 completed；随后
+	// setRunning 把它改成 running，紧接的断言就随机看到 running（全量下必现、单跑
+	// 多半错过）。idle() 保证本轮 job 已真正跑完，断言读到的终态是稳定的。
 	waitFor(t, 2*time.Second, "session-lost recover completed", func() bool {
 		tt, ok := store.Get(task.ID)
-		return ok && tt != nil && tt.Status == model.TaskCompleted && fake.openCount() >= openBefore+2
+		return ok && tt != nil && tt.Status == model.TaskCompleted && fake.openCount() >= openBefore+2 &&
+			tr.turnQueueFor(task.ID).idle()
 	})
 
 	got := getTask(t, store, task.ID)

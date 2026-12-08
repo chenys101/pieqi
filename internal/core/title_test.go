@@ -1,6 +1,7 @@
 package core
 
 import (
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -105,6 +106,23 @@ func containsAll(s string, subs ...string) bool {
 	return true
 }
 
+// titleTestShell 返回一个可用的 PowerShell 可执行名。
+//
+// 标题兜底用例原本硬编码 pwsh（PowerShell 7），但 Windows 自带的是
+// powershell.exe(5.1)：只装 5.1 的机器上 exec 直接失败，三条标题用例因此超时红。
+// 两者对下面脚本的语义一致（UTF-8 由 [Console]::OutputEncoding 强制），
+// 这里只做"挑一个能用的"，仍然真实 spawn shell、不改变被测路径。
+func titleTestShell(t *testing.T) string {
+	t.Helper()
+	for _, bin := range []string{"pwsh", "powershell.exe"} {
+		if _, err := exec.LookPath(bin); err == nil {
+			return bin
+		}
+	}
+	t.Fatal("找不到 PowerShell（pwsh / powershell.exe），标题兜底用例无法运行")
+	return ""
+}
+
 // observedRunner 构造一个能把日志留下证据的 runner（WARN 及以上）。
 func observedRunner(t *testing.T) (*TaskRunner, *TaskStore, *observer.ObservedLogs) {
 	t.Helper()
@@ -162,7 +180,7 @@ func TestGenerateTitle_SucceedsOverridesHeuristic(t *testing.T) {
 	// 用 shell 冒充 claude：覆盖二进制即可（不依赖本机 claude 装没装、凭据有没有效）。
 	// CREATE_NO_WINDOW 下控制台 API 不可用，pwsh 默认按 OEM(GBK) 写 stdout；
 	// 显式 UTF-8，否则 Go 端读到的标题是乱码（与生产 claude.exe UTF-8 输出无关）。
-	tr.titleClaudeBinary = "pwsh"
+	tr.titleClaudeBinary = titleTestShell(t)
 	tr.titleClaudeArgs = []string{"-NoProfile", "-Command",
 		"[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding; Write-Output '修复会话标题不更新'"}
 
@@ -195,7 +213,7 @@ func TestGenerateTitle_SucceedsOverridesHeuristic(t *testing.T) {
 func TestBackfillTitles(t *testing.T) {
 	tr, store, _ := observedRunner(t)
 	dir := t.TempDir()
-	tr.titleClaudeBinary = "pwsh"
+	tr.titleClaudeBinary = titleTestShell(t)
 	tr.titleClaudeArgs = []string{"-NoProfile", "-Command",
 		"[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding; Write-Output '补齐出来的标题'"}
 
@@ -315,7 +333,7 @@ func TestGenerateTitle_FallsBackWhenAgentPathFails(t *testing.T) {
 	if _, err := store.Update(task.ID, func(x *model.Task) bool { x.Agent = "no-such-agent"; return true }); err != nil {
 		t.Fatal(err)
 	}
-	tr.titleClaudeBinary = "pwsh"
+	tr.titleClaudeBinary = titleTestShell(t)
 	tr.titleClaudeArgs = []string{"-NoProfile", "-Command",
 		"[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding; Write-Output '兜底生成的标题'"}
 

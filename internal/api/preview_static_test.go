@@ -49,7 +49,7 @@ func setupStaticPreviewTest(t *testing.T) (*Server, *gin.Engine, *core.EventBus,
 		t.Fatal(err)
 	}
 
-	store, _ := core.NewTaskStore(t.TempDir())
+	store := openTaskStore(t, t.TempDir())
 	bus := core.NewEventBus()
 	hooks := core.NewHookService(0)
 	wm := core.NewWorktreeManager(zap.NewNop(), t.TempDir())
@@ -181,7 +181,7 @@ func setupPreviewTestWithFiles(t *testing.T, files map[string]string) (*Server, 
 		}
 	}
 
-	store, _ := core.NewTaskStore(t.TempDir())
+	store := openTaskStore(t, t.TempDir())
 	bus := core.NewEventBus()
 	hooks := core.NewHookService(0)
 	wm := core.NewWorktreeManager(zap.NewNop(), t.TempDir())

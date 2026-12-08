@@ -12,7 +12,7 @@ import (
 )
 
 func TestCachedFileChanges_ReusesUntilEventsChange(t *testing.T) {
-	store, _ := core.NewTaskStore(t.TempDir())
+	store := openTaskStore(t, t.TempDir())
 	bus := core.NewEventBus()
 	hooks := core.NewHookService(0)
 	wm := core.NewWorktreeManager(zap.NewNop(), t.TempDir())

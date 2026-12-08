@@ -36,10 +36,7 @@ func newAttachmentFixture(t *testing.T) attachFixture {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	dir := t.TempDir()
-	store, err := core.NewTaskStore(filepath.Join(dir, "tasks"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := openTaskStore(t, filepath.Join(dir, "tasks"))
 	att := core.NewAttachmentStore(filepath.Join(dir, "attachments"))
 	store.SetAttachments(att, zap.NewNop())
 

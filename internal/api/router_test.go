@@ -36,9 +36,31 @@ func apiTestTempDir(t *testing.T) string {
 	return dir
 }
 
+// openTaskStore 打开任务库，并把 Close 挂到 t.Cleanup。
+//
+// 为什么必须关：Windows 上 SQLite 连接未 Close 会一直持有 pieqi.db 句柄，
+// t.TempDir 结束时的 RemoveAll 随即报 "being used by another process" ——
+// 历史红里 internal/api 的 26 条全是这个清理缺陷，与被测逻辑无关。
+// 注册顺序上，t.TempDir() 先登记删目录、这里后登记 Close，t.Cleanup 后进先出，
+// 所以连接一定先关、目录再删。
+func openTaskStore(t *testing.T, dir string, interrupted ...string) *core.TaskStore {
+	t.Helper()
+	store, err := core.NewTaskStore(dir, interrupted...)
+	if err != nil {
+		t.Fatalf("new task store %s: %v", dir, err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	return store
+}
+
 func setupAPITest(t *testing.T) (*Server, *core.TaskStore, *gin.Engine) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
+	// 这里**刻意不用 openTaskStore**：requirement 用例会经 publish?materialize / confirm
+	// 真的 Start 任务，异步轮在测试结束后仍可能在跑；此时若 Close 掉库，
+	// failTask 的 startPlannedTasks → store.ActivatePlanned 就会打在 nil backend 上 panic。
+	// 目录用 apiTestTempDir（清理尽力而为）而不是 t.TempDir（清理失败即 FAIL），
+	// 与"不关库"配套，避免把窗口期的后台轮变成测试失败。
 	store, _ := core.NewTaskStore(apiTestTempDir(t))
 	bus := core.NewEventBus()
 	hooks := core.NewHookService(5 * time.Second)
@@ -270,7 +292,7 @@ func TestAPI_ListTasks_RequirementIDFilter(t *testing.T) {
 
 func TestAPI_AuthMiddleware(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	store, _ := core.NewTaskStore(t.TempDir())
+	store := openTaskStore(t, t.TempDir())
 	bus := core.NewEventBus()
 	hooks := core.NewHookService(5 * time.Second)
 	wm := core.NewWorktreeManager(zap.NewNop(), t.TempDir())
@@ -361,7 +383,7 @@ func mustNewBindingStore(t *testing.T) *auth.BindingStore {
 
 func TestAPI_AuthRoutesRegistered(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	store, _ := core.NewTaskStore(t.TempDir())
+	store := openTaskStore(t, t.TempDir())
 	bus := core.NewEventBus()
 	hooks := core.NewHookService(5 * time.Second)
 	wm := core.NewWorktreeManager(zap.NewNop(), t.TempDir())

@@ -29,7 +29,7 @@ const localPNG = "\x89PNG\r\n\x1a\n-fake-bytes"
 func setupLocalImageTest(t *testing.T) (*gin.Engine, *model.Task, string, string) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	store, _ := core.NewTaskStore(t.TempDir())
+	store := openTaskStore(t, t.TempDir())
 	bus := core.NewEventBus()
 	hooks := core.NewHookService(0)
 	wm := core.NewWorktreeManager(zap.NewNop(), t.TempDir())

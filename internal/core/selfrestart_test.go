@@ -733,6 +733,10 @@ func TestWaitAfterRelease_RollsBackAndKeepsServing(t *testing.T) {
 	sr := NewSelfRestart(execPath, dir, dir, func(msg string, kv ...any) {
 		logs = append(logs, fmt.Sprintf("%s %v", msg, kv))
 	})
+	// 本用例模拟的是**换版重启**（磁盘上已有 .old），必须置 swapped。
+	// 不置的话产品会走"只重启、没换过二进制、不回滚"的合法分支，
+	// 而这条分支恰好是本用例要排除的对象（见 selfrestart.go shouldExitAfterRelease）。
+	sr.swapped = true
 	sr.readyTimeout = 300 * time.Millisecond // 新实例不会报到
 
 	rebound := make(chan struct{}, 1)

@@ -52,7 +52,7 @@ func setupArtifactTest(t *testing.T) (*Server, *gin.Engine, *model.Task) {
 		}
 	}
 
-	store, _ := core.NewTaskStore(t.TempDir())
+	store := openTaskStore(t, t.TempDir())
 	bus := core.NewEventBus()
 	hooks := core.NewHookService(0)
 	wm := core.NewWorktreeManager(zap.NewNop(), t.TempDir())
