@@ -1,0 +1,349 @@
+#!/usr/bin/env node
+// AC 验法块闸门：读 requirement.md，逐条判「有没有验法块 / 块能不能执行」。
+//
+// 为什么在产品脚本目录而不是 web/e2e：
+//   这个解析器被**运行时**调用（Go 在 PutProposal 里 exec node 跑它），不是只给
+//   审计器用。产品依赖测试目录是反向依赖，一次目录清理就会让闸门静默失效。
+//
+// 用法：
+//   node web/scripts/ac-gate.mjs <requirement.md> [--json]   # 文件
+//   node web/scripts/ac-gate.mjs --stdin [--json]            # 从 stdin 读全文（Go 用这个）
+//
+// --stdin 一定输出 JSON（Go 要解析 stdout）；文件模式默认输出表格。
+// 退出码：0 = 全部通过；1 = 有 AC 不合格；2 = 用法错误 / 读不到输入。
+//
+// 判据只有两条：
+//   1. AC 下有没有验法块（缺块 = 规则1 缺 assert）；
+//   2. 有块时 reach / probe / assert 是否齐、probe 能不能解析、assert 能不能求值。
+// 动态档（真命中元素、改前必须红）不在本文件，见 web/e2e/ac-audit。
+
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+// ── 解析 ────────────────────────────────────────────────────────────────────
+//
+// 固定格式（每条 AC 下，缩进两格；块前留一个空行 —— 导入器会把紧邻 AC 的
+// 非空续行并进正文，空行是零 Go 改动的隔离）：
+//
+//   - **AC-5.3** 一句话。
+//
+//     - 验法：`e2e/layout/fixture.spec.ts` @375
+//     - reach：`/__e2e/requirement/b42c84c7?v=session`
+//     - probe：`.cvtabs`、`.cvtabs > .stages`
+//     - assert：`cvtabs.scrollWidth <= cvtabs.clientWidth`
+//
+// 多帧 / 多视口：`；` 分隔 step；验法里的 `@375` / `@1264` / `@1440` 生成视口。
+// 只有这四个键会被认；格式说明见 docs/notes/ssdd-chapters.md「AC 验法块」。
+
+const AC_LINE = /^[-*]\s+\*\*(AC-\d+\.\d+)\*\*\s*(.*)$/
+const UC_LINE = /^###\s+(UC-\d+)\s*(.*)$/
+const KEY_LINE = /^\s+[-*]\s*(验法|reach|probe|assert)\s*[：:]\s*(.*)$/
+
+const VIEWPORTS = { 375: 667, 1264: 625, 1440: 900 }
+
+/** 去掉行内代码反引号（导入器同样剥反引号，这里保持同一个可读形态）。 */
+function stripCode(s) {
+  return s.replace(/`([^`]*)`/g, '$1').trim()
+}
+
+function viewportOf(width) {
+  return { width, height: VIEWPORTS[width] ?? 900 }
+}
+
+/** 从验法文本推导 kind：spec 文件 = e2e；人验词 = human；其余按源码路径。 */
+export function kindOf(verifier = '') {
+  if (/\.spec\.[cm]?[jt]sx?/.test(verifier)) return 'e2e'
+  if (/人验|真机|人工/.test(verifier)) return 'human'
+  if (verifier) return 'static'
+  return ''
+}
+
+/**
+ * 解析 requirement.md 里的 AC 与验法块。
+ * 返回 [{ id, text, block: null | { verifier, viewports, reach[], probe[][], assert[] } }]
+ */
+export function parseAcBlocks(md) {
+  const out = []
+  let cur = null
+  const flush = () => {
+    if (cur) out.push(cur)
+    cur = null
+  }
+
+  const ensureBlock = () => {
+    if (!cur.block) cur.block = { verifier: '', viewports: [], reach: [], probe: [], assert: [] }
+    return cur.block
+  }
+
+  for (const raw of md.split('\n')) {
+    const line = raw.replace(/\r$/, '')
+    const trimmed = line.trim()
+
+    if (UC_LINE.test(trimmed)) {
+      flush()
+      continue
+    }
+    const ac = AC_LINE.exec(trimmed)
+    if (ac) {
+      flush()
+      cur = { id: ac[1], text: stripCode(ac[2]), block: null }
+      continue
+    }
+    const key = KEY_LINE.exec(line)
+    if (!key || !cur) continue
+
+    const block = ensureBlock()
+    const value = stripCode(key[2])
+    switch (key[1]) {
+      case '验法':
+        block.verifier = value
+        block.viewports = [...value.matchAll(/@(\d{3,4})\b/g)].map((m) => Number(m[1]))
+        break
+      case 'reach':
+        block.reach = value.split('；').map((s) => s.trim()).filter(Boolean)
+        break
+      case 'probe':
+        block.probe = value
+          .split('；')
+          .map((group) => group.split('、').map((s) => s.trim()).filter(Boolean))
+          .filter((group) => group.length > 0)
+        break
+      case 'assert':
+        block.assert = value.split('；').map((s) => s.trim()).filter(Boolean)
+        break
+    }
+  }
+  flush()
+  return out
+}
+
+/** 验法块 → 审计器的 steps（不是每条 AC 都有块；无块返回空数组）。 */
+export function stepsFromBlock(block) {
+  if (!block) return []
+  const reaches = block.reach ?? []
+  const probes = block.probe ?? []
+  const asserts = block.assert ?? []
+  const count = Math.max(reaches.length, probes.length, asserts.length, 1)
+  const viewports = (block.viewports ?? []).map(viewportOf)
+
+  const build = (i, viewport) => {
+    const step = {
+      reach: reaches[i] ?? reaches[0] ?? '',
+      probe: probes[i] ?? probes[0] ?? [],
+      assert: asserts[i] ?? asserts[0] ?? '',
+    }
+    if (viewport) step.viewport = viewport
+    return step
+  }
+
+  // 单 step + 多视口：同一套观测在多个宽度各量一次。
+  if (count === 1 && viewports.length > 1) return viewports.map((vp) => build(0, vp))
+  // 多 step + 单视口：视口对所有 step 生效；多视口按序对齐。
+  const vpAt = (i) => viewports[i] ?? (viewports.length === 1 ? viewports[0] : undefined)
+  return Array.from({ length: count }, (_, i) => build(i, vpAt(i)))
+}
+
+/** 一条 AC → 静态档条目。块缺失时不在这里判，交给调用方报「规则1 缺 assert」。 */
+export function entryFromAc(ac, fallback = {}) {
+  const block = ac.block
+  return {
+    id: ac.id,
+    text: ac.text || fallback.text || '',
+    kind: kindOf(block?.verifier) || fallback.kind || 'e2e',
+    viewport: fallback.viewport,
+    steps: stepsFromBlock(block),
+    verifier: block?.verifier ?? '',
+    preRed: fallback.preRed ?? 'unproven',
+    evidence: fallback.evidence ?? 'none',
+    source: 'md',
+  }
+}
+
+/** 把文档里的验法块合进既有声明表：块优先，未被块覆盖的条目保持原样。 */
+export function mergeBlocks(manifest, acs) {
+  const byId = new Map(acs.map((ac) => [ac.id, ac]))
+  return manifest.map((entry) => {
+    const ac = byId.get(entry.id)
+    if (!ac?.block) return { ...entry, source: 'manifest' }
+    const fromMd = entryFromAc(ac, entry)
+    return { ...entry, steps: fromMd.steps, verifier: fromMd.verifier, source: 'md' }
+  })
+}
+
+export const MISSING_BLOCK = '规则1 缺 assert：AC 下没有验法块（验法 / reach / probe / assert）'
+
+// ── 规则 1~4（只解析，不执行） ───────────────────────────────────────────────
+
+const KINDS = new Set(['e2e', 'static', 'human'])
+const NATURAL = /[\u4e00-\u9fff，。；：！？、]/
+const SELECTOR_OK = /^[.#\[\]="'>+~*:a-zA-Z0-9_\-\\\s(),^$|]+$/
+const PATH_OK = /^[\w./\\-]+$/
+const PSEUDO = /::(before|after)\b/
+const GEOMETRY = /scrollWidth|getBoundingClientRect/
+
+const HTML_TAGS = new Set([
+  'html', 'body', 'button', 'input', 'textarea', 'select', 'option', 'label',
+  'div', 'span', 'a', 'img', 'svg', 'table', 'tr', 'td', 'th', 'ul', 'ol', 'li',
+  'section', 'article', 'header', 'footer', 'main', 'nav', 'form', 'p', 'h1',
+  'h2', 'h3', 'h4', 'h5', 'h6', 'code', 'pre', 'details', 'summary',
+])
+
+function isSelectorLike(sel) {
+  if (typeof sel !== 'string') return false
+  const s = sel.trim()
+  if (!s || NATURAL.test(s)) return false
+  if (s === 'document.documentElement' || s === 'document.body') return true
+  if (HTML_TAGS.has(s)) return true
+  // 自然语言（"the summary text"）没有 . # [ : > 等选择器记号；有记号才认。
+  return /[.#\[:>+~*]/.test(s) && SELECTOR_OK.test(s)
+}
+
+function isPathLike(probe) {
+  if (typeof probe !== 'string') return false
+  const s = probe.trim()
+  return !!s && !NATURAL.test(s) && PATH_OK.test(s) && /[./\\]/.test(s)
+}
+
+function parseableAssert(expr) {
+  try {
+    // 只构造函数体，不调用；SyntaxError 即不可求值。
+    // eslint-disable-next-line no-new-func
+    new Function(`return (${expr})`)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function stepsOf(entry) {
+  if (Array.isArray(entry.steps) && entry.steps.length) return entry.steps
+  return [{ reach: entry.reach, probe: entry.probe, assert: entry.assert }]
+}
+
+export function auditStaticEntry(entry) {
+  const violations = []
+
+  if (!KINDS.has(entry.kind)) {
+    violations.push('规则1 结构不完整：kind 缺失或不是 e2e/static/human')
+  }
+
+  for (const [i, step] of stepsOf(entry).entries()) {
+    const where = stepsOf(entry).length > 1 ? `step[${i}] ` : ''
+
+    if (!step.reach || (Array.isArray(step.reach) && step.reach.length === 0)) {
+      violations.push(`规则1 结构不完整：${where}reach 为空`)
+    }
+    if (!Array.isArray(step.probe) || step.probe.length === 0) {
+      violations.push(`规则1 结构不完整：${where}probe 为空`)
+    }
+    if (typeof step.assert !== 'string' || !step.assert.trim()) {
+      violations.push(`规则1 结构不完整：${where}assert 为空`)
+    }
+
+    for (const probe of step.probe ?? []) {
+      const ok = entry.kind === 'static' ? isPathLike(probe) : isSelectorLike(probe)
+      if (!ok) {
+        violations.push(`规则2 probe 声明不可解析（${entry.kind}）：${probe}`)
+      }
+    }
+
+    const hasPseudo = (step.probe ?? []).some((p) => PSEUDO.test(p))
+    if (hasPseudo && !GEOMETRY.test(step.assert ?? '')) {
+      violations.push(
+        `规则3 伪元素未配几何：probe 含 ::before/::after，assert 无 scrollWidth/getBoundingClientRect`,
+      )
+    }
+
+    if (typeof step.assert === 'string' && step.assert.trim() && !parseableAssert(step.assert)) {
+      violations.push(`规则4 assert 不可求值：${step.assert}`)
+    }
+  }
+
+  return { pass: violations.length === 0, violations }
+}
+
+// ── 文档全文 → 逐条结论（闸门与 CLI 共用） ──────────────────────────────────
+
+/**
+ * @returns {{ acs: number, static: Array<{id: string, pass: boolean, violations: string[]}>, ok: boolean }}
+ */
+export function auditMarkdown(md) {
+  const acs = parseAcBlocks(md)
+  const rows = acs.map((ac) => {
+    if (!ac.block) return { id: ac.id, pass: false, violations: [MISSING_BLOCK] }
+    return { id: ac.id, ...auditStaticEntry(entryFromAc(ac)) }
+  })
+  return { acs: acs.length, static: rows, ok: rows.every((r) => r.pass) }
+}
+
+// ── CLI ─────────────────────────────────────────────────────────────────────
+
+function usage() {
+  return [
+    '用法：node web/scripts/ac-gate.mjs <requirement.md> [--json]',
+    '      node web/scripts/ac-gate.mjs --stdin [--json]',
+  ].join('\n')
+}
+
+function printTable(source, report) {
+  console.log(`文档：${source}（${report.acs} 条 AC）`)
+  console.log('| AC 编号 | 静态 | 违反规则 |')
+  console.log('|---|---|---|')
+  for (const r of report.static) {
+    console.log(`| ${r.id} | ${r.pass ? 'pass' : 'fail'} | ${r.violations.join('；') || '—'} |`)
+  }
+  const failed = report.static.filter((r) => !r.pass)
+  console.log(
+    `\n静态闸门：${report.static.length - failed.length} pass / ${failed.length} fail` +
+      (failed.length ? `（${failed.map((r) => r.id).join(', ')}）` : ''),
+  )
+}
+
+function main(argv) {
+  const json = argv.includes('--json')
+  const stdin = argv.includes('--stdin')
+  const file = argv.find((a) => !a.startsWith('--'))
+
+  if (stdin && file) {
+    console.error(usage())
+    return 2
+  }
+
+  let source = 'stdin'
+  let md = ''
+  if (stdin) {
+    try {
+      md = readFileSync(0, 'utf8')
+    } catch (err) {
+      console.error(`读 stdin 失败：${err.message}`)
+      return 2
+    }
+  } else {
+    if (!file) {
+      console.error(usage())
+      return 2
+    }
+    source = file
+    try {
+      md = readFileSync(resolve(process.cwd(), file), 'utf8')
+    } catch (err) {
+      console.error(`读不到 ${file}：${err.message}`)
+      return 2
+    }
+  }
+
+  const report = auditMarkdown(md)
+  // --stdin 恒输出 JSON：Go 只解析 stdout，不靠退出码区分「不合格」与「校验器坏了」。
+  if (json || stdin) {
+    console.log(JSON.stringify({ source, ...report }, null, 2))
+  } else {
+    printTable(source, report)
+  }
+  return report.ok ? 0 : 1
+}
+
+// 被 import 时不跑 CLI（selftest 直接引用上面的函数）。
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.exit(main(process.argv.slice(2)))
+}

@@ -193,7 +193,7 @@ AC 等于「不知道谁会用、什么时候触发」，验收期无法判断�
 **块前空行不是排版偏好**：Go 的 `ParseRequirementACs` 会把紧邻 AC 的非空续行并进
 正文。空行让块停在 `AcceptanceItem.Text` 之外 —— 这是零 Go 改动的隔离。
 
-**静态解析器认哪些键**：`web/e2e/ac-audit/md.mjs` 只认上表四个键（`：` / `:` 均可）。
+**静态解析器认哪些键**：`web/scripts/ac-gate.mjs` 只认上表四个键（`：` / `:` 均可）。
 拆票闸门是 `npm run audit:ac:md -- <requirement.md>`：文档是唯一来源，**没有这块的
 AC 按「规则1 缺 assert」拦**；块在但缺 `reach` / `probe` / `assert` 同样拦。存量回扫
 用 `npm run audit:ac`（声明表兜底 + 块优先），不会因为历史的 26 条没写块被误判成缺失。

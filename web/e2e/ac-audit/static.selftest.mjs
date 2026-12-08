@@ -5,7 +5,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { auditStaticEntry, verdictOf } from './static.mjs'
-import { entryFromAc, parseAcBlocks, stepsFromBlock, MISSING_BLOCK } from './md.mjs'
+import { entryFromAc, parseAcBlocks, stepsFromBlock, MISSING_BLOCK } from '../../scripts/ac-gate.mjs'
 
 const base = {
   id: 'T-1',
