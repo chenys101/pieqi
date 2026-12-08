@@ -131,3 +131,83 @@ func TestReadTextFile_RejectsOutsideWorkDir(t *testing.T) {
 		t.Logf("err=%v", err)
 	}
 }
+
+// TestReadTextFile_NormalizesCRLFToLF 回归（2026-12-08 codebuddy Edit 全失败）：
+// Windows 文件是 CRLF，而 codebuddy 的 Edit 用精确 indexOf 匹配模型给的 LF old_string
+// ⇒ 按原样返回时每个 Edit 都报 "old_string does not appear in the file"。
+// 代读必须把行尾折成 LF。
+func TestReadTextFile_NormalizesCRLFToLF(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "crlf.go")
+	if err := os.WriteFile(path, []byte("type A struct {\r\n\tX int\r\n}\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := NewACPAgent(config.ACPConfig{AgentType: "codebuddy"}, nil)
+	a.workDir = dir
+
+	resp, err := a.ReadTextFile(context.Background(), acp.ReadTextFileRequest{Path: path})
+	if err != nil {
+		t.Fatalf("ReadTextFile: %v", err)
+	}
+	if strings.Contains(resp.Content, "\r") {
+		t.Fatalf("content still has CR: %q", resp.Content)
+	}
+	// 模型实际给出的 old_string 形态：LF + tab 缩进，必须能直接命中。
+	want := "type A struct {\n\tX int\n}"
+	if !strings.Contains(resp.Content, want) {
+		t.Fatalf("content=%q 不含 %q", resp.Content, want)
+	}
+}
+
+// TestWriteTextFile_RestoresCRLF 读归一化后 agent 写回的是 LF，
+// 落盘必须按原文件风格还原成 CRLF —— 否则一次 Edit 翻转整文件行尾，
+// .bat/.ps1 会坏、非 git 文件多出一整片无关 diff。
+func TestWriteTextFile_RestoresCRLF(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "run.bat")
+	if err := os.WriteFile(path, []byte("@echo off\r\necho hi\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := NewACPAgent(config.ACPConfig{AgentType: "codebuddy"}, nil)
+	a.workDir = dir
+
+	// 模拟 Edit 的 read-modify-write：读回来是 LF，改一行，写回。
+	resp, err := a.ReadTextFile(context.Background(), acp.ReadTextFileRequest{Path: path})
+	if err != nil {
+		t.Fatalf("ReadTextFile: %v", err)
+	}
+	edited := strings.Replace(resp.Content, "echo hi", "echo bye", 1)
+	if _, err := a.WriteTextFile(context.Background(), acp.WriteTextFileRequest{Path: path, Content: edited}); err != nil {
+		t.Fatalf("WriteTextFile: %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(raw), "@echo off\r\necho bye\r\n"; got != want {
+		t.Fatalf("disk=%q want %q", got, want)
+	}
+}
+
+// TestWriteTextFile_KeepsLFForLFSource 源文件本来就是 LF 时不得改成 CRLF
+// （Linux/macOS 仓库、以及 git 已归一化的文件）。
+func TestWriteTextFile_KeepsLFForLFSource(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lf.go")
+	if err := os.WriteFile(path, []byte("a\nb\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := NewACPAgent(config.ACPConfig{AgentType: "codebuddy"}, nil)
+	a.workDir = dir
+
+	if _, err := a.WriteTextFile(context.Background(), acp.WriteTextFileRequest{Path: path, Content: "a\nc\n"}); err != nil {
+		t.Fatalf("WriteTextFile: %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != "a\nc\n" {
+		t.Fatalf("disk=%q want LF only", string(raw))
+	}
+}

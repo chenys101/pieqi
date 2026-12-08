@@ -2280,6 +2280,13 @@ func (a *ACPAgent) RequestPermission(ctx context.Context, params acp.RequestPerm
 //
 // 握手已声明 Fs.ReadTextFile=true；若仍返回不支持，codebuddy / Cursor 等走
 // client FS 的 Read 会直接 Internal error。路径必须落在 workDir 内（含 workDir 本身）。
+//
+// ★ 行尾归一化（CRLF → LF，2026-12-08）：codebuddy 的 Edit 是
+// `readTextFile → 精确 indexOf(old_string) → writeTextFile` 三步，匹配器**不做任何
+// 行尾宽容**（dist/codebuddy.js 的 applyTextReplacementWithLocation 直接 indexOf）；
+// 而模型给出的 old_string 恒为 LF。Windows 上文件普遍是 CRLF ⇒ 按原样返回时
+// 每个 Edit 都必然命中 "The provided `old_string` does not appear in the file"。
+// 归一化只影响 agent 看到的文本，磁盘行尾由 WriteTextFile 按原风格还原。
 func (a *ACPAgent) ReadTextFile(ctx context.Context, params acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
 	_ = ctx
 	path, err := a.resolveSessionPath(params.Path)
@@ -2290,7 +2297,7 @@ func (a *ACPAgent) ReadTextFile(ctx context.Context, params acp.ReadTextFileRequ
 	if err != nil {
 		return acp.ReadTextFileResponse{}, fmt.Errorf("acp: read %s: %w", path, err)
 	}
-	content := string(b)
+	content := normalizeLineEndings(string(b))
 	if params.Line != nil || params.Limit != nil {
 		content = sliceTextLines(content, params.Line, params.Limit)
 	}
@@ -2302,6 +2309,9 @@ func (a *ACPAgent) ReadTextFile(ctx context.Context, params acp.ReadTextFileRequ
 // 握手已声明 Fs.WriteTextFile=true。codebuddy 的 Write 工具经 client FS 落盘；
 // 旧 stub 返回 ErrNotSupported ⇒ 时间线上 Write 全是 "Internal error"，真实写入被迫改走 Bash，
 // 反馈面板 FileChange 也跟着空（Bash 不纳入派生）。路径同样锁在 workDir 内。
+//
+// 落盘前按原文件行尾风格还原（见 restoreLineEndings）：读侧把 CRLF 折成 LF 给 agent，
+// 写侧必须折回去，否则一次 Edit 就把整文件行尾翻成 LF。
 func (a *ACPAgent) WriteTextFile(ctx context.Context, params acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
 	_ = ctx
 	path, err := a.resolveSessionPath(params.Path)
@@ -2313,14 +2323,49 @@ func (a *ACPAgent) WriteTextFile(ctx context.Context, params acp.WriteTextFileRe
 			return acp.WriteTextFileResponse{}, fmt.Errorf("acp: mkdir %s: %w", dir, err)
 		}
 	}
-	if err := os.WriteFile(path, []byte(params.Content), 0o644); err != nil {
+	content := restoreLineEndings(path, params.Content)
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		return acp.WriteTextFileResponse{}, fmt.Errorf("acp: write %s: %w", path, err)
 	}
 	a.logger.Debug("acp writeTextFile",
 		zap.String("path", path),
-		zap.Int("bytes", len(params.Content)),
+		zap.Int("bytes", len(content)),
 	)
 	return acp.WriteTextFileResponse{}, nil
+}
+
+// normalizeLineEndings 把 CRLF 折成 LF：交给 agent 的文本视图统一为 LF。
+// 单独成函数是为了让「读归一化 / 写还原」这对动作在测试里能各自钉住。
+func normalizeLineEndings(s string) string {
+	if !strings.Contains(s, "\r") {
+		return s
+	}
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	return strings.ReplaceAll(s, "\r", "\n")
+}
+
+// restoreLineEndings 在落盘前把 LF 还原成目标文件原有的行尾风格。
+//
+// 为什么需要它：ReadTextFile 把 CRLF 归一化成 LF 交给 agent，agent 改完写回的是
+// 纯 LF；若直接落盘，一次 Edit 就会把整个文件的行尾翻转 —— .bat / .ps1 会真的坏掉，
+// 非 git 管理的文件也会多出一整片无关 diff。判据只看"原文件是否 CRLF 风格"：
+//   - 原文件含 CRLF 且新内容不含 \r ⇒ 全部还原成 CRLF（含混行尾文件，统一到 CRLF）；
+//   - 原文件不存在（新建）或本来就是 LF ⇒ 原样写入，不做任何改写。
+//
+// 新内容里**已经**含 \r 时不动：那是 agent 自己按原样保留的行尾（它可能只改了部分行），
+// 再转一遍会得到 \r\r\n。
+func restoreLineEndings(path, content string) string {
+	if strings.Contains(content, "\r") {
+		return content
+	}
+	existing, err := os.ReadFile(path)
+	if err != nil {
+		return content
+	}
+	if !strings.Contains(string(existing), "\r\n") {
+		return content
+	}
+	return strings.ReplaceAll(content, "\n", "\r\n")
 }
 
 // resolveSessionPath 把 agent 给的路径规范成绝对路径，并拒绝逃出 workDir。

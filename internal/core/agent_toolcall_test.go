@@ -461,6 +461,47 @@ func TestMergeToolUseIntoTask_EmptyObjectGetsPath(t *testing.T) {
 	}
 }
 
+// TestMergeToolUseIntoTask_StreamingHalfPathGetsReplaced 回归（2026-12-08 codebuddy Edit）：
+// agent 流式推入参，同一 ToolCallID 先来 {"file_path":"d"}、后来完整版。
+// 旧判据见"已有路径"就拒覆盖 ⇒ 时间线上 Edit 路径是个字母、没有 diff、
+// DeriveFileChanges 认不出文件（反馈面板本轮变化为空）。半截分片必须被完整版替换。
+func TestMergeToolUseIntoTask_StreamingHalfPathGetsReplaced(t *testing.T) {
+	full := json.RawMessage(`{"file_path":"d:\\code\\go\\sta\\cmd\\datahub\\config.go","old_string":"type A struct {}","new_string":"type A struct { X int }"}`)
+	tt := &model.Task{
+		Events: []model.TaskEvent{
+			{Type: model.EventToolUse, ToolName: "Edit `d`", ToolUseID: "c9", Input: json.RawMessage(`{"file_path":"d"}`)},
+		},
+	}
+	if !mergeToolUseIntoTask(tt, agent.ToolCallUpdateInfo{
+		ToolCallID: "c9", Title: "Edit `d:\\code\\go\\sta\\cmd\\datahub\\config.go`", RawInput: full, IsNew: true,
+	}) {
+		t.Fatal("merge should succeed")
+	}
+	if got := toolInputPath(tt.Events[0].Input); !strings.HasSuffix(strings.ToLower(got), "cmd/datahub/config.go") {
+		t.Fatalf("path=%q, want full config.go (input=%s)", got, tt.Events[0].Input)
+	}
+	if !strings.Contains(string(tt.Events[0].Input), "old_string") {
+		t.Fatalf("input lost old_string: %s", tt.Events[0].Input)
+	}
+}
+
+// TestMergeToolUseIntoTask_CompleteInputNotOverwritten 反向守门：
+// 已完整的权威入参不能被后来的摘要/短入参冲掉（"不覆盖权威入参"原则不能破）。
+func TestMergeToolUseIntoTask_CompleteInputNotOverwritten(t *testing.T) {
+	complete := json.RawMessage(`{"file_path":"d:\\code\\go\\sta\\a.go","old_string":"x","new_string":"y"}`)
+	tt := &model.Task{
+		Events: []model.TaskEvent{
+			{Type: model.EventToolUse, ToolName: "Edit", ToolUseID: "c10", Input: complete},
+		},
+	}
+	mergeToolUseIntoTask(tt, agent.ToolCallUpdateInfo{
+		ToolCallID: "c10", RawInput: json.RawMessage(`{"file_path":"d:\\code\\go\\sta\\b.go"}`), IsNew: true,
+	})
+	if got := string(tt.Events[0].Input); got != string(complete) {
+		t.Fatalf("authoritative input overwritten: %s", got)
+	}
+}
+
 // TestWireToolCall_WatchdogAfterApproveSynthesizes：批准后丢 tool_call_update → ≤T 合成
 // error tool_result（稳定文案）；不得事件仍悬挂。
 func TestWireToolCall_WatchdogAfterApproveSynthesizes(t *testing.T) {

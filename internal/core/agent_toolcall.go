@@ -21,6 +21,7 @@ package core
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -429,7 +430,8 @@ func (sink imageSink) saveImages(images []agent.ImageInput) []model.TaskImage {
 //
 // 判据（全部满足才合并）：
 //   - 已有同 ToolCallID 的 tool_use 事件；
-//   - 已有那条**入参或工具名是空的**（已完整的说明它才是权威的那条，不能覆盖）；
+//   - 已有那条**入参或工具名是空的**，**或入参只是流式分片的半截**（见
+//     toolUseInputSupersededBy；已完整的说明它才是权威的那条，不能覆盖）；
 //   - 这次带来的入参/工具名**非空**。
 //
 // 为什么必须有这一步（2026-10-21 线上复现）：
@@ -455,6 +457,10 @@ func mergeToolUseIntoTask(t *model.Task, info agent.ToolCallUpdateInfo) bool {
 		// Cursor 常先发 rawInput={} 再在 update 的 locations 里给路径（合成后才有 file_path）；
 		// 旧判据 `len(ev.Input)==0` 会把 `{}` 当成"已有入参"拒绝合并。
 		if len(info.RawInput) > 0 && toolUseInputNeedsPath(ev.Input) && !toolUseInputNeedsPath(info.RawInput) {
+			ev.Input = info.RawInput
+			changed = true
+		} else if len(info.RawInput) > 0 && toolUseInputSupersededBy(ev.Input, info.RawInput) {
+			// 旧入参是流式分片的**半截**（'d' / 'd:\code'），新入参才是完整版：覆盖。
 			ev.Input = info.RawInput
 			changed = true
 		} else if len(ev.Input) == 0 && len(info.RawInput) > 0 {
@@ -483,6 +489,45 @@ func toolUseInputNeedsPath(raw json.RawMessage) bool {
 		return true
 	}
 	return toolInputPath(raw) == ""
+}
+
+// toolUseInputSupersededBy 判断 old 是否是**流式分片的半截入参**、new 才是完整版。
+//
+// 触发场景（2026-12-08 线上 codebuddy Edit）：agent 边生成入参边推 tool_call，
+// 同一个 ToolCallID 会连续收到
+//
+//	{"file_path":"d"} → {"file_path":"d:\\code"} →
+//	{"file_path":"d:\\code\\go\\sta\\cmd\\datahub\\config.go","old_string":"…","new_string":"…"}
+//
+// 第一条已经"有路径"，toolUseInputNeedsPath 判 false ⇒ 旧逻辑拒绝覆盖，事件永远停在
+// {"file_path":"d"}：时间线上 Edit 卡片路径是个字母、没有 diff，DeriveFileChanges 也认不出
+// 改了哪个文件（反馈面板「本轮变化」为空）。判据只认两种**明确更完整**，不做泛化覆盖 ——
+// 已经完整的权威入参不能被后来的摘要冲掉：
+//  1. 路径前缀：old 的路径是 new 路径的**真前缀**（'d' ⊂ 'd:\code\...'），流式分片的指纹；
+//  2. 键超集：old 的每个键在 new 里都存在且值相同，而 new 键更多（补上了 old_string 等）。
+func toolUseInputSupersededBy(oldRaw, newRaw json.RawMessage) bool {
+	if len(oldRaw) == 0 || len(newRaw) == 0 {
+		return false
+	}
+	oldPath, newPath := toolInputPath(oldRaw), toolInputPath(newRaw)
+	if oldPath != "" && newPath != "" && len(newPath) > len(oldPath) &&
+		strings.HasPrefix(strings.ToLower(newPath), strings.ToLower(oldPath)) {
+		return true
+	}
+	var om, nm map[string]any
+	if json.Unmarshal(oldRaw, &om) != nil || json.Unmarshal(newRaw, &nm) != nil {
+		return false
+	}
+	if len(om) == 0 || len(nm) <= len(om) {
+		return false
+	}
+	for k, ov := range om {
+		nv, ok := nm[k]
+		if !ok || !reflect.DeepEqual(ov, nv) {
+			return false
+		}
+	}
+	return true
 }
 
 // attachToolDescription 给已有 tool_use 补上"这条调用是干什么的"（description）。
