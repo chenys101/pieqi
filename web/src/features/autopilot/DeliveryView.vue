@@ -226,11 +226,11 @@ function submitIssue() {
          单独一行而不是塞进 .sum，避免 375 下把结论条撑成两行以上。 -->
     <div class="evsum" aria-label="验证状态">
       <div class="evline">
-        <span class="evst evst-verified">已验证 {{ completion.verification.verified }}</span>
-        <span class="evst evst-unproven">未证 {{ completion.verification.unproven }}</span>
-        <span class="evst evst-exempt">豁免 {{ completion.verification.exempt }}</span>
+        <span class="evst evst-verified">{{ completion.verification.verified }} 已验证</span>
+        <span class="evst evst-unproven">{{ completion.verification.unproven }} 未证</span>
+        <span class="evst evst-exempt">{{ completion.verification.exempt }} 豁免</span>
         <span v-if="completion.verification.blocked" class="evst evst-blocked">
-          拦截 {{ completion.verification.blocked }}
+          {{ completion.verification.blocked }} 拦截
         </span>
       </div>
       <div class="evline evtypes">
