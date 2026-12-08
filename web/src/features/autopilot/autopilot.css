@@ -2328,7 +2328,7 @@ table.ac code,
     display: inline-flex;
     flex: 0 0 100%;
   }
-  /* AC-5.6：为阶段条让出 12px。触控靶仍 ≥44×44（实测见 commit message） */
+  /* AC-5.3：为阶段条让出 12px。触控靶仍 ≥44×44（实测见 commit message） */
   .cvtabs {
     padding: 0 10px;
   }
