@@ -1597,6 +1597,17 @@ function closeMore() {
   if (moreRef.value) moreRef.value.open = false
 }
 
+/**
+ * 「更多」里的文档入口：先收起菜单再开抽屉。
+ * 触发点记成 ⋯ 的 summary —— 菜单项随 details 收起后不可见，焦点还给它等于丢焦点。
+ */
+function openDocFromMore() {
+  const summary = moreRef.value?.querySelector<HTMLElement>('summary') ?? null
+  closeMore()
+  docTrigger.value = summary
+  docDrawer.value = true
+}
+
 /** 规划记录里点「看会话」：那条会话（拆分 / AC 起草）自己的原文页 */
 function openSession(taskId: string) {
   router.push(`/sessions/${taskId}`)
@@ -1662,6 +1673,19 @@ watch(view, () => ensureGitForView())
                 ＋ 新建需求
               </button>
               <button class="mitem" type="button" @click="closeMore(); load()">刷新</button>
+              <!-- 文档与 AC 原来占 tab 行一个按钮，窄屏把阶段摘要挤到屏外（AC-5.3）。
+                   收进「更多」后 tab 行只承担导航，入口仍在且桌面/窄屏同一处。 -->
+              <button
+                class="mitem"
+                type="button"
+                data-testid="auto-doc-open"
+                aria-haspopup="dialog"
+                :aria-expanded="docDrawer"
+                aria-controls="ap-doc-drawer"
+                @click="openDocFromMore()"
+              >
+                需求文档 / 验收标准
+              </button>
             </div>
           </details>
         </span>
@@ -1719,17 +1743,6 @@ watch(view, () => ensureGitForView())
             @click="go(t.key)"
           >
             {{ t.label }}<span v-if="t.tone" class="segdot" :data-tone="t.tone" aria-hidden="true" />
-          </button>
-          <!-- 右栏在窄屏隐藏（它会挤成竖排），入口跟着消失 ⇒ 文档与 AC 够不到。
-               这里补一个窄屏专用入口，桌面仍只由右栏提供，不用两处。 -->
-          <button
-            class="cvside-open"
-            :class="{ 'doc-anywhere': blank }"
-            type="button"
-            aria-label="文档与验收标准"
-            @click="openDocDrawer($event)"
-          >
-            <span aria-hidden="true" style="margin-right: 4px">▤</span>文档
           </button>
           <span v-if="view === 'session' && draft" class="cvconv">
             {{ acStat.all }} 条标准 · {{ acStat.pending }} 条未确认
@@ -2008,6 +2021,7 @@ watch(view, () => ensureGitForView())
     <div
       v-if="docDrawer"
       ref="docDrawerEl"
+      id="ap-doc-drawer"
       class="apdrawer"
       role="dialog"
       aria-modal="true"

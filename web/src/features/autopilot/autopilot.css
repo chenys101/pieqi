@@ -582,7 +582,6 @@ html[data-theme='dark'] .ap {
 .asrow[data-state='defaulted'] .asdot {
   background: var(--text3);
 }
-/* 窄屏专用入口：桌面有右栏，不需要第二个入口（同一条结论不摆两处） */
 /* 说明页的二级导航（会话规范/九项拍板…）：原 27px，是覆盖时漏掉的小靶 */
 .ap-tabs button {
   min-height: 32px;
@@ -595,41 +594,9 @@ html[data-theme='dark'] .ap {
     min-height: 44px;
   }
 }
-.cvside-open {
-  display: none;
-  margin-left: auto;
-  align-self: center;
-  height: 32px;
-  padding: 0 9px;
-  /* !important：这个按钮在 .cvtabs 里会被 tab 的按钮样式压掉（实测 border/bg/color 全被覆盖），
-     而它必须与 tab 视觉上区分开，不能靠运气。 */
-  border: 1px solid var(--border-strong) !important;
-  border-radius: 7px !important;
-  background: var(--inset) !important;
-  font-size: 11.5px !important;
-  font-weight: 600;
-  color: var(--text2) !important;
-  cursor: pointer;
-}
-/* 右栏的隐藏条件是「窄屏 OR blank」，入口的显隐必须跟同一个条件，
-   否则桌面上的空白需求也会丢掉文档入口（复评实测抓到） */
-.cvside-open.doc-anywhere {
-  display: inline-flex;
-  align-items: center;
-  min-height: 32px;
-}
+/* 右栏的隐藏条件是「窄屏 OR blank」，入口现在统一在顶部「更多」里（AC-5.3），
+   不再需要 tab 行内的第二个入口 —— 它会把阶段摘要挤到屏外。 */
 @media (max-width: 820px) {
-  .cvside-open {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    height: 44px;
-    min-width: 44px;
-    padding: 0 10px;
-    /* 390 下 tab 行很挤，不加 nowrap 会变成竖排「文/档」 */
-    white-space: nowrap;
-    flex: 0 0 auto;
-  }
   /* 「12 条标准 · 2 条未确认」在窄屏被裁成「2 条未确」——要么换行要么藏，不能留半句 */
   .cvtabs .cvconv {
     display: none;
@@ -641,7 +608,7 @@ html[data-theme='dark'] .ap {
     align-items: center;
   }
 }
-/* 文档与 AC 抽屉：从右侧滑出，盖住内容但不改布局（tab 里那一格腾给「任务」） */
+/* 文档与 AC 抽屉：从右侧滑出，盖住内容但不改布局（入口在顶部「更多」里） */
 .apdrawer {
   position: fixed;
   inset: 0;
@@ -2362,7 +2329,18 @@ table.ac code,
     flex: 0 0 100%;
   }
   .cvtabs {
-    padding: 0 12px;
+    padding: 0 10px;
+  }
+  /* 四个 tab（≈223）+ 阶段摘要（121.5）+ 左右留白必须落在 365 内。
+     逐项实测后只剩 12px 缺口：留白 12→10、tab 横向 10→9 各让一点，
+     摘要才拿得到 122 → scrollWidth 不再大于 clientWidth（AC-5.3）。 */
+  .cvtabs > .cvtab {
+    padding: 8px 9px;
+  }
+  /* 摘要在窄屏吃掉 tab 之后的剩余宽度；min-width: 0 允许它在极窄时收缩而不是撑破容器。 */
+  .cvtabs > .stages {
+    flex: 1 1 auto;
+    min-width: 0;
   }
   .cvcomposer {
     padding: 8px 11px 10px;
