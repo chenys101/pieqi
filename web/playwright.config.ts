@@ -135,6 +135,20 @@ export default defineConfig({
       use: {},
     },
     {
+      /**
+       * ⑤ AC 审计（静态 + 动态）。**不参与默认 `npm run test:e2e`**：
+       * 它是对 29 条 AC 声明的“可执行性诊断”，不是每次改代码都要跑的产品回归；
+       * 由 `npm run audit:ac` 显式调用。静态档另有 `npm run audit:ac:static`
+       * （不启动浏览器，可接拆票闸门）。
+       */
+      name: 'audit',
+      testDir: './e2e/ac-audit',
+      fullyParallel: false,
+      workers: 1,
+      timeout: 300_000,
+      use: {},
+    },
+    {
       // ② 视觉回归：串行 + 固定数据。截图对并发敏感
       name: 'visual',
       testDir: './e2e/visual',

@@ -22,7 +22,10 @@
     "test:e2e:update-baseline": "node e2e/update-baseline.mjs",
     "test:e2e:update-snapshots": "playwright test --project=visual --update-snapshots",
     "test:e2e:install": "playwright install chromium",
-    "test:e2e:vision": "node e2e/vision.mjs --batch"
+    "test:e2e:vision": "node e2e/vision.mjs --batch",
+    "audit:ac": "node e2e/ac-audit/run.mjs",
+    "audit:ac:static": "node e2e/ac-audit/static-cli.mjs",
+    "audit:ac:test": "node --test e2e/ac-audit/static.selftest.mjs"
   },
   "dependencies": {
     "dompurify": "^3.4.15",
