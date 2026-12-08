@@ -139,6 +139,12 @@ type AcceptanceItem struct {
 	HumanResult string `json:"human_result,omitempty"`
 	// EvidenceRef 命令 + 退出码 + 摘要/日志路径（agent 写，人可改）。P0 人验 pass 也算证据。
 	EvidenceRef string `json:"evidence_ref,omitempty"`
+	// EvidenceKind 证据分级（real | adapted | none，空 = 未分级旧数据）。
+	//
+	// 为什么加：EvidenceRef 非空不等于有证据 —— 演练里 4 条 AC 的字段写的是
+	// 「未证 | 规则7 改前红未证（无原始输出）」，判绿只看「字段非空」就全绿了。
+	// 分级让「有证据」必须过内容判据，而不是写了个占位符就算数。
+	EvidenceKind string `json:"evidence_kind,omitempty"`
 	// UseCase 这条 AC 属于哪个用例（`UC-1 导出对账单` 这种「编号 + 名称」）。
 	//
 	// 为什么要挂来源：AC 是「谁会用到、什么时候触发」的产物。游离的 AC 在验收期
@@ -160,6 +166,17 @@ type AcceptanceItem struct {
 const (
 	ACSourceHuman = "human"
 	ACSourceAgent = "agent"
+)
+
+// 证据分级取值（AcceptanceItem.EvidenceKind）。
+//
+// real：改前红原始输出 + 改后绿；adapted：人验或环境适配说明；none：未证。
+// human 仅在 Outcome 展示时派生（HumanResult=pass），不落盘到条目的 EvidenceKind。
+const (
+	EvidenceKindReal    = "real"
+	EvidenceKindAdapted = "adapted"
+	EvidenceKindNone    = "none"
+	EvidenceKindHuman   = "human"
 )
 
 // IssueSeverity 缺陷严重度；回流分流依据（ADR-0021）。
@@ -214,8 +231,10 @@ type ACOutcome struct {
 	State         ACState  `json:"state"`
 	OpenIssueIDs  []string `json:"open_issue_ids,omitempty"`
 	CoveringTasks []string `json:"covering_tasks,omitempty"`
-	// HasEvidence 人验 pass 或非空 evidence_ref。
+	// HasEvidence 人验 pass，或证据分级为 real（「未证」不算）。
 	HasEvidence bool `json:"has_evidence,omitempty"`
+	// EvidenceKind 证据分级（real | adapted | none | human），供页面展示「凭什么算有证据」。
+	EvidenceKind string `json:"evidence_kind,omitempty"`
 }
 
 // RequirementOutcome 需求级总账（派生，不单独落盘；ADR-0021 §3.5）。

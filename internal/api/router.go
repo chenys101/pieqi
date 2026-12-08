@@ -235,7 +235,7 @@ func (s *Server) Register(r gin.IRouter) {
 		// 重扫已完成非实现票报告结论表 → AC 证据（SQLite；机制上线前跑完的票回溯用）
 		api.POST("/requirements/:id/acceptance/ingest", s.ingestRequirementAcceptanceResults)
 		// 规划会话（主会话）：四章都在这条会话里推进；四份文档落
-		// docs/changes/<需求分支短名>/，且会话本身在需求分支的 worktree 里跑。
+		// docs/changes/<需求分支末两段>/（年月日/短名），且会话本身在需求分支的 worktree 里跑。
 		api.POST("/requirements/:id/session", s.postRequirementSession)
 		api.GET("/requirements/:id/docs", s.getRequirementDocs)
 		api.GET("/requirements/:id/docs/:name", s.getRequirementDoc)

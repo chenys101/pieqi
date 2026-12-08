@@ -10,15 +10,15 @@ import (
 	"pieqi/internal/model"
 )
 
-// TestPlanDocsSlug 目录名取分支末段并清掉文件系统不友好字符。
+// TestPlanDocsSlug 目录名取分支末两段（年月日/短名）并清掉文件系统不友好字符。
 func TestPlanDocsSlug(t *testing.T) {
 	cases := map[string]string{
-		"feature/20261130/sta-v1-0-2": "sta-v1-0-2",
-		"feature/20261130/login":      "login",
+		"feature/20261130/sta-v1-0-2": "20261130/sta-v1-0-2",
+		"feature/20261130/login":      "20261130/login",
 		"main":                        "main",
 		"":                            "unknown",
 		"feature/20261130/":           "unknown",
-		"feature/x/a b":               "a-b",
+		"feature/x/a b":               "x/a-b",
 	}
 	for in, want := range cases {
 		if got := planDocsSlug(in); got != want {
@@ -30,7 +30,7 @@ func TestPlanDocsSlug(t *testing.T) {
 // TestPlanDocsDir_FromBranch 文档目录由分支名派生（不是需求 id）。
 func TestPlanDocsDir_FromBranch(t *testing.T) {
 	r := &model.Requirement{ID: "b42c84c7-1111-2222", IntegrationBranch: "feature/20261130/widget"}
-	if got := PlanDocsDir(r); got != "docs/changes/widget" {
+	if got := PlanDocsDir(r); got != "docs/changes/20261130/widget" {
 		t.Fatalf("got %q", got)
 	}
 	// 没登记分支：目录名退化，但不 panic、不拼出空段。

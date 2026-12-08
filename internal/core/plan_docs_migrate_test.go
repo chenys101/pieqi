@@ -89,7 +89,7 @@ func TestMigratePlanDocsOnBranchChange_RenamesDocsAndWorktree(t *testing.T) {
 		if !d.Exists {
 			t.Fatalf("%s 应存在于新短名下: %+v", d.Name, d)
 		}
-		if !strings.Contains(d.AbsPath, filepath.FromSlash("docs/changes/ofc-1336")) {
+		if !strings.Contains(d.AbsPath, filepath.FromSlash("docs/changes/20261202/ofc-1336")) {
 			t.Fatalf("%s 路径应含新短名: %s", d.Name, d.AbsPath)
 		}
 	}
@@ -118,8 +118,9 @@ func TestMigratePlanDocsOnBranchChange_SameSlugNoop(t *testing.T) {
 
 func TestMigratePlanDocsOnBranchChange_RefusesOverwrite(t *testing.T) {
 	repo := gitInitRepo(t, true)
-	oldDir := filepath.Join(repo, "docs", "changes", "old-slug")
-	newDir := filepath.Join(repo, "docs", "changes", "new-slug")
+	// 落地路径取分支末两段：feature/x/old-slug → docs/changes/x/old-slug。
+	oldDir := filepath.Join(repo, "docs", "changes", "x", "old-slug")
+	newDir := filepath.Join(repo, "docs", "changes", "x", "new-slug")
 	if err := os.MkdirAll(oldDir, 0o755); err != nil {
 		t.Fatal(err)
 	}

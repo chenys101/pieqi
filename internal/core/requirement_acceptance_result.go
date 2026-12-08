@@ -63,7 +63,10 @@ func normalizeAcceptanceResults(in []AcceptanceResultItem) []AcceptanceResultIte
 }
 
 // collectAcceptanceResults 只认报告结论表（docs/ / reports/）。
-func collectAcceptanceResults(t *model.Task) []AcceptanceResultItem {
+//
+// ctx 带当前需求的 id 与文档短名：worktree 里可能躺着别的需求的报告（演练里
+// pieqi-ui 的 29 行审计表盖过本需求的 4 行 test-report），必须按归属过滤。
+func collectAcceptanceResults(t *model.Task, ctx AcceptanceReportContext) []AcceptanceResultItem {
 	if t == nil {
 		return nil
 	}
@@ -74,7 +77,7 @@ func collectAcceptanceResults(t *model.Task) []AcceptanceResultItem {
 	if root == "" {
 		return nil
 	}
-	return ParseAcceptanceReport(root)
+	return ParseAcceptanceReport(root, ctx)
 }
 
 // acceptanceRowRe 报告里的一条结论行：首列是 AC 编号。
@@ -87,6 +90,26 @@ const (
 	reportScanMaxBytes = 1 << 20
 )
 
+// AcceptanceReportContext 报告归属判据：当前需求的 id 与文档短名（分支末两段）。
+//
+// 零值（两个字段都空）不启用归属过滤，沿用「取条数最多」的旧逻辑 —— 既有测试与
+// 历史报告（docs/acceptance/ 那种非 slug 目录、没有归属头）不能被新规则打破。
+type AcceptanceReportContext struct {
+	RequirementID string
+	Slug          string
+}
+
+func (c AcceptanceReportContext) enabled() bool {
+	return strings.TrimSpace(c.RequirementID) != "" || strings.TrimSpace(c.Slug) != ""
+}
+
+var (
+	// 「需求 id：9f408f43-...」——报告头部的归属声明。
+	reportReqIDRe = regexp.MustCompile(`(?i)需求\s*id\s*[:：]\s*([0-9a-f][0-9a-f-]{5,})`)
+	// 「对象：docs/changes/<slug>/requirement.md」——被评审对象路径。
+	reportObjectPathRe = regexp.MustCompile("docs/changes/([^\\s`|，。、）)】]+)")
+)
+
 // ParseAcceptanceReport 在 worktree 的 docs 下找「逐条结论表」并解析。
 //
 // 只认一种写法（写进交付纪律，agent 照抄即可）：
@@ -94,8 +117,18 @@ const (
 //	| AC-2.1 | PASS | go test ./x -run T01 -> ok; elapsed=809ms |
 //
 // 多份文件都有结论表时，取**行数最多的那份**（那才是终验报告，别的可能只是草稿）。
-func ParseAcceptanceReport(root string) []AcceptanceResultItem {
+//
+// 可选 ctx：带归属上下文时，先按报告头部声明的「需求 id」或「对象：docs/changes/<slug>」
+// 过滤 —— 声明了归属但不匹配的文件直接跳过；有匹配的归属文件时只在它们里取条数最多；
+// 没有归属声明的文件仍按旧逻辑参与（兼容历史报告）。
+func ParseAcceptanceReport(root string, ctx ...AcceptanceReportContext) []AcceptanceResultItem {
+	var rc AcceptanceReportContext
+	if len(ctx) > 0 {
+		rc = ctx[0]
+	}
 	best, bestN := []AcceptanceResultItem(nil), 0
+	ownedBest, ownedN := []AcceptanceResultItem(nil), 0
+	hasOwned := false
 	files, n := 0, 0
 	for _, dir := range []string{"docs", "reports"} {
 		base := filepath.Join(root, dir)
@@ -122,13 +155,88 @@ func ParseAcceptanceReport(root string) []AcceptanceResultItem {
 			}
 			n += len(raw)
 			items := ParseAcceptanceTable(string(raw))
+			if rc.enabled() {
+				declared, match := reportOwnership(string(raw), rc)
+				if declared {
+					if !match {
+						return nil // 别的需求的报告，跳过
+					}
+					hasOwned = true
+					if len(items) > ownedN {
+						ownedBest, ownedN = items, len(items)
+					}
+					return nil
+				}
+			}
 			if len(items) > bestN {
 				best, bestN = items, len(items)
 			}
 			return nil
 		})
 	}
+	if hasOwned {
+		return ownedBest
+	}
 	return best
+}
+
+// reportOwnership 解析报告头部的归属声明，返回（是否声明, 是否匹配当前需求）。
+//
+// 需求 id 优先于「对象路径」：同一条报告的头部可能两者都有，id 是更强的身份锚。
+// 只看前 60 行 —— 正文里引用的 docs/changes 路径不算归属。
+func reportOwnership(raw string, rc AcceptanceReportContext) (declared, match bool) {
+	lines := strings.Split(raw, "\n")
+	if len(lines) > 60 {
+		lines = lines[:60]
+	}
+	var idSeen, idMatch, objSeen, objMatch bool
+	for _, ln := range lines {
+		l := strings.TrimSpace(ln)
+		if l == "" {
+			continue
+		}
+		if m := reportReqIDRe.FindStringSubmatch(l); m != nil {
+			idSeen = true
+			if requirementIDMatches(rc.RequirementID, m[1]) {
+				idMatch = true
+			}
+			continue
+		}
+		if strings.Contains(l, "对象") {
+			if m := reportObjectPathRe.FindStringSubmatch(l); m != nil {
+				objSeen = true
+				if slugPathMatches(m[1], rc.Slug) {
+					objMatch = true
+				}
+			}
+		}
+	}
+	switch {
+	case idSeen:
+		return true, idMatch
+	case objSeen:
+		return true, objMatch
+	}
+	return false, false
+}
+
+func requirementIDMatches(current, seen string) bool {
+	current = strings.ToLower(strings.TrimSpace(current))
+	seen = strings.ToLower(strings.TrimSpace(seen))
+	if current == "" || seen == "" {
+		return false
+	}
+	// 报告里常写 id8 短号，与完整 UUID 互为前缀。
+	return strings.HasPrefix(current, seen) || strings.HasPrefix(seen, current)
+}
+
+func slugPathMatches(path, slug string) bool {
+	path = strings.Trim(strings.TrimSpace(path), "/")
+	slug = strings.Trim(strings.TrimSpace(slug), "/")
+	if path == "" || slug == "" {
+		return false
+	}
+	return path == slug || strings.HasPrefix(path, slug+"/")
 }
 
 // ParseAcceptanceTable 解析 markdown 表格里的逐条结论（PASS/FAIL + 证据）。
@@ -194,7 +302,16 @@ func (s *RequirementStore) IngestAcceptanceResults(t *model.Task) int {
 	if isImplementRole(t.Role) {
 		return 0
 	}
-	items := collectAcceptanceResults(t)
+	// 反查所属需求，供报告归属过滤（避免采信同 worktree 里别的需求的报告）。
+	req0, ok := s.Get(t.RequirementID)
+	if !ok || req0 == nil {
+		return 0
+	}
+	ctx := AcceptanceReportContext{RequirementID: req0.ID}
+	if b := strings.TrimSpace(req0.IntegrationBranch); b != "" {
+		ctx.Slug = planDocsSlug(b)
+	}
+	items := collectAcceptanceResults(t, ctx)
 	if len(items) == 0 {
 		return 0
 	}
@@ -236,11 +353,17 @@ func (s *RequirementStore) IngestAcceptanceResults(t *model.Task) int {
 			if req.Acceptance[idx].HumanResult == "pass" {
 				continue // 人验已经在场，不覆盖
 			}
+			kind := classifyEvidence(it.Evidence)
+			if kind == model.EvidenceKindNone {
+				// 「未证 / 无原始输出」不是证据：不写字段，让这条 AC 留在 pending。
+				continue
+			}
 			ref := "[" + src + "] " + it.Evidence
-			if req.Acceptance[idx].EvidenceRef == ref {
+			if req.Acceptance[idx].EvidenceRef == ref && req.Acceptance[idx].EvidenceKind == kind {
 				continue
 			}
 			req.Acceptance[idx].EvidenceRef = ref
+			req.Acceptance[idx].EvidenceKind = kind
 			applied++
 			changed = true
 		}

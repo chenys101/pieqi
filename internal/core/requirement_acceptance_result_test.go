@@ -1,6 +1,7 @@
 package core
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -293,5 +294,77 @@ func TestIngestAcceptanceResults_IgnoresAcceptanceJSONFile(t *testing.T) {
 	}
 	if got := rs.IngestAcceptanceResults(task); got != 0 {
 		t.Fatalf("JSON 文件通道已删除，applied=%d want 0", got)
+	}
+}
+
+// TestParseAcceptanceReport_IgnoresOtherRequirementReport 回归演练 9f408f43：
+// worktree 里别的需求的 29 行审计表，不能盖过本需求的 4 行 test-report。
+func TestParseAcceptanceReport_IgnoresOtherRequirementReport(t *testing.T) {
+	root := t.TempDir()
+	writeAt := func(rel, body string) {
+		t.Helper()
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// pieqi-ui 的 29 行审计表：头部声明「对象」路径，指向另一条需求。
+	var other strings.Builder
+	other.WriteString("对象：docs/changes/pieqi-ui/requirement.md\n\n| AC | 结论 | 证据 |\n|---|---|---|\n")
+	for i := 1; i <= 29; i++ {
+		fmt.Fprintf(&other, "| AC-9.%d | PASS | 未证 |\n", i)
+	}
+	writeAt("docs/changes/pieqi-ui/ac-audit-report.md", other.String())
+
+	// 本需求的 test-report：头部带需求 id + 合入目标。
+	const ourID = "9f408f43-1111-2222-3333-444455556666"
+	our := "需求 id：" + ourID + "\n合入目标：feature/20261208/req-list-retry\n\n" +
+		"| AC | 结论 | 证据 |\n|---|---|---|\n" +
+		"| AC-1.1 | PASS | go test -run T1 -> ok; 4 passed |\n" +
+		"| AC-1.2 | PASS | go test -run T2 -> ok; 4 passed |\n" +
+		"| AC-1.3 | PASS | go test -run T3 -> ok; 4 passed |\n" +
+		"| AC-1.4 | PASS | go test -run T4 -> ok; 4 passed |\n"
+	writeAt("reports/test-report.md", our)
+
+	got := ParseAcceptanceReport(root, AcceptanceReportContext{RequirementID: ourID, Slug: "20261208/req-list-retry"})
+	if len(got) != 4 {
+		t.Fatalf("items=%d want 4（只采信本需求报告）: %+v", len(got), got)
+	}
+	for _, it := range got {
+		if !strings.HasPrefix(it.AC, "AC-1.") {
+			t.Fatalf("采信了别的需求的 AC：%+v", it)
+		}
+	}
+
+	// 不带归属上下文：沿用旧的「取条数最多」，仍取到 29 行（兼容历史报告）。
+	if legacy := ParseAcceptanceReport(root); len(legacy) != 29 {
+		t.Fatalf("legacy items=%d want 29", len(legacy))
+	}
+}
+
+// TestIngestAcceptanceResults_SkipsUnprovenEvidence EvidenceRef 内容写着「未证」时，
+// 不得当成证据写入（演练假绿的直接来源）。
+func TestIngestAcceptanceResults_SkipsUnprovenEvidence(t *testing.T) {
+	rs, req := newEvidenceTestStore(t)
+	wt := t.TempDir()
+	writeAcceptanceReport(t, wt, "| AC-1.1 | PASS | 未证 | 规则7 改前红未证（无原始输出） |")
+	task := &model.Task{
+		ID: "t-unproven", RequirementID: req.ID, Role: model.RoleTest,
+		WorktreePath: wt, CoversAC: []string{"AC-1.1"},
+	}
+	if got := rs.IngestAcceptanceResults(task); got != 0 {
+		t.Fatalf("「未证」不是证据，applied=%d want 0", got)
+	}
+	r, _ := rs.Get(req.ID)
+	if r.Acceptance[0].EvidenceRef != "" || r.Acceptance[0].EvidenceKind != "" {
+		t.Fatalf("「未证」不得落成证据：%+v", r.Acceptance[0])
+	}
+	out := DeriveRequirementOutcome(r, []*model.Task{task})
+	if out.Acceptance[0].State != model.ACPending {
+		t.Fatalf("state=%s want pending", out.Acceptance[0].State)
 	}
 }

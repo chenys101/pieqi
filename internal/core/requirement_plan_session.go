@@ -59,8 +59,10 @@ func IsPlanSessionTask(t *model.Task) bool {
 // 而不是 completed：状态刷成完成、实际一步没走，人只能翻目录才发现。
 // ssdd-6：文档落点改为 docs/changes/<分支短名>/，规划会话在需求分支 worktree 里跑。
 // ssdd-7：去掉 `.pieqi/requirements/<id8>/` 只读回退与「从旧目录搬迁」提示；旧稿不兼容。
+// ssdd-8：落点升级到 docs/changes/<年月日>/<短名>/（分支末两段）—— 单末段会在
+// 不同日期的同名需求之间撞目录（req-list-retry 天天见）。
 // 改正文必须同时升 marker，否则已结束的旧会话会被继续复用、按旧规矩跑。
-const planCharterMarker = "<!-- charter: ssdd-7 -->"
+const planCharterMarker = "<!-- charter: ssdd-8 -->"
 
 // PlanDocNames 四份文档的落盘名与用途（顺序＝四章顺序）。
 //
@@ -79,13 +81,12 @@ var planChapterNames = []string{
 
 // PlanDocsDir 规划文档的目录（相对**需求 worktree 根**；也是相对项目根的同一路径）。
 //
-// 落 docs/changes/<分支短名>/ —— 四份文档属于这条需求的交付物，要能 review、能回溯、
+// 落 docs/changes/<年月日>/<短名>/ —— 四份文档属于这条需求的交付物，要能 review、能回溯、
 // 能随需求分支一起走，所以放在入库目录里，而不是 .pieqi/ 那种运行时目录。
-// 目录名取分支名**末段**：feature/20261130/sta-v1 → sta-v1。带斜杠会把目录拆成
-// 多层（feature/20261130/sta-v1 每个层次里只有一个子目录），末段就是这条需求的
-// 业务短名，扫起来最直观。
+// 目录名取分支名**末两段**：feature/20261208/req-list-retry → 20261208/req-list-retry。
+// 带日期这一段是为了让不同天开出的同名需求不撞目录；末段是业务短名，扫起来最直观。
 //
-// ★ 同一仓库里两条需求撞了同一个短名，说明分支命名本身撞了 —— 先在分支名上解决，
+// ★ 同一仓库里两条需求连日期带短名都撞了，说明分支命名本身撞了 —— 先在分支名上解决，
 // 不要在这里加 id 后缀：否则同一条需求的目录会随分支登记/改名漂移。
 func PlanDocsDir(r *model.Requirement) string {
 	if r == nil {
@@ -94,14 +95,37 @@ func PlanDocsDir(r *model.Requirement) string {
 	return "docs/changes/" + planDocsSlug(r.IntegrationBranch)
 }
 
-// planDocsSlug 分支名 → 目录名：取末段并清掉文件系统不友好字符。
+// planDocsSlug 分支名 → 目录名：取**末两段**（年月日/短名）并清掉文件系统不友好字符。
+//
+// 边界：末段为空（feature/20261130/）或整段为空 → unknown；单段分支（main）保持原样。
 func planDocsSlug(branch string) string {
 	b := strings.TrimSpace(branch)
-	if i := strings.LastIndex(b, "/"); i >= 0 {
-		b = b[i+1:]
+	if b == "" {
+		return "unknown"
 	}
+	parts := strings.Split(b, "/")
+	if strings.TrimSpace(parts[len(parts)-1]) == "" {
+		return "unknown"
+	}
+	if len(parts) > 2 {
+		parts = parts[len(parts)-2:]
+	}
+	segs := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if s := sanitizeSlugSegment(p); s != "" {
+			segs = append(segs, s)
+		}
+	}
+	if len(segs) == 0 {
+		return "unknown"
+	}
+	return strings.Join(segs, "/")
+}
+
+// sanitizeSlugSegment 单段目录名清洗：只留字母数字与 - _ .，清掉首尾的 - 和 .。
+func sanitizeSlugSegment(s string) string {
 	var sb strings.Builder
-	for _, c := range b {
+	for _, c := range s {
 		switch {
 		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-', c == '_', c == '.':
 			sb.WriteRune(c)
@@ -109,11 +133,7 @@ func planDocsSlug(branch string) string {
 			sb.WriteByte('-')
 		}
 	}
-	out := strings.Trim(sb.String(), "-.")
-	if out == "" {
-		return "unknown"
-	}
-	return out
+	return strings.Trim(sb.String(), "-.")
 }
 
 // StartPlanSession 建或复用该需求的规划会话（不 Start，调用方负责）。
@@ -160,7 +180,7 @@ func (s *RequirementStore) StartPlanSession(requirementID, agentName, modelName 
 		return latest, nil
 	}
 
-	// 文档落 docs/changes/<分支短名>/，而且要落在**需求分支**上（能 review、能随分支走）。
+	// 文档落 docs/changes/<分支末两段>/，而且要落在**需求分支**上（能 review、能随分支走）。
 	// 所以规划会话不再在项目主工作区里写字，而是先在需求分支上开一个 worktree：
 	// 主工作区写的话，文档会以未跟踪身份躺在别人的检出里；一旦分支里也提交了同名文件，
 	// 合并就报 untracked would be overwritten（这个仓库踩过，见 RunRepoPreflight 注释）。
@@ -216,7 +236,7 @@ func (s *RequirementStore) ensurePlanWorkspace(r *model.Requirement) (*model.Req
 	}
 	if err := EnsureIntegrationBranch(context.Background(), r.ProjectPath, branch); err != nil {
 		return nil, "", fmt.Errorf("准备需求分支 %s 失败：%w —— 需求文档要落在需求分支上"+
-			"（docs/changes/<分支短名>/），仓库至少要有一次提交", branch, err)
+			"（docs/changes/<分支末两段>/），仓库至少要有一次提交", branch, err)
 	}
 	if strings.TrimSpace(r.IntegrationBranch) == "" {
 		updated, uerr := s.Update(r.ID, func(x *model.Requirement) bool {
