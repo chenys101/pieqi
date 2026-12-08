@@ -160,6 +160,47 @@ AC 等于「不知道谁会用、什么时候触发」，验收期无法判断�
 **编号约定**：`UC-n`；AC 用 `AC-n.m`（n＝所属 UserCase 序号）。系统里的 AC id
 就是这个串，后面的票用 `covers_ac` 引用它 —— 编号乱等于追溯链断。
 
+### AC 验法块
+
+**谁写**：规划方写。规划会话产出 `requirement.md` 时跟 AC 一起写；拆票侧只读取与
+校验，不补写。新需求的 AC 由 agent 从这份文档生成，所以改文档格式立刻生效，不必
+先等审计器的声明表。
+
+**格式**（每条 AC 下，缩进两格；块前留一个空行）：
+
+```markdown
+- **AC-5.3** 一句话。
+
+  - 验法：`e2e/layout/fixture.spec.ts` @375
+  - reach：`/__e2e/requirement/b42c84c7?v=session`
+  - probe：`.cvtabs`、`.cvtabs > .stages`、`.cvtabs .stages::before`
+  - assert：`cvtabs.scrollWidth <= cvtabs.clientWidth && stages.getBoundingClientRect().right <= 363`
+```
+
+| 键 | 含义 |
+|---|---|
+| `验法` | 在哪验：spec 文件 / 源码路径 / 人验步骤。`@375` / `@1264` / `@1440` 同时声明视口。 |
+| `reach` | 打开哪一页（e2e / 人验）；`static` 条目填 `repo`。 |
+| `probe` | 观测点：CSS 选择器（`static` 填源码路径），多个用 `、`。 |
+| `assert` | 断言表达式，必须能解析成 JS 表达式（静态档只查语法，动态档不执行语义）。 |
+
+**多帧 / 多视口**：
+
+- `reach` / `probe` / `assert` 用 `；` 分隔 step，三行按同序对齐。用于「切 tab 后
+  再量」这类单帧取不到的验法（如 AC-1.1 的交付 tab + 任务 tab）。
+- 只有一个 step、多个 `@视口` 时，按视口拆成多个 step（如 AC-5.5 的 375 / 1264）。
+
+**块前空行不是排版偏好**：Go 的 `ParseRequirementACs` 会把紧邻 AC 的非空续行并进
+正文。空行让块停在 `AcceptanceItem.Text` 之外 —— 这是零 Go 改动的隔离。
+
+**静态解析器认哪些键**：`web/e2e/ac-audit/md.mjs` 只认上表四个键（`：` / `:` 均可）。
+拆票闸门是 `npm run audit:ac:md -- <requirement.md>`：文档是唯一来源，**没有这块的
+AC 按「规则1 缺 assert」拦**；块在但缺 `reach` / `probe` / `assert` 同样拦。存量回扫
+用 `npm run audit:ac`（声明表兜底 + 块优先），不会因为历史的 26 条没写块被误判成缺失。
+
+**为什么暂时不落到 `model.AcceptanceItem`**：加字段要动 SQLite + API + 前端，存量
+需求还得等迁移；改文档格式对新需求立刻生效。等模型真要承载验法时再迁移。
+
 ---
 
 ## 3. Design · 设计（`design.md`）
