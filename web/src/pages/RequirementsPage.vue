@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import ContentColumn from '@/components/layout/ContentColumn.vue'
 import Spinner from '@/components/ui/Spinner.vue'
@@ -11,6 +11,24 @@ const store = useRequirementStore()
 onMounted(() => {
   void store.loadList()
 })
+
+// 重试期间用页面本地状态占住错误分支：loadList 一进函数就清 error、置 loading，
+// 若直接用 store.loading 顶掉错误态，按钮会消失，既看不到原错误文案也无法禁用入口。
+const retrying = ref(false)
+const retryError = ref('')
+const failureText = computed(() => store.error || retryError.value)
+
+async function retry() {
+  if (retrying.value) return
+  retryError.value = store.error
+  retrying.value = true
+  try {
+    await store.loadList()
+    if (!store.error) retryError.value = ''
+  } finally {
+    retrying.value = false
+  }
+}
 
 const statusLabel: Record<string, string> = {
   draft: '草案',
@@ -53,11 +71,20 @@ const statusLabel: Record<string, string> = {
           长路径：拆成多票、按依赖跑、Issue 回流。日常一票事请用
           <RouterLink class="text-accent underline-offset-2 hover:underline" to="/tasks/new">新建任务</RouterLink>。
         </p>
-        <div v-if="store.loading && !store.items.length" class="flex justify-center py-12"><Spinner /></div>
-        <p v-else-if="store.error && !store.items.length" class="text-sm text-error">{{ store.error }}</p>
+        <div v-if="store.loading && !store.items.length && !retrying" class="flex justify-center py-12"><Spinner /></div>
+        <div v-else-if="failureText && !store.items.length" class="flex flex-wrap items-center gap-2">
+          <p class="text-sm text-error" data-testid="req-error">{{ failureText }}</p>
+          <button
+            type="button"
+            class="rounded-md border border-border px-2.5 py-1 text-[11.5px] text-text-secondary hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-50"
+            data-testid="req-retry"
+            :disabled="retrying"
+            @click="retry"
+          >重试</button>
+        </div>
         <p v-else-if="!store.items.length" class="py-12 text-center text-sm text-muted">暂无需求</p>
         <ul v-else class="space-y-2" :class="store.loading ? 'opacity-70' : ''">
-          <li v-for="r in store.items" :key="r.id">
+          <li v-for="r in store.items" :key="r.id" data-testid="req-row">
             <button
               class="w-full rounded-lg border border-border bg-surface px-3 py-3 text-left transition-colors hover:bg-elevated/60"
               @click="router.push(`/requirements/${r.id}`)"
