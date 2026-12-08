@@ -41,7 +41,9 @@ if (!existsSync(OUT_PATH)) {
 
 const { summary } = JSON.parse(readFileSync(OUT_PATH, 'utf8'))
 console.log(
-  `\n[audit] 结论：通过 ${summary.通过} / 拦截 ${summary.拦截} / 未证 ${summary.未证}` +
-    `；证据分级（仅展示）可执行 ${summary.evidence.exec} + 人验 ${summary.evidence.human} + 无证据 ${summary.evidence.none}`,
+  `\n[audit] 结论：已验证 ${summary.已验证} / 未证 ${summary.未证} / 豁免通过 ${summary.豁免通过} / 拦截 ${summary.拦截}`,
+)
+console.log(
+  `[audit] 证据类型（仅展示，不是状态）：命令 ${summary.evidence.command} · 人验 ${summary.evidence.human} · 无 ${summary.evidence.none}`,
 )
 process.exit(summary.拦截 > 0 ? 1 : 0)

@@ -174,11 +174,11 @@ test('AC 审计（静态 + 动态）', async ({ page }) => {
 
   console.log('\n' + formatTable(rows))
   console.log(
-    `\n审计：${summary.total} 条 = 通过 ${summary.通过} + 拦截 ${summary.拦截} + 未证 ${summary.未证}`,
+    `\n审计：${summary.total} 条 = 已验证 ${summary.已验证} + 未证 ${summary.未证} + 豁免通过 ${summary.豁免通过} + 拦截 ${summary.拦截}`,
   )
   console.log(`拦截：${summary.blocked.join(', ') || '无'}`)
   console.log(
-    `证据分级（仅展示）：可执行 ${summary.evidence.exec} + 人验 ${summary.evidence.human} + 无证据 ${summary.evidence.none}`,
+    `证据类型（仅展示，不是状态）：命令 ${summary.evidence.command} · 人验 ${summary.evidence.human} · 无 ${summary.evidence.none}`,
   )
   console.log(`结果 JSON：${OUT_PATH}`)
 })

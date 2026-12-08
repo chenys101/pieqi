@@ -15,16 +15,31 @@ export function preRedViolation(preRed) {
   return ''
 }
 
-export function verdictOf({ staticResult, dynamicResult, preRed }) {
+/**
+ * 验证状态（主指标）—— 回答「验到什么程度」，不是「用什么验」。
+ *
+ *   已验证   有可执行断言且有改前失败原始输出（preRed=proved）
+ *   未证     有可执行断言，但无法证明改前红（代码已改完、只有结论词）
+ *   豁免通过 规则 7 不适用（preRed=na，如不回退守门）
+ *   拦截     缺验法 / 几何 / 恒真等硬规则不成立
+ *
+ * 证据类型（command / human / none）只作为次要列，绝不能拿来当状态：
+ * 「有命令」≠「验过了」。
+ */
+export function statusOf({ staticResult, dynamicResult, preRed }) {
   const blocking = [
     ...staticResult.violations,
     ...dynamicResult.violations.filter((v) => !v.startsWith('规则7')),
     ...(preRed === 'green' ? [preRedViolation(preRed)] : []),
   ]
   if (blocking.length) return '拦截'
-  if (preRed === 'unproven') return '未证'
-  return '通过'
+  if (preRed === 'na') return '豁免通过'
+  if (preRed === 'proved') return '已验证'
+  return '未证'
 }
+
+/** 兼容旧调用名：四态取代原来的「通过 / 拦截 / 未证」。 */
+export const verdictOf = statusOf
 
 export function mergeRows(manifest, staticRows, dynamicById) {
   return manifest.map((entry) => {
@@ -64,32 +79,41 @@ function dynCell(row) {
   return 'pass'
 }
 
+const EVIDENCE_LABEL = { command: '命令', human: '人验', none: '无' }
+
+function evidenceCell(row) {
+  return EVIDENCE_LABEL[row.evidence] ?? '无'
+}
+
 export function formatTable(rows) {
   const lines = [
-    '| AC 编号 | 静态 | 动态 | 结论 | 违反规则 |',
-    '|---|---|---|---|---|',
+    '| AC 编号 | 静态 | 动态 | 状态 | 证据类型 | 违反规则 |',
+    '|---|---|---|---|---|---|',
   ]
   for (const row of rows) {
     const s = row.staticResult.pass ? 'pass' : 'fail'
     const d = dynCell(row)
     const why = row.violations.length ? row.violations.join('；') : '—'
-    lines.push(`| ${row.id} | ${s} | ${d} | ${row.verdict} | ${why} |`)
+    lines.push(`| ${row.id} | ${s} | ${d} | ${row.verdict} | ${evidenceCell(row)} | ${why} |`)
   }
   return lines.join('\n')
 }
 
+/**
+ * 汇总：主指标是四态，证据类型只作次要分布。
+ *
+ * 为什么不把「可执行」算进状态：27 条「有命令」和 27 条「未证」是同一批，
+ * 混在一起会让人把「有验法」读成「验过了」。类型分布只回答「用什么验」，
+ * 不回答「验到什么程度」。
+ */
 export function summarize(rows) {
-  const counts = { 通过: 0, 拦截: 0, 未证: 0 }
+  const counts = { 已验证: 0, 未证: 0, 豁免通过: 0, 拦截: 0 }
   for (const row of rows) counts[row.verdict]++
   const blocked = rows.filter((r) => r.verdict === '拦截').map((r) => r.id)
-  // 证据分级（只用于报告展示，不参与放行）：
-  //   可执行 = 未被拦截且 evidence=command
-  //   人验   = 未被拦截且 evidence=human
-  //   无证据 = 被拦截（声明/证据不成立）
-  // 三类相加 = 总数，避免“29 条只报了 2 条”的漏账。
-  const notBlocked = rows.filter((r) => r.verdict !== '拦截')
-  const exec = notBlocked.filter((r) => r.evidence === 'command').length
-  const human = notBlocked.filter((r) => r.evidence === 'human').length
-  const none = blocked.length
-  return { ...counts, blocked, total: rows.length, evidence: { exec, human, none } }
+  const evidence = { command: 0, human: 0, none: 0 }
+  for (const row of rows) {
+    const t = row.evidence === 'command' || row.evidence === 'human' ? row.evidence : 'none'
+    evidence[t]++
+  }
+  return { ...counts, blocked, total: rows.length, evidence }
 }

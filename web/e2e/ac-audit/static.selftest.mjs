@@ -4,7 +4,7 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { auditStaticEntry, verdictOf } from './static.mjs'
+import { auditStaticEntry, verdictOf, mergeRows, summarize } from './static.mjs'
 import { entryFromAc, parseAcBlocks, stepsFromBlock, MISSING_BLOCK } from '../../scripts/ac-gate.mjs'
 
 const base = {
@@ -95,12 +95,32 @@ test('多 step 逐条检查', () => {
   assert.ok(r.violations.some((v) => v.includes('step[1]')))
 })
 
-test('规则7：未证不算通过；恒真算拦截', () => {
+test('规则7：四态 —— 未证不算通过；恒真算拦截；守门算豁免；有改前红才算已验证', () => {
   const passStatic = { pass: true, violations: [] }
   const passDynamic = { pass: true, violations: [] }
   assert.equal(verdictOf({ staticResult: passStatic, dynamicResult: passDynamic, preRed: 'unproven' }), '未证')
   assert.equal(verdictOf({ staticResult: passStatic, dynamicResult: passDynamic, preRed: 'green' }), '拦截')
-  assert.equal(verdictOf({ staticResult: passStatic, dynamicResult: passDynamic, preRed: 'na' }), '通过')
+  assert.equal(verdictOf({ staticResult: passStatic, dynamicResult: passDynamic, preRed: 'na' }), '豁免通过')
+  assert.equal(verdictOf({ staticResult: passStatic, dynamicResult: passDynamic, preRed: 'proved' }), '已验证')
+})
+
+test('四态汇总：未证不计入已验证，证据类型只作次要分布', () => {
+  const entries = [
+    { ...base, id: 'T-proved', preRed: 'proved', evidence: 'command' },
+    { ...base, id: 'T-unproven', preRed: 'unproven', evidence: 'command' },
+    { ...base, id: 'T-exempt', preRed: 'na', evidence: 'human' },
+    { ...base, id: 'T-blocked', preRed: 'unproven', evidence: 'command', assert: '' },
+  ]
+  const staticRows = entries.map((e) => ({ id: e.id, ...auditStaticEntry(e) }))
+  const rows = mergeRows(entries, staticRows, new Map())
+  const s = summarize(rows)
+  assert.equal(s.total, 4)
+  assert.equal(s.已验证, 1)
+  assert.equal(s.未证, 1)
+  assert.equal(s.豁免通过, 1)
+  assert.equal(s.拦截, 1)
+  // 证据类型按条目声明统计，不因拦截 / 状态而改写；四类相加仍等于总数
+  assert.deepEqual(s.evidence, { command: 3, human: 1, none: 0 })
 })
 
 // ── 验法块（requirement.md 的四个键） ────────────────────────────────
