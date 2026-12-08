@@ -4,7 +4,11 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { auditStaticEntry, verdictOf, mergeRows, summarize } from './static.mjs'
+import { loadOutcomeSnapshot } from './outcome.mjs'
 import { entryFromAc, parseAcBlocks, stepsFromBlock, MISSING_BLOCK } from '../../scripts/ac-gate.mjs'
 
 const base = {
@@ -102,6 +106,85 @@ test('规则7：四态 —— 未证不算通过；恒真算拦截；守门算�
   assert.equal(verdictOf({ staticResult: passStatic, dynamicResult: passDynamic, preRed: 'green' }), '拦截')
   assert.equal(verdictOf({ staticResult: passStatic, dynamicResult: passDynamic, preRed: 'na' }), '豁免通过')
   assert.equal(verdictOf({ staticResult: passStatic, dynamicResult: passDynamic, preRed: 'proved' }), '已验证')
+})
+
+// ── 运行期对齐（outcome.evidence_kind → 审计态） ─────────────────────
+
+const passStatic = { pass: true, violations: [] }
+const passDynamic = { pass: true, violations: [] }
+const verdict = (runtime, preRed = 'unproven') =>
+  verdictOf({ staticResult: passStatic, dynamicResult: passDynamic, preRed, runtime })
+
+test('运行期对齐：green + real/human + 已关单 → 运行期已验；其余仍未证（fail-closed）', () => {
+  assert.equal(verdict({ is_done: true, state: 'green', evidence_kind: 'real' }), '运行期已验')
+  assert.equal(verdict({ is_done: true, state: 'green', evidence_kind: 'human' }), '运行期已验')
+  // 未关单：active 需求的新 AC 必须当场红，不能被存量证据放行
+  assert.equal(verdict({ is_done: false, state: 'green', evidence_kind: 'real' }), '未证')
+  // red（开放 Issue / 人验 fail）带证据也不算验过
+  assert.equal(verdict({ is_done: true, state: 'red', evidence_kind: 'real' }), '未证')
+  assert.equal(verdict({ is_done: true, state: 'green', evidence_kind: 'none' }), '未证')
+  assert.equal(verdict({ is_done: true, state: 'green', evidence_kind: 'adapted' }), '未证')
+  assert.equal(verdict(undefined), '未证')
+})
+
+test('运行期对齐：不推翻审计侧自己的判据', () => {
+  // 有改前红 → 已验证，不因运行期没有证据而降级
+  assert.equal(verdict({ is_done: true, state: 'green', evidence_kind: 'none' }, 'proved'), '已验证')
+  // 不回退守门仍豁免
+  assert.equal(verdict({ is_done: true, state: 'green', evidence_kind: 'real' }, 'na'), '豁免通过')
+  // 恒真仍拦截，运行期 real 不能救
+  assert.equal(verdict({ is_done: true, state: 'green', evidence_kind: 'real' }, 'green'), '拦截')
+})
+
+test('运行期对齐：运行期已验不计入已验证，快照行带 runtime 与说明', () => {
+  const entries = [
+    { ...base, id: 'T-aud', preRed: 'unproven', evidence: 'command' },
+    { ...base, id: 'T-rt', preRed: 'unproven', evidence: 'command' },
+    { ...base, id: 'T-old', preRed: 'proved', evidence: 'command' },
+  ]
+  const runtimeById = new Map([
+    ['T-aud', { is_done: true, state: 'green', evidence_kind: 'none' }],
+    ['T-rt', { is_done: true, state: 'green', evidence_kind: 'real' }],
+    ['T-old', { is_done: true, state: 'green', evidence_kind: 'real' }],
+  ])
+  const staticRows = entries.map((e) => ({ id: e.id, ...auditStaticEntry(e) }))
+  const rows = mergeRows(entries, staticRows, new Map(), runtimeById)
+  const s = summarize(rows)
+  assert.equal(s.已验证, 1)
+  assert.equal(s.运行期已验, 1)
+  assert.equal(s.未证, 1)
+  assert.deepEqual(s.runtime, { real: 2, human: 0, adapted: 0, none: 1, missing: 0 })
+  const rt = rows.find((r) => r.id === 'T-rt')
+  assert.ok(rt.notes.includes('需求侧 evidence_kind=real'))
+  assert.ok(rt.notes.includes('改前红不可回溯'))
+})
+
+test('快照：缺文件 → present:false；active 需求 is_done=false；非法 kind 直接报错', () => {
+  const empty = loadOutcomeSnapshot(join(mkdtempSync(join(tmpdir(), 'ac-snap-')), 'none.json'))
+  assert.equal(empty.present, false)
+  assert.equal(empty.byId.size, 0)
+
+  const dir = mkdtempSync(join(tmpdir(), 'ac-snap-'))
+  const activePath = join(dir, 'active.json')
+  writeFileSync(
+    activePath,
+    JSON.stringify({
+      requirement_id: 'req-x',
+      status: 'active',
+      acceptance: { 'AC-1.1': { state: 'green', evidence_kind: 'real', has_evidence: true } },
+    }),
+  )
+  const active = loadOutcomeSnapshot(activePath)
+  assert.equal(active.present, true)
+  assert.equal(active.byId.get('AC-1.1').is_done, false)
+  assert.equal(verdict(active.byId.get('AC-1.1')), '未证')
+
+  const badPath = join(dir, 'bad.json')
+  writeFileSync(
+    badPath,
+    JSON.stringify({ requirement_id: 'req-x', status: 'done', acceptance: { 'AC-1.1': { evidence_kind: 'maybe' } } }),
+  )
+  assert.throws(() => loadOutcomeSnapshot(badPath), /evidence_kind 非法/)
 })
 
 test('四态汇总：未证不计入已验证，证据类型只作次要分布', () => {

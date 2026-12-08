@@ -1,13 +1,14 @@
 # AC 可执行性审计报告（2026-12-08）
 
-> **收尾复跑见 §8 / §9**：三条拦截已改验法，现为 0 拦截；四态 = 已验证 0 + 未证 27 + 豁免通过 2。§1~§7 是首轮原样记录。
+> **最新口径见 §11**：审计器已接运行期 `outcome.evidence_kind`；29 条 = **已验证 0 + 运行期已验 27 + 未证 0 + 豁免通过 2 + 拦截 0**，运行期证据 real 29。
+> §1~§7 是首轮原样记录；§8/§9 是四态收尾的历史口径（当时未接运行期快照）；§11 取代 §9/§10 的状态计数。
 > 对象：`docs/changes/pieqi-ui/requirement.md` §3 的 29 条 AC
 > 审计器：`3f72a4a`（`web/e2e/ac-audit/`）
 > 命令：`cd web && npm run audit:ac`
 > 原始日志：`web/build/ac-audit-run.log`（EXIT=1，3 条拦截）
 > 环境：隔离 `:3100` vite + `:3101` 内存 mock；不连 `:3000` 现场，不读写 `~/.pieqi`
 
-**当前口径（§8 / §9）**：29 条 = **已验证 0 + 未证 27 + 豁免通过 2 + 拦截 0**；
+**历史口径（§8 / §9，未接运行期快照时）**：29 条 = **已验证 0 + 未证 27 + 豁免通过 2 + 拦截 0**；
 证据类型（次要，只说明「用什么验」）：命令 27 · 人验 2 · 无 0。
 
 
@@ -266,3 +267,79 @@ EXIT=0
 - 两套口径都不改 `acHasEvidence` 放行：显示层不参与关单 / 合并判断。
 
 
+## 11. 运行期证据对齐（2026-12-08 治本）
+
+> 本节解决 §9 / §10 的口径差：审计侧写「未证 27」，运行期写「29/29 real」，
+> 两套判据从未同源。现在审计器读**运行期 outcome 快照**，把 `evidence_kind`
+> 映射成审计态，新增第五态「运行期已验」；声明表的 `preRed` 一字未改。
+
+### 11.1 口径差从哪来
+
+| 判据 | 数据源 | 对 27 条的结论 |
+|---|---|---|
+| 运行期 `acHasEvidence` | `AcceptanceItem` 的 `evidence_ref` / `evidence_kind` | real → 绿（证据正文有命令 + `EXIT=0`） |
+| 审计器规则 7 | 声明表 `preRed` | unproven → 未证（没有改前失败原始输出） |
+
+27 条的真实状态是：**需求侧证据为 real，但改前红不可回溯**。§9 只能记「未证」，
+把「审计器证不了改前红」误读成「欠了 27 条证据」。两条都不是假话，缺的是第三列。
+
+### 11.2 选择了什么：快照，不是实时 API
+
+- **产出**：`web/e2e/ac-audit/outcome-snapshot.mjs` → `docs/changes/pieqi-ui/outcome-snapshot.json`
+  （29 条 AC 的 `state` / `evidence_kind` / `has_evidence` + 需求 `status` + `generated_at`）。
+- **消费**：`web/e2e/ac-audit/outcome.mjs` 读快照，`mergeRows` 按 AC id 合并。
+- **刷新**：`cd web && npm run audit:ac:snapshot`（需本地 `:3000` 在跑；`PIEQI_BASE_URL` / `PIEQI_TOKEN` 可覆盖）。
+
+映射规则（硬边界）：
+
+| 运行期 | 审计态 |
+|---|---|
+| `state=green` + `evidence_kind=real/human` 且需求 `status=done` | **运行期已验**（备注「改前红不可回溯；需求侧 evidence_kind=real」） |
+| `evidence_kind=none/adapted`、`state=red`、无快照、需求未关单 | **未证**（fail-closed） |
+| `preRed=proved` | 已验证（运行期不降级） |
+| `preRed=na` | 豁免通过（AC-5.1 / 5.2） |
+| `preRed=green` / 硬规则不成立 | 拦截（运行期 real 不能救） |
+
+### 11.3 为什么不用实时 API
+
+- 审计器跑在隔离 `:3100/:3101`，DOM 打的是假 id（`/__e2e/requirement/b42c84c7`）；
+  真实 outcome 在服务端 SQLite。审计器若连 `:3000`，就破坏了「不连现场、不读写 `~/.pieqi`」
+  这条边界（见报告头与环境约束），还要把认证带进 e2e。
+- 快照是离线可跑、可 review、可回滚的普通 JSON；代价是**新鲜度**：需求关单或证据更新后
+  必须手动刷新。缓解：报告打印 `generated_at`；快照缺条 / 多条都会在审计输出里显式告警，
+  缺的仍按未证判（不会静默变绿）。
+- 若将来需求常态化，可把刷新挂到关单流程里；当前只有一个历史需求，手动一条命令最划算。
+
+### 11.4 新输出（与运行期 29/29 real 对齐）
+
+```text
+$ cd web && npm run audit:ac
+审计条目：29；验法块覆盖：AC-1.1, AC-5.3, AC-5.5
+[audit] 运行期快照：需求 3b8a8820-e57b-4371-b5ca-16a0df3da3e0 status=done generated_at=2026-12-08T10:06:51.488Z
+
+| AC 编号 | 静态 | 动态 | 状态 | 运行期 | 证据类型 | 说明 |
+| AC-1.1 | pass | pass | 运行期已验 | real | 命令 | 改前红不可回溯；需求侧 evidence_kind=real |
+...
+| AC-5.1 | pass | pass | 豁免通过 | real | 人验 | 需求侧 evidence_kind=real |
+| AC-5.2 | pass | pass | 豁免通过 | real | 人验 | 需求侧 evidence_kind=real |
+...
+
+审计：29 条 = 已验证 0 + 运行期已验 27 + 未证 0 + 豁免通过 2 + 拦截 0
+拦截：无
+证据类型（仅展示，不是状态）：命令 27 · 人验 2 · 无 0
+运行期证据分级（对齐 outcome.evidence_kind）：real 29 · human 0 · adapted 0 · none 0 · 无快照 0
+```
+
+- 27 条从「未证」归位为「运行期已验」，与运行期 29/29 `real` 一致（2 条 `na` 仍是豁免通过）。
+- **没有**把 `preRed` 从 `unproven` 改成 `proved`，也**没有**把 `运行期已验` 折进 `已验证`；
+  两个轴分列，审计器仍保留自己的改前红判据。
+- AC-5.1 / 5.2 的运行期 kind 同样是 real，但 `preRed=na` 优先，仍显示豁免通过。
+
+### 11.5 防退化与新 AC 边界
+
+- `audit.spec.mjs` 规则 5 / 6 / 7 三条自测**原样保留**，每条仍各拦一次（SELF-5 假 probe、
+  SELF-6 跨 tab、SELF-7 恒真）。
+- `static.selftest.mjs` 新增：real/human + 已关单才映射；`active` 需求即使有 real 也判未证；
+  `none` / 无快照判未证；`proved` 不被运行期降级；`na` 不被 real 覆盖；恒真仍拦截。
+- 新需求的新 AC **不走**这份快照：active 需求的 `is_done=false`，审计器不会用运行期证据
+  放行；拆票闸门（`web/scripts/ac-gate.mjs`）与「AC 定稿必须当场红」均未改动。

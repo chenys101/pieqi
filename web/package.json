@@ -24,6 +24,7 @@
     "test:e2e:install": "playwright install chromium",
     "test:e2e:vision": "node e2e/vision.mjs --batch",
     "audit:ac": "node e2e/ac-audit/run.mjs",
+    "audit:ac:snapshot": "node e2e/ac-audit/outcome-snapshot.mjs --requirement 3b8a8820-e57b-4371-b5ca-16a0df3da3e0",
     "audit:ac:static": "node e2e/ac-audit/static-cli.mjs",
     "audit:ac:md": "node scripts/ac-gate.mjs",
     "audit:ac:test": "node --test e2e/ac-audit/static.selftest.mjs"

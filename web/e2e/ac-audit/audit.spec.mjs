@@ -14,6 +14,7 @@ import { dirname } from 'node:path'
 import { ENTRIES } from './entries.mjs'
 import { stepsOf, reachesOf } from './manifest.mjs'
 import { auditStaticEntry, mergeRows, formatTable, summarize } from './static.mjs'
+import { loadOutcomeSnapshot, snapshotGaps, snapshotExtras } from './outcome.mjs'
 import { OUT_PATH } from './out.mjs'
 
 const PSEUDO = /::(before|after)\b/
@@ -156,6 +157,7 @@ test('AC 审计（静态 + 动态）', async ({ page }) => {
   expect(self7?.verdict, '规则7 自测未拦住改前即绿的断言').toBe('拦截')
 
   // ── 29 条：静态 + 动态（声明表 + requirement.md 验法块，块优先） ──────
+  const snapshot = loadOutcomeSnapshot()
   const staticRows = ENTRIES.map((entry) => ({ id: entry.id, ...auditStaticEntry(entry) }))
   const dynamicById = new Map()
   for (const entry of ENTRIES) {
@@ -163,22 +165,42 @@ test('AC 审计（静态 + 动态）', async ({ page }) => {
     dynamicById.set(entry.id, await auditDynamic(page, entry))
   }
 
-  const rows = mergeRows(ENTRIES, staticRows, dynamicById)
+  const rows = mergeRows(ENTRIES, staticRows, dynamicById, snapshot.byId)
   const summary = summarize(rows)
 
   const fromMd = ENTRIES.filter((e) => e.source === 'md').map((e) => e.id)
   console.log(`\n审计条目：${ENTRIES.length}；验法块覆盖：${fromMd.join(', ') || '无'}`)
+
+  // 快照缺条 = 声明表比运行期新；快照多条 = 需求新增了 AC 而声明表没跟上。
+  // 两种情况都只提示、不改判定：缺的仍按声明表判未证（fail-closed）。
+  if (!snapshot.present) {
+    console.log('[audit] 无运行期快照：全部按声明表口径判（未证不回退）；刷新用 npm run audit:ac:snapshot')
+  } else {
+    console.log(
+      `[audit] 运行期快照：需求 ${snapshot.requirementId} status=${snapshot.status} generated_at=${snapshot.generatedAt}`,
+    )
+    const gaps = snapshotGaps(snapshot, ENTRIES.map((e) => e.id))
+    const extras = snapshotExtras(snapshot, ENTRIES.map((e) => e.id))
+    if (gaps.length) console.log(`[audit] ⚠ 快照缺 ${gaps.length} 条：${gaps.join(', ')}（这些按未证判）`)
+    if (extras.length) console.log(`[audit] ⚠ 快照多 ${extras.length} 条：${extras.join(', ')}（声明表未收录）`)
+    if (snapshot.status !== 'done') {
+      console.log('[audit] ⚠ 需求未关单：快照不作为存量证据，active AC 仍按当场红标准判')
+    }
+  }
 
   mkdirSync(dirname(OUT_PATH), { recursive: true })
   writeFileSync(OUT_PATH, JSON.stringify({ generatedAt: new Date().toISOString(), summary, rows }, null, 2))
 
   console.log('\n' + formatTable(rows))
   console.log(
-    `\n审计：${summary.total} 条 = 已验证 ${summary.已验证} + 未证 ${summary.未证} + 豁免通过 ${summary.豁免通过} + 拦截 ${summary.拦截}`,
+    `\n审计：${summary.total} 条 = 已验证 ${summary.已验证} + 运行期已验 ${summary.运行期已验} + 未证 ${summary.未证} + 豁免通过 ${summary.豁免通过} + 拦截 ${summary.拦截}`,
   )
   console.log(`拦截：${summary.blocked.join(', ') || '无'}`)
   console.log(
     `证据类型（仅展示，不是状态）：命令 ${summary.evidence.command} · 人验 ${summary.evidence.human} · 无 ${summary.evidence.none}`,
+  )
+  console.log(
+    `运行期证据分级（对齐 outcome.evidence_kind）：real ${summary.runtime.real} · human ${summary.runtime.human} · adapted ${summary.runtime.adapted} · none ${summary.runtime.none} · 无快照 ${summary.runtime.missing}`,
   )
   console.log(`结果 JSON：${OUT_PATH}`)
 })

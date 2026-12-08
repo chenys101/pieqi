@@ -40,10 +40,14 @@ if (!existsSync(OUT_PATH)) {
 }
 
 const { summary } = JSON.parse(readFileSync(OUT_PATH, 'utf8'))
+const runtime = summary.runtime ?? { real: 0, human: 0, adapted: 0, none: 0, missing: 0 }
 console.log(
-  `\n[audit] 结论：已验证 ${summary.已验证} / 未证 ${summary.未证} / 豁免通过 ${summary.豁免通过} / 拦截 ${summary.拦截}`,
+  `\n[audit] 结论：已验证 ${summary.已验证 ?? 0} / 运行期已验 ${summary.运行期已验 ?? 0} / 未证 ${summary.未证 ?? 0} / 豁免通过 ${summary.豁免通过 ?? 0} / 拦截 ${summary.拦截 ?? 0}`,
 )
 console.log(
   `[audit] 证据类型（仅展示，不是状态）：命令 ${summary.evidence.command} · 人验 ${summary.evidence.human} · 无 ${summary.evidence.none}`,
 )
-process.exit(summary.拦截 > 0 ? 1 : 0)
+console.log(
+  `[audit] 运行期证据分级（对齐 evidence_kind）：real ${runtime.real} · human ${runtime.human} · adapted ${runtime.adapted} · none ${runtime.none} · 无快照 ${runtime.missing}`,
+)
+process.exit((summary.拦截 ?? 0) > 0 ? 1 : 0)

@@ -1,0 +1,156 @@
+{
+  "requirement_id": "3b8a8820-e57b-4371-b5ca-16a0df3da3e0",
+  "status": "done",
+  "generated_at": "2026-12-08T10:06:51.488Z",
+  "source": "http://127.0.0.1:3000/api/requirements/3b8a8820-e57b-4371-b5ca-16a0df3da3e0/outcome",
+  "counts": {
+    "real": 29
+  },
+  "acceptance": {
+    "AC-1.1": {
+      "state": "green",
+      "evidence_kind": "real",
+      "has_evidence": true
+    },
+    "AC-1.2": {
+      "state": "green",
+      "evidence_kind": "real",
+      "has_evidence": true
+    },
+    "AC-1.3": {
+      "state": "green",
+      "evidence_kind": "real",
+      "has_evidence": true
+    },
+    "AC-1.4": {
+      "state": "green",
+      "evidence_kind": "real",
+      "has_evidence": true
+    },
+    "AC-1.5": {
+      "state": "green",
+      "evidence_kind": "real",
+      "has_evidence": true
+    },
+    "AC-2.1": {
+      "state": "green",
+      "evidence_kind": "real",
+      "has_evidence": true
+    },
+    "AC-2.2": {
+      "state": "green",
+      "evidence_kind": "real",
+      "has_evidence": true
+    },
+    "AC-2.3": {
+      "state": "green",
+      "evidence_kind": "real",
+      "has_evidence": true
+    },
+    "AC-2.4": {
+      "state": "green",
+      "evidence_kind": "real",
+      "has_evidence": true
+    },
+    "AC-2.5": {
+      "state": "green",
+      "evidence_kind": "real",
+      "has_evidence": true
+    },
+    "AC-3.1": {
+      "state": "green",
+      "evidence_kind": "real",
+      "has_evidence": true
+    },
+    "AC-3.2": {
+      "state": "green",
+      "evidence_kind": "real",
+      "has_evidence": true
+    },
+    "AC-3.3": {
+      "state": "green",
+      "evidence_kind": "real",
+      "has_evidence": true
+    },
+    "AC-3.4": {
+      "state": "green",
+      "evidence_kind": "real",
+      "has_evidence": true
+    },
+    "AC-3.5": {
+      "state": "green",
+      "evidence_kind": "real",
+      "has_evidence": true
+    },
+    "AC-3.6": {
+      "state": "green",
+      "evidence_kind": "real",
+      "has_evidence": true
+    },
+    "AC-3.7": {
+      "state": "green",
+      "evidence_kind": "real",
+      "has_evidence": true
+    },
+    "AC-4.1": {
+      "state": "green",
+      "evidence_kind": "real",
+      "has_evidence": true
+    },
+    "AC-4.2": {
+      "state": "green",
+      "evidence_kind": "real",
+      "has_evidence": true
+    },
+    "AC-4.3": {
+      "state": "green",
+      "evidence_kind": "real",
+      "has_evidence": true
+    },
+    "AC-4.4": {
+      "state": "green",
+      "evidence_kind": "real",
+      "has_evidence": true
+    },
+    "AC-5.1": {
+      "state": "green",
+      "evidence_kind": "real",
+      "has_evidence": true
+    },
+    "AC-5.2": {
+      "state": "green",
+      "evidence_kind": "real",
+      "has_evidence": true
+    },
+    "AC-5.3": {
+      "state": "green",
+      "evidence_kind": "real",
+      "has_evidence": true
+    },
+    "AC-5.4": {
+      "state": "green",
+      "evidence_kind": "real",
+      "has_evidence": true
+    },
+    "AC-5.5": {
+      "state": "green",
+      "evidence_kind": "real",
+      "has_evidence": true
+    },
+    "AC-6.1": {
+      "state": "green",
+      "evidence_kind": "real",
+      "has_evidence": true
+    },
+    "AC-6.2": {
+      "state": "green",
+      "evidence_kind": "real",
+      "has_evidence": true
+    },
+    "AC-6.3": {
+      "state": "green",
+      "evidence_kind": "real",
+      "has_evidence": true
+    }
+  }
+}
