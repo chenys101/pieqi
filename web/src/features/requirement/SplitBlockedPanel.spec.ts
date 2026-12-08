@@ -1,5 +1,8 @@
 /**
- * SplitBlockedPanel：保存 emit 字段（分支 / AC 行 / body / resuggest）。
+ * SplitBlockedPanel：保存 emit 字段（分支 / AC 行 / body）。
+ *
+ * B 方案后这里只剩「保存」一个动作，拆分不由面板触发（生成只走 tasks.md），
+ * 所以 resuggest 恒为 false —— 用例断言的是「保存后不触发拆分」。
  */
 import { describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick } from 'vue'
@@ -28,7 +31,7 @@ function mount(props: Record<string, unknown>, on: Record<string, (...a: unknown
 }
 
 describe('SplitBlockedPanel', () => {
-  it('保存并重新拆分：emit 分支、AC 行、body、resuggest=true', async () => {
+  it('保存：emit 分支、AC 行、body，resuggest=false（不再触发重新拆分）', async () => {
     const save = vi.fn()
     const { host, unmount } = mount(
       {
@@ -53,7 +56,7 @@ describe('SplitBlockedPanel', () => {
     body.dispatchEvent(new Event('input'))
     await nextTick()
 
-    ;(host.querySelector('[data-testid="split-polish-save-resuggest"]') as HTMLButtonElement).click()
+    ;(host.querySelector('[data-testid="split-polish-save"]') as HTMLButtonElement).click()
     await nextTick()
 
     expect(save).toHaveBeenCalledTimes(1)
@@ -65,7 +68,8 @@ describe('SplitBlockedPanel', () => {
     }
     expect(payload.integration_branch).toBe('feat/login')
     expect(payload.body).toBe('新说明')
-    expect(payload.resuggest).toBe(true)
+    // B 方案：生成只走 tasks.md，保存不得再拉起一轮拆分
+    expect(payload.resuggest).toBe(false)
     expect(payload.acceptance.map((a) => a.text)).toEqual(['登录成功', '刷新失败跳登录'])
     expect(payload.acceptance[0].id).toBe('ac1')
     unmount()
@@ -84,7 +88,7 @@ describe('SplitBlockedPanel · blocked 模式的回答入口', () => {
     missing: ['acceptance', 'scope'],
   }
 
-  it('有问题就必须有输入框；AC 空时「重新拆分」禁用且写明原因', async () => {
+  it('有问题就必须有输入框；AC 空时「保存」禁用且写明原因', async () => {
     const { host, unmount } = mount({ mode: 'blocked', block, integrationBranch: 'feature/20261127/x', body: '旧说明' })
     await nextTick()
 
@@ -92,12 +96,8 @@ describe('SplitBlockedPanel · blocked 模式的回答入口', () => {
     expect(host.querySelector('[data-testid="split-polish-nudge"]')).not.toBeNull()
 
     // 零 AC 现在后端是 fail-closed（票的 covers_ac 没有落点），按钮必须先灰掉
-    const resplit = host.querySelector('[data-testid="split-polish-save-resuggest"]') as HTMLButtonElement
-    expect(resplit.disabled, '没有 AC 不该能重新拆分').toBe(true)
-
-    // 仅保存不跑 agent，不该被 AC 拦住 —— 用户可能只想先把回答存下来
-    const saveOnly = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('仅保存'))
-    expect((saveOnly as HTMLButtonElement).disabled, '仅保存不该被 AC 拦').toBe(false)
+    const save = host.querySelector('[data-testid="split-polish-save"]') as HTMLButtonElement
+    expect(save.disabled, '没有 AC 不该能保存').toBe(true)
 
     // 填一条 AC 后提示就该消失、按钮转可用（不是死文案）
     const ac = host.querySelector('[data-testid="split-polish-ac"]') as HTMLTextAreaElement
@@ -105,7 +105,7 @@ describe('SplitBlockedPanel · blocked 模式的回答入口', () => {
     ac.dispatchEvent(new Event('input'))
     await nextTick()
     expect(host.querySelector('[data-testid="split-polish-nudge"]')).toBeNull()
-    expect(resplit.disabled).toBe(false)
+    expect(save.disabled).toBe(false)
     unmount()
   })
 
@@ -119,7 +119,7 @@ describe('SplitBlockedPanel · blocked 模式的回答入口', () => {
     ac.dispatchEvent(new Event('input'))
     await nextTick()
 
-    ;(host.querySelector('[data-testid="split-polish-save-resuggest"]') as HTMLButtonElement).click()
+    ;(host.querySelector('[data-testid="split-polish-save"]') as HTMLButtonElement).click()
     await nextTick()
 
     const payload = save.mock.calls[0][0] as { acceptance: Array<{ id: string }> }
@@ -143,7 +143,7 @@ describe('SplitBlockedPanel · blocked 模式的回答入口', () => {
     answers.dispatchEvent(new Event('input'))
     await nextTick()
 
-    ;(host.querySelector('[data-testid="split-polish-save-resuggest"]') as HTMLButtonElement).click()
+    ;(host.querySelector('[data-testid="split-polish-save"]') as HTMLButtonElement).click()
     await nextTick()
 
     const payload = save.mock.calls[0][0] as { body: string }
