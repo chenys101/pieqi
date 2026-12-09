@@ -85,6 +85,7 @@ TK-01（N1 唯一票）：扩 Bot 执行配置 —— **模型 + 存储 + API �
 | TK-03 | N3 | AC-3.2、AC-3.4 | **完成**（已并入 `feature/20261209/ed5e2024`） | 见下「N3 结论」 |
 | TK-04 | N3 | AC-2.2、AC-2.3、AC-3.1、AC-3.3 | **完成**（已并入 `feature/20261209/ed5e2024`） | 见下「N3 结论」 |
 | TK-05 | N3 | AC-2.1、AC-4.1、AC-7.1 | **完成**（已并入 `feature/20261209/ed5e2024`） | 见下「N3 结论」 |
+| TK-06 | N4 | AC-5.1、AC-5.2、AC-5.3、AC-5.4 | **完成**（已并入 `feature/20261209/ed5e2024`） | 见下「N4 结论」 |
 | TK-07 | N5 | AC-6.1、AC-6.2、AC-6.3、AC-6.4 | **完成**（本 worktree，待并入） | 见下「N5 结论」 |
 
 ## TK-02 结论（设置页执行配置表单）
@@ -177,6 +178,49 @@ TK-01（N1 唯一票）：扩 Bot 执行配置 —— **模型 + 存储 + API �
 - **TK-09**：`NotifyOrigin` 仍是 `senderFor(task.OriginChannel, "")`；改为优先 `task.OriginBotID`，并可在群聊回执补 `MentionUserID`（任务需新增原消息发送者字段时要另拍，现无此字段）。
 
 **下一步合并**：本 worktree 提交后 merge 回 `feature/20261209/ed5e2024`（不推 main）。
+
+## N4（TK-06）结论（会话主题层）
+
+**改动落点**
+
+| 层 | 文件 | 内容 |
+|---|---|---|
+| model | `internal/model/conversation.go`（新增） | `Conversation` / `Topic` / `ConversationTurn`（表名 `turns`，与 Task 内 Turn 区分） |
+| store | `internal/store/store.go` | 新增 `ConversationRepo` 并并入 `Store` 接口 |
+| sqlite | `internal/store/sqlite/db.go` | `migrate()` 增三表；`turns` 上 `message_id` 部分唯一索引 |
+| sqlite | `internal/store/sqlite/conversations.go`（新增） | repo 实现（payload + 元数据列，与 tasks 同构） |
+| core | `internal/core/conversation.go`（新增） | `ConversationService`：`AppendTurn` / `BindSession` / `FailTurn` / `ResumeAfterSessionLost` |
+| core | `internal/core/conversation_test.go`（新增） | AC-5.1～5.4 + message_id 幂等，共 5 个用例 |
+| docs | `docs/CONTEXT.md` | 补 Conversation / Topic / 会话轮术语，显式与既有 `Turn` 区分 |
+
+**Decisions（本节点拍定）**
+
+1. **追加与恢复分离**：`AppendTurn` 只做归属与登记，返回当前 Topic 的 `session_id`（首轮为空）；`ResumeAfterSessionLost` 只在 `agent.IsSessionNotFound(cause)` 且 Topic 确有 session 时清空 id 并返回 `true`。清空后再调返回 `false` → 同一段会话只恢复一次；普通错误直接 `false`，正常追加永不触发恢复（AC-5.3）。
+2. **失败不终结主题**：`FailTurn` 只写 `ConversationTurn.state=failed/error`，从不改 `Topic.state`；Topic 仍 active，下一条消息 `GetActiveTopic` 命中同一个（AC-5.2）。
+3. **开关语义**：`ConversationEnabled=true` 复用当前 active Topic；`false` 每条消息新建 Topic（`topics=N`、新 Topic 无 session）（AC-5.4）。Conversation 始终按 `(bot, chat, user)` 唯一，不随开关复制。
+4. **`message_id` 幂等下沉到 DB**：`UNIQUE(conversation_id, message_id) WHERE message_id <> ''`（空 id 不参与，避免老路径互撞）。`AppendTurn` 冲突返回 `Replayed=true` 与原轮次/Topic，调用方据此不重复建任务（AC-2.3 的数据层基础）。
+5. **`GetOrCreateConversation` 单条 SQL**（`ON CONFLICT DO NOTHING` + 回查），不用「先查后插」，避免并发窗口。
+6. **类型放 `model`**：core 依赖 store/model，sqlite 不能反向依赖 core；因此领域类型不下沉到 core。
+
+**验证（默认环境，EXIT=0）**
+
+- `go test ./internal/core -run 'TestConversation|TestTopicSurvives|TestResumeOnlyOnSessionLost' -v` → 5 PASS
+  - `TestConversationAppendTurnSameTopic`（AC-5.1：1/1/2 + 复用 `sess-1`）
+  - `TestTopicSurvivesFailedAttempt`（AC-5.2：failed 后 topic 仍 active、仍 1 个）
+  - `TestResumeOnlyOnSessionLost`（AC-5.3：normalResumeCalls=0 / recoveryResumeCalls=1，二次恢复=false）
+  - `TestConversationDisabledNewTopicPerMessage`（AC-5.4：topics=2、第二条不复用旧 session）
+  - `TestConversationAppendTurnIdempotent`（同 message_id 不新增 turn）
+- 全量 `go test ./internal/... -count=1` → EXIT=0 全绿（core 92.9s / api 30.1s / sqlite 3.8s）
+- `go vet ./internal/core ./internal/store/... ./internal/model` → EXIT=0
+- 格式：新增文件 gofmt 干净；`store.go` / `db.go` 是仓内 CRLF 文件，gofmt 会报全文件行尾 diff，**未改行尾**以免制造整文件 churn。
+
+**未接线（如实记录，属本票范围外）**
+
+- 按 N4「数据层与入口分开审」，本票**未改** `bot_flow.go` / `task_runner.go`：会话层已有可调用 API，但飞书链路尚未消费。要端到端生效还需三步接线：
+  1. `bot_flow` 的 Turn 入口改为可带 `messageID/text` 的调用，走 `AppendTurn`；`Replayed=true` 时不建任务（替换现有 `botMessageSeen`）。
+  2. 任务建立 agent 会话后调 `BindSession(topicID, sessionID)` 回填；执行错误交 `ResumeAfterSessionLost`，返回 `true` 时以新会话重跑本轮。
+  3. 任务失败调 `FailTurn(turnID, cause)`，不碰 Topic。
+- AC-5.x 的验收票（TK-10）若要跑端到端，需要先补上述接线；本票只保证三条语义在数据层成立。
 
 ## N5（TK-07）结论（项目级执行锁）
 
