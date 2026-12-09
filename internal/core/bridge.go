@@ -59,6 +59,10 @@ type Bridge struct {
 	// Pieqi 模式（pieqi.enabled 时注入）
 	pieqi *pieqiMode
 
+	// bot 对话入口（EnableBotFlow 注入）。nil = 未启用，非命令消息保持
+	// 「请在 PWA 新建任务」的引导语（改造前的行为）。
+	botFlow *botFlow
+
 	// 隧道命令（main.go 注入；nil = 隧道未启用）
 	tunnel       TunnelOps
 	adminBinding AdminBinding
@@ -247,6 +251,12 @@ func (b *Bridge) handleMessage(msg model.Message) {
 // -- Reply --
 
 func (b *Bridge) reply(msg model.Message, text string) {
+	b.replyTo(msg, model.ReplyTarget{ChatID: msg.ChatID}, text)
+}
+
+// replyTo 按消息来源路由并允许附加回复参数（如群聊 @ 提问者。
+// 回执的 chat/mention 与 sender 的路由键分开：sender 仍由 msg.BotID 决定。
+func (b *Bridge) replyTo(msg model.Message, target model.ReplyTarget, text string) {
 	// 按 bot id 回 —— 多机器人下同一渠道有多台，只按渠道名取 sender
 	// 会把 A 台收到的消息从 B 台发出去。
 	s, ok := b.senderFor(string(msg.Channel), msg.BotID)
@@ -255,7 +265,7 @@ func (b *Bridge) reply(msg model.Message, text string) {
 	}
 	const max = 4000
 	if len(text) <= max {
-		b.sendChunk(s, msg.ChatID, text)
+		b.sendChunk(s, target, text)
 		return
 	}
 	chunks := splitText(text, max)
@@ -264,14 +274,18 @@ func (b *Bridge) reply(msg model.Message, text string) {
 		if len(chunks) > 1 {
 			p = fmt.Sprintf("[%d/%d] ", i+1, len(chunks))
 		}
-		b.sendChunk(s, msg.ChatID, p+c)
+		part := target
+		if i > 0 {
+			part.MentionUserID = "" // 只在首段 @ 一次，后续分片不重复刷屏
+		}
+		b.sendChunk(s, part, p+c)
 	}
 }
 
-func (b *Bridge) sendChunk(sender channel.MessageSender, chatID, text string) {
+func (b *Bridge) sendChunk(sender channel.MessageSender, target model.ReplyTarget, text string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := sender.Send(ctx, model.ReplyTarget{ChatID: chatID}, text); err != nil {
+	if err := sender.Send(ctx, target, text); err != nil {
 		b.logger.Error("send", zap.Error(err))
 	}
 }
@@ -288,7 +302,7 @@ func (b *Bridge) NotifyOrigin(task *model.Task, text string) {
 	}
 	const max = 4000
 	if len(text) <= max {
-		b.sendChunk(s, task.OriginChatID, text)
+		b.sendChunk(s, model.ReplyTarget{ChatID: task.OriginChatID}, text)
 		return
 	}
 	chunks := splitText(text, max)
@@ -297,7 +311,7 @@ func (b *Bridge) NotifyOrigin(task *model.Task, text string) {
 		if len(chunks) > 1 {
 			p = fmt.Sprintf("[%d/%d] ", i+1, len(chunks))
 		}
-		b.sendChunk(s, task.OriginChatID, p+c)
+		b.sendChunk(s, model.ReplyTarget{ChatID: task.OriginChatID}, p+c)
 	}
 }
 
@@ -321,7 +335,7 @@ func (b *Bridge) NotifyTunnelHeal(res auth.TunnelResult) {
 	text := fmt.Sprintf(
 		"⚠️ 隧道域名已被 Cloudflare 回收，旧链接已失效。\n🛠 已自动重启并换用新域名：\n🔗 飞书内打开: %s\n🌐 直接访问: %s\n⏰ 到期: %s",
 		res.LarkDeepLink, res.TunnelURL, res.ExpiresAt.Format("15:04:05"))
-	b.sendChunk(s, chatID, text)
+	b.sendChunk(s, model.ReplyTarget{ChatID: chatID}, text)
 }
 
 // NotifyTunnelHealErr 在自动自愈失败（旧隧道已死、新 cloudflared 起不来）时，
@@ -340,7 +354,7 @@ func (b *Bridge) NotifyTunnelHealErr(_ error) {
 		return
 	}
 	text := "🚨 隧道自动恢复失败，当前已无可用隧道。\n请在聊天里发送「隧道」手动重启。"
-	b.sendChunk(s, chatID, text)
+	b.sendChunk(s, model.ReplyTarget{ChatID: chatID}, text)
 }
 
 // -- Helpers --
@@ -373,13 +387,16 @@ func splitText(text string, maxLen int) []string {
 //   - 「续期 1h」「续期 4h」→ 指定续期时长
 //   - 「关隧道」「停隧道」「tunnel stop」→ 停止
 //
-// 其他消息：项目不再预注册，IM 渠道无法用 #标签 解析目标项目，故回复固定
-// 提示，引导用户在 PWA 新建任务。任务执行结果仍会通过 OriginChannel
-// 回推到原 IM 会话（由 TaskRunner.notify 触发）。
+// 隧道命令优先级不变（先解析）；其余文本交给 bot 对话入口（EnableBotFlow），
+// 按 Bot 执行配置建任务。未启用 bot 入口时保持改造前的固定提示（引导去 PWA）。
 func (b *Bridge) handlePieqiMessage(msg model.Message, content string) {
 	op, ttl := parseTunnelCommand(content)
 	if op == "" {
-		b.reply(msg, "💡 请在 PWA 新建任务（选择项目 + 填写描述），任务进展会推送到这里。")
+		if b.botFlow != nil {
+			b.botFlow.handle(msg, content)
+			return
+		}
+		b.reply(msg, botReplyLegacyGuide)
 		return
 	}
 	b.handleTunnelCommand(msg, op, ttl)

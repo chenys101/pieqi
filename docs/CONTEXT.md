@@ -120,6 +120,14 @@ _Avoid_: git restore
 人/IM → 单个 `Task`（`RequirementID == ""`）→ Runner / Feedback / 审批。一等公民；长路径对短路径 nil-safe。
 _Avoid_: 强制先建需求
 
+**Bot 执行配置（BotExecConfig）**:
+一台机器人上的 `Agent / Model / ProjectPath / ConversationEnabled / AllowedUsers` 五元组，决定飞书消息建出的 Task「在哪、用什么跑、谁能触发」。`Agent` 或 `ProjectPath` 为空 = 未配置，入口拒绝建任务，**绝不**回落服务进程 cwd。
+_Avoid_: bot 设置, 默认目录
+
+**Bot 对话入口（bot_flow）**:
+飞书非隧道命令文本 → 按 Bot 执行配置建一条 `Task` 的唯一入口。准入顺序固定：空文本忽略 → 群聊需 @Bot → 白名单（绑定管理员豁免）→ 执行配置预检 → `message_id` 幂等。隧道命令**优先**于本入口（见 `core.Bridge.handlePieqiMessage`）。
+_Avoid_: 把 IM 消息当成命令通道, 静默丢弃未授权消息
+
 **Long Path（长路径）**:
 人/IM → `Requirement` → `SplitProposal` → 人 confirm → planned Task + `depends_on` → 依赖满足后开跑 → AC 全绿且无开放 Issue → done。
 _Avoid_: 静默改图, 未确认提案直接落 Task

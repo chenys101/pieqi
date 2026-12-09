@@ -45,9 +45,9 @@ type Bot struct {
 // （存量 index.json 缺该对象时反序列化为零值＝「未配置」，兼容，无迁移脚本）。
 // 密钥类字段（app_secret）仍只留在 per-bot 凭据文件，不进本结构、不进 API 响应。
 type BotExecConfig struct {
-	Agent               string   `json:"agent"`                // 用哪个 agent（空＝继承默认）
+	Agent               string   `json:"agent"`                // 用哪个 agent；空＝未配置（bot 入口拒绝建任务）
 	Model               string   `json:"model"`                // 模型（空＝继承 agent 默认模型，intent U-3）
-	ProjectPath         string   `json:"project_path"`         // agent 工作目录（绝对路径）
+	ProjectPath         string   `json:"project_path"`         // agent 工作目录（绝对路径；空＝未配置）
 	ConversationEnabled bool     `json:"conversation_enabled"` // 是否按 Conversation 续接多轮
 	AllowedUsers        []string `json:"allowed_users"`        // 允许触发的飞书用户身份（默认拒绝，intent U-1）
 }

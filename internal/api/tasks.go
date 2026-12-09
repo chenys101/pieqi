@@ -223,14 +223,12 @@ func (s *Server) resolveTaskPath(raw string) (string, error) {
 	return abs, nil
 }
 
-// deriveProjectID 从绝对路径派生一个稳定的 project ID（用于分组与并发限流）。
-// 取最后一段目录名，空则用 "custom"。
+// deriveProjectID 从绝对路径派生稳定 project ID（用于分组与并发限流）。
+//
+// 具体口径在 core.ProjectIDFromPath：IM 建任务（core.botFlow）与 HTTP 建任务
+// 必须给出同一个 id，否则同一项目在侧栏会被分成两组。
 func deriveProjectID(absPath string) string {
-	base := filepath.Base(absPath)
-	if base == "" || base == "." || base == string(filepath.Separator) {
-		return "custom"
-	}
-	return base
+	return core.ProjectIDFromPath(absPath)
 }
 
 // normalizeProjectKey 统一 listTasks 的分组键。

@@ -159,10 +159,24 @@ func (a *Adapter) Send(ctx context.Context, target model.ReplyTarget, text strin
 		return fmt.Errorf("get access token: %w", err)
 	}
 
+	// 群聊回复 @ 提问者：飞书文本消息里用 `<at user_id="ou_xxx"></at>` 表示 at。
+	// 必须拼在 **JSON 解码后的 text 字段里**，故先拼串再整体序列化。
+	if target.MentionUserID != "" {
+		text = fmt.Sprintf(`<at user_id="%s"></at> %s`, target.MentionUserID, text)
+	}
+	// 用 json.Marshal 而不是手拼 `{"text":"..."}`：at 片段本身带引号，
+	// 手写转义一步漏掉就会发出非法 JSON（飞书侧报 400 且原因难查）。
+	content, err := json.Marshal(struct {
+		Text string `json:"text"`
+	}{Text: text})
+	if err != nil {
+		return err
+	}
+
 	body := map[string]interface{}{
 		"receive_id": target.ChatID,
 		"msg_type":   "text",
-		"content":    fmt.Sprintf(`{"text":"%s"}`, escapeJSON(text)),
+		"content":    string(content),
 	}
 
 	data, _ := json.Marshal(body)
@@ -215,7 +229,8 @@ type larkEvent struct {
 				ID  struct {
 					OpenID string `json:"open_id"`
 				} `json:"id"`
-				Name string `json:"name"`
+				Name          string `json:"name"`
+				MentionedType string `json:"mentioned_type"` // user / bot
 			} `json:"mentions"`
 		} `json:"message"`
 	} `json:"event"`
@@ -299,14 +314,17 @@ func (a *Adapter) convertMessage(e *larkEvent) model.Message {
 		text = content.Text
 	}
 
-	// 提取 @ 并清洗
+	// 提取 @ 并清洗：mention 的 key（@_user_1）会残留在正文里，
+	// 不清掉则「纯 @ 机器人」看起来像一条非空消息，且 agent 会看到占位符。
 	mentionBot := false
+	keys := make([]string, 0, len(e.Event.Message.Mentions))
 	for _, m := range e.Event.Message.Mentions {
-		if m.Name == "" {
-			mentionBot = true // 飞书 @ 机器人时 name 为空
+		keys = append(keys, m.Key)
+		if isBotMention(m.Name, m.MentionedType) {
+			mentionBot = true // 飞书 @ 机器人时 name 为空（或显式 mentioned_type=bot）
 		}
 	}
-	text = strings.TrimSpace(text)
+	text = cleanMentionText(text, keys)
 
 	// 确定 userID
 	userID := e.Event.Sender.SenderID.OpenID
@@ -321,8 +339,33 @@ func (a *Adapter) convertMessage(e *larkEvent) model.Message {
 		UserID:     userID,
 		Content:    text,
 		MentionBot: mentionBot,
+		ChatType:   e.Event.Message.ChatType,
+		MessageID:  e.Event.Message.MessageID,
 		Raw:        e,
 	}
+}
+
+// isBotMention 判断一条 mention 是否指向机器人。
+//
+// 飞书事件里 @ 机器人时 name 为空（webhook 一直按这个判据）；部分事件的
+// mention 还带 mentioned_type=user/bot，有它时以它为准，两种入口结论才一致。
+func isBotMention(name, mentionedType string) bool {
+	if mentionedType != "" {
+		return mentionedType == "bot"
+	}
+	return name == ""
+}
+
+// cleanMentionText 去掉正文里的 @ 占位符（如 "@_user_1"）并裁掉首尾空白。
+// 两种事件来源（webhook / 长连接）共用，保证同一事件在不同接入方式下文本一致。
+func cleanMentionText(text string, keys []string) string {
+	for _, k := range keys {
+		if k == "" {
+			continue
+		}
+		text = strings.ReplaceAll(text, k, "")
+	}
+	return strings.TrimSpace(text)
 }
 
 // -- Access Token --
@@ -426,16 +469,6 @@ func pkcs7Unpad(data []byte) []byte {
 }
 
 // -- 工具 --
-
-// escapeJSON 转义 JSON 字符串中的特殊字符
-func escapeJSON(s string) string {
-	s = strings.ReplaceAll(s, `\`, `\\`)
-	s = strings.ReplaceAll(s, `"`, `\"`)
-	s = strings.ReplaceAll(s, "\n", `\n`)
-	s = strings.ReplaceAll(s, "\r", `\r`)
-	s = strings.ReplaceAll(s, "\t", `\t`)
-	return s
-}
 
 // 编译检查：确保实现了接口
 var (

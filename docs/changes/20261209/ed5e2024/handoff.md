@@ -82,6 +82,9 @@ TK-01（N1 唯一票）：扩 Bot 执行配置 —— **模型 + 存储 + API �
 |---|---|---|---|---|
 | TK-01 | N1 | AC-1.1、AC-1.2 | **完成**（已并入 `feature/20261209/ed5e2024`） | 见上「Current state」 |
 | TK-02 | N2 | AC-1.3 | **完成**（已并入 `feature/20261209/ed5e2024`） | 见下「TK-02 结论」 |
+| TK-03 | N3 | AC-3.2、AC-3.4 | **完成**（本 worktree，待并入） | 见下「N3 结论」 |
+| TK-04 | N3 | AC-2.2、AC-2.3、AC-3.1、AC-3.3 | **完成**（本 worktree，待并入） | 见下「N3 结论」 |
+| TK-05 | N3 | AC-2.1、AC-4.1、AC-7.1 | **完成**（本 worktree，待并入） | 见下「N3 结论」 |
 
 ## TK-02 结论（设置页执行配置表单）
 
@@ -116,3 +119,59 @@ TK-01（N1 唯一票）：扩 Bot 执行配置 —— **模型 + 存储 + API �
 - `project_path` 留空＝未配置（合法保存）；非法路径由服务端 400，前端只展示服务端文案，不另做一套校验（避免口径分叉）。
 - AppSecret：本表单不含该字段；「一键创建 / 手动配置」弹层里的一次性 secret 输入是既有创建流程，不属于执行配置回显（AC-1.3 的 `form.exec_secret` 指执行配置表单）。
 
+## N3（TK-03 / TK-04 / TK-05）结论（飞书一句话建任务）
+
+**改动落点**
+
+| 层 | 文件 | 内容 |
+|---|---|---|
+| model | `internal/model/types.go` | `Message` 增 `ChatType` / `MessageID`；`ReplyTarget` 增 `MentionUserID` |
+| model | `internal/model/task.go` | `Task.OriginBotID`（JSON payload，无 ALTER TABLE） |
+| channel | `internal/channel/lark/lark.go` | webhook mentions 增 `mentioned_type`；`isBotMention` / `cleanMentionText` 共用；`convertMessage` 带 ChatType/MessageID；`Send` 用 `json.Marshal` + `<at user_id>` 前缀 |
+| channel | `internal/channel/lark/longconn.go` | `convertP2Message` 解析 mentions / chat_type / message_id，与 webhook 同结论 |
+| core | `internal/core/bot_flow.go`（新增） | 入口编排：准入 → 预检 → 幂等 → 建任务 → 启动；`BotTurnHook` 续接入口 |
+| core | `internal/core/bridge.go` | `EnableBotFlow` / `handlePieqiMessage` 分支（隧道优先）/ `replyTo` 支持 @；`sendChunk` 改收 `ReplyTarget` |
+| core | `internal/api/tasks.go` | `deriveProjectID` 委托 `core.ProjectIDFromPath`（IM 与 HTTP 同一 project id） |
+| wiring | `cmd/pieqi/main.go` | `pieqi.enabled` 时 `bridge.EnableBotFlow({Bots: botStore, StartTask: runner.Start})` |
+| docs | `docs/CONTEXT.md` | 补 `BotExecConfig` / `Bot 对话入口` 两个术语 |
+
+**Decisions（本节点拍定的实现口径）**
+
+1. **入口唯一且不抢隧道**：`handlePieqiMessage` 先 `parseTunnelCommand`；命中即走原隧道分支。非命令文本才交 `botFlow`。
+   `msg.BotID == ""`（渠道级实例 / 老路径）或 bot 已删除 → 保持原「PWA 引导」回复，不建任务、不收紧。
+2. **准入顺序固定**：空文本（含纯 @，mention key 已在渠道层清洗）忽略 → `ChatType=="group"` 需 `MentionBot`（否则静默）→ 白名单（`adminBinding.Match` 豁免；空名单 = 除管理员外全拒）→ 执行配置预检 → `message_id` 幂等。
+3. **执行配置预检**：`Agent` 与 `ProjectPath` 都非空才算配置完成（requirement UC-2 分支；`Model` 空仍继承 agent 默认）。路径 `Abs+Clean` 后必须存在且是目录；不通过分别回「未配置」/「项目路径不可用」，**绝不**回落进程 cwd。
+4. **建任务**：`Source=im`、`ProjectPath/Agent/Model` 取自 bot 配置、`WorktreePath=ProjectPath`（cwd 即项目根，AC-4.1）、`OriginChannel/ChatID/Identity`、`OriginBotID`、首条 user 事件；`bus.Publish(task_created)`；启动走注入的 `StartTask`（生产 = `TaskRunner.Start`）。
+5. **幂等占位**：`botMessageSeen` 内存表（10m TTL / 4096 上限），建任务失败会 `forget` 允许重试。**重启丢失去重窗口是已知降级**，TK-06 用 `turns UNIQUE(conversation_id, message_id)` 替换。
+6. **会话续接入口**：`BotFlowConfig.Turn func(botID, chatID, userID) string` → 返回值写入 `Task.ClaudeSessionID`（空 = 新会话）。TK-06 在此挂 Conversation/Topic，**不要**改 `TaskStore.Create` 的 uuid 兜底。
+7. **通道语义**：`isBotMention` 优先 `mentioned_type`，缺失回落 `name==""`；`cleanMentionText` 删除全部 `@_user_N` 占位符。`Send` 的 at 片段只在群聊回执首段拼一次（分片不重复 @）。
+8. **群聊回执 @ 提问者**：`botFlow.reply` 在 `ChatType=="group"` 时填 `ReplyTarget.MentionUserID=msg.UserID`；`NotifyOrigin` 暂未带 mention（属 TK-09 的回复路由范围）。
+
+**证据（默认环境，EXIT=0）**
+
+- `go test ./internal/channel/lark -run TestConvertP2MessageMentions` → ok（@bot true / 未 @ false / @同事 false + ChatType/MessageID）
+- `go test ./internal/channel/lark -run TestSendMentionsUser` → ok（捕获 HTTP body：`<at user_id="ou_asker"></at> ` 前缀、content 为合法 JSON；无 mention 不带 at）
+- `go test ./internal/channel/lark -run TestConvertP2MessageMentionsParityWithWebhook` → ok（两入口同结论）
+- `go test ./internal/core -run TestBridgeBotCreatesTaskFromExecConfig` → ok（AC-2.1、AC-4.1）
+- `go test ./internal/core -run TestTaskOriginBotIDFromChannel` → ok（AC-7.1；关库重开后仍读回 `OriginBotID=bot-b`）
+- `go test ./internal/core -run TestBridgeBot` → ok（含 `RejectsMissingExecConfig`、`MessageIDIdempotent`、`DoesNotStealTunnelCommand`、`UnknownBotFallsBackToGuide`、`RejectsInvalidProjectPath`）
+- `go test ./internal/core -run TestBridgeRejectsNonAllowedUser` → ok（AC-3.1；含空名单拒绝 + 管理员绑定豁免）
+- `go test ./internal/core -run TestBridgeGroupRequiresMention` → ok（AC-3.3；plain 静默、mention 1 条、纯 @ 不建）
+- 全量回归 `go test ./internal/...` → EXIT=0 全绿（core 94s / api 36s / lark / model 等）
+- `go vet ./cmd/pieqi` → EXIT=0（临时放 `web/dist/index.html` 仅供 `//go:embed` 编译，已删除；未产出 exe、未起服务）
+
+**降级 / 未验项（如实记录）**
+
+- **AC-3.4 仍需真机**（需求本就标人验）：单测只证明 `Send` 会拼 `<at user_id>` 且群聊回执把 `MentionUserID` 交给 sender；真实飞书群渲染与「指向本条消息发送者」留给 TK-10。
+- **没有真起 agent**：`StartTask` 在单测里是记录器；本票只证明任务字段/落库/启动调用，不证明 `TaskRunner.Start` 端到端跑通（TK-10）。
+- **AC-2.3 跨重启不成立**（内存占位），TK-06 替换后由 turns 唯一约束给出跨进程幂等。
+- 本机 Go 1.27 的 `gofmt` 与仓内 1.25 格式有差异：`internal/model/task.go` 两处无关对齐改动已手工还原，避免 review 噪音；CRLF 文件（types.go / api/tasks.go / lark.go）已恢复 CRLF。
+
+**给下游票的接线点**
+
+- **TK-06**：注入 `BotFlowConfig.Turn` 返回 topic `session_id`；把 `botMessageSeen` 换成 turns 唯一约束（保留 `forget` 语义：建任务失败不算已处理）；`ConversationEnabled=false` 分支在 Turn 实现里决定。
+- **TK-07**：锁获取应插在 `botFlow.handle` 的「幂等通过之后、Create 之前」，释放钩子在 `task_runner` 的 `waiting_input` 落盘后；不要改 run 的 cwd 逻辑。
+- **TK-08**：闸门接在 bot 结论出口（`NotifyOrigin` / 后续 bot 回复），`botReplyAccepted` 只是受理回执，不经过闸门。
+- **TK-09**：`NotifyOrigin` 仍是 `senderFor(task.OriginChannel, "")`；改为优先 `task.OriginBotID`，并可在群聊回执补 `MentionUserID`（任务需新增原消息发送者字段时要另拍，现无此字段）。
+
+**下一步合并**：本 worktree 提交后 merge 回 `feature/20261209/ed5e2024`（不推 main）。

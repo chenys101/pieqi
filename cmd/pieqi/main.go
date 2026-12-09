@@ -339,6 +339,11 @@ func main() {
 	bridge := core.NewBridge(logger)
 	if cfg.Pieqi.Enabled {
 		bridge.EnablePieqi(store, runner, bus)
+		// 飞书一句话建任务：按 Bot 执行配置建 Task（准入 / 群聊 @ / 幂等见 bot_flow.go）。
+		bridge.EnableBotFlow(core.BotFlowConfig{
+			Bots:      botStore,
+			StartTask: runner.Start,
+		})
 	}
 	runner.SetNotifier(bridge.NotifyOrigin)
 
