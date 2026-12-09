@@ -31,7 +31,7 @@ PIEQI_SERVER_PORT=3100 node web/e2e/bot-exec-backend.spec.mjs                   
 | AC-2.2 | PASS | `go test ./internal/core -run TestBridgeBotRejectsMissingExecConfig -v -count=1` -> exit 0，2/2 子例（missing_project_path / missing_agent）；e2e -> exit 0，未配置 Bot 新增 task=0 |
 | AC-2.3 | PASS | `go test ./internal/core -run TestBridgeBotMessageIDIdempotent -v -count=1` -> exit 0 (0.03s)；e2e -> exit 0，同 `message_id` 投递 2 次新增 task=1 |
 | AC-3.1 | PASS | `go test ./internal/core -run TestBridgeRejectsNonAllowedUser -v -count=1` -> exit 0，3/3 子例（not_in_allowed_users / empty_allowlist_denies_non-admin / bound_admin_is_exempt）；e2e -> exit 0，非白名单新增 task=0 + `bot message rejected: user not allowed` 日志 |
-| AC-3.2 | PASS | `go test ./internal/channel/lark -run 'TestConvertP2MessageMentions|TestSendMentionsUser' -v -count=1` -> exit 0, ok 0.032s，3/3 PASS（含 webhook/长连接 parity） |
+| AC-3.2 | PASS | `go test ./internal/channel/lark -run 'TestConvertP2MessageMentions\|TestSendMentionsUser' -v -count=1` -> exit 0, ok 0.032s，3/3 PASS（含 webhook/长连接 parity） |
 | AC-3.3 | PASS | `go test ./internal/core -run TestBridgeGroupRequiresMention -v -count=1` -> exit 0 (0.03s)；e2e -> exit 0，群聊未 @ 新增 task=0、@ 后新增 task=1 |
 | AC-3.4 | FAIL | 未验：无可用真机飞书 tenant 与测试群（tasks.md §6 阻断项 3），无法执行人验「真机飞书群 @Bot 提问，看回复首段」。代码层 `<at user_id=…>` 拼装由 `go test ./internal/channel/lark -run TestSendMentionsUser` -> exit 0 覆盖，但不替代真机人验；须开 blocker Issue，待有测试群后补验 |
 | AC-4.1 | PASS | `go test ./internal/agent -run TestNewSession_SetsWorkDirBeforeSpawn -v -count=1` -> exit 0, ok 0.090s；`go test ./internal/core -run TestBridgeBotCreatesTaskFromExecConfig -v -count=1` -> exit 0，断言 `WorktreePath == abs(ProjectPath)`；e2e 日志 `worktree=<隔离 ProjectPath>` |
