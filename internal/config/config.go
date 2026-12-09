@@ -113,7 +113,10 @@ type PieqiConfig struct {
 	HookTools               []string      `mapstructure:"hook_tools"`                 // PreToolUse 拦截的工具名，默认 Bash/Write/Edit/NotebookEdit
 	MaxConcurrentPerProject int           `mapstructure:"max_concurrent_per_project"` // 每项目并发上限，默认 4
 	BotsDir                 string        `mapstructure:"bots_dir"`                   // IM 机器人绑定记录目录；空 = ~/.pieqi/bots
-	ACP                     ACPConfig     `mapstructure:"acp"`                        // ACP 协议配置（Phase 2 引入；use_acp=false 时走 Phase 1 PrintAgent 路径）
+	// TraceGate 结论闸门档位：off（默认，不校验）/ mark（标注不拦）/ require（非 0 重试一次后阻断）。
+	// 只有被问项目自带 `datahub verify-trace` 时才可能通过；没有该 CLI 的项目按 off 降级。
+	TraceGate string    `mapstructure:"trace_gate"`
+	ACP       ACPConfig `mapstructure:"acp"` // ACP 协议配置（Phase 2 引入；use_acp=false 时走 Phase 1 PrintAgent 路径）
 }
 
 // ACPConfig ACP 协议（Agent Client Protocol）相关配置。
@@ -331,6 +334,7 @@ func Load(configPath string) (*Config, error) {
 	v.SetDefault("pieqi.max_concurrent_per_project", 4)
 	v.SetDefault("pieqi.worktree_base", "") // 空 = 建议 <RepoPath>/.worktrees（WorktreeManager）
 	v.SetDefault("pieqi.bots_dir", filepath.Join(DefaultDataRoot(), "bots"))
+	v.SetDefault("pieqi.trace_gate", "off") // 默认不校验：没有 verify-trace 的项目照常回答
 	v.SetDefault("pieqi.acp.use_acp", false)
 	v.SetDefault("pieqi.acp.agent_type", "claude-code")
 	v.SetDefault("pieqi.acp.init_timeout", "30s")

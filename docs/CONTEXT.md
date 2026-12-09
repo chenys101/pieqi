@@ -128,6 +128,10 @@ _Avoid_: bot 设置, 默认目录
 飞书非隧道命令文本 → 按 Bot 执行配置建一条 `Task` 的唯一入口。准入顺序固定：空文本忽略 → 群聊需 @Bot → 白名单（绑定管理员豁免）→ 执行配置预检 → `message_id` 幂等。隧道命令**优先**于本入口（见 `core.Bridge.handlePieqiMessage`）。
 _Avoid_: 把 IM 消息当成命令通道, 静默丢弃未授权消息
 
+**TraceGate（结论闸门）**:
+任务**完成回执**发出前的一层可反查校验：解析回答末尾的 `trace` 围栏（语言标记为 trace），在 `ProjectPath` 下执行项目自带的 `datahub verify-trace --stdin`。三档 `off`（默认，不校验）/ `mark`（校验一次，失败或未附 trace 时照常发送并标注「未校验」）/ `require`（非 0 重试一次，两次都不过则不发结论、只回失败说明）。项目没有该 CLI 时按 `off` 降级；只拦结论，不拦审批 / 受理回执。
+_Avoid_: 拿闸门拦过程事件, 无 CLI 时阻断全部回答
+
 **Long Path（长路径）**:
 人/IM → `Requirement` → `SplitProposal` → 人 confirm → planned Task + `depends_on` → 依赖满足后开跑 → AC 全绿且无开放 Issue → done。
 _Avoid_: 静默改图, 未确认提案直接落 Task

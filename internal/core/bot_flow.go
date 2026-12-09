@@ -33,6 +33,9 @@ type BotFlowConfig struct {
 	StartTask func(ctx context.Context, task *model.Task)
 	// Turn 会话续接入口；nil = 每条消息新会话（TK-06 前的现状）。
 	Turn BotTurnHook
+	// TraceGate 结论闸门（TK-08）；nil = 不校验（默认 off）。
+	// 只在**任务完成**的回执上生效：受理回执 / 审批通知不是结论，不经过闸门。
+	TraceGate *TraceGate
 }
 
 // botFlow 是 IM「一句话建任务」的唯一新增入口。
@@ -44,6 +47,7 @@ type botFlow struct {
 	bots   BotResolver
 	start  func(ctx context.Context, task *model.Task)
 	turn   BotTurnHook
+	gate   *TraceGate
 	seen   *botMessageSeen
 }
 
@@ -53,11 +57,13 @@ func (b *Bridge) EnableBotFlow(cfg BotFlowConfig) {
 	if cfg.Bots == nil {
 		return
 	}
+	b.bots = cfg.Bots
 	b.botFlow = &botFlow{
 		bridge: b,
 		bots:   cfg.Bots,
 		start:  cfg.StartTask,
 		turn:   cfg.Turn,
+		gate:   cfg.TraceGate,
 		seen:   newBotMessageSeen(),
 	}
 }
@@ -291,6 +297,47 @@ func (f *botFlow) reply(msg model.Message, text string) {
 		target.MentionUserID = msg.UserID
 	}
 	f.bridge.replyTo(msg, target, text)
+}
+
+// gateConclusion 对**任务完成**的回执执行 trace 闸门（TK-08 / AC-4.2～4.4）。
+//
+// 输入 text 是 TaskRunner 组装好的终态通知（"✅ 任务完成 #id\n\n<截断后的 output>"）。
+// 闸门要看完整回答 —— trace 块通常在末尾，用截断文本会被误判为「未附 trace」，
+// 所以这里对 task.Output 判定，前缀（第一行）沿用原通知，正文换成闸门结果。
+//
+// 非完成态（审批 / 失败通知）不是结论，原样返回。
+func (f *botFlow) gateConclusion(task *model.Task, text string) string {
+	if f == nil || f.gate == nil || task == nil || task.Status != model.TaskCompleted {
+		return text
+	}
+	if strings.TrimSpace(task.Output) == "" {
+		return text
+	}
+	head := text
+	if i := strings.Index(text, "\n\n"); i >= 0 {
+		head = text[:i]
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	out := f.gate.Apply(ctx, task.ProjectPath, task.Output)
+	switch {
+	case out.Blocked:
+		// 可观测（requirement §4）：拦截要能解释「为什么没回答」。
+		f.bridge.logger.Warn("trace gate blocked conclusion",
+			zap.String("task", task.ID),
+			zap.String("project", task.ProjectPath),
+			zap.String("mode", string(f.gate.Mode)),
+			zap.String("reason", out.Reason))
+		return out.Text
+	case out.Marked:
+		f.bridge.logger.Info("trace gate marked conclusion",
+			zap.String("task", task.ID),
+			zap.String("mode", string(f.gate.Mode)),
+			zap.String("reason", out.Reason))
+		return head + "\n\n" + out.Text
+	default:
+		return text
+	}
 }
 
 // ProjectIDFromPath 从项目绝对路径派生稳定的 project id（分组与并发限流用）。

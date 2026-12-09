@@ -63,6 +63,11 @@ type Bridge struct {
 	// 「请在 PWA 新建任务」的引导语（改造前的行为）。
 	botFlow *botFlow
 
+	// bots 来源机器人登记表（EnableBotFlow 时一并注入）。只用于回执降级判断：
+	// task.OriginBotID 对应的机器人若已被删除，回落默认 sender 并留告警日志
+	// （AC-7.3）。nil = 无法判断，不误报。
+	bots BotResolver
+
 	// 隧道命令（main.go 注入；nil = 隧道未启用）
 	tunnel       TunnelOps
 	adminBinding AdminBinding
@@ -228,6 +233,56 @@ func (b *Bridge) senderFor(channelName, botID string) (channel.MessageSender, bo
 	return nil, false
 }
 
+// BotSender 按 bot id 取该机器人注册的发送通道，**不做回退**。
+//
+// 与 senderFor 的区别：senderFor 会继续回落到渠道级 / 管理员 / 第一台，
+// 调用方无法区分「按来源 Bot 发出去」与「回落到别人」。回执路由要判断
+// 来源 Bot 是否可用、是否已被删除，所以这里只回答「这台在不在」。
+func (b *Bridge) BotSender(botID string) (channel.MessageSender, bool) {
+	if botID == "" {
+		return nil, false
+	}
+	b.sendersMu.RLock()
+	defer b.sendersMu.RUnlock()
+	s, ok := b.botSenders[botID]
+	return s, ok
+}
+
+// BotExists 来源机器人是否仍在 BotStore 中登记。
+//
+// 未注入 BotResolver 时返回 true（无法判断 → 不误报「已删除」）；
+// 已注入时按登记表回答，供回执降级打告警日志（AC-7.3）。
+func (b *Bridge) BotExists(botID string) bool {
+	if botID == "" {
+		return false
+	}
+	if b.bots == nil {
+		return true
+	}
+	_, ok := b.bots.Get(botID)
+	return ok
+}
+
+// originSender 选任务回执的发送通道：优先来源 Bot，空值 / 已删除回落默认。
+//
+// AC-7.2：多机器人部署下，A 台发起的任务必须从 A 台回（sender 与凭据都随实例）。
+// AC-7.3：面板建的任务（无 OriginBotID）与来源 Bot 已删除的任务都要能发出去 ——
+// 回落到 senderFor(channel, "") 的既有默认路径，后者另留一条告警日志。
+func (b *Bridge) originSender(task *model.Task) (channel.MessageSender, bool) {
+	if task.OriginBotID != "" {
+		if s, ok := b.BotSender(task.OriginBotID); ok {
+			return s, true
+		}
+		if !b.BotExists(task.OriginBotID) {
+			b.logger.Warn("origin bot no longer exists; reply falls back to default sender",
+				zap.String("task", task.ID),
+				zap.String("bot_id", task.OriginBotID),
+				zap.String("channel", task.OriginChannel))
+		}
+	}
+	return b.senderFor(task.OriginChannel, "")
+}
+
 // -- Message handling --
 
 func (b *Bridge) handleMessage(msg model.Message) {
@@ -292,11 +347,17 @@ func (b *Bridge) sendChunk(sender channel.MessageSender, target model.ReplyTarge
 
 // NotifyOrigin 往 task 的 IM 原渠道推送通知（waiting_input/完成/失败回执）。
 // 由 TaskRunner 通过 SetNotifier 回调调用。无对应 sender 时静默跳过。
+//
+// 完成回执先过 trace 闸门（TK-08），再按来源 Bot 选发送通道（TK-09 / AC-7.2）：
+// 闸门决定「发不发」，路由决定「从哪发」，同一处出口。
 func (b *Bridge) NotifyOrigin(task *model.Task, text string) {
 	if task.OriginChannel == "" || task.OriginChatID == "" {
 		return
 	}
-	s, ok := b.senderFor(task.OriginChannel, "")
+	if b.botFlow != nil {
+		text = b.botFlow.gateConclusion(task, text)
+	}
+	s, ok := b.originSender(task)
 	if !ok {
 		return
 	}
