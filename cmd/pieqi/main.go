@@ -230,6 +230,9 @@ func main() {
 		cfg.Pieqi.MaxConcurrentPerProject,
 	)
 	runner.SetUseWorktrees(cfg.Pieqi.UseWorktrees)
+	// 项目级执行锁（UC-6）：bot 对话任务在 ProjectPath 原地执行，同一项目同一时刻
+	// 只允许一个 turn（OS 文件锁，跨进程有效；锁文件在 <dataRoot>/locks/）。
+	runner.SetProjectLock(core.NewProjectLock(dataRoot, logger), core.DefaultProjectLockTimeout)
 	// 免审名单由全局偏好推导（L0/L1 可配、L2/L3 永不放行）；
 	// 设置页改动后经 OnChange 即刻推给 runner（只影响之后创建的会话）。
 	runner.SetAutoApproveTools(settingsStore.Get().AutoApproveTools())
@@ -339,8 +342,17 @@ func main() {
 	bridge := core.NewBridge(logger)
 	if cfg.Pieqi.Enabled {
 		bridge.EnablePieqi(store, runner, bus)
+		// 飞书一句话建任务：按 Bot 执行配置建 Task（准入 / 群聊 @ / 幂等见 bot_flow.go）。
+		bridge.EnableBotFlow(core.BotFlowConfig{
+			Bots:      botStore,
+			StartTask: runner.Start,
+			// 结论文本闸门（pieqi.trace_gate，默认 off → nil）。
+			TraceGate: core.NewTraceGate(core.TraceGateMode(cfg.Pieqi.TraceGate)),
+		})
 	}
 	runner.SetNotifier(bridge.NotifyOrigin)
+	// 回执 / 推送按来源机器人（Bot）路由：bot task 从收到的哪台发回去（AC-7.2/7.3）。
+	pushRegistry.SetBotRoutes(bridge)
 
 	// --- 多 Agent（multi-agent.md §9 / 修订版 §9）：agents.* 配置接线 ---
 	// claude：sdk-bridge 时注册 bridge provider（探活失败可自动 spawn 常驻桥），

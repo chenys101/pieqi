@@ -117,6 +117,48 @@ CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+-- 会话主题层（AC-5.x）。元数据列 + payload，与 tasks/requirements 同构。
+-- Conversation 是 (bot, chat, user) 容器；Topic 承载 agent session；
+-- ConversationTurn 是一轮用户消息（表名 turns 沿用设计稿）。
+CREATE TABLE IF NOT EXISTS conversations (
+  id TEXT PRIMARY KEY,
+  bot_id TEXT NOT NULL DEFAULT '',
+  chat_id TEXT NOT NULL DEFAULT '',
+  user_id TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  payload BLOB NOT NULL,
+  UNIQUE(bot_id, chat_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS topics (
+  id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'active',
+  session_id TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  payload BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_topics_conversation ON topics(conversation_id, state);
+
+CREATE TABLE IF NOT EXISTS turns (
+  id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL DEFAULT '',
+  topic_id TEXT NOT NULL DEFAULT '',
+  message_id TEXT NOT NULL DEFAULT '',
+  task_id TEXT NOT NULL DEFAULT '',
+  seq INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  payload BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_turns_topic ON turns(topic_id, seq);
+-- 幂等键：同一会话内 message_id 只记一轮。空 message_id（老路径/渠道未给）
+-- 不参与唯一约束，否则多条空 id 会互相冲突。
+CREATE UNIQUE INDEX IF NOT EXISTS idx_turns_message ON turns(conversation_id, message_id) WHERE message_id <> '';
 `
 	if _, err := s.db.Exec(schema); err != nil {
 		return fmt.Errorf("schema: %w", err)

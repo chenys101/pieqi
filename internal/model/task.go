@@ -385,6 +385,9 @@ type Task struct {
 	OriginChannel  string `json:"origin_channel,omitempty"`
 	OriginChatID   string `json:"origin_chat_id,omitempty"`
 	OriginIdentity string `json:"origin_identity,omitempty"`
+	// OriginBotID 经 IM 创建时来源机器人 id（model.Bot.ID）；空 = 面板/老数据。
+	// 回执按它选 sender，多机器人下才能从「收到的哪台」发回去（AC-7.2/7.3）。
+	OriginBotID string `json:"origin_bot_id,omitempty"`
 
 	// Usage 最近一次上下文用量快照（agent 上报；nil = 该 agent 不上报，或还没报过）。
 	//

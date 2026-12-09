@@ -17,11 +17,13 @@ import (
 type fakeSender struct {
 	sent    []string
 	chatIDs []string
+	targets []model.ReplyTarget
 }
 
 func (f *fakeSender) Send(_ context.Context, target model.ReplyTarget, text string) error {
 	f.sent = append(f.sent, text)
 	f.chatIDs = append(f.chatIDs, target.ChatID)
+	f.targets = append(f.targets, target)
 	return nil
 }
 
@@ -89,8 +91,8 @@ func larkMsg(userID string) model.Message {
 
 func TestParseTunnelCommand(t *testing.T) {
 	cases := []struct {
-		in     string
-		wantOp string
+		in      string
+		wantOp  string
 		wantTTL time.Duration
 	}{
 		{"隧道", "start", 15 * time.Minute},

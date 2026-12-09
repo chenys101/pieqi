@@ -2,6 +2,10 @@ package lark
 
 import (
 	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,5 +75,86 @@ func TestAdapter_SetConfig_UpdatesFieldsAndClearsToken(t *testing.T) {
 	}
 	if !exp.IsZero() {
 		t.Fatalf("tokenExpiry not cleared, got %v", exp)
+	}
+}
+
+// --- Send 的 @ 片段（AC-3.4） ---
+
+// roundTripFunc 把 http.RoundTripper 做成函数，用于拦截 Send 的 HTTP 请求
+// （不真打 open.feishu.cn）。
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// newCapturingAdapter 返回一个 token 已缓存、HTTP 请求被捕获的 Adapter。
+func newCapturingAdapter() (*Adapter, *[]map[string]any) {
+	var bodies []map[string]any
+	a := New("app", "secret", "", "")
+	a.tokenMu.Lock()
+	a.accessToken = "cached_token"
+	a.tokenExpiry = time.Now().Add(time.Hour)
+	a.tokenMu.Unlock()
+	a.httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		var body map[string]any
+		_ = json.NewDecoder(req.Body).Decode(&body)
+		bodies = append(bodies, body)
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(`{"code":0}`)),
+		}, nil
+	})}
+	return a, &bodies
+}
+
+func replyTextOf(t *testing.T, body map[string]any) string {
+	t.Helper()
+	raw, ok := body["content"].(string)
+	if !ok {
+		t.Fatalf("content is not a string: %#v", body["content"])
+	}
+	var c struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal([]byte(raw), &c); err != nil {
+		t.Fatalf("content is not valid JSON: %v (%s)", err, raw)
+	}
+	return c.Text
+}
+
+// TestSendMentionsUser 验证群聊回复把 <at user_id="..."> 拼在正文首段；
+// 不带 MentionUserID 时不出现 at 片段（普通单聊回复保持原样）。
+func TestSendMentionsUser(t *testing.T) {
+	a, bodies := newCapturingAdapter()
+
+	err := a.Send(context.Background(), model.ReplyTarget{
+		ChatID:        "oc_group",
+		MentionUserID: "ou_asker",
+	}, "帮你看好了")
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+
+	if len(*bodies) != 1 {
+		t.Fatalf("requests = %d, want 1", len(*bodies))
+	}
+	body := (*bodies)[0]
+	if body["receive_id"] != "oc_group" {
+		t.Errorf("receive_id = %v, want oc_group", body["receive_id"])
+	}
+	text := replyTextOf(t, body)
+	if !strings.HasPrefix(text, `<at user_id="ou_asker"></at> `) {
+		t.Errorf("reply should start with the at segment, got %q", text)
+	}
+	if !strings.Contains(text, "帮你看好了") {
+		t.Errorf("reply body lost: %q", text)
+	}
+
+	if err := a.Send(context.Background(), model.ReplyTarget{ChatID: "oc_p2p"}, "普通回复"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	plain := replyTextOf(t, (*bodies)[1])
+	if strings.Contains(plain, "<at ") {
+		t.Errorf("p2p reply must not contain an at segment: %q", plain)
 	}
 }

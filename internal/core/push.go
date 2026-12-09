@@ -89,11 +89,23 @@ func (p *WebhookProvider) Push(ctx context.Context, _ PushTarget, content Eviden
 	return nil
 }
 
+// BotRouteResolver 把「来源 Bot → 发送通道 / 是否仍存在」暴露给推送层。
+//
+// 生产实现是 *Bridge（BotSender / BotExists）；测试可注入 fake。
+// 没有它也能工作 —— PushOrigin 回落渠道级 provider（AC-7.3 的旧路径）。
+type BotRouteResolver interface {
+	BotSender(botID string) (channel.MessageSender, bool)
+	BotExists(botID string) bool
+}
+
 // PushRegistry provider 注册表 + 终态自动推送（订阅 EventBus）。
 type PushRegistry struct {
 	logger    *zap.Logger
 	mu        sync.RWMutex
 	providers map[string]NotificationProvider
+
+	// botRoutes 可选的按来源 Bot 路由（SetBotRoutes 注入）。nil = 只按渠道发。
+	botRoutes BotRouteResolver
 
 	store *TaskStore
 }
@@ -104,6 +116,14 @@ func NewPushRegistry(logger *zap.Logger, store *TaskStore) *PushRegistry {
 		logger = zap.NewNop()
 	}
 	return &PushRegistry{logger: logger, providers: map[string]NotificationProvider{}, store: store}
+}
+
+// SetBotRoutes 注入按来源 Bot 的发送路由（AC-7.2）。
+// main.go 在 Bridge 建好后调用；nil 安全（回落渠道级 provider）。
+func (r *PushRegistry) SetBotRoutes(resolver BotRouteResolver) {
+	r.mu.Lock()
+	r.botRoutes = resolver
+	r.mu.Unlock()
 }
 
 // Register 注册 provider（同名覆盖：可替换）。
@@ -139,11 +159,48 @@ func (r *PushRegistry) Push(ctx context.Context, channelName string, target Push
 }
 
 // PushOrigin 推送到 task 的 OriginChannel（未配置或不存在的 provider → 明确错误）。
+//
+// task.OriginBotID 非空时优先用该机器人自己的 sender 与凭据（AC-7.2）；
+// 空值 / 机器人已删除 → 回落渠道级 provider（AC-7.3，后者留告警日志）。
 func (r *PushRegistry) PushOrigin(ctx context.Context, task *model.Task, content EvidencePushContent) error {
 	if task.OriginChannel == "" || task.OriginChatID == "" {
 		return fmt.Errorf("task has no origin channel")
 	}
+	if task.OriginBotID != "" {
+		if s, ok := r.botSender(task.OriginBotID); ok {
+			if err := s.Send(ctx, model.ReplyTarget{ChatID: task.OriginChatID}, content.Text); err != nil {
+				return fmt.Errorf("send via origin bot %s: %w", task.OriginBotID, err)
+			}
+			return nil
+		}
+		if !r.botExists(task.OriginBotID) {
+			r.logger.Warn("origin bot no longer exists; push falls back to default provider",
+				zap.String("task", task.ID),
+				zap.String("bot_id", task.OriginBotID),
+				zap.String("channel", task.OriginChannel))
+		}
+	}
 	return r.Push(ctx, task.OriginChannel, PushTarget{ChatID: task.OriginChatID}, content)
+}
+
+func (r *PushRegistry) botSender(botID string) (channel.MessageSender, bool) {
+	r.mu.RLock()
+	resolver := r.botRoutes
+	r.mu.RUnlock()
+	if resolver == nil {
+		return nil, false
+	}
+	return resolver.BotSender(botID)
+}
+
+func (r *PushRegistry) botExists(botID string) bool {
+	r.mu.RLock()
+	resolver := r.botRoutes
+	r.mu.RUnlock()
+	if resolver == nil {
+		return true // 无法判断时不误报「已删除」
+	}
+	return resolver.BotExists(botID)
 }
 
 // WatchBus 订阅任务事件：Task 终态时自动推 Outcome 摘要到 OriginChannel（§8）。
@@ -164,7 +221,7 @@ func (r *PushRegistry) WatchBus(bus *EventBus) {
 			}
 			content := r.outcomePushContent(task)
 			pushCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			if err := r.Push(pushCtx, task.OriginChannel, PushTarget{ChatID: task.OriginChatID}, content); err != nil {
+			if err := r.PushOrigin(pushCtx, task, content); err != nil {
 				r.logger.Warn("push outcome failed",
 					zap.String("task", task.ID), zap.String("channel", task.OriginChannel), zap.Error(err))
 			}

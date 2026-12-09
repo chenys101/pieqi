@@ -22,9 +22,16 @@ import Badge from '@/components/ui/Badge.vue'
 import CapTag from '@/components/ui/CapTag.vue'
 import Input from '@/components/ui/Input.vue'
 import Textarea from '@/components/ui/Textarea.vue'
-import { listBots, updateBot, deleteBot, type BotDto } from '@/services/api/bots'
+import {
+  listBots,
+  updateBot,
+  deleteBot,
+  type BotDto,
+  type BotExecConfigDto,
+} from '@/services/api/bots'
 import { getLarkStatus } from '@/services/api/larkreg'
 import RobotCreateModal from './RobotCreateModal.vue'
+import BotExecForm from './BotExecForm.vue'
 
 const bots = ref<BotDto[]>([])
 const loading = ref(true)
@@ -40,8 +47,18 @@ const editName = ref('')
 const editPrompt = ref('')
 const savingEdit = ref(false)
 const editError = ref('')
+/** 刚保存成功的机器人 id：表单保持打开、本行显示「已保存」，让回显可以被看见 */
+const savedId = ref('')
 /** 二次确认用内联确认条，**不用原生 confirm()**（SPEC 已禁） */
 const confirmUnbind = ref(false)
+
+// 执行配置五个字段。允许名单在这一层保留**原文**（一行一个），
+// 保存时才解析成数组 —— 边输边排版会让用户按回车想加第二行时被吃掉换行。
+const execAgent = ref('')
+const execModel = ref('')
+const execPath = ref('')
+const execConversation = ref(false)
+const execAllowedText = ref('')
 
 const admin = computed(() => bots.value.find((b) => b.role === 'admin') ?? null)
 const members = computed(() => bots.value.filter((b) => b.role !== 'admin'))
@@ -67,17 +84,44 @@ async function load() {
   }
 }
 
+function fillExec(ec: BotExecConfigDto) {
+  execAgent.value = ec.agent
+  execModel.value = ec.model
+  execPath.value = ec.project_path
+  execConversation.value = ec.conversation_enabled
+  execAllowedText.value = (ec.allowed_users ?? []).join('\n')
+}
+
+/**
+ * 允许名单文本 → 数组：按空白 / 中英文逗号 / 中英文分号切，去空项、去重（保序）。
+ * 与服务端 `dedupUsers` 同一口径 —— 前端先做一遍，保存后回显就是去重后的结果。
+ */
+function parseAllowedUsers(text: string): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const raw of text.split(/[\s,，;；]+/)) {
+    const u = raw.trim()
+    if (!u || seen.has(u)) continue
+    seen.add(u)
+    out.push(u)
+  }
+  return out
+}
+
 function startEdit(b: BotDto) {
   editingId.value = b.id
   editName.value = b.name
   editPrompt.value = b.sys_prompt ?? ''
+  fillExec(b.exec_config)
   editError.value = ''
+  savedId.value = ''
   confirmUnbind.value = false
 }
 
 function cancelEdit() {
   editingId.value = ''
   editError.value = ''
+  savedId.value = ''
   confirmUnbind.value = false
 }
 
@@ -90,14 +134,26 @@ async function saveEdit() {
   }
   savingEdit.value = true
   editError.value = ''
+  savedId.value = ''
   try {
+    // exec_config 是整体替换：五字段一起发，任何一个都不能省（省了＝清空）。
     const next = await updateBot(id, {
       name: editName.value.trim(),
       sysPrompt: editPrompt.value,
+      execConfig: {
+        agent: execAgent.value.trim(),
+        model: execModel.value.trim(),
+        project_path: execPath.value.trim(),
+        conversation_enabled: execConversation.value,
+        allowed_users: parseAllowedUsers(execAllowedText.value),
+      },
     })
     const i = bots.value.findIndex((b) => b.id === id)
     if (i >= 0) bots.value[i] = next
-    cancelEdit()
+    // 用服务端返回的配置回填（而不是保留本地草稿）：去重 / 空白清理等规范化以服务端为准。
+    fillExec(next.exec_config)
+    // 表单**不关**：「保存后回显」要能当场看见；用户继续改也行，关掉用「取消」。
+    savedId.value = id
   } catch (e) {
     editError.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -208,8 +264,30 @@ defineExpose({ reload: load })
             预设提示词
             <Textarea v-model="editPrompt" :rows="2" placeholder="这台机器人在应答时始终遵守的指令" />
           </label>
+          <!-- 执行配置：飞书消息按这份配置建任务（agent / 模型 / 路径不从消息正文取） -->
+          <div class="border-t border-border-subtle pt-2">
+            <div class="mb-2 flex items-baseline justify-between gap-2">
+              <span class="text-[12px] font-medium text-text">执行配置</span>
+              <span class="text-[11px] text-text-tertiary">飞书消息按这份配置建任务</span>
+            </div>
+            <BotExecForm
+              v-model:agent="execAgent"
+              v-model:model-name="execModel"
+              v-model:project-path="execPath"
+              v-model:conversation-enabled="execConversation"
+              v-model:allowed-text="execAllowedText"
+              :disabled="savingEdit"
+            />
+          </div>
           <div class="flex flex-wrap items-center justify-between gap-2">
             <span v-if="editError" class="text-[11px] text-error">{{ editError }}</span>
+            <span
+              v-else-if="savedId === b.id"
+              class="bot-exec-saved text-[11px] text-success"
+              role="status"
+              data-testid="bot-exec-saved"
+              >已保存</span
+            >
             <span v-else />
             <div class="flex items-center gap-2">
               <Button size="sm" :disabled="savingEdit" @click="cancelEdit">取消</Button>
@@ -244,8 +322,29 @@ defineExpose({ reload: load })
           预设提示词
           <Textarea v-model="editPrompt" :rows="2" placeholder="这台机器人在应答时始终遵守的指令" />
         </label>
+        <div class="border-t border-border-subtle pt-2">
+          <div class="mb-2 flex items-baseline justify-between gap-2">
+            <span class="text-[12px] font-medium text-text">执行配置</span>
+            <span class="text-[11px] text-text-tertiary">飞书消息按这份配置建任务</span>
+          </div>
+          <BotExecForm
+            v-model:agent="execAgent"
+            v-model:model-name="execModel"
+            v-model:project-path="execPath"
+            v-model:conversation-enabled="execConversation"
+            v-model:allowed-text="execAllowedText"
+            :disabled="savingEdit"
+          />
+        </div>
         <div class="flex flex-wrap items-center justify-between gap-2">
           <span v-if="editError" class="text-[11px] text-error">{{ editError }}</span>
+          <span
+            v-else-if="savedId === admin.id"
+            class="bot-exec-saved text-[11px] text-success"
+            role="status"
+            data-testid="bot-exec-saved"
+            >已保存</span
+          >
           <span v-else />
           <div class="flex items-center gap-2">
             <Button size="sm" :disabled="savingEdit" @click="cancelEdit">取消</Button>

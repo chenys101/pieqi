@@ -351,6 +351,26 @@ export interface TunnelOpResultDto {
 /** 机器人角色：admin 受理管理员特权命令（隧道 / API），member 一律回「无权操作」 */
 export type BotRoleDto = 'admin' | 'member'
 
+/**
+ * 一台机器人的执行配置（model.BotExecConfig，AC-1.1 五键）。
+ *
+ * **五个键永远存在**：空值也显式给出（`allowed_users` 恒为数组，不是 null）。
+ * 飞书消息建任务时的 agent / model / project_path 唯一来源是这里，不由消息正文提供。
+ * 密钥类字段（app_secret）不在此结构里，也不进 API 响应。
+ */
+export interface BotExecConfigDto {
+  /** agent 名；空＝继承默认 */
+  agent: string
+  /** 模型；空＝继承该 agent 的默认模型 */
+  model: string
+  /** agent 工作目录（服务端上的绝对路径）；空＝未配置 */
+  project_path: string
+  /** 是否按会话续接多轮 */
+  conversation_enabled: boolean
+  /** 允许触发的飞书用户身份（open_id 优先，缺失回落 user_id）；空＝除管理员外无人可触发 */
+  allowed_users: string[]
+}
+
 /** 机器人绑定记录（model.Bot）。**不含 app_secret** —— 它在服务端的 per-bot 凭据文件里。 */
 export interface BotDto {
   id: string
@@ -359,6 +379,8 @@ export interface BotDto {
   role: BotRoleDto
   sys_prompt?: string
   app_id?: string
+  /** 执行配置：每台 Bot 恒带五键对象（AC-1.1） */
+  exec_config: BotExecConfigDto
   created_at: string
 }
 

@@ -59,6 +59,15 @@ type Bridge struct {
 	// Pieqi 模式（pieqi.enabled 时注入）
 	pieqi *pieqiMode
 
+	// bot 对话入口（EnableBotFlow 注入）。nil = 未启用，非命令消息保持
+	// 「请在 PWA 新建任务」的引导语（改造前的行为）。
+	botFlow *botFlow
+
+	// bots 来源机器人登记表（EnableBotFlow 时一并注入）。只用于回执降级判断：
+	// task.OriginBotID 对应的机器人若已被删除，回落默认 sender 并留告警日志
+	// （AC-7.3）。nil = 无法判断，不误报。
+	bots BotResolver
+
 	// 隧道命令（main.go 注入；nil = 隧道未启用）
 	tunnel       TunnelOps
 	adminBinding AdminBinding
@@ -224,6 +233,56 @@ func (b *Bridge) senderFor(channelName, botID string) (channel.MessageSender, bo
 	return nil, false
 }
 
+// BotSender 按 bot id 取该机器人注册的发送通道，**不做回退**。
+//
+// 与 senderFor 的区别：senderFor 会继续回落到渠道级 / 管理员 / 第一台，
+// 调用方无法区分「按来源 Bot 发出去」与「回落到别人」。回执路由要判断
+// 来源 Bot 是否可用、是否已被删除，所以这里只回答「这台在不在」。
+func (b *Bridge) BotSender(botID string) (channel.MessageSender, bool) {
+	if botID == "" {
+		return nil, false
+	}
+	b.sendersMu.RLock()
+	defer b.sendersMu.RUnlock()
+	s, ok := b.botSenders[botID]
+	return s, ok
+}
+
+// BotExists 来源机器人是否仍在 BotStore 中登记。
+//
+// 未注入 BotResolver 时返回 true（无法判断 → 不误报「已删除」）；
+// 已注入时按登记表回答，供回执降级打告警日志（AC-7.3）。
+func (b *Bridge) BotExists(botID string) bool {
+	if botID == "" {
+		return false
+	}
+	if b.bots == nil {
+		return true
+	}
+	_, ok := b.bots.Get(botID)
+	return ok
+}
+
+// originSender 选任务回执的发送通道：优先来源 Bot，空值 / 已删除回落默认。
+//
+// AC-7.2：多机器人部署下，A 台发起的任务必须从 A 台回（sender 与凭据都随实例）。
+// AC-7.3：面板建的任务（无 OriginBotID）与来源 Bot 已删除的任务都要能发出去 ——
+// 回落到 senderFor(channel, "") 的既有默认路径，后者另留一条告警日志。
+func (b *Bridge) originSender(task *model.Task) (channel.MessageSender, bool) {
+	if task.OriginBotID != "" {
+		if s, ok := b.BotSender(task.OriginBotID); ok {
+			return s, true
+		}
+		if !b.BotExists(task.OriginBotID) {
+			b.logger.Warn("origin bot no longer exists; reply falls back to default sender",
+				zap.String("task", task.ID),
+				zap.String("bot_id", task.OriginBotID),
+				zap.String("channel", task.OriginChannel))
+		}
+	}
+	return b.senderFor(task.OriginChannel, "")
+}
+
 // -- Message handling --
 
 func (b *Bridge) handleMessage(msg model.Message) {
@@ -247,6 +306,12 @@ func (b *Bridge) handleMessage(msg model.Message) {
 // -- Reply --
 
 func (b *Bridge) reply(msg model.Message, text string) {
+	b.replyTo(msg, model.ReplyTarget{ChatID: msg.ChatID}, text)
+}
+
+// replyTo 按消息来源路由并允许附加回复参数（如群聊 @ 提问者。
+// 回执的 chat/mention 与 sender 的路由键分开：sender 仍由 msg.BotID 决定。
+func (b *Bridge) replyTo(msg model.Message, target model.ReplyTarget, text string) {
 	// 按 bot id 回 —— 多机器人下同一渠道有多台，只按渠道名取 sender
 	// 会把 A 台收到的消息从 B 台发出去。
 	s, ok := b.senderFor(string(msg.Channel), msg.BotID)
@@ -255,7 +320,7 @@ func (b *Bridge) reply(msg model.Message, text string) {
 	}
 	const max = 4000
 	if len(text) <= max {
-		b.sendChunk(s, msg.ChatID, text)
+		b.sendChunk(s, target, text)
 		return
 	}
 	chunks := splitText(text, max)
@@ -264,31 +329,41 @@ func (b *Bridge) reply(msg model.Message, text string) {
 		if len(chunks) > 1 {
 			p = fmt.Sprintf("[%d/%d] ", i+1, len(chunks))
 		}
-		b.sendChunk(s, msg.ChatID, p+c)
+		part := target
+		if i > 0 {
+			part.MentionUserID = "" // 只在首段 @ 一次，后续分片不重复刷屏
+		}
+		b.sendChunk(s, part, p+c)
 	}
 }
 
-func (b *Bridge) sendChunk(sender channel.MessageSender, chatID, text string) {
+func (b *Bridge) sendChunk(sender channel.MessageSender, target model.ReplyTarget, text string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := sender.Send(ctx, model.ReplyTarget{ChatID: chatID}, text); err != nil {
+	if err := sender.Send(ctx, target, text); err != nil {
 		b.logger.Error("send", zap.Error(err))
 	}
 }
 
 // NotifyOrigin 往 task 的 IM 原渠道推送通知（waiting_input/完成/失败回执）。
 // 由 TaskRunner 通过 SetNotifier 回调调用。无对应 sender 时静默跳过。
+//
+// 完成回执先过 trace 闸门（TK-08），再按来源 Bot 选发送通道（TK-09 / AC-7.2）：
+// 闸门决定「发不发」，路由决定「从哪发」，同一处出口。
 func (b *Bridge) NotifyOrigin(task *model.Task, text string) {
 	if task.OriginChannel == "" || task.OriginChatID == "" {
 		return
 	}
-	s, ok := b.senderFor(task.OriginChannel, "")
+	if b.botFlow != nil {
+		text = b.botFlow.gateConclusion(task, text)
+	}
+	s, ok := b.originSender(task)
 	if !ok {
 		return
 	}
 	const max = 4000
 	if len(text) <= max {
-		b.sendChunk(s, task.OriginChatID, text)
+		b.sendChunk(s, model.ReplyTarget{ChatID: task.OriginChatID}, text)
 		return
 	}
 	chunks := splitText(text, max)
@@ -297,7 +372,7 @@ func (b *Bridge) NotifyOrigin(task *model.Task, text string) {
 		if len(chunks) > 1 {
 			p = fmt.Sprintf("[%d/%d] ", i+1, len(chunks))
 		}
-		b.sendChunk(s, task.OriginChatID, p+c)
+		b.sendChunk(s, model.ReplyTarget{ChatID: task.OriginChatID}, p+c)
 	}
 }
 
@@ -321,7 +396,7 @@ func (b *Bridge) NotifyTunnelHeal(res auth.TunnelResult) {
 	text := fmt.Sprintf(
 		"⚠️ 隧道域名已被 Cloudflare 回收，旧链接已失效。\n🛠 已自动重启并换用新域名：\n🔗 飞书内打开: %s\n🌐 直接访问: %s\n⏰ 到期: %s",
 		res.LarkDeepLink, res.TunnelURL, res.ExpiresAt.Format("15:04:05"))
-	b.sendChunk(s, chatID, text)
+	b.sendChunk(s, model.ReplyTarget{ChatID: chatID}, text)
 }
 
 // NotifyTunnelHealErr 在自动自愈失败（旧隧道已死、新 cloudflared 起不来）时，
@@ -340,7 +415,7 @@ func (b *Bridge) NotifyTunnelHealErr(_ error) {
 		return
 	}
 	text := "🚨 隧道自动恢复失败，当前已无可用隧道。\n请在聊天里发送「隧道」手动重启。"
-	b.sendChunk(s, chatID, text)
+	b.sendChunk(s, model.ReplyTarget{ChatID: chatID}, text)
 }
 
 // -- Helpers --
@@ -373,13 +448,16 @@ func splitText(text string, maxLen int) []string {
 //   - 「续期 1h」「续期 4h」→ 指定续期时长
 //   - 「关隧道」「停隧道」「tunnel stop」→ 停止
 //
-// 其他消息：项目不再预注册，IM 渠道无法用 #标签 解析目标项目，故回复固定
-// 提示，引导用户在 PWA 新建任务。任务执行结果仍会通过 OriginChannel
-// 回推到原 IM 会话（由 TaskRunner.notify 触发）。
+// 隧道命令优先级不变（先解析）；其余文本交给 bot 对话入口（EnableBotFlow），
+// 按 Bot 执行配置建任务。未启用 bot 入口时保持改造前的固定提示（引导去 PWA）。
 func (b *Bridge) handlePieqiMessage(msg model.Message, content string) {
 	op, ttl := parseTunnelCommand(content)
 	if op == "" {
-		b.reply(msg, "💡 请在 PWA 新建任务（选择项目 + 填写描述），任务进展会推送到这里。")
+		if b.botFlow != nil {
+			b.botFlow.handle(msg, content)
+			return
+		}
+		b.reply(msg, botReplyLegacyGuide)
 		return
 	}
 	b.handleTunnelCommand(msg, op, ttl)

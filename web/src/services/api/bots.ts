@@ -6,10 +6,10 @@
 // 因此读写失败的原因不同：外网下**读**能成功、**写**会 403。
 
 import { request } from './client'
-import type { BotDto, BotsResponseDto, BotRoleDto } from '@/types/api'
+import type { BotDto, BotsResponseDto, BotRoleDto, BotExecConfigDto } from '@/types/api'
 
 // 组件按需引用 DTO 类型时统一从本模块取
-export type { BotDto, BotRoleDto }
+export type { BotDto, BotRoleDto, BotExecConfigDto }
 
 /** GET /api/bots：列表（按创建时间升序）+ 管理员 id */
 export async function listBots(): Promise<BotsResponseDto> {
@@ -35,15 +35,22 @@ export async function createBot(input: {
   return r.bot
 }
 
-/** PATCH /api/bots/:id：补丁语义 —— 只传要改的字段 */
+/**
+ * PATCH /api/bots/:id：补丁语义 —— 只传要改的字段。
+ *
+ * `execConfig` 是**整体替换**（服务端 nil = 不改，非 nil = 整个对象覆盖）：
+ * 传进来就必须带齐五键，漏字段会被当成显式清空。保存表单因此总是发全量快照。
+ * 非法 project_path 由服务端返回 400，配置不落盘（AC-1.2）。
+ */
 export async function updateBot(
   id: string,
-  patch: { name?: string; sysPrompt?: string; role?: BotRoleDto },
+  patch: { name?: string; sysPrompt?: string; role?: BotRoleDto; execConfig?: BotExecConfigDto },
 ): Promise<BotDto> {
   const body: Record<string, unknown> = {}
   if (patch.name !== undefined) body.name = patch.name
   if (patch.sysPrompt !== undefined) body.sys_prompt = patch.sysPrompt
   if (patch.role !== undefined) body.role = patch.role
+  if (patch.execConfig !== undefined) body.exec_config = patch.execConfig
   const r = await request<{ bot: BotDto }>(`/bots/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     body,

@@ -78,13 +78,16 @@ func (a *Adapter) startLongConnection(ctx context.Context, logger *zap.Logger) e
 
 // convertP2Message 把 SDK 的 *P2MessageReceiveV1 事件转成 Pieqi 内部的
 // model.Message。逻辑与 webhook 模式的 convertMessage 等价,只是数据
-// 源从手撸 larkEvent struct 变成 SDK 的 typed event。
+// 源从手撸 larkEvent struct 变成 SDK 的 typed event —— 两条路径必须给出
+// **同一结论**（AC-3.2）:长连接漏解析 mentions 会让群聊准入只在 webhook 下生效。
 //
 // 重点字段:
 //   - Sender.SenderId.OpenId  → model.Message.UserID(身份绑定核心字段)
 //   - Message.Content         → JSON 字符串,需解析出 {"text":"..."}
 //   - Message.ChatId          → model.Message.ChatID(回推目标)
-//   - Message.ChatType        → p2p/group,影响下游处理(目前仅记录)
+//   - Message.ChatType        → p2p/group,群聊准入依据
+//   - Message.MessageId       → 入口幂等键（AC-2.3）
+//   - Message.Mentions        → MentionBot + 清洗正文里的 @ 占位符
 //
 // nil-safe:所有 SDK 字段都是 *string,需要解引用前判空。
 func convertP2Message(event *larkim.P2MessageReceiveV1) model.Message {
@@ -95,7 +98,7 @@ func convertP2Message(event *larkim.P2MessageReceiveV1) model.Message {
 
 	// userID:OpenID 优先(身份绑定用),fallback UserID
 	userID := ""
-	if ev.Sender.SenderId != nil {
+	if ev.Sender != nil && ev.Sender.SenderId != nil {
 		if ev.Sender.SenderId.OpenId != nil {
 			userID = *ev.Sender.SenderId.OpenId
 		} else if ev.Sender.SenderId.UserId != nil {
@@ -106,7 +109,9 @@ func convertP2Message(event *larkim.P2MessageReceiveV1) model.Message {
 	// content:解析 {"text":"..."}
 	text := ""
 	if ev.Message != nil && ev.Message.Content != nil {
-		var c struct{ Text string `json:"text"` }
+		var c struct {
+			Text string `json:"text"`
+		}
 		if json.Unmarshal([]byte(*ev.Message.Content), &c) == nil {
 			text = c.Text
 		} else {
@@ -114,8 +119,10 @@ func convertP2Message(event *larkim.P2MessageReceiveV1) model.Message {
 		}
 	}
 
-	// chatID / chatType
-	chatID, chatType := "", ""
+	// mentions / chat_type / message_id
+	mentionBot := false
+	keys := make([]string, 0, 4)
+	chatID, chatType, messageID := "", "", ""
 	if ev.Message != nil {
 		if ev.Message.ChatId != nil {
 			chatID = *ev.Message.ChatId
@@ -123,14 +130,39 @@ func convertP2Message(event *larkim.P2MessageReceiveV1) model.Message {
 		if ev.Message.ChatType != nil {
 			chatType = *ev.Message.ChatType
 		}
+		if ev.Message.MessageId != nil {
+			messageID = *ev.Message.MessageId
+		}
+		for _, m := range ev.Message.Mentions {
+			if m == nil {
+				continue
+			}
+			key, name, mentionedType := "", "", ""
+			if m.Key != nil {
+				key = *m.Key
+			}
+			if m.Name != nil {
+				name = *m.Name
+			}
+			if m.MentionedType != nil {
+				mentionedType = *m.MentionedType
+			}
+			keys = append(keys, key)
+			if isBotMention(name, mentionedType) {
+				mentionBot = true
+			}
+		}
 	}
+	text = cleanMentionText(text, keys)
 
-	_ = chatType // 暂仅记录,后续按会话类型分支可加
 	return model.Message{
-		Channel: model.ChannelLark,
-		ChatID:  chatID,
-		UserID:  userID,
-		Content: text,
-		Raw:     event,
+		Channel:    model.ChannelLark,
+		ChatID:     chatID,
+		UserID:     userID,
+		Content:    text,
+		MentionBot: mentionBot,
+		ChatType:   chatType,
+		MessageID:  messageID,
+		Raw:        event,
 	}
 }
