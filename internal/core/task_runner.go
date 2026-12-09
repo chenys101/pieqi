@@ -102,6 +102,15 @@ type TaskRunner struct {
 	turnMu sync.Mutex
 	turns  map[string]*turnQueue
 
+	// 项目级执行锁（见 project_lock.go / UC-6）：同一 ProjectPath 的 turn 串行。
+	// 只对 bot 对话任务生效（OriginBotID 非空）——这类任务 WorktreePath=ProjectPath，
+	// 多个 turn 会真的在同一个工作目录里改文件；面板任务各有独立 worktree，不串行。
+	// nil = 未接线（默认），行为与加锁前一致。
+	projectLocks   *ProjectLock
+	projectLockTO  time.Duration
+	turnLockMu     sync.Mutex
+	turnLocks      map[string]*ProjectLockHandle // taskID -> 当前 turn 持有的锁
+
 	mu      sync.Mutex
 	running map[string]*liveProc // taskID -> 活跃进程
 
@@ -227,6 +236,85 @@ func (tr *TaskRunner) SetRequirementStore(rs *RequirementStore) {
 // SetUseWorktrees 是否由 pieqi 建 git worktree。false 时 cwd=项目根，把隔离交给宿主 agent。
 func (tr *TaskRunner) SetUseWorktrees(v bool) {
 	tr.useWorktrees = v
+}
+
+// SetProjectLock 接入项目级执行锁（UC-6）。pl 为 nil 或 timeout<=0 用默认上限。
+// 生产在 main.go 接线；单测不接线时锁行为完全不存在，既有路径零影响。
+func (tr *TaskRunner) SetProjectLock(pl *ProjectLock, timeout time.Duration) {
+	if timeout <= 0 {
+		timeout = DefaultProjectLockTimeout
+	}
+	tr.turnLockMu.Lock()
+	tr.projectLocks = pl
+	tr.projectLockTO = timeout
+	tr.turnLockMu.Unlock()
+}
+
+// needsProjectLock 判断本轮是否要拿项目锁。
+//
+// 只锁定「在 ProjectPath 原地执行」的 bot 对话任务（OriginBotID 非空、TK-05 建）。
+// 面板任务默认各有独立 worktree，互不改同一工作目录，加锁只会白白串行化整机任务
+// —— design §5.5 的回滚边界也要求锁不外溢到面板链路。
+func needsProjectLock(task *model.Task) bool {
+	return task != nil && task.OriginBotID != "" && strings.TrimSpace(task.ProjectPath) != ""
+}
+
+// acquireTurnLock 为一次 turn 获取项目锁。
+//
+// 返回 false 表示本轮不应继续（已把任务判失败，或等待期间任务已被取消）。
+// 同一个 task 重复调用是幂等的：turn 队列保证同 task 至多一轮在跑，这里只是
+// 防御性兜底（见 turn_queue.go）。
+func (tr *TaskRunner) acquireTurnLock(task *model.Task) bool {
+	if task == nil {
+		return true
+	}
+	tr.turnLockMu.Lock()
+	pl := tr.projectLocks
+	timeout := tr.projectLockTO
+	_, already := tr.turnLocks[task.ID]
+	tr.turnLockMu.Unlock()
+	if pl == nil || !needsProjectLock(task) || already {
+		return true
+	}
+
+	handle, err := pl.Acquire(context.Background(), task.ProjectPath, timeout)
+	if err != nil {
+		msg := "获取项目执行锁失败：" + err.Error()
+		if errors.Is(err, ErrProjectLockTimeout) {
+			msg = fmt.Sprintf("前面还有任务在同一个项目里执行（等待 %s 未轮到本轮），请稍后再试。", timeout)
+		}
+		tr.logger.Warn("project lock acquire failed",
+			zap.String("task", task.ID), zap.String("project", task.ProjectPath), zap.Error(err))
+		tr.failTask(task.ID, msg)
+		return false
+	}
+
+	// 等锁期间任务可能已被取消 / 删除：拿到锁也不该复活它。
+	if cur, ok := tr.store.Get(task.ID); !ok || cur == nil || cur.Status == model.TaskCancelled {
+		handle.Release()
+		return false
+	}
+
+	tr.turnLockMu.Lock()
+	if tr.turnLocks == nil {
+		tr.turnLocks = make(map[string]*ProjectLockHandle)
+	}
+	tr.turnLocks[task.ID] = handle
+	tr.turnLockMu.Unlock()
+	return true
+}
+
+// releaseTurnLock 释放该任务当前 turn 的项目锁（没有则空操作）。
+// 从 transition 的 waiting_input / 终态分支调用 —— 状态先落盘、后释放，
+// 紧接着的下一轮读到的就是已释放的样子（design U-21）。
+func (tr *TaskRunner) releaseTurnLock(taskID string) {
+	tr.turnLockMu.Lock()
+	handle := tr.turnLocks[taskID]
+	delete(tr.turnLocks, taskID)
+	tr.turnLockMu.Unlock()
+	if handle != nil {
+		handle.Release()
+	}
 }
 
 // ensureTaskWorktree 若尚无 WorktreePath：use_worktrees 开则 git worktree add（建议 .worktrees）；
@@ -975,6 +1063,14 @@ func initiatorResumePrompt(version string) string {
 //
 // 每项目并发上限：阻塞等槽位（任务仍是 pending 状态，直到获得槽位才往下走）
 func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePrompt string) {
+	// 项目级执行锁（UC-6）：整轮持有，进入 waiting_input / 终态时由 transition 释放。
+	// 放在最前面（早于 worktree / 并发槽）：bot 任务的 cwd 就是 ProjectPath，
+	// 必须从"建 worktree / 起 agent"之前就独占，否则两个 turn 仍会短暂并写同一目录。
+	if !tr.acquireTurnLock(task) {
+		return
+	}
+	// 兜底：任何没走到 transition 的退出路径都不把锁带进下一轮（重复释放是空操作）。
+	defer tr.releaseTurnLock(task.ID)
 	// 首轮待发图片（StartRich 存入）。**必须在这里取**（而不是在 ACP 分支里）：
 	// 无论走 ACP 还是 claude -p 都要消费掉它，否则残留的图会漏进下一轮。
 	images := tr.takePendingImages(task.ID)
@@ -1988,6 +2084,9 @@ func (tr *TaskRunner) Cancel(taskID string) error {
 		return false
 	})
 	tr.bus.Publish(Event{Type: "task_updated", TaskID: taskID, Task: updated})
+	// 这里直接 Update 绕过了 transition（进程被杀后 run 的收尾会走 failTask，而
+	// 终态→终态被 transition 拦截），所以锁要就地释放，别等 run 的 defer 才放。
+	tr.releaseTurnLock(taskID)
 	return nil
 }
 
@@ -2384,6 +2483,13 @@ func (tr *TaskRunner) transition(taskID string, target model.TaskStatus, mutator
 	})
 	if err != nil {
 		return nil
+	}
+	// 项目级执行锁：waiting_input（approval/choice 两种都算）与终态都意味着
+	// 本 turn 不再独占工作目录 —— 状态已落盘，立即释放给排队中的下一轮（AC-6.2）。
+	// 终态分支顺带覆盖 Cancel / 删除等不经过 run 收尾的路径。
+	switch target {
+	case model.TaskWaitingInput, model.TaskCompleted, model.TaskFailed, model.TaskCancelled:
+		tr.releaseTurnLock(taskID)
 	}
 	// Feedback P0：Task 进入终态 = 最后一个 Turn 的结束边界，捕获快照（幂等）。
 	// 此时 Agent 进程已退出（completeTask/failTask 均在流解析/Run 返回之后调用），

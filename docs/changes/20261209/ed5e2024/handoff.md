@@ -82,9 +82,10 @@ TK-01（N1 唯一票）：扩 Bot 执行配置 —— **模型 + 存储 + API �
 |---|---|---|---|---|
 | TK-01 | N1 | AC-1.1、AC-1.2 | **完成**（已并入 `feature/20261209/ed5e2024`） | 见上「Current state」 |
 | TK-02 | N2 | AC-1.3 | **完成**（已并入 `feature/20261209/ed5e2024`） | 见下「TK-02 结论」 |
-| TK-03 | N3 | AC-3.2、AC-3.4 | **完成**（本 worktree，待并入） | 见下「N3 结论」 |
-| TK-04 | N3 | AC-2.2、AC-2.3、AC-3.1、AC-3.3 | **完成**（本 worktree，待并入） | 见下「N3 结论」 |
-| TK-05 | N3 | AC-2.1、AC-4.1、AC-7.1 | **完成**（本 worktree，待并入） | 见下「N3 结论」 |
+| TK-03 | N3 | AC-3.2、AC-3.4 | **完成**（已并入 `feature/20261209/ed5e2024`） | 见下「N3 结论」 |
+| TK-04 | N3 | AC-2.2、AC-2.3、AC-3.1、AC-3.3 | **完成**（已并入 `feature/20261209/ed5e2024`） | 见下「N3 结论」 |
+| TK-05 | N3 | AC-2.1、AC-4.1、AC-7.1 | **完成**（已并入 `feature/20261209/ed5e2024`） | 见下「N3 结论」 |
+| TK-07 | N5 | AC-6.1、AC-6.2、AC-6.3、AC-6.4 | **完成**（本 worktree，待并入） | 见下「N5 结论」 |
 
 ## TK-02 结论（设置页执行配置表单）
 
@@ -170,8 +171,65 @@ TK-01（N1 唯一票）：扩 Bot 执行配置 —— **模型 + 存储 + API �
 **给下游票的接线点**
 
 - **TK-06**：注入 `BotFlowConfig.Turn` 返回 topic `session_id`；把 `botMessageSeen` 换成 turns 唯一约束（保留 `forget` 语义：建任务失败不算已处理）；`ConversationEnabled=false` 分支在 Turn 实现里决定。
-- **TK-07**：锁获取应插在 `botFlow.handle` 的「幂等通过之后、Create 之前」，释放钩子在 `task_runner` 的 `waiting_input` 落盘后；不要改 run 的 cwd 逻辑。
+- **TK-07 已落地**（见下「N5 结论」）：锁在 `TaskRunner.run` 入口按 `ProjectPath` 获取，`transition` 的 `waiting_input` / 终态释放；
+  **不再需要在 `botFlow.handle` 里加 Acquire**（原 Next 建议已按票面涉及面调整，理由见下）。
 - **TK-08**：闸门接在 bot 结论出口（`NotifyOrigin` / 后续 bot 回复），`botReplyAccepted` 只是受理回执，不经过闸门。
 - **TK-09**：`NotifyOrigin` 仍是 `senderFor(task.OriginChannel, "")`；改为优先 `task.OriginBotID`，并可在群聊回执补 `MentionUserID`（任务需新增原消息发送者字段时要另拍，现无此字段）。
 
 **下一步合并**：本 worktree 提交后 merge 回 `feature/20261209/ed5e2024`（不推 main）。
+
+## N5（TK-07）结论（项目级执行锁）
+
+**改动落点**
+
+| 层 | 文件 | 内容 |
+|---|---|---|
+| core | `internal/core/project_lock.go`（新增） | `ProjectLock` / `ProjectLockHandle`；按 `sha1(clean abs path)` 建 `~/.pieqi/locks/<hash>.lock`；轮询抢锁，超时 `ErrProjectLockTimeout`；Release 幂等 |
+| core | `internal/core/project_lock_unix.go`（新增） | `syscall.Flock(LOCK_EX\|LOCK_NB)` / `LOCK_UN`；`EWOULDBLOCK`/`EAGAIN` 判忙 |
+| core | `internal/core/project_lock_windows.go`（新增） | `windows.LockFileEx(LOCKFILE_EXCLUSIVE_LOCK\|LOCKFILE_FAIL_IMMEDIATELY)` / `UnlockFileEx`；`ERROR_LOCK_VIOLATION` 判忙 |
+| core | `internal/core/task_runner.go` | 新增 `SetProjectLock` / `acquireTurnLock` / `releaseTurnLock`；`run()` 入口整轮持有；`transition()` 的 `waiting_input`/终态释放；`Cancel` 直连 Update 分支补释放 |
+| wiring | `cmd/pieqi/main.go` | `runner.SetProjectLock(core.NewProjectLock(dataRoot, logger), 30s)` |
+| deps | `go.mod` | `golang.org/x/sys` 由 indirect 提升为直接依赖（Windows `LockFileEx` 所需；design §2.2 已预期） |
+| test | `internal/core/project_lock_test.go`（新增） | AC-6.1 / 6.2 / 6.3 / 6.4 四条回归 |
+
+**Decisions（本节点拍定的实现口径）**
+
+1. **获取点在 `TaskRunner.run` 入口，而不是 `botFlow.handle`**（与 N3 handoff 原建议不同）：
+   本票涉及面只列 `project_lock*.go` + `task_runner.go`；获取点与释放点（`transition`）同属 runner，
+   「turn 级持有」才有一个可证明的边界。若在 `botFlow.handle` 里 Acquire 再交给 runner 释放，需要把
+   handle 跨包传递，且 `StartTask=nil`（单测）/ 建任务失败都会留下没有释放者的锁。
+   三种失败路径（等锁超时 / 任务已取消 / 进程崩溃）都由 runner 的 defer + OS 自动释放兜底。
+2. **只给 bot 对话任务加锁**（`OriginBotID != ""`，TK-05 建，`WorktreePath=ProjectPath`）。
+   面板任务各有独立 worktree，互不改同一工作目录；全量加锁会无谓串行化整机任务，
+   也违反 design §5.5「锁不外溢到面板链路」的回滚边界。该门禁有单测锁定（`TestProjectLockSkipsNonBotTask`）。
+3. **锁键 = clean + abs，Windows 再转小写**后取 sha1。文件名不落明文路径（路径可能含用户名）。
+   同一目录的 `C:\Foo` / `c:\foo` 必须落到同一把锁，否则 AC-6.1 可被拼写绕过。
+4. **释放点**：`transition(target=waiting_input|completed|failed|cancelled)` 在状态落盘后立刻释放
+   （design U-21）。`Cancel` 的 claude 路径直接 `store.Update` 绕开 `transition`，已就地补释放。
+   `run()` 另加 `defer` 兜底（重复释放幂等）。
+5. **等锁超时 = 30s**（U-14），超时把任务判 failed 并在 Error 中写「前面还有任务在同一个项目里执行…」；
+   面向用户的「排队中」文案可在 TK-10 从任务 Error / 回执观察，本票不新增 IM 回执。
+6. 拿锁后复查任务状态：等锁期间被 Cancel / 删除的任务不复活（释放新锁后直接退出）。
+7. `run` 里先拿锁、后取 pending 图片 / 建 worktree / 等并发槽：bot 任务 cwd 就是 `ProjectPath`，
+   必须从动工前独占；不触碰原有 cwd 逻辑。
+
+**证据（默认环境，EXIT=0）**
+
+- `go test ./internal/core -run 'TestProjectLock' -v` → 5 用例全 PASS：
+  `SerializesSameProject`(AC-6.1，`order=turn-a,turn-b` 且 B 在 A 持锁期间拿不到)、
+  `ReleasedOnWaitingInput`(AC-6.2，`secondStarted=true` 且 `firstStatus=waiting_input`)、
+  `ParallelDifferentProjects`(AC-6.3，elapsed < single×1.5)、
+  `UsesOSFileLock`(AC-6.4，源码含 `Flock`/`LockFileEx`)、
+  `SkipsNonBotTask`(回滚边界)。
+- `go test ./internal/...` → 全绿（core 80.1s / api 26.8s / agent / lark / model / sqlite 等）。
+- `go vet ./internal/core` → EXIT=0；`GOOS=linux` / `GOOS=darwin` 交叉编译 `./internal/core` → EXIT=0（验证 unix 分支可编）。
+- `go vet ./cmd/pieqi` → EXIT=0（临时放 `web/dist/index.html` 仅供 `//go:embed` 编译，已删除；未产出 exe、未起服务）。
+
+**降级 / 未验项（如实记录）**
+
+- **跨进程互斥只做了源码级证明**：单测在同一进程用两个句柄验冲突；真正「两个 pieqi 进程抢同一把锁」
+  留给 TK-10 的隔离实例（若只起一个实例，则该项按源码观测 + OS 锁语义结项，不写 PASS）。
+- **AC-6.2 只到组件级**：证明「waiting_input 落盘后锁可被下一轮拿到」，不证明真实 bot 双消息的端到端时序（TK-10）。
+- **approval 续跑后不再重新拿锁**：按 U-21 默认值，waiting_input 已释放；用户批准后第一轮继续执行时
+  可能与第二轮并行。这是「进入 waiting_input 即释放」的直接推论，若产品不接受，改在 approval 续跑前重新 Acquire
+  （会阻塞审批投递，需另拍）。
