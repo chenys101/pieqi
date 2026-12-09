@@ -132,6 +132,10 @@ _Avoid_: 把 IM 消息当成命令通道, 静默丢弃未授权消息
 飞书对话的持久归属层级，与 Task 解耦：`Conversation` 是 `(bot, chat, user)` 三元组容器；`Topic` 是会话内的主题，承载复用的 agent `session_id`（表 `topics`）；`ConversationTurn` 是一条用户消息对应的一轮执行（表 `turns`，`UNIQUE(conversation_id, message_id)` 做幂等）。**Task 是一次 attempt，失败不结束 Topic**；`ConversationEnabled=false` 时每条消息新建 Topic。正常追加不触发 Resume，只有 agent 报「会话不存在」才恢复一次。
 _Avoid_: 与上文 Task 内 **Turn**（EventUser 到下一个 EventUser 的执行段）混为一谈；把 Topic 当 Task 的父子状态机
 
+**TraceGate（结论闸门）**:
+任务**完成回执**发出前的一层可反查校验：解析回答末尾的 `trace` 围栏（语言标记为 trace），在 `ProjectPath` 下执行项目自带的 `datahub verify-trace --stdin`。三档 `off`（默认，不校验）/ `mark`（校验一次，失败或未附 trace 时照常发送并标注「未校验」）/ `require`（非 0 重试一次，两次都不过则不发结论、只回失败说明）。项目没有该 CLI 时按 `off` 降级；只拦结论，不拦审批 / 受理回执。
+_Avoid_: 拿闸门拦过程事件, 无 CLI 时阻断全部回答
+
 **Long Path（长路径）**:
 人/IM → `Requirement` → `SplitProposal` → 人 confirm → planned Task + `depends_on` → 依赖满足后开跑 → AC 全绿且无开放 Issue → done。
 _Avoid_: 静默改图, 未确认提案直接落 Task

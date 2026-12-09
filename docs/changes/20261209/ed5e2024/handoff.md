@@ -86,6 +86,8 @@ TK-01（N1 唯一票）：扩 Bot 执行配置 —— **模型 + 存储 + API �
 | TK-04 | N3 | AC-2.2、AC-2.3、AC-3.1、AC-3.3 | **完成**（本 worktree，待并入） | 见下「N3 结论」 |
 | TK-05 | N3 | AC-2.1、AC-4.1、AC-7.1 | **完成**（本 worktree，待并入） | 见下「N3 结论」 |
 | TK-06 | N4 | AC-5.1、AC-5.2、AC-5.3、AC-5.4 | **完成**（已并入 `feature/20261209/ed5e2024`） | 见下「N4 结论」 |
+| TK-08 | N6 | AC-4.2、AC-4.3、AC-4.4 | **完成**（本 worktree，待并入） | 见下「N6 结论」 |
+| TK-09 | N6 | AC-7.2、AC-7.3 | **完成**（本 worktree，待并入） | 见下「N6 结论」 |
 
 ## TK-02 结论（设置页执行配置表单）
 
@@ -220,3 +222,52 @@ TK-01（N1 唯一票）：扩 Bot 执行配置 —— **模型 + 存储 + API �
   3. 任务失败调 `FailTurn(turnID, cause)`，不碰 Topic。
 - AC-5.x 的验收票（TK-10）若要跑端到端，需要先补上述接线；本票只保证三条语义在数据层成立。
 
+## N6（TK-08 / TK-09）结论（trace 闸门 + 回执路由）
+| core | `internal/core/trace_gate.go`（新增） | `TraceGateMode`（off/mark/require）、`TraceGate.Apply`、`extractTraceBlock`、`ExecVerifyTrace`（`datahub verify-trace --stdin`） |
+| core | `internal/core/bot_flow.go` | `BotFlowConfig.TraceGate` / `botFlow.gateConclusion`：完成回执先过闸门；非完成态（审批 / 失败）不拦 |
+| core | `internal/core/bridge.go` | `bots` resolver、`BotSender` / `BotExists` / `originSender`；`NotifyOrigin` 改为「闸门 → 按来源 Bot 选 sender」 |
+| core | `internal/core/push.go` | `BotRouteResolver` + `SetBotRoutes`；`PushOrigin` 按 `OriginBotID` 发；`WatchBus` 改走 `PushOrigin` |
+| wiring | `cmd/pieqi/main.go` | `TraceGate: core.NewTraceGate(cfg.Pieqi.TraceGate)`；`pushRegistry.SetBotRoutes(bridge)` |
+| config | `internal/config/config.go`、`config.example.yaml` | 新增 `pieqi.trace_gate`（默认 `off`） |
+| docs | `docs/CONTEXT.md` | 补 `TraceGate` 术语 |
+
+**Decisions（本节点拍定的实现口径）**
+
+1. **闸门挂在任务完成回执**：`NotifyOrigin` 先过 `botFlow.gateConclusion`，再选 sender；受理回执（`botReplyAccepted`）与审批 / 失败通知不经过闸门（它们不是结论）。
+2. **用完整 `task.Output` 判定**：`notifyFinished` 会把正文截到 500 字，trace 块通常在末尾 —— 用截断文本会被误判成「未附 trace」。闸门读 `task.Output`，前缀（`✅ 任务完成 #id`）沿用原通知。
+3. **require 的「重试一次」= 重新执行校验**（不是重跑 agent）：AC-4.2 的判据只数 verify 调用次数；重生成回答属于会话层，不在本票。两次都非 0 → 只发失败说明，原结论不外发。
+4. **无 trace 块**：mark 追加「未校验」标注（不调 CLI，无输入可校）；require 直接阻断（不可反查的结论不该发出）。
+5. **没有 verify-trace CLI → off 降级**：`ExecVerifyTrace` 用 `exec.LookPath` 判断，返回 `ErrTraceVerifyUnavailable`；闸门放行原文，不标注、不阻断（UC-4 分支 / design §5.4）。
+6. **档位来源**：设计未拍「谁配置档位」，本票落在 `pieqi.trace_gate`（默认 `off`）。没有塞进 `BotExecConfig` —— 那会破坏 AC-1.1 的五键契约。N7 可用 `PIEQI_PIEQI_TRACE_GATE=require`（viper `PIEQI` 前缀 + `.`→`_`）打开隔离实例的闸门。
+7. **回执路由**：`OriginBotID` 非空时用 `BotSender` 精确取该机器人实例（sender 持有该 bot 的凭据），**不回退**；取不到才走 `senderFor(channel, "")` 的既有默认路径。空 `OriginBotID` 静默回落（面板 / 老数据）；机器人已从 `BotStore` 删除时回落并 Warn（AC-7.3）。未注入 `BotResolver` 时 `BotExists=true`，不误报。
+8. **PushOrigin 与 IM 回执同口径**：`PushRegistry` 通过 `SetBotRoutes` 拿 Bridge 的 `BotSender/BotExists`；`WatchBus` 的终态自动推送也改走 `PushOrigin`，多 bot 下不串台。
+
+**证据（默认环境，EXIT=0）**
+
+- `go test ./internal/core -run 'TestTraceGate|TestExtractTraceBlock' -count=1` → ok
+  - `TestTraceGateRequireRetryThenBlock`（AC-4.2：`VerifyCalls==2`、`Blocked`、原结论不在输出）
+  - `TestTraceGateMarkAnnotates`（AC-4.3：`VerifyCalls==1`、`Marked`、含「未校验 / 未通过」）
+  - `TestTraceGateOffSkipsVerify`（AC-4.4：0 次调用、文本逐字节不变）
+  - 另含：nil/off 等价、通过不标注、无 CLI 降级、缺 trace 块、围栏语法、校验器错误、IM 出口阻断/标注
+- `go test ./internal/core -run 'TestReplyRoutesViaOriginBot|TestReplyFallsBackWithoutOriginBot|TestNotifyOriginUsesOriginBotSender' -count=1` → ok
+  - AC-7.2：`PushOrigin` 走 `bot-b` 的 sender，目标 chat 仍是任务原 `OriginChatID`
+  - AC-7.3：空 id 走默认且不告警；已删除 bot 走默认且 Warn（推送与 IM 回执两条路径各一条子用例）
+- `go test ./internal/config -run TestConfig_Example -count=1` → ok（模板新增 `trace_gate`）
+- `go vet ./cmd/pieqi` → EXIT=0（临时放 `web/dist/index.html` 仅供 `//go:embed`，已删除；未产出 exe、未起服务）
+- 全量 `go test ./internal/... -count=1` → **EXIT=0**（core 101s / api 27s / config / model 等全绿）
+
+**降级 / 未验项（如实记录，不写 PASS）**
+
+- **没有执行真实 `datahub verify-trace`**：生产适配层按 U-16 契约实现，单测用注入的 verifier 证明三档行为；真实 CLI 的 stdin / 退出码留给 TK-10 的 fake / 真项目。
+- **没有重跑 agent 重生成回答**：require 的「重试」只重跑校验，符合 AC 的次数判据，但不改善「回答本身写错」；若产品要求改稿重答，需另拍会话层联动。
+- **闸门是全局档**（`pieqi.trace_gate`），不是逐项目 / 逐 bot；按项目开启需要新配置落点（未在五键 `exec_config` 内）。
+- **群聊回执仍未 @ 提问者**（`NotifyOrigin` 路径）：`Task` 没有「原消息发送者」字段，AC-7.2 只要求 sender / chat；要补 @ 需另拍字段（同 N3 的提醒）。
+- 本机 Go 1.27 的 gofmt 会把 `push.go` 一处既有对齐改掉，已手工还原以避免 review 噪音；`gofmt -l` 在该文件上可能仍报（工具链差异，非本次引入）。
+
+**给下游 / N7 的接线点**
+
+- 隔离实例验 AC-4.2/4.3/4.4：把 fake `datahub` 放进 PATH，并设 `PIEQI_PIEQI_TRACE_GATE=require|mark`；任务 `Output` 末尾附 ` ```trace ` 围栏。
+- 验 AC-7.2：隔离实例需真的注册两台 bot 的 sender（`SyncBotSenders`），任务 `OriginBotID` 指向第二台；`PushOrigin` / `NotifyOrigin` 都会从第二台发出。
+- 若后续把闸门改成逐项目配置，只需替换 `NewTraceGate` 的入参来源，`TraceGate.Apply` 与出口不变。
+
+**下一步合并**：本 worktree 提交后 merge 回 `feature/20261209/ed5e2024`（不推 main）。

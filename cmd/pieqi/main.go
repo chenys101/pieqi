@@ -343,9 +343,13 @@ func main() {
 		bridge.EnableBotFlow(core.BotFlowConfig{
 			Bots:      botStore,
 			StartTask: runner.Start,
+			// 结论文本闸门（pieqi.trace_gate，默认 off → nil）。
+			TraceGate: core.NewTraceGate(core.TraceGateMode(cfg.Pieqi.TraceGate)),
 		})
 	}
 	runner.SetNotifier(bridge.NotifyOrigin)
+	// 回执 / 推送按来源机器人（Bot）路由：bot task 从收到的哪台发回去（AC-7.2/7.3）。
+	pushRegistry.SetBotRoutes(bridge)
 
 	// --- 多 Agent（multi-agent.md §9 / 修订版 §9）：agents.* 配置接线 ---
 	// claude：sdk-bridge 时注册 bridge provider（探活失败可自动 spawn 常驻桥），
