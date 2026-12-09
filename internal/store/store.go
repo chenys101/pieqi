@@ -22,9 +22,38 @@ type RequirementRepo interface {
 	DeleteRequirement(id string) error
 }
 
+// ConversationRepo 会话主题层持久化：conversations / topics / turns 三表。
+//
+// 语义边界：Conversation 是 `(bot, chat, user)` 容器，Topic 是 agent 会话
+// 归属，ConversationTurn 是一次用户消息对应的执行轮次。Task 失败只更新
+// Turn，不回写 Topic（AC-5.2）。
+type ConversationRepo interface {
+	// GetOrCreateConversation 按三元组取；不存在则落库。created 表示本次插入。
+	GetOrCreateConversation(c *model.Conversation) (got *model.Conversation, created bool, err error)
+	GetConversation(id string) (*model.Conversation, bool, error)
+	GetConversationByTriple(botID, chatID, userID string) (*model.Conversation, bool, error)
+	ListConversations() ([]*model.Conversation, error)
+
+	UpsertTopic(t *model.Topic) error
+	GetTopic(id string) (*model.Topic, bool, error)
+	// GetActiveTopic 取会话下最近创建的 active Topic。
+	GetActiveTopic(conversationID string) (*model.Topic, bool, error)
+	ListTopics(conversationID string) ([]*model.Topic, error)
+
+	// AppendTurn 插入一轮；`(conversation_id, message_id)` 重复时 inserted=false。
+	AppendTurn(t *model.ConversationTurn) (inserted bool, err error)
+	GetTurn(id string) (*model.ConversationTurn, bool, error)
+	GetTurnByMessage(conversationID, messageID string) (*model.ConversationTurn, bool, error)
+	ListTurns(topicID string) ([]*model.ConversationTurn, error)
+	// NextTurnSeq 返回 Topic 内下一轮的序号（空 Topic 为 1）。
+	NextTurnSeq(topicID string) (int, error)
+	UpdateTurn(t *model.ConversationTurn) error
+}
+
 // Store 统一入口。Close 释放底层连接。
 type Store interface {
 	TaskRepo
 	RequirementRepo
+	ConversationRepo
 	Close() error
 }
