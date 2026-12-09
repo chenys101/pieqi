@@ -230,6 +230,9 @@ func main() {
 		cfg.Pieqi.MaxConcurrentPerProject,
 	)
 	runner.SetUseWorktrees(cfg.Pieqi.UseWorktrees)
+	// 项目级执行锁（UC-6）：bot 对话任务在 ProjectPath 原地执行，同一项目同一时刻
+	// 只允许一个 turn（OS 文件锁，跨进程有效；锁文件在 <dataRoot>/locks/）。
+	runner.SetProjectLock(core.NewProjectLock(dataRoot, logger), core.DefaultProjectLockTimeout)
 	// 免审名单由全局偏好推导（L0/L1 可配、L2/L3 永不放行）；
 	// 设置页改动后经 OnChange 即刻推给 runner（只影响之后创建的会话）。
 	runner.SetAutoApproveTools(settingsStore.Get().AutoApproveTools())
