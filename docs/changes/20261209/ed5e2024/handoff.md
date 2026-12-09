@@ -80,4 +80,39 @@ TK-01（N1 唯一票）：扩 Bot 执行配置 —— **模型 + 存储 + API �
 
 | 票 | 节点 | covers_ac | 结论 | 证据 |
 |---|---|---|---|---|
-| TK-01 | N1 | AC-1.1、AC-1.2 | **完成**（待合并回 `feature/20261209/ed5e2024`） | 见上「Current state」 |
+| TK-01 | N1 | AC-1.1、AC-1.2 | **完成**（已并入 `feature/20261209/ed5e2024`） | 见上「Current state」 |
+| TK-02 | N2 | AC-1.3 | **完成**（已并入 `feature/20261209/ed5e2024`） | 见下「TK-02 结论」 |
+
+## TK-02 结论（设置页执行配置表单）
+
+**改动落点**
+
+| 文件 | 内容 |
+|---|---|
+| `web/src/types/api.ts` | 新增 `BotExecConfigDto` 五字段；`BotDto.exec_config` 必填（与 AC-1.1 对齐） |
+| `web/src/services/api/bots.ts` | `updateBot` 接 `execConfig` → `exec_config`；注释固定「整体替换、必须五键」 |
+| `web/src/features/settings/components/BotExecForm.vue`（新增） | 五字段表单；管理员与成员的就地编辑共用 |
+| `web/src/features/settings/components/RobotList.vue` | 编辑态读出 `exec_config` 回填；保存发全量五键；成功后按响应回显并保持表单打开；400 错误就地显示 |
+| `web/src/features/settings/components/RobotList.spec.ts`（新增） | 5 个组件用例 |
+
+**验法（EXIT=0）**
+
+- `cd web && npm run typecheck` → 通过（含 `tsconfig.e2e.json`）
+- `cd web && npm run test -- RobotList` → 1 file / 5 tests 全绿
+- 全量 `cd web && npm run test` → 57 files / 557 tests 全绿
+- `cd web && npm run build` → 通过（验证 SFC 模板能在生产编译下工作；未编 Go、未起服务，符合交付约定）
+
+**给 TK-11（真机 e2e）的探针**
+
+- 表单根：`.bot-exec-form`（在编辑面板内，点「配置」后出现）
+- 字段：`.exec-agent`（input）、`.exec-model`（input）、`.exec-path`（input）、`.exec-conversation`（button，`aria-checked`）、`.exec-allowed`（textarea，一行一个）
+- 保存成功：`[data-testid="bot-exec-saved"]`（同时带 `.bot-exec-saved`），文案「已保存」；**表单保存后不关闭**，回显可当场断言
+- 无 secret：表单内无 `input[type=password]`，也没有 name/id/autocomplete 含 `secret` 的控件；`updateBot` 请求体不含 `app_secret`
+- 陷阱：`web/e2e/mock-api.mjs` 目前**写操作一律 405**，且 `botsResponse = { bots: [] }`。TK-11 若要验「保存后回显」，必须给夹具补一台带 `exec_config` 的 bot 并让 PATCH 可回写（或改走真实隔离实例，不要打 :3000 现场）。
+
+**口径提醒**
+
+- 允许名单在「空白 / 中英文逗号 / 中英文分号」处切分，保存前去空去重（与服务端 `dedupUsers` 同口径）；回显以服务端返回值覆盖本地草稿。
+- `project_path` 留空＝未配置（合法保存）；非法路径由服务端 400，前端只展示服务端文案，不另做一套校验（避免口径分叉）。
+- AppSecret：本表单不含该字段；「一键创建 / 手动配置」弹层里的一次性 secret 输入是既有创建流程，不属于执行配置回显（AC-1.3 的 `form.exec_secret` 指执行配置表单）。
+
