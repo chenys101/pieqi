@@ -35,10 +35,15 @@ type BotStore struct {
 
 // BotPatch 是 Update 的补丁语义：nil 字段 = 不修改，
 // 以区分「显式清空」与「没传」——这是 PATCH 的正确语义。
+//
+// ExecConfig 是「整体替换」而非逐字段合并：nil = 不改执行配置；
+// 非 nil = 用该对象完整替换（对象里没给的字段归零值 = 显式清空）。
+// 这样「清空某项」与「没传」仍可区分，且五个字段始终作为一个对象落盘（AC-1.1）。
 type BotPatch struct {
-	Name      *string
-	SysPrompt *string
-	Role      *model.BotRole
+	Name       *string
+	SysPrompt  *string
+	Role       *model.BotRole
+	ExecConfig *model.BotExecConfig
 }
 
 // NewBotStore 打开（或创建）<dir>/index.json。
@@ -253,6 +258,10 @@ func (s *BotStore) Update(id string, patch BotPatch) (model.Bot, error) {
 		default:
 			return model.Bot{}, fmt.Errorf("invalid role %q", *patch.Role)
 		}
+	}
+	if patch.ExecConfig != nil {
+		// 整体替换：直接赋值整个值类型，不逐字段合并。
+		next.ExecConfig = *patch.ExecConfig
 	}
 
 	s.bots[idx] = next
