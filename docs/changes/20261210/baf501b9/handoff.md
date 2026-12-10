@@ -138,6 +138,7 @@ AC-4.5 / 票面验法要求 `grep -rn "ac-gate" --include=*.go internal/ cmd/` �
 | 票 | 节点 | covers_ac | 结论 | 证据 |
 |---|---|---|---|---|
 | TK-01 | N1 | AC-4.1、AC-4.3、AC-4.5 | **完成**（已并入 `feature/20261210/baf501b9`） | 见上「Current state」 |
+| TK-02 | N2 | AC-2.1 | **完成**（已并入 `feature/20261210/baf501b9`） | 见 `report-tk02.md`：并发激活只一个赢家 |
 | TK-04 | N4 | AC-3.1、AC-3.2、AC-3.3、AC-4.1、AC-4.4 | **完成**（已并入 `feature/20261210/baf501b9`） | 见下「TK-04 结论」 |
 | TK-05 | N5 | AC-4.2、AC-4.3 | **完成**（已并入 `feature/20261210/baf501b9`） | 见 `report-tk05.md`：三夹具自检 + 隔离实例四场景（fail/fault/timeout/none）全 PASS |
 
@@ -183,3 +184,41 @@ AC-4.5 / 票面验法要求 `grep -rn "ac-gate" --include=*.go internal/ cmd/` �
 
 - e2e 断言看 `Task.artifact_check.kind` 与下游 `planned/pending`；fault 的 warn 在任务事件文本里（含 `warn`）。
 - 代码/测试节点（Scope 含 `internal/`、`web/` 等）恒 `declared=false`，不要为回归去改 Scope 造文档假节点。
+
+## TK-02 结论（N2 · ActivatePlanned 锁内 CAS）
+
+**问题**：旧 `ActivatePlanned` 是 `Get`→判断→`Update` 两次取锁，confirm 全量启动与完成回调
+逐张唤醒可同时看到同一张 `planned` 票并各自成功 → 同一票启动两次。
+
+**改动落点**
+
+| 文件 | 内容 |
+|---|---|
+| `internal/core/dag_schedule.go` | 哨兵错误 `ErrTaskNotFound`/`ErrNotPlanned`/`ErrDepsUnsatisfied`；状态+依赖复查进 `Update` mutator；`depsSatisfiedLocked`；`startPlannedTasks` 对 `ErrNotPlanned` 降 Debug |
+| `internal/core/task_store.go` | `Update` 未命中返回 `%w: ErrTaskNotFound`（字符串不变） |
+| `internal/core/task_runner.go` | `Start`/`StartRich` 对 `ErrNotPlanned` 降 Debug |
+| `internal/core/dag_schedule_test.go` | `TestActivatePlanned_ConcurrentOnlyOneWins`、`TestActivatePlanned_TaskNotFound` |
+
+**拍定口径**
+
+- CAS 在 `Update` 写锁内的 mutator 完成：查 `planned` → 查依赖 → 写 `pending`；输家必然拿到 `ErrNotPlanned`。
+- 依赖检查**不能**复用 `DepsSatisfied`（内部 `store.Get` 取读锁，mutator 持写锁会死锁）；
+  `depsSatisfiedLocked` 直读 `s.tasks`，仅限写锁内调用。
+- `ErrNotPlanned` = 并发让位，日志 Debug；`ErrDepsUnsatisfied`/`ErrTaskNotFound`/落盘失败仍 Warn。
+- `Update` 落盘失败仍返回快照；`ActivatePlanned` 只在 `ErrTaskNotFound` 时返回 `nil`。
+
+**验法（合并后在需求分支复跑）**
+
+- `go test ./internal/core -run 'TestActivatePlanned|TestScheduleReadyDependents|TestNodeCompletion|TestDocValidator|TestACGate' -count=1` → ok
+- `go test ./internal/core -run 'TestActivatePlanned|TestReadyPlannedTasks|TestDepsSatisfied' -count=20` → ok（5.685s）
+- `go test ./internal/core -count=1` → ok（91.857s）；另一次全量在既有 `TestWireContentDelta_ConcurrentFlushNoLoss` 偶发 199/200，单跑 10 轮绿，与本票无交集
+- `go vet ./internal/core` → EXIT=0
+
+**降级 / 未验**
+
+- `go test -race ... -run TestActivatePlanned_ConcurrentOnlyOneWins` **未执行**：本机无 C 编译器
+  （`CGO_ENABLED=0`，无 gcc/clang/zig），`-race` 依赖 cgo。替代证据为同用例不带 race 跑 20 轮 + 断言
+  `started==1/success==1/rejected==1`。`-race` 留待有 cgo 的环境补跑。
+- `go build ./...` 报 `web/embed.go: pattern all:dist` 缺失（前端未构建的既有前置条件，非本票代码）。
+
+**给下游**：mutator 内禁止任何取锁调用（`Get`/`List`/`DepsSatisfied`）；需要跨任务读取时用直读 helper。
