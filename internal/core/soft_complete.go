@@ -2,7 +2,11 @@ package core
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
 	"strings"
+	"time"
 
 	"pieqi/internal/model"
 )
@@ -66,7 +70,7 @@ func (tr *TaskRunner) completeAfterTurn(taskID, output string) {
 		return
 	}
 	// test 票：报告写了「总评：FAIL」却仍有产出时，不得 completed（否则 OnTaskFailed 不开 Issue）。
-	if t.Role == model.RoleTest && testReportDeclaresFail(output, t) {
+	if t.Role == model.RoleTest && tr.testReportDeclaresFail(output, t) {
 		tr.failTask(taskID, errTestReportFail)
 		return
 	}
@@ -82,6 +86,13 @@ func (tr *TaskRunner) completeAfterTurn(taskID, output string) {
 		}
 	}
 	tr.completeTask(taskID, output)
+
+	// 章节推进：规划会话正常收尾后校验当前章，通过则 stage 前进并自动续跑一轮。
+	// 必须放在 completeTask 之后（任务已是终态、可 Resume），且不改任务终态；
+	// 失败只记需求事件，让人还能手动续问（见 plan_stage.go）。
+	if updated, ok := tr.store.Get(taskID); ok && updated != nil {
+		tr.maybeAdvancePlanStage(updated)
+	}
 }
 
 // closeHungToolsBeforeComplete ACP tool wire 存在时：轮末对无 result 的 id 合成闭合。
@@ -95,45 +106,199 @@ func (tr *TaskRunner) closeHungToolsBeforeComplete(taskID string) {
 	th.CloseHung(errToolResultMissingAtTurnEnd)
 }
 
-// testReportDeclaresFail test 票正文/事件是否声明终验失败（交付纪律约定的人读标记）。
-func testReportDeclaresFail(output string, t *model.Task) bool {
-	if testReportTextHasFail(output) {
-		return true
+// testReportDeclaresFail test 票是否声明终验失败（交付纪律约定的人读标记）。
+//
+// 2026-12-10 修正：旧实现对 output / Task.Output / 全部 EventText 做**全文子串匹配**，
+// 只要叙述里出现「总评：FAIL」就判失败。验收报告如实描述负向对照（「临时改坏后脚本
+// 正确输出 `总评：FAIL`，随后还原并重跑 PASS」）也会命中，把已完成且已合入的票打成
+// failed，再触发假 Issue / 假修复票。越诚实的报告越容易被误杀。
+//
+// 新口径：
+//  1. 只认本票声明的**报告文件**最后一条独立成行的「总评：」；
+//  2. 没有报告文件时才退回**最后一条 EventText**（再退回 output），且同样只认行首总评；
+//  3. 报告缺失 / 读不到不判失败（不能因为读不到报告把已完成的票打成 failed）。
+func (tr *TaskRunner) testReportDeclaresFail(output string, t *model.Task) bool {
+	if found, fail := tr.reportFileVerdict(t); found {
+		return fail
 	}
-	if t == nil {
-		return false
-	}
-	if testReportTextHasFail(t.Output) {
-		return true
-	}
-	for i := len(t.Events) - 1; i >= 0; i-- {
-		ev := t.Events[i]
-		if ev.Type != model.EventText {
-			continue
-		}
-		if testReportTextHasFail(ev.Text) {
-			return true
-		}
-	}
-	return false
+	return lastNarrativeVerdictFail(output, t)
 }
 
-func testReportTextHasFail(s string) bool {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return false
+// reportFileVerdict 读取本票声明的报告文件，返回最后一条总评。
+// found=false 表示没有可读的报告结论（调用方退回叙述，不因此判失败）。
+func (tr *TaskRunner) reportFileVerdict(t *model.Task) (found, fail bool) {
+	if t == nil {
+		return false, false
 	}
-	// 与终验报告 / DoD 文案对齐；避免误伤普通句子里的 "FAIL"。
-	markers := []string{
-		"总评：FAIL", "总评: FAIL", "**总评：FAIL**", "**总评: FAIL**",
-		"本 test 票判定：failed", "本 test 票判定: failed",
+	paths := tr.reportPathsFor(t)
+	if len(paths) == 0 {
+		return false, false
 	}
-	for _, m := range markers {
-		if strings.Contains(s, m) {
-			return true
+	root := t.WorktreePath
+	if root == "" {
+		root = t.ProjectPath
+	}
+	if root == "" {
+		return false, false
+	}
+
+	type candidate struct {
+		path string
+		mod  time.Time
+	}
+	var files []candidate
+	for _, rel := range paths {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		st, err := os.Stat(p)
+		if err != nil || st.IsDir() {
+			continue
+		}
+		files = append(files, candidate{path: p, mod: st.ModTime()})
+	}
+	// 同一节点可能声明多份报告；最后一次写入的是最终结论。
+	sort.Slice(files, func(i, j int) bool {
+		if files[i].mod.Equal(files[j].mod) {
+			return files[i].path < files[j].path
+		}
+		return files[i].mod.After(files[j].mod)
+	})
+	for _, f := range files {
+		text, err := readReportText(f.path)
+		if err != nil {
+			continue
+		}
+		if found, fail := lastStandaloneVerdict(text); found {
+			return true, fail
 		}
 	}
-	return false
+	return false, false
+}
+
+// reportPathsFor 收集本票声明的报告文件路径（相对仓库根）。
+// 来源：pinned plan 的节点票涉及面；plan 不可用时退回 task prompt（票面同样带涉及面）。
+func (tr *TaskRunner) reportPathsFor(t *model.Task) []string {
+	if t == nil {
+		return nil
+	}
+	var raw []string
+	if tr != nil && tr.requirements != nil && t.RequirementID != "" && t.NodeID != "" {
+		if rev, err := tr.requirements.PinnedRevision(t.RequirementID); err == nil && rev != nil {
+			for i := range rev.Nodes {
+				if rev.Nodes[i].NodeID != t.NodeID {
+					continue
+				}
+				for _, tk := range rev.Nodes[i].Tickets {
+					raw = append(raw, tk.Scope)
+				}
+				break
+			}
+		}
+	}
+	raw = append(raw, t.Prompt)
+
+	seen := make(map[string]bool)
+	var out []string
+	for _, s := range raw {
+		// Windows 形态的涉及面（docs\changes\x.md）也要认。
+		s = strings.ReplaceAll(s, `\`, "/")
+		// 复用 node_completion.go 的 docs/*.md 提取；非报告文档没有总评行，会被跳过。
+		for _, m := range artifactPathRe.FindAllString(s, -1) {
+			p := strings.TrimSpace(m)
+			if p == "" || seen[p] {
+				continue
+			}
+			// 只读仓库内的相对路径；绝对路径与 .. 跳出直接忽略。
+			if filepath.IsAbs(p) || strings.Contains(p, "..") {
+				continue
+			}
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+const maxReportReadBytes = 2 << 20
+
+// readReportText 读报告文件；超大文件只取尾部（总评在末尾，前面的行不影响结论）。
+func readReportText(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	if len(b) > maxReportReadBytes {
+		b = b[len(b)-maxReportReadBytes:]
+	}
+	return string(b), nil
+}
+
+// lastNarrativeVerdictFail 只看最后一条 EventText（无则 output），避免翻旧轮叙述。
+func lastNarrativeVerdictFail(output string, t *model.Task) bool {
+	text := ""
+	if t != nil {
+		for i := len(t.Events) - 1; i >= 0; i-- {
+			if t.Events[i].Type == model.EventText {
+				text = t.Events[i].Text
+				break
+			}
+		}
+	}
+	if strings.TrimSpace(text) == "" {
+		text = output
+	}
+	found, fail := lastStandaloneVerdict(text)
+	return found && fail
+}
+
+// lastStandaloneVerdict 只认独立成行的总评：行首（允许 markdown 标题 / 引用 / 列表 /
+// 加粗前缀）出现「总评：」或「总评:」，取最后一条。
+//
+// 行内提及（「脚本正确输出 `总评：FAIL`、exit 1」）不算——这正是负向对照的常见写法。
+// 模板「总评：PASS / FAIL」同时含两种结论，不作为终评。
+func lastStandaloneVerdict(text string) (found, fail bool) {
+	for _, line := range strings.Split(text, "\n") {
+		s := strings.TrimSpace(line)
+		if s == "" {
+			continue
+		}
+		s = strings.TrimLeft(s, "#>-*` \t")
+		rest, ok := trimVerdictPrefix(s)
+		if !ok {
+			continue
+		}
+		verdict, ok := verdictValue(rest)
+		if !ok {
+			continue
+		}
+		found, fail = true, verdict == "FAIL"
+	}
+	return found, fail
+}
+
+func trimVerdictPrefix(s string) (string, bool) {
+	for _, p := range []string{"总评：", "总评:"} {
+		if strings.HasPrefix(s, p) {
+			return s[len(p):], true
+		}
+	}
+	return "", false
+}
+
+// verdictValue 从「总评：」后的文本取 PASS / FAIL；模板「PASS / FAIL」不认。
+func verdictValue(rest string) (string, bool) {
+	rest = strings.TrimSpace(rest)
+	rest = strings.TrimLeft(rest, "*` \t")
+	up := strings.ToUpper(rest)
+	switch {
+	case strings.HasPrefix(up, "PASS / FAIL"), strings.HasPrefix(up, "PASS/FAIL"),
+		strings.HasPrefix(up, "FAIL / PASS"), strings.HasPrefix(up, "FAIL/PASS"):
+		return "", false
+	case strings.HasPrefix(up, "PASS"):
+		return "PASS", true
+	case strings.HasPrefix(up, "FAIL"):
+		return "FAIL", true
+	}
+	return "", false
 }
 
 // softCompleteInterruptReason 返回不得 completed 的稳定 Error 前缀；空串 = 可 completed。

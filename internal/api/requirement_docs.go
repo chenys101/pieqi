@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -230,7 +231,7 @@ func (s *Server) getRequirementDoc(c *gin.Context) {
 		if strings.Contains(err.Error(), "not found") {
 			status = http.StatusNotFound
 		}
-		if strings.Contains(err.Error(), "not generated yet") {
+		if errors.Is(err, core.ErrPlanDocNotGenerated) {
 			status = http.StatusNotFound
 		}
 		c.JSON(status, gin.H{"error": err.Error()})

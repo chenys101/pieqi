@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,13 @@ import (
 
 	"pieqi/internal/model"
 )
+
+// ErrPlanDocNotGenerated 「文档未生成（候选路径都不存在）」的哨兵错误。
+//
+// 文案保留 "doc not generated yet" 子串以兼容既有字符串匹配，同时给调用方一个可用
+// errors.Is 判定的稳定类型：关单闸要把「不存在」（合法历史，按 0 条 AC 放行）与
+// 「存在但读失败」（fail-closed）分开，不能靠文案 Contains 区分（design §2.2）。
+var ErrPlanDocNotGenerated = errors.New("doc not generated yet")
 
 // 四份规划文档的**读**侧：只认 PlanDocNames 里的固定文件名，不拼用户输入。
 //
@@ -159,11 +167,13 @@ func (s *RequirementStore) ReadPlanDoc(requirementID, name string) (string, erro
 	}
 	path, found := findPlanDoc(r, s.planDocBase(r), name)
 	if !found {
-		return "", fmt.Errorf("doc not generated yet: %s", name)
+		return "", fmt.Errorf("%w: %s", ErrPlanDocNotGenerated, name)
 	}
 	body, err := os.ReadFile(path)
 	if err != nil {
-		return "", err
+		// 包一层路径：读失败的错误必须带文档路径，关单闸才能把「存在但读失败」
+		// 的 fail-closed 结论连同底层原因一起报给用户（design §3.5 / intent U-6）。
+		return "", fmt.Errorf("read %s: %w", path, err)
 	}
 	return string(body), nil
 }

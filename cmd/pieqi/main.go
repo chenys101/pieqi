@@ -569,6 +569,10 @@ func main() {
 	// 所以提前声明。为 nil = 没接线（API 未启用），此时不参与重启编排。
 	var selfRestart *core.SelfRestart
 
+	// R3 周期补拉的取消函数：在 API 分支里接线，关停时随信号 cancel。
+	// 为 nil = 未启用（API 关闭或 reconcile.enabled=false）。
+	var reconcileCancel context.CancelFunc
+
 	// API
 	if cfg.API.Enabled {
 		apiServer := api.NewServer(cfg, store, runner, hooks, bus, skills, commands)
@@ -597,6 +601,25 @@ func main() {
 		reqStore.SetWorkflowRegistry(wfReg)
 		runner.SetRequirementStore(reqStore)
 		apiServer.SetRequirementStore(reqStore)
+
+		// R3 周期补拉（reconcile.go）：依赖已齐却长期 planned 的票自愈启动。
+		// 只有在需求/任务会被创建（API 启用、reqStore 已接上 runner）时才有意义；
+		// 随进程生命周期运行，关停时 cancel 让 goroutine 退出。
+		if cfg.Reconcile.Enabled {
+			runner.SetReconcileConfig(core.ReconcileConfig{
+				Enabled:  true,
+				Interval: cfg.Reconcile.Interval,
+				MinWait:  cfg.Reconcile.MinWait,
+			})
+			var reconcileCtx context.Context
+			reconcileCtx, reconcileCancel = context.WithCancel(context.Background())
+			go runner.RunReconcile(reconcileCtx)
+			logger.Info("reconcile enabled",
+				zap.Duration("interval", cfg.Reconcile.Interval),
+				zap.Duration("min_wait", cfg.Reconcile.MinWait))
+		} else {
+			logger.Info("reconcile disabled (config.reconcile.enabled=false)")
+		}
 		apiServer.SetWorkflowRegistry(wfReg)
 		apiServer.SetFeedback(feedbackStore, previewMgr)
 		apiServer.SetCheckRunner(checkRunner)
@@ -688,6 +711,10 @@ func main() {
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		<-sigCh
+		// 先停周期补拉：避免关停过程中又激活新的任务。
+		if reconcileCancel != nil {
+			reconcileCancel()
+		}
 		if acpMgr != nil {
 			_ = acpMgr.CloseAll()
 		}

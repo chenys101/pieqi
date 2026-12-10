@@ -304,7 +304,8 @@ func (s *TaskStore) Update(id string, mutator func(*model.Task) bool) (*model.Ta
 	defer s.mu.Unlock()
 	t, ok := s.tasks[id]
 	if !ok {
-		return nil, fmt.Errorf("task not found: %s", id)
+		// ErrTaskNotFound 供调用方区分「没有这张票」与「落盘失败」。
+		return nil, fmt.Errorf("%w: %s", ErrTaskNotFound, id)
 	}
 	if !mutator(t) {
 		return snapshot(t), nil

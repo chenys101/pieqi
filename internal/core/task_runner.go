@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"pieqi/internal/agent"
@@ -69,6 +70,10 @@ type TaskRunner struct {
 	// requirements 协作平面回流钩子（Fix→重验→Resolve）；nil = 短路径 / 未接线。
 	requirements *RequirementStore
 
+	// docValidatorFactory 节点完成判据的校验器构造；nil = 真实 exec（newDocValidator）。
+	// 单测据此注入 fake exec，避免真跑 node 子进程（R3 / TK-04）。
+	docValidatorFactory func(workDir string) docValidator
+
 	// ACP 路径（Task 4.4）：agentMgr 非空且 useACP=true 时 run 走 AgentManager 驱动；
 	// 否则保持 Phase 1 claude -p 路径。新增字段零值默认走旧路径，不破坏 Phase 1。
 	agentMgr    agentRunner // nil = Phase 1 claude -p 路径（默认）
@@ -106,10 +111,10 @@ type TaskRunner struct {
 	// 只对 bot 对话任务生效（OriginBotID 非空）——这类任务 WorktreePath=ProjectPath，
 	// 多个 turn 会真的在同一个工作目录里改文件；面板任务各有独立 worktree，不串行。
 	// nil = 未接线（默认），行为与加锁前一致。
-	projectLocks   *ProjectLock
-	projectLockTO  time.Duration
-	turnLockMu     sync.Mutex
-	turnLocks      map[string]*ProjectLockHandle // taskID -> 当前 turn 持有的锁
+	projectLocks  *ProjectLock
+	projectLockTO time.Duration
+	turnLockMu    sync.Mutex
+	turnLocks     map[string]*ProjectLockHandle // taskID -> 当前 turn 持有的锁
 
 	mu      sync.Mutex
 	running map[string]*liveProc // taskID -> 活跃进程
@@ -127,6 +132,16 @@ type TaskRunner struct {
 	// 只给 DAG 调度单测注入：nil = 走真实 Start（会拉起 agent 进程）。
 	// 调度本身要验证的是「谁被激活/谁被门禁挡住」，不该让测试依赖本机 agent。
 	startPlannedFn func(context.Context, *model.Task)
+
+	// R3 周期补拉（reconcile.go）：
+	//   reconcileCfg  周期/阈值（main 从 config.reconcile.* 注入；零值走 30s 默认）。
+	//   reconcileBusy 防重入：上一轮没跑完时本轮直接让位（不保护票状态 —— 票的并发
+	//                 唯一性由 ActivatePlanned 的锁内 CAS 保证）。
+	//   reconcileSkip 同票同因去重：只在首次/原因变化时记事件，避免空转刷屏。
+	reconcileCfg    ReconcileConfig
+	reconcileBusy   atomic.Bool
+	reconcileSkipMu sync.Mutex
+	reconcileSkip   map[string]string
 }
 
 type liveProc struct {
@@ -622,6 +637,12 @@ func (tr *TaskRunner) Start(ctx context.Context, task *model.Task) {
 	if task != nil && task.Status == model.TaskPlanned {
 		activated, err := tr.store.ActivatePlanned(task.ID)
 		if err != nil {
+			if errors.Is(err, ErrNotPlanned) {
+				// 并发激活输掉 CAS：别人已经把票推进了，这是正常结果，不是故障。
+				tr.logger.Debug("start planned skipped: already activated",
+					zap.String("task", task.ID), zap.Error(err))
+				return
+			}
 			tr.logger.Warn("start planned blocked",
 				zap.String("task", task.ID), zap.Error(err))
 			return
@@ -647,6 +668,11 @@ func (tr *TaskRunner) StartRich(ctx context.Context, task *model.Task, images []
 	if task != nil && task.Status == model.TaskPlanned {
 		activated, err := tr.store.ActivatePlanned(task.ID)
 		if err != nil {
+			if errors.Is(err, ErrNotPlanned) {
+				tr.logger.Debug("start planned skipped: already activated",
+					zap.String("task", task.ID), zap.Error(err))
+				return
+			}
 			tr.logger.Warn("start planned blocked",
 				zap.String("task", task.ID), zap.Error(err))
 			return
@@ -2278,6 +2304,10 @@ func (tr *TaskRunner) completeTask(taskID, output string) {
 		t.FinishedAt = &now
 	})
 	tr.notifyFinished(updated, "✅ 任务完成")
+	// R3 / AC-3.1~3.3：任务已合法 completed 之后追加「规划文档产物」判据。
+	// 只写 Task.ArtifactCheck、不改终态；未声明产物的节点原样返回（AC-4.4）。
+	// 放在 notifyFinished 之后，是为了不改变「任务完成」通知本身的语义。
+	updated = tr.evaluateNodeArtifact(updated)
 	// 起草 AC 的会话是纯编排会话：交出一份 AC 草案就结束了，没有续问价值。
 	//
 	// 但它会一直占着项目并发槽（MaxConcurrentPerProject）直到 reaper 空闲回收 ——
@@ -2296,6 +2326,9 @@ func (tr *TaskRunner) completeTask(taskID, output string) {
 	}
 	// 长路径：依赖刚满足的 planned 自动激活并启动（ADR-0021 P2 DAG 调度）。
 	tr.scheduleReadyDependents(updated)
+	// 终态漏斗收口：全部执行票终态且计划有 AC → testing（design §3.2）。
+	// 必须在回流与派活都跑完后判，避免把刚拉起的 planned 当成「全终态」。
+	tr.refreshAcceptanceStage(updated)
 }
 
 // scheduleReadyDependents 在某 Task 完成后，启动同需求下依赖已齐的 planned。
@@ -2309,6 +2342,15 @@ func (tr *TaskRunner) completeTask(taskID, output string) {
 // 像「卡住」，实际是没人再去激活下一张票。节点顺序则始终写在 plan 里。
 func (tr *TaskRunner) scheduleReadyDependents(completed *model.Task) {
 	if completed == nil || completed.RequirementID == "" {
+		return
+	}
+	// R3：节点产物不通过（NodeDone=false）时不推进任何下游 —— 既包括票级 DependsOn，
+	// 也包括节点顺序兜底（后者不读 DependsOn，单靠 DepsSatisfied 挡不住）。
+	// 无产物任务 ArtifactCheck=nil → NodeDone=true，行为与改动前一致（AC-4.4）。
+	if !NodeDone(completed) {
+		tr.logger.Info("schedule skipped: node artifact not done",
+			zap.String("task", completed.ID),
+			zap.String("node", completed.NodeID))
 		return
 	}
 	ready := ReadyPlannedTasks(tr.store, completed.RequirementID)
@@ -2396,6 +2438,7 @@ func (tr *TaskRunner) failTask(taskID, errMsg string) {
 		// 刚建好的 fix 票拉起（agent 缺失同样会被 startPlannedTasks 挡住并记录）。
 		tr.startPlannedTasks(updated.RequirementID, ReadyPlannedTasks(tr.store, updated.RequirementID))
 	}
+	tr.refreshAcceptanceStage(updated)
 }
 
 // failOrphanedApproval 清算"孤儿审批卡"：任务停在 waiting_input(approval)，
@@ -2439,6 +2482,18 @@ func (tr *TaskRunner) forceFailTask(taskID, errMsg string) {
 		// 与 failTask 对称：强制失败同样会为 test 票新建 fix，需拉起。
 		tr.startPlannedTasks(updated.RequirementID, ReadyPlannedTasks(tr.store, updated.RequirementID))
 	}
+	tr.refreshAcceptanceStage(updated)
+}
+
+// refreshAcceptanceStage 任务终态漏斗的收口钩子（design §3.2）。
+//
+// 只在 completeTask / failTask / forceFailTask 三处调用；Cancel 不调用 ——
+// 取消 = 放弃执行，把「全票被取消」自动算成 testing 会把放弃伪装成待验收。
+func (tr *TaskRunner) refreshAcceptanceStage(t *model.Task) {
+	if tr == nil || tr.requirements == nil || t == nil || t.RequirementID == "" {
+		return
+	}
+	tr.requirements.RefreshAcceptanceStage(t.RequirementID)
 }
 
 // notifyFinished 往 IM 原渠道推送任务终态通知。

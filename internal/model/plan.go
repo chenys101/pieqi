@@ -90,11 +90,16 @@ type PlanTicket struct {
 }
 
 type PlanDraft struct {
-	RequirementID string          `json:"requirement_id"`
-	Stage         string          `json:"stage"`
-	Assertions    []PlanAssertion `json:"assertions,omitempty"`
-	Nodes         []NodeRevision  `json:"nodes,omitempty"`
-	UpdatedAt     time.Time       `json:"updated_at"`
+	RequirementID string `json:"requirement_id"`
+	Stage         string `json:"stage"`
+	// StageDocSHA 上一次成功校验的当前章文档 SHA-256（十六进制）。
+	//
+	// 幂等用：同一份文档再次收尾（用户追问、agent 复述）不重复推进。
+	// 旧记录没有这个字段 → 空串，首次推进时写入；无 SQLite 迁移（payload JSON）。
+	StageDocSHA string          `json:"stage_doc_sha,omitempty"`
+	Assertions  []PlanAssertion `json:"assertions,omitempty"`
+	Nodes       []NodeRevision  `json:"nodes,omitempty"`
+	UpdatedAt   time.Time       `json:"updated_at"`
 }
 
 type PlanRevision struct {

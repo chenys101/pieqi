@@ -1,0 +1,278 @@
+{
+  "_comment": "design.md §4 UC-4 回归快照；只读导出自运行库四表，已脱敏：不含真实 cwd、人名片断、证据原文；UUID 截为 id8。全部 AC 的 human_result/evidence_ref/evidence_kind 在真实库中均为空（→ evidence_kind=none，无证据）。",
+  "_note": "脱敏：AC-3.4 因 1 个 open Issue 判红（真实数据无 human_result=fail）；25 条 AC 全部无证据。",
+  "doc_ac_count": 25,
+  "requirement": {
+    "id": "ed5e2024",
+    "title": "飞书智能体执行配置与项目内对话",
+    "status": "active",
+    "project_path": "<desensitized-project-path>",
+    "acceptance": [
+      {
+        "id": "AC-1.1",
+        "text": "<AC 正文已脱敏>",
+        "verifiable": true,
+        "deferred": false
+      },
+      {
+        "id": "AC-1.2",
+        "text": "<AC 正文已脱敏>",
+        "verifiable": true,
+        "deferred": false
+      },
+      {
+        "id": "AC-1.3",
+        "text": "<AC 正文已脱敏>",
+        "verifiable": true,
+        "deferred": false
+      },
+      {
+        "id": "AC-2.1",
+        "text": "<AC 正文已脱敏>",
+        "verifiable": true,
+        "deferred": false
+      },
+      {
+        "id": "AC-2.2",
+        "text": "<AC 正文已脱敏>",
+        "verifiable": true,
+        "deferred": false
+      },
+      {
+        "id": "AC-2.3",
+        "text": "<AC 正文已脱敏>",
+        "verifiable": true,
+        "deferred": false
+      },
+      {
+        "id": "AC-3.1",
+        "text": "<AC 正文已脱敏>",
+        "verifiable": true,
+        "deferred": false
+      },
+      {
+        "id": "AC-3.2",
+        "text": "<AC 正文已脱敏>",
+        "verifiable": true,
+        "deferred": false
+      },
+      {
+        "id": "AC-3.3",
+        "text": "<AC 正文已脱敏>",
+        "verifiable": true,
+        "deferred": false
+      },
+      {
+        "id": "AC-3.4",
+        "text": "<AC 正文已脱敏>",
+        "verifiable": true,
+        "deferred": false
+      },
+      {
+        "id": "AC-4.1",
+        "text": "<AC 正文已脱敏>",
+        "verifiable": true,
+        "deferred": false
+      },
+      {
+        "id": "AC-4.2",
+        "text": "<AC 正文已脱敏>",
+        "verifiable": true,
+        "deferred": false
+      },
+      {
+        "id": "AC-4.3",
+        "text": "<AC 正文已脱敏>",
+        "verifiable": true,
+        "deferred": false
+      },
+      {
+        "id": "AC-4.4",
+        "text": "<AC 正文已脱敏>",
+        "verifiable": true,
+        "deferred": false
+      },
+      {
+        "id": "AC-5.1",
+        "text": "<AC 正文已脱敏>",
+        "verifiable": true,
+        "deferred": false
+      },
+      {
+        "id": "AC-5.2",
+        "text": "<AC 正文已脱敏>",
+        "verifiable": true,
+        "deferred": false
+      },
+      {
+        "id": "AC-5.3",
+        "text": "<AC 正文已脱敏>",
+        "verifiable": true,
+        "deferred": false
+      },
+      {
+        "id": "AC-5.4",
+        "text": "<AC 正文已脱敏>",
+        "verifiable": true,
+        "deferred": false
+      },
+      {
+        "id": "AC-6.1",
+        "text": "<AC 正文已脱敏>",
+        "verifiable": true,
+        "deferred": false
+      },
+      {
+        "id": "AC-6.2",
+        "text": "<AC 正文已脱敏>",
+        "verifiable": true,
+        "deferred": false
+      },
+      {
+        "id": "AC-6.3",
+        "text": "<AC 正文已脱敏>",
+        "verifiable": true,
+        "deferred": false
+      },
+      {
+        "id": "AC-6.4",
+        "text": "<AC 正文已脱敏>",
+        "verifiable": true,
+        "deferred": false
+      },
+      {
+        "id": "AC-7.1",
+        "text": "<AC 正文已脱敏>",
+        "verifiable": true,
+        "deferred": false
+      },
+      {
+        "id": "AC-7.2",
+        "text": "<AC 正文已脱敏>",
+        "verifiable": true,
+        "deferred": false
+      },
+      {
+        "id": "AC-7.3",
+        "text": "<AC 正文已脱敏>",
+        "verifiable": true,
+        "deferred": false
+      }
+    ],
+    "issues": [
+      {
+        "id": "508c0f82",
+        "status": "open",
+        "covers_ac": [
+          "AC-3.4"
+        ]
+      },
+      {
+        "id": "7b206d73",
+        "status": "resolved",
+        "covers_ac": [
+          "AC-3.4"
+        ]
+      }
+    ]
+  },
+  "tasks": [
+    {
+      "id": "11a3a427",
+      "status": "completed",
+      "covers_ac": [
+        "AC-1.2",
+        "AC-2.1",
+        "AC-2.2",
+        "AC-2.3",
+        "AC-3.1",
+        "AC-3.2",
+        "AC-3.3",
+        "AC-3.4",
+        "AC-4.1",
+        "AC-4.2",
+        "AC-4.3",
+        "AC-4.4",
+        "AC-5.1",
+        "AC-5.2",
+        "AC-5.3",
+        "AC-5.4",
+        "AC-6.1",
+        "AC-6.2",
+        "AC-6.3",
+        "AC-6.4",
+        "AC-7.1",
+        "AC-7.2",
+        "AC-7.3",
+        "AC-1.1",
+        "AC-1.3"
+      ]
+    },
+    {
+      "id": "23963291",
+      "status": "completed",
+      "covers_ac": [
+        "AC-1.1",
+        "AC-1.2"
+      ]
+    },
+    {
+      "id": "3c0be89c",
+      "status": "completed",
+      "covers_ac": [
+        "AC-3.2",
+        "AC-3.4",
+        "AC-2.2",
+        "AC-2.3",
+        "AC-3.1",
+        "AC-3.3",
+        "AC-2.1",
+        "AC-4.1",
+        "AC-7.1"
+      ]
+    },
+    {
+      "id": "48772b5a",
+      "status": "completed",
+      "covers_ac": []
+    },
+    {
+      "id": "57618b64",
+      "status": "completed",
+      "covers_ac": [
+        "AC-1.3"
+      ]
+    },
+    {
+      "id": "a74d0368",
+      "status": "completed",
+      "covers_ac": [
+        "AC-5.1",
+        "AC-5.2",
+        "AC-5.3",
+        "AC-5.4"
+      ]
+    },
+    {
+      "id": "af95a55f",
+      "status": "completed",
+      "covers_ac": [
+        "AC-6.1",
+        "AC-6.2",
+        "AC-6.3",
+        "AC-6.4"
+      ]
+    },
+    {
+      "id": "e6f0eae9",
+      "status": "completed",
+      "covers_ac": [
+        "AC-4.2",
+        "AC-4.3",
+        "AC-4.4",
+        "AC-7.2",
+        "AC-7.3"
+      ]
+    }
+  ]
+}

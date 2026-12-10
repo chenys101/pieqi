@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"testing"
 
 	"pieqi/internal/model"
@@ -25,8 +27,8 @@ func TestActivatePlanned_BlockedUntilDepsComplete(t *testing.T) {
 		DependsOn: []string{a.ID},
 	})
 
-	if _, err := s.ActivatePlanned(b.ID); err == nil {
-		t.Fatal("expected deps not satisfied")
+	if _, err := s.ActivatePlanned(b.ID); !errors.Is(err, ErrDepsUnsatisfied) {
+		t.Fatalf("expected ErrDepsUnsatisfied, got %v", err)
 	}
 	_, _ = s.Update(a.ID, func(x *model.Task) bool {
 		x.Status = model.TaskCompleted
@@ -38,6 +40,67 @@ func TestActivatePlanned_BlockedUntilDepsComplete(t *testing.T) {
 	}
 	if got.Status != model.TaskPending {
 		t.Fatalf("status=%s want pending", got.Status)
+	}
+}
+
+func TestActivatePlanned_TaskNotFound(t *testing.T) {
+	s := newTestTaskStore(t)
+	if _, err := s.ActivatePlanned("missing"); !errors.Is(err, ErrTaskNotFound) {
+		t.Fatalf("expected ErrTaskNotFound, got %v", err)
+	}
+}
+
+// AC-2.1：并发激活同一张 planned 票只能有一个赢家。
+//
+// 旧实现 Get→判断→Update 分两次取锁，两个调用方可以都看到 planned 并各自
+// 返回成功，把同一张票启动两次。CAS 之后输的一方必须拿到 ErrNotPlanned。
+func TestActivatePlanned_ConcurrentOnlyOneWins(t *testing.T) {
+	s := newTestTaskStore(t)
+	tk, err := s.Create(&model.Task{
+		Prompt: "race", Status: model.TaskPlanned, RequirementID: "r1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const racers = 2
+	var (
+		mu                         sync.Mutex
+		started, success, rejected int
+		unexpected                 []error
+	)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < racers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start // 对齐起跑，尽量让两个调用都先看到 planned
+			got, err := s.ActivatePlanned(tk.ID)
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err == nil && got != nil && got.Status == model.TaskPending:
+				success++
+				started++
+			case errors.Is(err, ErrNotPlanned):
+				rejected++
+			default:
+				unexpected = append(unexpected, err)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	if len(unexpected) > 0 {
+		t.Fatalf("unexpected errors: %v", unexpected)
+	}
+	if started != 1 || success != 1 || rejected != 1 {
+		t.Fatalf("started=%d success=%d rejected=%d, want 1/1/1", started, success, rejected)
+	}
+	if got := statusOf(t, s, tk.ID); got != model.TaskPending {
+		t.Fatalf("final status=%s want pending", got)
 	}
 }
 

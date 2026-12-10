@@ -39,7 +39,7 @@ test 按**波次**拆，写全 `depends_on`；不要「一实现票一空 test�
 
 - 验证失败 → **Issue** → Fix → 重验 → Resolve（ADR-0021）。
 - **已接线**：test 票 `failed` → 自动 OpenIssue（blocker，带 Fix）。
-- test 报告含「总评：FAIL」时，轮末不得 `completed`（`completeAfterTurn` → `test report: FAIL`），避免会话跑完却不开 Issue。
+- test 报告末条「总评：FAIL」时，轮末不得 `completed`（`completeAfterTurn` → `test report: FAIL`），避免会话跑完却不开 Issue。判据只认本票声明的报告文件里最后一条独立成行的总评；报告缺失时才退回最后一条 EventText。叙述里行内提及（如负向对照「脚本正确输出 `总评：FAIL`、exit 1」）不算——否则越诚实的报告越容易被误杀。
 - ConfirmReplace：若已有票离开 `planned`（已开跑/完成/失败），默认拒绝；须 `force: true`。
 
 ## 路径分级（S0 / S1 / S2）
