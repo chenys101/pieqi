@@ -110,10 +110,10 @@ type TaskRunner struct {
 	// 只对 bot 对话任务生效（OriginBotID 非空）——这类任务 WorktreePath=ProjectPath，
 	// 多个 turn 会真的在同一个工作目录里改文件；面板任务各有独立 worktree，不串行。
 	// nil = 未接线（默认），行为与加锁前一致。
-	projectLocks   *ProjectLock
-	projectLockTO  time.Duration
-	turnLockMu     sync.Mutex
-	turnLocks      map[string]*ProjectLockHandle // taskID -> 当前 turn 持有的锁
+	projectLocks  *ProjectLock
+	projectLockTO time.Duration
+	turnLockMu    sync.Mutex
+	turnLocks     map[string]*ProjectLockHandle // taskID -> 当前 turn 持有的锁
 
 	mu      sync.Mutex
 	running map[string]*liveProc // taskID -> 活跃进程
@@ -626,6 +626,12 @@ func (tr *TaskRunner) Start(ctx context.Context, task *model.Task) {
 	if task != nil && task.Status == model.TaskPlanned {
 		activated, err := tr.store.ActivatePlanned(task.ID)
 		if err != nil {
+			if errors.Is(err, ErrNotPlanned) {
+				// 并发激活输掉 CAS：别人已经把票推进了，这是正常结果，不是故障。
+				tr.logger.Debug("start planned skipped: already activated",
+					zap.String("task", task.ID), zap.Error(err))
+				return
+			}
 			tr.logger.Warn("start planned blocked",
 				zap.String("task", task.ID), zap.Error(err))
 			return
@@ -651,6 +657,11 @@ func (tr *TaskRunner) StartRich(ctx context.Context, task *model.Task, images []
 	if task != nil && task.Status == model.TaskPlanned {
 		activated, err := tr.store.ActivatePlanned(task.ID)
 		if err != nil {
+			if errors.Is(err, ErrNotPlanned) {
+				tr.logger.Debug("start planned skipped: already activated",
+					zap.String("task", task.ID), zap.Error(err))
+				return
+			}
 			tr.logger.Warn("start planned blocked",
 				zap.String("task", task.ID), zap.Error(err))
 			return
