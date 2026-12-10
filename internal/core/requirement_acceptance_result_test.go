@@ -32,13 +32,16 @@ func newEvidenceTestStore(t *testing.T) (*RequirementStore, *model.Requirement) 
 	return rs, req
 }
 
-func writeAcceptanceReport(t *testing.T, root string, rows ...string) {
+// writeAcceptanceReport 写一份带归属头的结论表。归属头是采信的前提（见 ParseAcceptanceReport）：
+// 无归属声明的报告一律不参与，所以测试夹具必须写清「需求 id」。
+func writeAcceptanceReport(t *testing.T, root, reqID string, rows ...string) {
 	t.Helper()
 	dir := filepath.Join(root, "docs", "acceptance")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	var b strings.Builder
+	b.WriteString("需求 id：" + reqID + "\n\n")
 	b.WriteString("| AC | 结论 | 证据 |\n|---|---|---|\n")
 	for _, row := range rows {
 		b.WriteString(row)
@@ -52,7 +55,7 @@ func writeAcceptanceReport(t *testing.T, root string, rows ...string) {
 func TestIngestAcceptanceResults_WritesEvidenceFromReport(t *testing.T) {
 	rs, req := newEvidenceTestStore(t)
 	wt := t.TempDir()
-	writeAcceptanceReport(t, wt,
+	writeAcceptanceReport(t, wt, req.ID,
 		"| AC-1.1 | PASS | go test -run TestT01 -> ok 0.809s; filled=5000 |",
 		"| AC-1.2 | PASS |  |",
 	)
@@ -85,7 +88,7 @@ func TestIngestAcceptanceResults_RejectsUncoveredAC(t *testing.T) {
 	rs, req := newEvidenceTestStore(t)
 	wt := t.TempDir()
 	// 票只覆盖 AC-1.1，却给 AC-1.2 交结论 —— 越权，必须忽略。
-	writeAcceptanceReport(t, wt, "| AC-1.2 | PASS | self claim |")
+	writeAcceptanceReport(t, wt, req.ID, "| AC-1.2 | PASS | self claim |")
 	task := &model.Task{
 		ID: "t1", RequirementID: req.ID, Role: model.RoleTest,
 		WorktreePath: wt, CoversAC: []string{"AC-1.1"},
@@ -102,7 +105,7 @@ func TestIngestAcceptanceResults_RejectsUncoveredAC(t *testing.T) {
 func TestIngestAcceptanceResults_NonTestRoleIgnored(t *testing.T) {
 	rs, req := newEvidenceTestStore(t)
 	wt := t.TempDir()
-	writeAcceptanceReport(t, wt, "| AC-1.1 | PASS | x |")
+	writeAcceptanceReport(t, wt, req.ID, "| AC-1.1 | PASS | x |")
 	task := &model.Task{
 		ID: "t2", RequirementID: req.ID, Role: model.RoleBackend,
 		WorktreePath: wt, CoversAC: []string{"AC-1.1"},
@@ -117,7 +120,7 @@ func TestIngestAcceptanceResults_NonTestRoleIgnored(t *testing.T) {
 func TestIngestAcceptanceResults_ReviewRoleAccepted(t *testing.T) {
 	rs, req := newEvidenceTestStore(t)
 	wt := t.TempDir()
-	writeAcceptanceReport(t, wt, "| AC-1.1 | PASS | grep -c 待评审 -> 0 |")
+	writeAcceptanceReport(t, wt, req.ID, "| AC-1.1 | PASS | grep -c 待评审 -> 0 |")
 	task := &model.Task{
 		ID: "t5", RequirementID: req.ID, Role: model.RoleReview,
 		WorktreePath: wt, CoversAC: []string{"AC-1.1"},
@@ -158,7 +161,7 @@ func TestDeliveryDoD_ReviewTicketRequiresConclusionTable(t *testing.T) {
 func TestIngestAcceptanceResults_FailOpensIssue(t *testing.T) {
 	rs, req := newEvidenceTestStore(t)
 	wt := t.TempDir()
-	writeAcceptanceReport(t, wt, "| AC-1.1 | FAIL | exit 1: 缺证据链 |")
+	writeAcceptanceReport(t, wt, req.ID, "| AC-1.1 | FAIL | exit 1: 缺证据链 |")
 	task := &model.Task{
 		ID: "t3", RequirementID: req.ID, Role: model.RoleTest,
 		WorktreePath: wt, CoversAC: []string{"AC-1.1"},
@@ -179,7 +182,7 @@ func TestIngestAcceptanceResults_KeepsHumanPass(t *testing.T) {
 		t.Fatal(err)
 	}
 	wt := t.TempDir()
-	writeAcceptanceReport(t, wt, "| AC-1.1 | PASS | agent |")
+	writeAcceptanceReport(t, wt, req.ID, "| AC-1.1 | PASS | agent |")
 	task := &model.Task{ID: "t4", RequirementID: req.ID, Role: model.RoleTest, WorktreePath: wt, CoversAC: []string{"AC-1.1"}}
 	rs.IngestAcceptanceResults(task)
 	r, _ := rs.Get(req.ID)
@@ -258,7 +261,7 @@ func TestParseAcceptanceReport_PicksRichestFile(t *testing.T) {
 func TestIngestAcceptanceResults_FromReportTable(t *testing.T) {
 	rs, req := newEvidenceTestStore(t)
 	wt := t.TempDir()
-	writeAcceptanceReport(t, wt,
+	writeAcceptanceReport(t, wt, req.ID,
 		"| AC-1.1 | PASS | grep -c 待评审 -> 0 |",
 		"| AC-1.2 | PASS | 文首含 v0.3 已冻结 |",
 	)
@@ -330,7 +333,8 @@ func TestParseAcceptanceReport_IgnoresOtherRequirementReport(t *testing.T) {
 		"| AC-1.4 | PASS | go test -run T4 -> ok; 4 passed |\n"
 	writeAt("reports/test-report.md", our)
 
-	got := ParseAcceptanceReport(root, AcceptanceReportContext{RequirementID: ourID, Slug: "20261208/req-list-retry"})
+	ctx := AcceptanceReportContext{RequirementID: ourID, Slug: "20261208/req-list-retry"}
+	got := ParseAcceptanceReport(root, ctx)
 	if len(got) != 4 {
 		t.Fatalf("items=%d want 4（只采信本需求报告）: %+v", len(got), got)
 	}
@@ -340,9 +344,149 @@ func TestParseAcceptanceReport_IgnoresOtherRequirementReport(t *testing.T) {
 		}
 	}
 
-	// 不带归属上下文：沿用旧的「取条数最多」，仍取到 29 行（兼容历史报告）。
-	if legacy := ParseAcceptanceReport(root); len(legacy) != 29 {
-		t.Fatalf("legacy items=%d want 29", len(legacy))
+	// 只有别的需求的报告时，不得回退到「取条数最多」：0 条才是正确结果。
+	onlyOther := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(onlyOther, "docs", "changes", "pieqi-ui"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(onlyOther, "docs", "changes", "pieqi-ui", "report.md"),
+		[]byte(other.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := ParseAcceptanceReport(onlyOther, ctx); len(got) != 0 {
+		t.Fatalf("别的需求的报告不应被采纳，got %d: %+v", len(got), got)
+	}
+}
+
+// TestParseAcceptanceReport_SkipsUnownedReport 无归属声明的报告在带归属上下文时一律不参与。
+//
+// 这正是 R1 的 AC-1.2 被写成旧需求 ed5e2024 证据的入口：旧报告没有归属头，
+// 却靠行数最多胜出。归属过滤开启后，没有声明的文件连候选都不算。
+func TestParseAcceptanceReport_SkipsUnownedReport(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "docs", "acceptance")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 无归属头，行数很多。
+	var b strings.Builder
+	b.WriteString("| AC | 结论 | 证据 |\n|---|---|---|\n")
+	for i := 1; i <= 20; i++ {
+		fmt.Fprintf(&b, "| AC-9.%d | PASS | 旧需求证据 |\n", i)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "old-report.md"), []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx := AcceptanceReportContext{RequirementID: "9f408f43-1111-2222-3333-444455556666", Slug: "20261210/87d4082e"}
+	if got := ParseAcceptanceReport(root, ctx); len(got) != 0 {
+		t.Fatalf("无归属声明的报告不得参与，got %d: %+v", len(got), got)
+	}
+}
+
+// TestParseAcceptanceReport_AcceptsHistoricalHeader 实际报告头写的是「需求：`<uuid>`」，
+// 也要认成归属声明；否则收紧过滤后真实报告会被全部忽略。
+func TestParseAcceptanceReport_AcceptsHistoricalHeader(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "reports")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const reqID = "ed5e2024-a254-4f20-b9a8-998abd8c88c0"
+	body := "> 需求：`" + reqID + "` · 某需求\n\n| AC-1.1 | PASS | go test -> ok |\n"
+	if err := os.WriteFile(filepath.Join(dir, "report.md"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := ParseAcceptanceReport(root, AcceptanceReportContext{RequirementID: reqID})
+	if len(got) != 1 || got[0].AC != "AC-1.1" {
+		t.Fatalf("历史归属头应被采信，got %+v", got)
+	}
+}
+
+// TestIngestAcceptanceResults_RefreshesEvidenceWhenReportCorrected 报告被修正后必须刷新证据。
+//
+// 幂等键不能只是「ref 相同」：agent 重跑后把证据改对，重跑 ingest 要覆盖成新证据，
+// 而不是让错误证据永久滞留。
+func TestIngestAcceptanceResults_RefreshesEvidenceWhenReportCorrected(t *testing.T) {
+	rs, req := newEvidenceTestStore(t)
+	wt := t.TempDir()
+	writeAcceptanceReport(t, wt, req.ID, "| AC-1.1 | PASS | go test -run T01 -> ok; 旧证据 |")
+	task := &model.Task{
+		ID: "t-refresh", RequirementID: req.ID, Role: model.RoleTest,
+		WorktreePath: wt, CoversAC: []string{"AC-1.1"},
+	}
+	if got := rs.IngestAcceptanceResults(task); got != 1 {
+		t.Fatalf("first applied=%d want 1", got)
+	}
+	r, _ := rs.Get(req.ID)
+	if !strings.Contains(r.Acceptance[0].EvidenceRef, "旧证据") {
+		t.Fatalf("first evidence=%q", r.Acceptance[0].EvidenceRef)
+	}
+
+	// 同一张票的报告被修正：证据换成新的。
+	writeAcceptanceReport(t, wt, req.ID, "| AC-1.1 | PASS | go test -run T01 -> ok; 新证据 |")
+	if got := rs.IngestAcceptanceResults(task); got != 1 {
+		t.Fatalf("refresh applied=%d want 1", got)
+	}
+	r, _ = rs.Get(req.ID)
+	if !strings.Contains(r.Acceptance[0].EvidenceRef, "新证据") || strings.Contains(r.Acceptance[0].EvidenceRef, "旧证据") {
+		t.Fatalf("evidence 未刷新：%q", r.Acceptance[0].EvidenceRef)
+	}
+
+	// 同一份报告再跑一次：幂等，不再写。
+	if got := rs.IngestAcceptanceResults(task); got != 0 {
+		t.Fatalf("idempotent applied=%d want 0", got)
+	}
+}
+
+// TestIngestAcceptanceResults_FailClearsOldEvidence 报告修正为 FAIL 时清掉旧的机器证据。
+//
+// 否则人手动 resolve 掉 FAIL 开的 Issue 后，旧的 real 证据会把这条 AC 复活成绿。
+func TestIngestAcceptanceResults_FailClearsOldEvidence(t *testing.T) {
+	rs, req := newEvidenceTestStore(t)
+	wt := t.TempDir()
+	writeAcceptanceReport(t, wt, req.ID, "| AC-1.1 | PASS | go test -run T01 -> ok; 曾经的绿 |")
+	task := &model.Task{
+		ID: "t-flip", RequirementID: req.ID, Role: model.RoleTest,
+		WorktreePath: wt, CoversAC: []string{"AC-1.1"},
+	}
+	if got := rs.IngestAcceptanceResults(task); got != 1 {
+		t.Fatalf("pass applied=%d want 1", got)
+	}
+	r, _ := rs.Get(req.ID)
+	if r.Acceptance[0].EvidenceKind != model.EvidenceKindReal {
+		t.Fatalf("setup evidence kind=%q", r.Acceptance[0].EvidenceKind)
+	}
+
+	// 报告修正为 FAIL：旧证据必须清掉。
+	writeAcceptanceReport(t, wt, req.ID, "| AC-1.1 | FAIL | exit 1: 回归失败 |")
+	if got := rs.IngestAcceptanceResults(task); got != 1 {
+		t.Fatalf("fail applied=%d want 1（清旧证据应计一次写入）", got)
+	}
+	r, _ = rs.Get(req.ID)
+	if r.Acceptance[0].EvidenceRef != "" || r.Acceptance[0].EvidenceKind != "" {
+		t.Fatalf("FAIL 后旧证据未清：%+v", r.Acceptance[0])
+	}
+	if len(r.Issues) != 1 {
+		t.Fatalf("FAIL 应开 1 个 Issue，got %d", len(r.Issues))
+	}
+
+	// 同一份 FAIL 报告重跑：幂等，不重复开 Issue。
+	if got := rs.IngestAcceptanceResults(task); got != 0 {
+		t.Fatalf("fail re-ingest applied=%d want 0", got)
+	}
+	r, _ = rs.Get(req.ID)
+	if len(r.Issues) != 1 {
+		t.Fatalf("重跑 FAIL 不得重复开 Issue，got %d", len(r.Issues))
+	}
+
+	// 人手动 resolve 掉 FAIL 的 Issue 后，AC 不得因旧证据复活成绿。
+	if _, err := rs.ResolveIssue(req.ID, r.Issues[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	r, _ = rs.Get(req.ID)
+	out := DeriveRequirementOutcome(r, []*model.Task{task})
+	if out.Acceptance[0].State == model.ACGreen {
+		t.Fatalf("resolve 后旧证据不得复活 AC：%+v", out.Acceptance[0])
 	}
 }
 
@@ -351,7 +495,7 @@ func TestParseAcceptanceReport_IgnoresOtherRequirementReport(t *testing.T) {
 func TestIngestAcceptanceResults_SkipsUnprovenEvidence(t *testing.T) {
 	rs, req := newEvidenceTestStore(t)
 	wt := t.TempDir()
-	writeAcceptanceReport(t, wt, "| AC-1.1 | PASS | 未证 | 规则7 改前红未证（无原始输出） |")
+	writeAcceptanceReport(t, wt, req.ID, "| AC-1.1 | PASS | 未证 | 规则7 改前红未证（无原始输出） |")
 	task := &model.Task{
 		ID: "t-unproven", RequirementID: req.ID, Role: model.RoleTest,
 		WorktreePath: wt, CoversAC: []string{"AC-1.1"},

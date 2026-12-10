@@ -28,7 +28,8 @@ const deliveryDoDTest = `
 3. 本票不做「只跑单测就报完成」；发现缺陷应让任务 failed。报告须含「总评：FAIL」（系统据此标 failed 并开 Issue），禁止只写 FAIL 却标 completed。
 4. 不要用缩短审批超时、自动 approve 冒充修测试失败。
 5. **逐条交结论表 —— 写进本票报告（docs/ 或 reports/ 下的 md）**，系统解析后写入验收证据（SQLite）。
-   只认三列表，首列必须是 AC 编号、结论列必须是 PASS/FAIL：
+   报告开头必须写一行 「需求 id：<需求 id>」（与任务上下文一致）；系统只采信归属匹配的报告，
+   无归属头的报告一律不参与。只认三列表，首列必须是 AC 编号、结论列必须是 PASS/FAIL：
    | AC-2.1 | PASS | go test ./x -run TestT01 -> ok 0.809s; filled=5000 fail_rate=0 |
    只写本票 covers_ac 内的条目；PASS 必须带证据（命令 + 退出码 + 关键数字），空证据会被丢弃；
    不过的写 FAIL 并附原因，系统据此开 blocker Issue 并进自愈链。
@@ -47,7 +48,8 @@ const deliveryDoDReview = `
 
 1. 改动直接落在本需求的集成分支（需求分支），不要只停在 worktree。
 2. **逐条交结论表 —— 写进本票报告（docs/ 或 reports/ 下的 md）**，系统解析后写入验收证据（SQLite）。
-   只认三列表，首列必须是 AC 编号、结论列必须是 PASS/FAIL：
+   报告开头必须写一行 「需求 id：<需求 id>」（与任务上下文一致）；系统只采信归属匹配的报告，
+   无归属头的报告一律不参与。只认三列表，首列必须是 AC 编号、结论列必须是 PASS/FAIL：
    | AC-1.1 | PASS | Select-String docs/plans/data-hub.md -Pattern 待评审 -> 0 处；文首含 v0.3 已冻结 |
    第三列证据是你**实际做的检查**（命令/搜索 + 结果），不是「已按方案修改」这种自述。
    只写本票 covers_ac 内的条目；不过的写 FAIL 并附原因。

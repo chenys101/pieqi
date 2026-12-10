@@ -2296,6 +2296,9 @@ func (tr *TaskRunner) completeTask(taskID, output string) {
 	}
 	// 长路径：依赖刚满足的 planned 自动激活并启动（ADR-0021 P2 DAG 调度）。
 	tr.scheduleReadyDependents(updated)
+	// 终态漏斗收口：全部执行票终态且计划有 AC → testing（design §3.2）。
+	// 必须在回流与派活都跑完后判，避免把刚拉起的 planned 当成「全终态」。
+	tr.refreshAcceptanceStage(updated)
 }
 
 // scheduleReadyDependents 在某 Task 完成后，启动同需求下依赖已齐的 planned。
@@ -2396,6 +2399,7 @@ func (tr *TaskRunner) failTask(taskID, errMsg string) {
 		// 刚建好的 fix 票拉起（agent 缺失同样会被 startPlannedTasks 挡住并记录）。
 		tr.startPlannedTasks(updated.RequirementID, ReadyPlannedTasks(tr.store, updated.RequirementID))
 	}
+	tr.refreshAcceptanceStage(updated)
 }
 
 // failOrphanedApproval 清算"孤儿审批卡"：任务停在 waiting_input(approval)，
@@ -2439,6 +2443,18 @@ func (tr *TaskRunner) forceFailTask(taskID, errMsg string) {
 		// 与 failTask 对称：强制失败同样会为 test 票新建 fix，需拉起。
 		tr.startPlannedTasks(updated.RequirementID, ReadyPlannedTasks(tr.store, updated.RequirementID))
 	}
+	tr.refreshAcceptanceStage(updated)
+}
+
+// refreshAcceptanceStage 任务终态漏斗的收口钩子（design §3.2）。
+//
+// 只在 completeTask / failTask / forceFailTask 三处调用；Cancel 不调用 ——
+// 取消 = 放弃执行，把「全票被取消」自动算成 testing 会把放弃伪装成待验收。
+func (tr *TaskRunner) refreshAcceptanceStage(t *model.Task) {
+	if tr == nil || tr.requirements == nil || t == nil || t.RequirementID == "" {
+		return
+	}
+	tr.requirements.RefreshAcceptanceStage(t.RequirementID)
 }
 
 // notifyFinished 往 IM 原渠道推送任务终态通知。

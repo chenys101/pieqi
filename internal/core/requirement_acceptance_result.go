@@ -105,7 +105,10 @@ func (c AcceptanceReportContext) enabled() bool {
 
 var (
 	// 「需求 id：9f408f43-...」——报告头部的归属声明。
-	reportReqIDRe = regexp.MustCompile(`(?i)需求\s*id\s*[:：]\s*([0-9a-f][0-9a-f-]{5,})`)
+	//
+	// 兼容两种实际写法：「需求 id：<uuid>」与历史报告里的「需求：`<uuid>`」（可带反引号）。
+	// 只认后面跟着 id 形状 token 的行；散文里的「需求：…」不会误判。
+	reportReqIDRe = regexp.MustCompile("(?i)需求\\s*(?:id\\s*)?[:：][`\\s]*([0-9a-f][0-9a-f-]{5,})")
 	// 「对象：docs/changes/<slug>/requirement.md」——被评审对象路径。
 	reportObjectPathRe = regexp.MustCompile("docs/changes/([^\\s`|，。、）)】]+)")
 )
@@ -116,19 +119,21 @@ var (
 //
 //	| AC-2.1 | PASS | go test ./x -run T01 -> ok; elapsed=809ms |
 //
-// 多份文件都有结论表时，取**行数最多的那份**（那才是终验报告，别的可能只是草稿）。
+// 带归属上下文（ctx 非零值）时**只采信归属匹配的报告**：报告头部必须声明
+// 「需求 id」或「对象：docs/changes/<slug>」，且与当前需求一致。无归属声明的文件
+// 一律不参与 —— worktree 里常躺着别的需求的报告，靠行数取胜会把别人的 AC 写进本需求
+// （演练里 R1 的 AC-1.2 被写成旧需求 ed5e2024 的证据）。多个匹配文件里仍取条数最多
+// 的那份（终验报告通常比草稿全）。
 //
-// 可选 ctx：带归属上下文时，先按报告头部声明的「需求 id」或「对象：docs/changes/<slug>」
-// 过滤 —— 声明了归属但不匹配的文件直接跳过；有匹配的归属文件时只在它们里取条数最多；
-// 没有归属声明的文件仍按旧逻辑参与（兼容历史报告）。
+// 不带 ctx（零值）时不启用归属过滤，保留「取条数最多」的旧行为，供历史报告与只按
+// 目录取表的调用方使用。
 func ParseAcceptanceReport(root string, ctx ...AcceptanceReportContext) []AcceptanceResultItem {
 	var rc AcceptanceReportContext
 	if len(ctx) > 0 {
 		rc = ctx[0]
 	}
+	enforceOwnership := rc.enabled()
 	best, bestN := []AcceptanceResultItem(nil), 0
-	ownedBest, ownedN := []AcceptanceResultItem(nil), 0
-	hasOwned := false
 	files, n := 0, 0
 	for _, dir := range []string{"docs", "reports"} {
 		base := filepath.Join(root, dir)
@@ -154,28 +159,18 @@ func ParseAcceptanceReport(root string, ctx ...AcceptanceReportContext) []Accept
 				return nil
 			}
 			n += len(raw)
-			items := ParseAcceptanceTable(string(raw))
-			if rc.enabled() {
+			if enforceOwnership {
 				declared, match := reportOwnership(string(raw), rc)
-				if declared {
-					if !match {
-						return nil // 别的需求的报告，跳过
-					}
-					hasOwned = true
-					if len(items) > ownedN {
-						ownedBest, ownedN = items, len(items)
-					}
-					return nil
+				if !declared || !match {
+					return nil // 无归属声明或属于别的需求：一律不参与
 				}
 			}
+			items := ParseAcceptanceTable(string(raw))
 			if len(items) > bestN {
 				best, bestN = items, len(items)
 			}
 			return nil
 		})
-	}
-	if hasOwned {
-		return ownedBest
 	}
 	return best
 }
@@ -294,7 +289,10 @@ func cleanTableCell(s string) string {
 // 只认非实现角色（test / review / design）：实现票「自己验自己」是主张不是证据
 // （ADR-0021 §3.5 的同一判据）。文档落笔票与评审票不同 —— 它们的产物就是文档，
 // 验法是 grep/对照，产物即证据，所以和 test 票共用一条通道。
-// 幂等：同一条 AC 重复交同样的证据只写一次；人验已 pass 的 AC 不被覆盖。
+//
+// 幂等以**最新报告**为准：同样的报告重复交只写一次；报告被修正后必须能刷新 ——
+// PASS 覆盖为新证据；FAIL 清掉旧的机器证据（否则人手动 resolve 后，旧证据会把
+// 这条 AC 复活成绿）。人验已 pass 的 AC 不被机器结论覆盖。
 func (s *RequirementStore) IngestAcceptanceResults(t *model.Task) int {
 	if s == nil || t == nil || strings.TrimSpace(t.RequirementID) == "" {
 		return 0
@@ -330,6 +328,17 @@ func (s *RequirementStore) IngestAcceptanceResults(t *model.Task) int {
 		if len(req.Acceptance) == 0 {
 			return false
 		}
+		// 同一张票的同一 AC 已经开过未解决的 Issue 时不再重复开：
+		// 报告重跑一次就多一张 fix 票（实测同一 AC 叠出 3 张）只会把自愈链搅乱。
+		alreadyOpen := map[string]bool{}
+		for _, iss := range req.Issues {
+			if iss.SourceTaskID != t.ID || iss.Status == model.IssueResolved {
+				continue
+			}
+			for _, ac := range iss.CoversAC {
+				alreadyOpen[ac] = true
+			}
+		}
 		changed := false
 		for _, it := range items {
 			// 越权保护：一张票只能给自己的 covers_ac 交结论。
@@ -347,7 +356,20 @@ func (s *RequirementStore) IngestAcceptanceResults(t *model.Task) int {
 				continue
 			}
 			if !it.Pass {
-				failed = append(failed, it)
+				// 报告已修正为 FAIL：旧的机器证据不再成立，必须清掉。
+				// 人验 pass 的证据（HumanResult/合并进 EvidenceRef 的人验依据）保留 ——
+				// 那是人的判断，不归这份机器报告推翻；且已开 Issue 仍会把 AC 判红。
+				if req.Acceptance[idx].HumanResult != "pass" &&
+					(req.Acceptance[idx].EvidenceRef != "" || req.Acceptance[idx].EvidenceKind != "") {
+					req.Acceptance[idx].EvidenceRef = ""
+					req.Acceptance[idx].EvidenceKind = ""
+					applied++
+					changed = true
+				}
+				if !alreadyOpen[it.AC] {
+					failed = append(failed, it)
+					alreadyOpen[it.AC] = true
+				}
 				continue
 			}
 			if req.Acceptance[idx].HumanResult == "pass" {

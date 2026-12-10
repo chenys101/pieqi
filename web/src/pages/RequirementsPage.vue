@@ -33,6 +33,7 @@ async function retry() {
 const statusLabel: Record<string, string> = {
   draft: '草案',
   active: '进行中',
+  testing: '验收中',
   done: '已完成',
   cancelled: '已取消',
 }

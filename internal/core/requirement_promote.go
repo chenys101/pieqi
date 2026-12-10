@@ -49,7 +49,8 @@ func (s *RequirementStore) Promote(requirementID, taskID string) (*model.Task, e
 
 	now := time.Now()
 	_, _ = s.Update(requirementID, func(req *model.Requirement) bool {
-		if req.Status == model.RequirementDraft {
+		// 新票入图 = 新活：testing 下也要回退 active（design §3.3 / AC-3.6）。
+		if req.Status == model.RequirementDraft || req.Status == model.RequirementTesting {
 			req.Status = model.RequirementActive
 		}
 		seq := 1

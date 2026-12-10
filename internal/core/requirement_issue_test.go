@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"testing"
 
 	"pieqi/internal/model"
@@ -149,6 +150,67 @@ func TestBuildFixTask_NoSourceKeepsAgentEmpty(t *testing.T) {
 	}
 }
 
+// TestResolveIssue_FixCancelledThenManualResolve 修复票被取消后，人工 resolve 必须真正
+// 落成 resolved，且 outcome.open_issues 归零 —— 否则需求被永久锁死。
+//
+// 取消的 fix 票不会触发 OnTaskCompleted，也就不会有重验回流把 Issue 关掉；
+// 人工 resolve 是这条链路唯一的出口。
+func TestResolveIssue_FixCancelledThenManualResolve(t *testing.T) {
+	ts := newTestTaskStore(t)
+	rs := NewRequirementStore(ts.Backend())
+	rs.SetTaskStore(ts)
+	req, _ := rs.Create(&model.Requirement{
+		Title: "r", ProjectPath: t.TempDir(),
+		Acceptance: []model.AcceptanceItem{{ID: "ac1", Text: "ok"}},
+	})
+	opened, err := rs.OpenIssue(req.ID, model.Issue{
+		Title: "bug", Severity: model.SeverityBlocker, CoversAC: []string{"ac1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opened.Issue.Status != model.IssueFixing {
+		t.Fatalf("setup issue status=%s want fixing", opened.Issue.Status)
+	}
+	// 修复票被取消：这条 Issue 不会再收到重验回流。
+	_, _ = ts.Update(opened.FixTask.ID, func(x *model.Task) bool {
+		x.Status = model.TaskCancelled
+		return true
+	})
+
+	got, err := rs.ResolveIssue(req.ID, opened.Issue.ID)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if got.Issues[0].Status != model.IssueResolved {
+		t.Fatalf("issue status=%s want resolved", got.Issues[0].Status)
+	}
+	out := DeriveRequirementOutcome(got, tasksInRequirement(ts, req.ID))
+	if len(out.OpenIssues) != 0 {
+		t.Fatalf("open_issues=%d want 0", len(out.OpenIssues))
+	}
+
+	// 幂等：重复 resolve 不报错，状态仍是 resolved。
+	again, err := rs.ResolveIssue(req.ID, opened.Issue.ID)
+	if err != nil {
+		t.Fatalf("second resolve: %v", err)
+	}
+	if again.Issues[0].Status != model.IssueResolved {
+		t.Fatalf("second resolve status=%s", again.Issues[0].Status)
+	}
+}
+
+// TestResolveIssue_NotFound 找不到 Issue 要返回 ErrIssueNotFound（API 据此 404，不再假 200）。
+func TestResolveIssue_NotFound(t *testing.T) {
+	ts := newTestTaskStore(t)
+	rs := NewRequirementStore(ts.Backend())
+	rs.SetTaskStore(ts)
+	req, _ := rs.Create(&model.Requirement{Title: "r", ProjectPath: t.TempDir()})
+	if _, err := rs.ResolveIssue(req.ID, "missing-issue"); !errors.Is(err, ErrIssueNotFound) {
+		t.Fatalf("err=%v want ErrIssueNotFound", err)
+	}
+}
+
 func TestMarkDone_RequiresGreenAC(t *testing.T) {
 	ts := newTestTaskStore(t)
 	rs := NewRequirementStore(ts.Backend())
@@ -172,7 +234,7 @@ func TestMarkDone_RequiresGreenAC(t *testing.T) {
 
 func TestDeriveRequirementOutcome_OpenIssueRedsAC(t *testing.T) {
 	req := &model.Requirement{
-		ID: "r1",
+		ID:         "r1",
 		Acceptance: []model.AcceptanceItem{{ID: "ac1", Text: "a"}},
 		Issues: []model.Issue{{
 			ID: "i1", Status: model.IssueOpen, CoversAC: []string{"ac1"},

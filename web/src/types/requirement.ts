@@ -1,6 +1,6 @@
 /** Collaboration Plane 前端类型（ADR-0021）。 */
 
-export type RequirementStatus = 'draft' | 'active' | 'done' | 'cancelled'
+export type RequirementStatus = 'draft' | 'active' | 'testing' | 'done' | 'cancelled'
 
 export type IssueSeverity = 'blocker' | 'major' | 'minor'
 export type IssueStatus = 'open' | 'fixing' | 'resolved'

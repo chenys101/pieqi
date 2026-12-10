@@ -6,9 +6,10 @@ import "time"
 type RequirementStatus string
 
 const (
-	RequirementDraft    RequirementStatus = "draft"
-	RequirementActive   RequirementStatus = "active" // 已有确认过的图，执行中
-	RequirementDone     RequirementStatus = "done"
+	RequirementDraft     RequirementStatus = "draft"
+	RequirementActive    RequirementStatus = "active"  // 已有确认过的图，执行中
+	RequirementTesting   RequirementStatus = "testing" // 执行票全终态、等人验收（非终态）
+	RequirementDone      RequirementStatus = "done"
 	RequirementCancelled RequirementStatus = "cancelled"
 )
 
