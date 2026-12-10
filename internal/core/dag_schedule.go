@@ -25,6 +25,25 @@ var (
 	ErrDepsUnsatisfied = errors.New("dependencies not satisfied")
 )
 
+// StartSkip 描述一张候选 planned 为何没被启动。
+//
+// 返回值而非只打日志，是 R3 周期补拉的需要：AC-1.4 要求「被并行上限挡住」留下
+// 可查原因，而现有调用点（confirm 全量启动 / 完成回调逐张唤醒）可以忽略它。
+type StartSkip struct {
+	TaskID string
+	Reason string
+}
+
+// 跳过原因。文本是稳定 code（reconcile 的事件与测试按它检索，勿随意改）。
+const (
+	startSkipAgentUnset       = "agent unset"
+	startSkipReviewCapacity   = "review capacity"
+	startSkipImplementCap     = "implement parallel cap"
+	startSkipDepsUnsatisfied  = "dependencies not satisfied"
+	startSkipAlreadyActivated = "already activated"
+	startSkipActivateFailed   = "activate failed"
+)
+
 // DepsSatisfied 报告同需求内 DependsOn 是否均已满足。
 //
 // 短路径（无 DependsOn）恒为 true。
@@ -135,9 +154,12 @@ func (tr *TaskRunner) StartReadyInRequirement(requirementID string) {
 
 // startPlannedTasks 激活并启动候选 planned，统一门禁：缺 agent / 高风险待审 ≥2 /
 // 实现类并行上限。confirm 全量启动与完成回调的逐张唤醒都走这里，避免两张门禁表漂移。
-func (tr *TaskRunner) startPlannedTasks(requirementID string, candidates []*model.Task) {
+//
+// 返回每张**没被启动**的候选及其原因；全部启动则返回空。调用点可忽略返回值，
+// 周期补拉（reconcile.go）据此把「被挡住」变成可查事件（AC-1.4）。
+func (tr *TaskRunner) startPlannedTasks(requirementID string, candidates []*model.Task) []StartSkip {
 	if tr == nil || len(candidates) == 0 {
-		return
+		return nil
 	}
 	highStakes := CountHighStakesApprovals(tr.store)
 	maxImpl := 1
@@ -152,11 +174,13 @@ func (tr *TaskRunner) startPlannedTasks(requirementID string, candidates []*mode
 	if tr.requirements != nil {
 		activeImpl = tr.requirements.CountActiveImplement(requirementID)
 	}
+	var skips []StartSkip
 	for _, ready := range candidates {
 		if strings.TrimSpace(ready.Agent) == "" {
 			tr.logger.Info("start ready planned skipped: agent unset",
 				zap.String("task", ready.ID),
 				zap.String("requirement", requirementID))
+			skips = append(skips, StartSkip{TaskID: ready.ID, Reason: startSkipAgentUnset})
 			continue
 		}
 		impl := false
@@ -175,6 +199,7 @@ func (tr *TaskRunner) startPlannedTasks(requirementID string, candidates []*mode
 				tr.logger.Info("start ready planned skipped: review capacity",
 					zap.String("task", ready.ID),
 					zap.Int("high_stakes", highStakes))
+				skips = append(skips, StartSkip{TaskID: ready.ID, Reason: startSkipReviewCapacity})
 				continue
 			}
 			if activeImpl >= maxImpl {
@@ -182,6 +207,7 @@ func (tr *TaskRunner) startPlannedTasks(requirementID string, candidates []*mode
 					zap.String("task", ready.ID),
 					zap.Int("active", activeImpl),
 					zap.Int("max", maxImpl))
+				skips = append(skips, StartSkip{TaskID: ready.ID, Reason: startSkipImplementCap})
 				continue
 			}
 		}
@@ -189,11 +215,17 @@ func (tr *TaskRunner) startPlannedTasks(requirementID string, candidates []*mode
 		if err != nil {
 			// 并发路径（confirm 全量启动 vs 完成回调逐张唤醒）会同时挑中同一张票；
 			// 输掉 CAS 的一方拿到 ErrNotPlanned，是正常的让位，不该刷 Warn。
-			if errors.Is(err, ErrNotPlanned) {
+			switch {
+			case errors.Is(err, ErrNotPlanned):
 				tr.logger.Debug("start ready planned skipped: already activated",
 					zap.String("task", ready.ID), zap.Error(err))
-			} else {
+				skips = append(skips, StartSkip{TaskID: ready.ID, Reason: startSkipAlreadyActivated})
+			case errors.Is(err, ErrDepsUnsatisfied):
 				tr.logger.Warn("start ready planned", zap.String("task", ready.ID), zap.Error(err))
+				skips = append(skips, StartSkip{TaskID: ready.ID, Reason: startSkipDepsUnsatisfied})
+			default:
+				tr.logger.Warn("start ready planned", zap.String("task", ready.ID), zap.Error(err))
+				skips = append(skips, StartSkip{TaskID: ready.ID, Reason: startSkipActivateFailed})
 			}
 			continue
 		}
@@ -207,6 +239,7 @@ func (tr *TaskRunner) startPlannedTasks(requirementID string, candidates []*mode
 			activeImpl++
 		}
 	}
+	return skips
 }
 
 // plannedByNodeOrder 按 pinned plan 的节点顺序给出下一批待唤醒的 planned：

@@ -139,6 +139,7 @@ AC-4.5 / 票面验法要求 `grep -rn "ac-gate" --include=*.go internal/ cmd/` �
 |---|---|---|---|---|
 | TK-01 | N1 | AC-4.1、AC-4.3、AC-4.5 | **完成**（已并入 `feature/20261210/baf501b9`） | 见上「Current state」 |
 | TK-02 | N2 | AC-2.1 | **完成**（已并入 `feature/20261210/baf501b9`） | 见 `report-tk02.md`：并发激活只一个赢家 |
+| TK-03 | N3 | AC-1.1、AC-1.2、AC-1.3、AC-1.4、AC-1.5、AC-2.2 | **完成**（已并入 `feature/20261210/baf501b9`） | 见 `report-tk03.md`：周期补拉 7 用例全过 |
 | TK-04 | N4 | AC-3.1、AC-3.2、AC-3.3、AC-4.1、AC-4.4 | **完成**（已并入 `feature/20261210/baf501b9`） | 见下「TK-04 结论」 |
 | TK-05 | N5 | AC-4.2、AC-4.3 | **完成**（已并入 `feature/20261210/baf501b9`） | 见 `report-tk05.md`：三夹具自检 + 隔离实例四场景（fail/fault/timeout/none）全 PASS |
 
@@ -184,6 +185,39 @@ AC-4.5 / 票面验法要求 `grep -rn "ac-gate" --include=*.go internal/ cmd/` �
 
 - e2e 断言看 `Task.artifact_check.kind` 与下游 `planned/pending`；fault 的 warn 在任务事件文本里（含 `warn`）。
 - 代码/测试节点（Scope 含 `internal/`、`web/` 等）恒 `declared=false`，不要为回归去改 Scope 造文档假节点。
+
+## TK-03 结论（N3 · 周期补拉 reconcile）
+
+**改动落点**
+
+| 文件 | 内容 |
+|---|---|
+| `internal/core/reconcile.go`（新增） | `ReconcileConfig` / `SetReconcileConfig` / `RunReconcile` / `ReconcileOnce` / `reconcileOnceAt`；active+pinned 过滤、30s 就绪阈值、单轮 200/激活 50、`atomic.Bool` 防重入、跳过原因去重事件 |
+| `internal/core/dag_schedule.go` | `StartSkip{TaskID,Reason}`；`startPlannedTasks` 返回 `[]StartSkip`（既有 4 个调用点忽略返回值，行为不变） |
+| `internal/core/task_runner.go` | `reconcileCfg` + `reconcileBusy atomic.Bool` + `reconcileSkip` 去重表 |
+| `cmd/pieqi/main.go` | API 分支 `go runner.RunReconcile(ctx)`；信号关停先 cancel |
+| `internal/config/config.go` + `config.example.yaml` | `reconcile.enabled/interval/min_wait`（默认 true/30s/30s）；`TestConfig_Example` 已跑 |
+
+**拍定口径**
+
+- 补拉只读状态不读事件（AC-1.5）；就绪起点 = max(依赖 `FinishedAt`)，缺失回落票 `UpdatedAt`。
+- 逐张过 `startPlannedTasks` 同一门禁，单轮最多 200 候选 / 50 激活；防重入用 `atomic.Bool`，票并发唯一性仍靠 `ActivatePlanned` 锁内 CAS。
+- 补拉成功/跳过写**需求事件**（`ReqEventStatus`，R-U4 默认），**不写任务事件**（否则 AC-1.5「零事件」前提被破坏）；同票同因仅首次/变化记 Info。
+- `startPlannedTasks` 跳过原因用稳定 code，`implement parallel cap` 供 AC-1.4 检索。
+
+**验法（默认环境，EXIT=0）**
+
+- `go test ./internal/core -run 'TestReconcile' -count=1` → ok（7 用例覆盖 AC-1.1~1.5、AC-2.2 + 未 pin 排除）
+- `go test ./internal/config -run TestConfig_Example -count=1` → ok；`go test ./internal/config -count=1` → ok
+- 回归 `TestActivatePlanned|TestScheduleReadyDependents|...|TestNodeArtifacts` → ok；`go build ./internal/...`、`go vet ./internal/core ./internal/config` → EXIT=0
+- `cmd/pieqi` 用临时 `web/dist` stub 编译 → EXIT=0（stub 已删，仓内无残留）
+
+**降级 / 未验**
+
+- 全量 `go test ./internal/core` 的 3 个失败均为环境问题（脏工作区 baseline / 沙箱 `sh` / `GOTMPDIR` 斜杠），与 TK-04 记录一致，非本票代码。
+- 未起服务、未编前端；真实 30s 周期的端到端「60s 内拉起」归 TK-06（用 `PIEQI_RECONCILE_INTERVAL=5s`、`PIEQI_RECONCILE_MIN_WAIT=5s` 缩短）。
+
+**给下游（TK-06）**：补拉事件是需求级；断言跳过原因时查 `Requirement.Events`，不要查 `Task.Events`。`startPlannedTasks` 返回空 = 已启动。
 
 ## TK-02 结论（N2 · ActivatePlanned 锁内 CAS）
 

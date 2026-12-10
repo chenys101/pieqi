@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"pieqi/internal/agent"
@@ -131,6 +132,16 @@ type TaskRunner struct {
 	// 只给 DAG 调度单测注入：nil = 走真实 Start（会拉起 agent 进程）。
 	// 调度本身要验证的是「谁被激活/谁被门禁挡住」，不该让测试依赖本机 agent。
 	startPlannedFn func(context.Context, *model.Task)
+
+	// R3 周期补拉（reconcile.go）：
+	//   reconcileCfg  周期/阈值（main 从 config.reconcile.* 注入；零值走 30s 默认）。
+	//   reconcileBusy 防重入：上一轮没跑完时本轮直接让位（不保护票状态 —— 票的并发
+	//                 唯一性由 ActivatePlanned 的锁内 CAS 保证）。
+	//   reconcileSkip 同票同因去重：只在首次/原因变化时记事件，避免空转刷屏。
+	reconcileCfg    ReconcileConfig
+	reconcileBusy   atomic.Bool
+	reconcileSkipMu sync.Mutex
+	reconcileSkip   map[string]string
 }
 
 type liveProc struct {
