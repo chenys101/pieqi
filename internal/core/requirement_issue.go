@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -10,6 +11,9 @@ import (
 
 	"github.com/google/uuid"
 )
+
+// ErrIssueNotFound 需求下找不到该 Issue（API 据此返回 404，而不是假 200）。
+var ErrIssueNotFound = errors.New("issue not found")
 
 // OpenIssueResult 开立 Issue 的结果（blocker 可能已带 Fix Task）。
 type OpenIssueResult struct {
@@ -166,15 +170,21 @@ func (s *RequirementStore) ConfirmFix(requirementID, issueID string) (*OpenIssue
 }
 
 // ResolveIssue 将 Issue 标为 resolved（重验通过或人确认）。
+//
+// fixing 状态下修复票若已 cancelled/failed，不会再有重验回流把 Issue 关掉；人工 resolve
+// 必须真正落成 resolved，否则需求被永久锁死（open_issues 恒为 1）。已 resolved 幂等成功；
+// 找不到 Issue 返回 ErrIssueNotFound，避免 API 假 200。
 func (s *RequirementStore) ResolveIssue(requirementID, issueID string) (*model.Requirement, error) {
 	now := time.Now()
-	return s.Update(requirementID, func(req *model.Requirement) bool {
+	found := false
+	updated, err := s.Update(requirementID, func(req *model.Requirement) bool {
 		for i := range req.Issues {
 			if req.Issues[i].ID != issueID {
 				continue
 			}
+			found = true
 			if req.Issues[i].Status == model.IssueResolved {
-				return false
+				return false // 幂等：已 resolved 不再改
 			}
 			req.Issues[i].Status = model.IssueResolved
 			req.Issues[i].UpdatedAt = now
@@ -191,6 +201,13 @@ func (s *RequirementStore) ResolveIssue(requirementID, issueID string) (*model.R
 		}
 		return false
 	})
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fmt.Errorf("%w: %s", ErrIssueNotFound, issueID)
+	}
+	return updated, nil
 }
 
 // HumanVerify 写入人验结论；fail 时自动 OpenIssue（major）。
