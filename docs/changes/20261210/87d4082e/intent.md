@@ -36,7 +36,7 @@
 
 | # | 业务原话 | 标准表述 | 本项目适配性 |
 |---|---|---|---|
-| I-1（P0-1） | 「零 AC 在拆票闸门被拒，却在关单链路被当成容器需求放行」 | `MarkDone` 入口增加对称校验：以 `requirement.md` 解析出的 AC 条数 `docACCount` 为准，`docACCount>0` 且库内 `Acceptance` 为空时拒绝关单，错误码 `acceptance_not_imported`；派生层 `DeriveRequirementOutcome` 保持纯函数，不塞文档 I/O | 可做（改动面小，但需定「文档读不到」的降级口径，见 §8 U-5） |
+| I-1（P0-1） | 「零 AC 在拆票闸门被拒，却在关单链路被当成容器需求放行」 | `MarkDone` 入口增加对称校验：以 `requirement.md` 解析出的 AC 条数 `docACCount` 为准，`docACCount>0` 且库内 `Acceptance` 为空时拒绝关单，错误码 `acceptance_not_imported`；派生层 `DeriveRequirementOutcome` 保持纯函数，不塞文档 I/O | 可做（改动面小，但需定「文档不存在」与「存在但读失败」两档口径，见 §8 U-5/U-6） |
 | I-2（P0-3） | 「N7 完成后证据留在报告、没回填 acceptance，页面判红但流程照走」 | 关单前加证据比例闸：非 deferred AC 中有证据（`EvidenceKind=real` 或人验 pass）的比例低于阈值时拒绝关单，错误文案含「证据比例不足」及分子分母 | 可做（阈值口径需定，见 §8 U-1；闸门挂在哪一层见 §8 U-3） |
 | I-3（P0-2） | 「状态只有四态，跑完/验过/能关单没有分层」 | 需求状态机增 `testing`：`active → testing → done`，仅由「该需求下全部票进入终态」触发；`testing` 不参与关单放行判断，放行仍只看 `CanMarkDone` | 可做，但**与 ADR-0021 §2.4 的「零 AC 不得宣称 testing」存在交界**，口径须在第 2 章定死（§8 U-2） |
 | I-4（AC-R1.4） | 「不破坏零 AC 容器需求的关单路径」 | 文档确实 0 条 AC 的容器需求，关单行为保持现状（无开放 Issue 即可 done）；对称校验只对「文档有 AC」的需求生效 | 可做（这是 I-1 的边界条件，不是独立功能） |
@@ -130,7 +130,7 @@
 - 不改拆票闸门（`checkACCoverage` / AC 验法块闸门）的判据，本轮只让关单侧向它看齐。
 - 不做「按人验项豁免」的阈值配置化；本期阈值固定（口径见 §8 U-1）。
 - 不做 testing 态的完整页面（阶段时间线、验收进度卡）；只做不显示成原始串的最小适配。
-- 不做 testing → active 的自动回退之外的重开流程改造（回退口径见 §8 U-6）。
+- 不做 testing → active 的自动回退之外的重开流程改造（回退口径见 §8 U-7）。
 - 不重评 ADR-0021 的零 AC 纪律；冲突按「testing 仅对 docACCount>0 生效」收敛，不写新 ADR。
 
 ## 8. 未定问题
@@ -141,10 +141,11 @@
 | U-2 | 容器需求（docACCount=0）全部票终态后是否进 testing | **不进**：直接保持 active，可 `MarkDone`（遵 ADR-0021 §2.4） | 若产品希望容器也走 testing 展示，需先改 ADR-0021，不在本需求内 |
 | U-3 | 证据比例闸挂在关单（`MarkDone`）还是单张 test 票完成 | **`MarkDone`**：分母是全量 AC，单票只覆盖部分，挂单票会互相误杀 | 若未来要「单票证据不足即打回」，另立需求，不并进本闸 |
 | U-4 | 「全部票终态」是否含 meta 票（拆分建议 / AC 起草 / fix / reverify） | **不含** meta 票；fix/reverify 属于执行票，**计入** | 若发现 fix 循环让需求长期停在 active，改为「含 fix 且其所属 Issue 已 resolve」 |
-| U-5 | `requirement.md` 读不到（未生成 / 被删 / 权限）时怎么判 | **fail-open**：按 `docACCount=0` 处理，记 warn，不拦关单（与 `ac_gate.go` 的 fail-open 纪律一致） | 若要求「文档缺失即不许关单」，改 fail-closed，但会导致历史需求无法收口 |
-| U-6 | testing 状态下新开 Issue / 新票入图，是否回退 active | **回退 active**：有活干就不是「等待验收」 | 若希望 testing 只增不减，则不回退，但页面会出现「testing 且有 running 票」 |
-| U-7 | `acceptance_not_imported` 是错误码字段还是错误文案 | **文案前缀固定包含该串**（现有 API 只回 `{"error": ...}`，不加结构化 code 字段） | 若前端要按码分支处理，则扩 `error_code`，涉及 API 契约 |
-| U-8 | 证据比例不足的错误文案是否列出缺失 AC id | **列出**，最多前 10 条 + 「等 N 条」，便于直接定位 | 若确定会很长（>50 条）改为只给数量，附报告链接 |
-| U-9 | testing 是否写需求事件 | **写** `ReqEventStatus`（`testing: all tickets terminal`），便于复盘时长 | 若事件流噪音过大，改为只写首次进入 |
+| U-5 | `requirement.md` **不存在**（老需求本来就没有文档）时怎么判 | **按 `docACCount=0` 放行**：这是合法历史状态，不拦关单，不报 `acceptance_not_imported` | 若确定要「没文档就不许关单」，需先给出批量补文档的迁移方案，否则存量需求全部卡死 |
+| U-6 | `requirement.md` **存在但读取失败**（IO 错误 / 权限 / 解析异常）时怎么判 | **fail-closed**：拒绝关单并报错，错误信息带文档路径与底层原因；绝不静默按 0 放行——否则刚堵的洞换个入口又开了 | 若读取层能可靠区分「不存在」与「读失败」（如 `os.IsNotExist`），实现按该判据分档；不能区分时一律按本行处理 |
+| U-7 | testing 状态下新开 Issue / 新票入图，是否回退 active | **回退 active**：有活干就不是「等待验收」 | 若希望 testing 只增不减，则不回退，但页面会出现「testing 且有 running 票」 |
+| U-8 | `acceptance_not_imported` 是错误码字段还是错误文案 | **文案前缀固定包含该串**（现有 API 只回 `{"error": ...}`，不加结构化 code 字段） | 若前端要按码分支处理，则扩 `error_code`，涉及 API 契约 |
+| U-9 | 证据比例不足的错误文案是否列出缺失 AC id | **列出**，最多前 10 条 + 「等 N 条」，便于直接定位 | 若确定会很长（>50 条）改为只给数量，附报告链接 |
+| U-10 | testing 是否写需求事件 | **写** `ReqEventStatus`（`testing: all tickets terminal`），便于复盘时长 | 若事件流噪音过大，改为只写首次进入 |
 
 > 以上均为「默认值 + 标注待确认」，不写成定论；第 2 章据此起草 UC/AC，若用户拍板不同口径再回改本章对应行。
