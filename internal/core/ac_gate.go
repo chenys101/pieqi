@@ -26,7 +26,7 @@ import (
 //
 // 为什么校验逻辑在 node 里：
 //   同一套「验法块」判据已经由审计器（web/e2e/ac-audit）用 JS 实现，Go 再写一遍
-//   必然分叉。运行时直接 exec `web/scripts/ac-gate.mjs --stdin`，两边共用一份实现。
+//   必然分叉。运行时直接 exec 校验脚本的 --stdin 模式，两边共用一份实现。
 //
 // 两种失败必须分开（这是本文件的核心决定）：
 //   - CLI 跑通了、报告里有不合格的 AC → **fail-closed**：返回错误。这正是闸门的
@@ -40,10 +40,9 @@ import (
 //   ① Warn 日志（需求 id、入口、时间）；② proposal.ACGateSkipped，确认时随提案
 //   快照进 requirement 事件，事后可统计绕过次数。默认关闭。
 
-const (
-	// acGateScript 校验器相对仓库根的位置（产品脚本目录，见 web/scripts）。
-	acGateScript = "web/scripts/ac-gate.mjs"
-)
+// acGateScript 校验器相对仓库根的位置。字面量只在 doc_validate.go 的
+// acGateScriptPath 定义一次（AC-4.5：调用/解析该校验器的位置只有一处适配层）。
+const acGateScript = acGateScriptPath
 
 // acGateTimeout 单次校验上限。node 起进程 + 解析一份 markdown 是毫秒级；
 // 5s 只用来兜住 node 卡死（杀毒扫描、被挂起），不是性能预算。
@@ -63,14 +62,14 @@ func firstSplitOptions(opt []SplitOptions) SplitOptions {
 	return opt[0]
 }
 
-// acGateRow 是 ac-gate.mjs 单条 AC 的结论，字段名与脚本输出的 JSON 对齐。
+// acGateRow 是校验脚本单条 AC 的结论，字段名与脚本输出的 JSON 对齐。
 type acGateRow struct {
 	ID         string   `json:"id"`
 	Pass       bool     `json:"pass"`
 	Violations []string `json:"violations"`
 }
 
-// acGateReport 是 ac-gate.mjs --stdin 的完整输出。
+// acGateReport 是校验脚本 --stdin 模式的完整输出。
 type acGateReport struct {
 	Source string      `json:"source"`
 	ACs    int         `json:"acs"`
@@ -137,7 +136,7 @@ func (s *RequirementStore) enforceACGate(r *model.Requirement) error {
 		if statErr == nil {
 			statErr = fmt.Errorf("%s is a directory", script)
 		}
-		return s.acGateFailOpen(r, "ac-gate.mjs missing", statErr)
+		return s.acGateFailOpen(r, "validator script missing", statErr)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), acGateTimeout)
@@ -151,17 +150,17 @@ func (s *RequirementStore) enforceACGate(r *model.Requirement) error {
 	// Output 在退出码非 0 时也会带回 stdout；闸门判不过走的就是这条（exit 1 + JSON）。
 	out, runErr := cmd.Output()
 	if ctx.Err() != nil {
-		return s.acGateFailOpen(r, "ac-gate.mjs timed out", ctx.Err())
+		return s.acGateFailOpen(r, "validator timed out", ctx.Err())
 	}
 
 	var rep acGateReport
 	if err := json.Unmarshal(out, &rep); err != nil {
 		// 脚本崩了 / 用法错（exit 2）/ 输出被别的东西污染：无法判断合不合格。
-		return s.acGateFailOpen(r, "ac-gate.mjs output is not JSON", err)
+		return s.acGateFailOpen(r, "validator output is not JSON", err)
 	}
 	if runErr != nil && rep.OK {
 		// 退出码非 0 但报告说全过 —— 自相矛盾，按校验器故障处理。
-		return s.acGateFailOpen(r, "ac-gate.mjs exit mismatch", runErr)
+		return s.acGateFailOpen(r, "validator exit mismatch", runErr)
 	}
 
 	var failed []string

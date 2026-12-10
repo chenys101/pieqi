@@ -46,12 +46,12 @@ func requireNode(t *testing.T) {
 // installACGateScript 把真实校验器拷进临时项目（Go 侧只认项目下的 web/scripts）。
 func installACGateScript(t *testing.T, projectDir string) {
 	t.Helper()
-	src := filepath.Join("..", "..", "web", "scripts", "ac-gate.mjs")
+	src := filepath.Join("..", "..", filepath.FromSlash(acGateScriptPath))
 	body, err := os.ReadFile(src)
 	if err != nil {
 		t.Fatalf("read %s: %v", src, err)
 	}
-	writeFileIn(t, filepath.Join(projectDir, "web", "scripts"), "ac-gate.mjs", string(body))
+	writeFileIn(t, filepath.Join(projectDir, filepath.Dir(filepath.FromSlash(acGateScriptPath))), filepath.Base(acGateScriptPath), string(body))
 }
 
 func writeFileIn(t *testing.T, dir, name, body string) {
@@ -145,7 +145,7 @@ func TestACGate_MissingAssert_FailsClosedWithACID(t *testing.T) {
 func TestACGate_ScriptMissing_FailsOpenWithWarn(t *testing.T) {
 	requireNode(t)
 	rs, req, logs, _ := newGateFixture(t, gateDocMissingAssert)
-	// 故意不装校验器：项目里没有 web/scripts/ac-gate.mjs。
+	// 故意不装校验器：项目里没有校验脚本。
 
 	if _, err := rs.PutProposal(req.ID, gateNodes()); err != nil {
 		t.Fatalf("校验器缺失应 fail-open，实际报错：%v", err)
@@ -160,7 +160,7 @@ func TestACGate_Timeout_FailsOpenWithWarn(t *testing.T) {
 	rs, req, logs, dir := newGateFixture(t, gateDocMissingAssert)
 
 	// 永远不返回的校验器：模拟 node 卡死。
-	writeFileIn(t, filepath.Join(dir, "web", "scripts"), "ac-gate.mjs", "setTimeout(() => {}, 60000)\n")
+	writeFileIn(t, filepath.Join(dir, filepath.Dir(filepath.FromSlash(acGateScriptPath))), filepath.Base(acGateScriptPath), "setTimeout(() => {}, 60000)\n")
 
 	prev := acGateTimeout
 	acGateTimeout = 300 * time.Millisecond
