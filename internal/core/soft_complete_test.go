@@ -1,6 +1,8 @@
 package core
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -134,6 +136,163 @@ func TestCompleteAfterTurn_TestReportFail(t *testing.T) {
 		return true
 	})
 	tr.completeAfterTurn(task.ID, report)
+	got, _ := store.Get(task.ID)
+	if got.Status != model.TaskFailed {
+		t.Fatalf("status=%s error=%q, want failed", got.Status, got.Error)
+	}
+	if got.Error != errTestReportFail {
+		t.Fatalf("Error=%q, want %q", got.Error, errTestReportFail)
+	}
+}
+
+// TestLastStandaloneVerdict：只认行首总评；行内提及 / 模板不算。
+func TestLastStandaloneVerdict(t *testing.T) {
+	cases := []struct {
+		name  string
+		text  string
+		found bool
+		fail  bool
+	}{
+		{"plain pass", "总评：PASS", true, false},
+		{"plain fail", "总评：FAIL", true, true},
+		{"bold fail", "**总评：FAIL**", true, true},
+		{"halfwidth colon", "总评: FAIL（AC-4.4 未通过）", true, true},
+		{"heading", "### 总评：FAIL", true, true},
+		{"quote", "> **总评：PASS**", true, false},
+		{"inline mention only", "脚本正确输出 `总评：FAIL`、exit 1，随后还原并重跑 PASS。", false, false},
+		{"template", "总评：PASS / FAIL", false, false},
+		{"pass with fail aside", "总评：PASS（负向对照时曾输出 FAIL）", true, false},
+		{"last line wins", "总评：FAIL\n修复后重跑\n总评：PASS", true, false},
+		{"last line wins reverse", "总评：PASS\n负向对照输出 `总评：FAIL`", true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			found, fail := lastStandaloneVerdict(tc.text)
+			if found != tc.found || fail != tc.fail {
+				t.Fatalf("lastStandaloneVerdict=%v/%v, want %v/%v", found, fail, tc.found, tc.fail)
+			}
+		})
+	}
+}
+
+func writeTestReport(t *testing.T, root, rel, content string) {
+	t.Helper()
+	p := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatalf("mkdir report dir: %v", err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatalf("write report: %v", err)
+	}
+}
+
+func newReportTask(t *testing.T, store *TaskStore, id, root, rel, narrative string) *model.Task {
+	t.Helper()
+	task, err := store.Create(&model.Task{
+		ID:           id,
+		Prompt:       "### TK-07 · 回归\n- 涉及面：`web/e2e/no-artifact-regression.mjs`；`" + rel + "`\n",
+		Role:         model.RoleTest,
+		Output:       narrative,
+		WorktreePath: root,
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	_, _ = store.Update(task.ID, func(x *model.Task) bool {
+		x.Status = model.TaskRunning
+		x.Events = []model.TaskEvent{{Type: model.EventText, Text: narrative, At: time.Now()}}
+		return true
+	})
+	return task
+}
+
+// TestCompleteAfterTurn_ReportPassWinsOverNarrativeMention：N7 回归——叙述里如实写
+// 「脚本输出 `总评：FAIL`」，但报告末行是「总评：PASS」→ 必须 completed。
+func TestCompleteAfterTurn_ReportPassWinsOverNarrativeMention(t *testing.T) {
+	tr, store, _, _ := newTestTaskRunner(t)
+	root := t.TempDir()
+	rel := "docs/changes/20261210/baf501b9/report-ac44.md"
+	writeTestReport(t, root, rel, "# 报告\n\n| AC | 结论 |\n|---|---|\n| AC-4.4 | PASS |\n\n总评：PASS\n")
+
+	narrative := "**实测结果**\n```\n总评：PASS\n```\n" +
+		"已做负向对照：临时改坏后脚本正确输出 `总评：FAIL`、exit 1，随后还原并重跑 PASS。"
+	task := newReportTask(t, store, "t-soft-report-pass", root, rel, narrative)
+
+	tr.completeAfterTurn(task.ID, narrative)
+
+	got, _ := store.Get(task.ID)
+	if got.Status != model.TaskCompleted {
+		t.Fatalf("status=%s error=%q, want completed（报告 PASS，不得被叙述里的 FAIL 误杀）", got.Status, got.Error)
+	}
+}
+
+// TestCompleteAfterTurn_ReportPassWinsOverStandaloneNarrativeFail：报告存在时以报告为准，
+// 即使最后一条 EventText 独立写了一行「总评：FAIL」也不改判。
+func TestCompleteAfterTurn_ReportPassWinsOverStandaloneNarrativeFail(t *testing.T) {
+	tr, store, _, _ := newTestTaskRunner(t)
+	root := t.TempDir()
+	rel := "docs/changes/20261210/baf501b9/report-ac44.md"
+	writeTestReport(t, root, rel, "总评：PASS\n")
+
+	narrative := "总评：FAIL\n（这段只是复述旧结论，报告已更新为 PASS）"
+	task := newReportTask(t, store, "t-soft-report-authority", root, rel, narrative)
+
+	tr.completeAfterTurn(task.ID, narrative)
+
+	got, _ := store.Get(task.ID)
+	if got.Status != model.TaskCompleted {
+		t.Fatalf("status=%s error=%q, want completed（报告为准）", got.Status, got.Error)
+	}
+}
+
+// TestCompleteAfterTurn_ReportLastVerdictFail：报告末行是「总评：FAIL」→ 必须 failed。
+func TestCompleteAfterTurn_ReportLastVerdictFail(t *testing.T) {
+	tr, store, _, _ := newTestTaskRunner(t)
+	root := t.TempDir()
+	rel := "docs/changes/20261210/baf501b9/report-test.md"
+	writeTestReport(t, root, rel, "| AC | 结论 |\n|---|---|\n| AC-3.1 | FAIL |\n\n总评：FAIL\n")
+
+	task := newReportTask(t, store, "t-soft-report-fail", root, rel, "done")
+
+	tr.completeAfterTurn(task.ID, "done")
+
+	got, _ := store.Get(task.ID)
+	if got.Status != model.TaskFailed {
+		t.Fatalf("status=%s, want failed", got.Status)
+	}
+	if got.Error != errTestReportFail {
+		t.Fatalf("Error=%q, want %q", got.Error, errTestReportFail)
+	}
+}
+
+// TestCompleteAfterTurn_ReportMissingDoesNotFail：声明了报告路径但文件不存在 →
+// 不因「读不到报告」判失败；最后一条 EventText 只有行内提及也不算。
+func TestCompleteAfterTurn_ReportMissingDoesNotFail(t *testing.T) {
+	tr, store, _, _ := newTestTaskRunner(t)
+	root := t.TempDir()
+	rel := "docs/changes/20261210/baf501b9/report-ac44.md"
+	narrative := "报告已提交。负向对照时脚本输出 `总评：FAIL`，随后还原并重跑 PASS。"
+	task := newReportTask(t, store, "t-soft-report-missing", root, rel, narrative)
+
+	tr.completeAfterTurn(task.ID, narrative)
+
+	got, _ := store.Get(task.ID)
+	if got.Status != model.TaskCompleted {
+		t.Fatalf("status=%s error=%q, want completed（报告缺失不判失败）", got.Status, got.Error)
+	}
+}
+
+// TestCompleteAfterTurn_ReportMissingStandaloneFail：报告缺失时退回最后一条 EventText，
+// 独立成行的「总评：FAIL」仍要判失败（保留原有拦截能力）。
+func TestCompleteAfterTurn_ReportMissingStandaloneFail(t *testing.T) {
+	tr, store, _, _ := newTestTaskRunner(t)
+	root := t.TempDir()
+	rel := "docs/changes/20261210/baf501b9/report-test.md"
+	narrative := "执行完毕。\n总评：FAIL\nAC-3.2 未通过。"
+	task := newReportTask(t, store, "t-soft-report-missing-fail", root, rel, narrative)
+
+	tr.completeAfterTurn(task.ID, narrative)
+
 	got, _ := store.Get(task.ID)
 	if got.Status != model.TaskFailed {
 		t.Fatalf("status=%s error=%q, want failed", got.Status, got.Error)
