@@ -139,6 +139,7 @@ AC-4.5 / 票面验法要求 `grep -rn "ac-gate" --include=*.go internal/ cmd/` �
 |---|---|---|---|---|
 | TK-01 | N1 | AC-4.1、AC-4.3、AC-4.5 | **完成**（已并入 `feature/20261210/baf501b9`） | 见上「Current state」 |
 | TK-04 | N4 | AC-3.1、AC-3.2、AC-3.3、AC-4.1、AC-4.4 | **完成**（已并入 `feature/20261210/baf501b9`） | 见下「TK-04 结论」 |
+| TK-05 | N5 | AC-4.2、AC-4.3 | **完成**（已并入 `feature/20261210/baf501b9`） | 见 `report-tk05.md`：三夹具自检 + 隔离实例四场景（fail/fault/timeout/none）全 PASS |
 
 ## TK-04 结论（N4 · 节点完成判据）
 
