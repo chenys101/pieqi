@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"pieqi/internal/exechide"
 	"pieqi/internal/model"
 
 	"go.uber.org/zap"
@@ -193,5 +195,134 @@ func TestACGate_SkipMarksProposalAndWarns(t *testing.T) {
 	got, ok := rs.GetProposal(req.ID)
 	if !ok || !got.ACGateSkipped {
 		t.Fatal("GetProposal 应带回 ac_gate_skipped")
+	}
+}
+
+// ── UC 归属闸门（TK-02 / AC-2.1、AC-2.2） ───────────────────────────────────
+//
+// gateDocFreeAC 里 AC-9.9 位于所有 ### UC-n 之前（游离），AC-1.1 正常挂在 UC-1 下。
+// 两条 AC 的四键都合规，所以四键闸门放行，只有 UC 归属闸门会拒。
+const gateDocFreeAC = "## 1 目标\n\n" +
+	"- **AC-9.9** 游离的验收标准。\n\n" +
+	"  - 验法：`src/export.spec.ts`\n" +
+	"  - reach：`/x`\n" +
+	"  - probe：`.btn`\n" +
+	"  - assert：`btn.disabled === false`\n\n" +
+	"### UC-1 导出\n\n" +
+	"- **AC-1.1** 导出按钮可点。\n\n" +
+	"  - 验法：`src/export.spec.ts`\n" +
+	"  - reach：`/x`\n" +
+	"  - probe：`.btn`\n" +
+	"  - assert：`btn.disabled === false`\n"
+
+func TestACGateUC(t *testing.T) {
+	// 纯函数判据，不依赖 node / store。
+	err := enforceUCGate(gateDocFreeAC)
+	if err == nil {
+		t.Fatal("游离 AC 应被 UC 归属闸门拒绝")
+	}
+	msg := err.Error()
+	t.Logf("UC 归属闸门错误信息：%s", msg)
+	if !strings.Contains(msg, "AC-9.9") {
+		t.Fatalf("错误信息应点名 AC-9.9，实际：%s", msg)
+	}
+	if !strings.Contains(msg, "UserCase") {
+		t.Fatalf("错误信息应含 UserCase，实际：%s", msg)
+	}
+	if !strings.Contains(msg, "未归属") {
+		t.Fatalf("错误信息应说明未归属，实际：%s", msg)
+	}
+	if strings.Contains(msg, "AC-1.1") {
+		t.Fatalf("正常归属的 AC-1.1 不该被点名，实际：%s", msg)
+	}
+}
+
+func TestACGateUCWiredIntoPutProposal(t *testing.T) {
+	requireNode(t)
+	rs, req, _, dir := newGateFixture(t, gateDocFreeAC)
+	installACGateScript(t, dir)
+
+	_, err := rs.PutProposal(req.ID, gateNodes())
+	if err == nil {
+		t.Fatal("游离 AC 应在拆票闸门被拒")
+	}
+	msg := err.Error()
+	t.Logf("UC 归属闸门错误信息：%s", msg)
+	if !strings.Contains(msg, "AC-9.9") || !strings.Contains(msg, "未归属 UserCase") {
+		t.Fatalf("错误信息应点名 AC-9.9 与未归属 UserCase，实际：%s", msg)
+	}
+	// 不能是 exec 的原始错误（四键闸门已放行，拒的是本地判据）。
+	if strings.Contains(msg, "exit status") {
+		t.Fatalf("不该把 exec 退出码甩给用户：%s", msg)
+	}
+}
+
+func TestACGateUCOneWay(t *testing.T) {
+	// 一个空 UC（其下没有任何 AC）+ 一个正常 UC/AC：闸门必须放行，不反向检查。
+	const doc = "### UC-2 空用例\n\n" +
+		"（这个 UserCase 下没有任何 AC。）\n\n" +
+		"### UC-1 导出\n\n" +
+		"- **AC-1.1** 导出按钮可点。\n"
+	if err := enforceUCGate(doc); err != nil {
+		t.Fatalf("空 UC 不该被反向检查拒绝：%v", err)
+	}
+	// 全无 UC、全无 AC 也不该凭空报错。
+	if err := enforceUCGate("# 空文档\n"); err != nil {
+		t.Fatalf("空文档不该报错：%v", err)
+	}
+}
+
+func TestACGateUCMultipleFree(t *testing.T) {
+	const doc = "- **AC-9.8** 游离甲。\n\n- **AC-9.9** 游离乙。\n\n### UC-1 导出\n\n- **AC-1.1** 正常。\n"
+	err := enforceUCGate(doc)
+	if err == nil {
+		t.Fatal("多条游离 AC 应全部被点名")
+	}
+	for _, id := range []string{"AC-9.8", "AC-9.9"} {
+		if !strings.Contains(err.Error(), id) {
+			t.Fatalf("错误信息应点名 %s，实际：%s", id, err.Error())
+		}
+	}
+}
+
+func TestACGateUCParity(t *testing.T) {
+	// design.md §6.3：Go 的 UC 归属闸门与 node 结构校验器的 ac_without_uc
+	// 对同一份夹具结论一致，防止一边改了口径另一边不知道。
+	requireNode(t)
+	dir := testTempDir(t)
+	writeFileIn(t, dir, "sample.md", gateDocFreeAC)
+
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, err := filepath.Abs(filepath.Join("..", "..", "web", "scripts", "ac-gate.mjs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(node, script, "--doc", filepath.Join(dir, "sample.md"), "--json")
+	exechide.Command(cmd)
+	// --doc 在结构不合格时 exit 1，但 stdout 仍是完整 JSON。
+	out, _ := cmd.Output()
+	var rep struct {
+		Violations []struct {
+			Rule string `json:"rule"`
+			AC   string `json:"ac"`
+		} `json:"violations"`
+	}
+	if err := json.Unmarshal(out, &rep); err != nil {
+		t.Fatalf("--doc 输出不是 JSON：%v\n%s", err, out)
+	}
+	var free []string
+	for _, v := range rep.Violations {
+		if v.Rule == "ac_without_uc" {
+			free = append(free, v.AC)
+		}
+	}
+	if len(free) != 1 || free[0] != "AC-9.9" {
+		t.Fatalf("node 侧 ac_without_uc 应只点名 AC-9.9，实际 %v", free)
+	}
+	if err := enforceUCGate(gateDocFreeAC); err == nil || !strings.Contains(err.Error(), "AC-9.9") {
+		t.Fatalf("Go 侧也应点名 AC-9.9，实际 %v", err)
 	}
 }
