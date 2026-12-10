@@ -76,7 +76,9 @@ func (s *RequirementStore) OpenIssue(requirementID string, draft model.Issue) (*
 	updated, err := s.Update(requirementID, func(req *model.Requirement) bool {
 		req.Issues = append(req.Issues, iss)
 		appendReqEvent(req, model.ReqEventIssue, "opened issue "+iss.ID, string(snap), now)
-		if req.Status == model.RequirementDraft {
+		// 新开 Issue = 新活：testing 下也要回退 active（design §3.3 / AC-3.6）。
+		// 守卫（:37）只拒 done/cancelled，不拒 testing，否则这条回永远走不到。
+		if req.Status == model.RequirementDraft || req.Status == model.RequirementTesting {
 			req.Status = model.RequirementActive
 		}
 		return true

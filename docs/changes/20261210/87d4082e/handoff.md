@@ -129,3 +129,94 @@ TK-01（N1 唯一票）：关单入口 `MarkDone` 在 `Update` 之前依次过 *
 | 票 | 节点 | covers_ac | 结论 | 证据 |
 |---|---|---|---|---|
 | TK-01 | N1 | AC-1.1～1.6、AC-2.1～2.3 | **完成**（已并入 `feature/20261210/87d4082e`） | 见上「Current state」 |
+| TK-02 | N2 | AC-3.1～3.6 | **完成**（已并入 `feature/20261210/87d4082e`） | 见下「TK-02 结论」 |
+
+## TK-02 结论（N2 · testing 状态机）
+
+> 本票落地后写回（结论 + 证据）。TK-01「Next」的三条接线口径已逐条落实。
+
+### Decisions（本票拍定的实现口径）
+
+1. `model.RequirementTesting = "testing"`（`internal/model/requirement.go`）：唯一事实源。
+   按 design §3.4 逐处审过 `done || cancelled` 硬编码：**只改** `OpenIssue:79` 与 `Promote:52`
+   两处「draft → active」转正条件为 `draft || testing`；`api/plan.go:195`、`requirement_metrics.go:24`、
+   `requirement_acceptance_draft.go` / `requirement_plan_session.go` / `requirement_suggest.go` 的
+   done/cancelled 守卫、`FindDuplicateActive` 均**未改**（终态判断不含 testing）。
+   `OpenIssue:37` 的守卫**不加** testing，否则 AC-3.6「开 Issue 回退 active」永远走不到。
+   `DeriveRequirementOutcome` 的 `CanMarkDone` 公式未动 —— testing 不在公式里，AC-3.5 天然成立
+   （已用断言锁住：testing 与 active 同数据都 `can_mark_done=false`）。
+2. `requirement_stage.go`（新）`RefreshAcceptanceStage(requirementID)`，严格按 design §3.2 六步：
+   - `status ∉ {active, testing}` → no-op；`len(filterOutMetaTasks(tasksInRequirement(...))) == 0` 不推进；
+   - `allTerminal`：每张执行票 ∈ `{completed, failed, cancelled}`；
+   - `hasPlannedAC = len(r.Acceptance) > 0`，**仅库内 0 条时**调 `s.docACCountForGate(r)`
+     （复用 TK-01 的文档 AC 数与 `readPlanDocForGate` 缝）；**读失败 / 不存在都按 0 + warn 不推进**
+     （best-effort，与关单闸 `checkMarkDoneGates` 的 fail-closed 相反，handoff「Next」已明示别混）；
+   - 目标态 = `(allTerminal && hasPlannedAC) ? testing : active`；仅目标态与当前不同才 `Update`
+     改状态 + 一条 `ReqEventStatus`（进 testing 的 Text 含 `testing`），mutator 内重判 status
+     保证幂等与并发安全（MarkDone / OpenIssue 抢先改状态时不覆盖）。
+   - 锁纪律：`Get` / 票快照 / 文档 I/O 全在 `Update` 写锁之外；mutator 内只比字符串、赋值。
+3. 调用点固定三个终态漏斗：`completeTask`（`scheduleReadyDependents` 后）、`failTask`、
+   `forceFailTask` 末尾各一次；统一走 `TaskRunner.refreshAcceptanceStage` 小助手做 nil 守卫。
+   **`Cancel` 不调用**（design §6：取消 = 放弃执行，不能把「全票取消」伪装成待验收），
+   有 `TestTestingStageFunnels/cancel does not advance` 用例锁住。
+4. 前端（`web/src/types/requirement.ts`、标签表）**本票未碰**，属 TK-03。
+
+### Current state（含命令证据）
+
+**改动落点**
+
+| 层 | 文件 | 内容 |
+|---|---|---|
+| model | `internal/model/requirement.go` | 加 `RequirementTesting = "testing"`（唯一事实源） |
+| core（新） | `internal/core/requirement_stage.go` | `RefreshAcceptanceStage`：状态漏斗 + 文档 AC 数复用 + 事件 |
+| core | `internal/core/task_runner.go` | 三处终态漏斗末尾调用 + `refreshAcceptanceStage` 守卫助手 |
+| core | `internal/core/requirement_issue.go` | `OpenIssue` 转正条件 `draft \|\| testing → active` |
+| core | `internal/core/requirement_promote.go` | `Promote` 转正条件 `draft \|\| testing → active` |
+| test（新） | `internal/core/requirement_testing_state_test.go` | 6 条 AC 用例 + 漏斗接线 / Cancel / metrics 补强 |
+| docs | `handoff.md` | 本节结论 + 证据 |
+
+**验法（默认环境，EXIT=0）**
+
+- 票面三条：`go test ./internal/core -run 'TestRequirement' -count=1` → **ok**；
+  `-run 'TestTesting'` → **ok**；`-run 'TestContainerSkipsTesting'` → **ok**。
+- `go test ./internal/core -run 'TestRequirement|TestTesting|TestContainerSkipsTesting' -count=1 -v`
+  → 6 条 AC 用例全 PASS：`TestRequirementEntersTesting` / `TestRequirementStaysActiveWithOpenTasks`
+  （4 档开放态）/ `TestTestingIgnoresMetaTasks` / `TestContainerSkipsTesting`（未生成 + 读失败 2 档）/
+  `TestTestingDoesNotBypassCanMarkDone` / `TestTestingRevertsOnNewWork`（open issue + promote）；
+  补强 `TestTestingStageFunnels`（failTask / forceFailTask / cancel）/ `TestTestingNotTerminalForMetrics`。
+  事件断言：`Type=status` 且 `Text` 含 `testing`（`hasTestingStatusEvent`）。
+- `go test ./internal/core -count=1` → **ok pieqi/internal/core 93.2s**（全包无新失败，AC-4.3 前置）。
+- `go test ./internal/api -count=1` → **ok pieqi/internal/api 27.4s**。
+- `go build ./internal/...` → **EXIT=0**；`go vet ./internal/core ./internal/model ./internal/api` → **EXIT=0**；
+  两个新文件 `gofmt -l` 为空。既有 4 文件在 `core.autocrlf=true` 下工作树 CRLF、提交 blob LF，
+  `git diff` 均为最小行改动，未做整文件行尾 churn。
+
+**逐 AC 结论（本票 covers_ac 6 条）**
+
+| AC | 结论 | 证据 |
+|---|---|---|
+| AC-3.1 全票终态 → testing + 含 testing 的状态事件 | PASS | `TestRequirementEntersTesting`（走 `completeTask` 漏斗，验 `Type=status`/`Text` 含 `testing`）；附带幂等断言（再刷不重复写事件） |
+| AC-3.2 仍有 running/planned/waiting_input/pending → active | PASS | `TestRequirementStaysActiveWithOpenTasks`（4 档表驱动，断言不写 testing 事件） |
+| AC-3.3 活跃 meta 票不影响进入 | PASS | `TestTestingIgnoresMetaTasks`（`[split]` running + `[ac]` planned，复用 `filterOutMetaTasks`） |
+| AC-3.4 文档 0 条 AC 容器 → active | PASS | `TestContainerSkipsTesting`：库内 0 条才读文档，未生成 / 读失败两档都按 0 不推进 |
+| AC-3.5 testing 且证据不足 → can_mark_done=false、关单被拒 | PASS | `TestTestingDoesNotBypassCanMarkDone`（派生 false、active 同数据也 false；MarkDone 返回 `证据比例不足` 且状态不变） |
+| AC-3.6 testing 下开 Issue / 新票入图 → active | PASS | `TestTestingRevertsOnNewWork`（`OpenIssue` 未把 testing 加进守卫；`Promote` 转正条件已扩） |
+
+**降级 / 未验项（如实记录，不写 PASS）**
+
+- 未起服务、未跑真机 e2e、未编前端、未产出 exe、未自重启（交付约定：自测 = 单测/组件测）。
+- 阶段刷新的文档读取用 TK-01 的 `readPlanDocForGate` 缝覆盖「未生成 / 读失败」，未构造真实 IO 故障
+  （与 TK-01 AC-1.5 同款取舍）；生产 `ReadPlanDoc` 的哨兵与路径包装在 TK-01 已落地。
+- `go build ./...` 因 `web/dist` 未生成（`//go:embed all:dist`）报 `no matching files found`：
+  这是**基线条件**，非本票回归 —— 本票无前端改动，按约定不编前端；`go build ./internal/...` 已覆盖全部改动包。
+  TK-03 `npm run build` 后该命令自然恢复。
+- `testing` 的真机页面展示、隔离环境逐 AC 复核留给 TK-03 / TK-04；本票只交付服务端状态机。
+
+### Next（下游票怎么接）
+
+- **TK-03（前端）**：联合类型加 `'testing'`、标签表加 `testing: '验收中'`；`npm run build` 后 Go 才能 embed。
+- **TK-04（隔离环境验收）**：断言 `GET` 需求 `status=testing`（事件 `Type=status` 且含 `testing`）、
+  开 Issue 回退 `active`、页面显示「验收中」；全票终态可由隔离环境造票触发三个漏斗之一。
+- `RefreshAcceptanceStage` 是 **best-effort**（读失败按 0 + warn），关单的硬拦仍是
+  `checkMarkDoneGates` 两道 fail-closed 闸；两处口径不同，别把阶段刷新的 error 当拒绝、也别把关单闸挪去刷新阶段。
+- 存量 `active` 需求在下一次票终态时自然进入 testing；`done/cancelled` 冻结不回写。
