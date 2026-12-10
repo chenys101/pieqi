@@ -123,3 +123,29 @@ func TestValidateProposalGates_ForceSkipMaxNodes(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestPlanStageSequence 内置包的规划段必须严格是四章顺序（AC-3.3）。
+//
+// 章节推进从 ui_steps 的 plan 组读序列；包改乱了这里先红，
+// 而不是等运行期推进到一半才发现顺序不对。
+func TestPlanStageSequence(t *testing.T) {
+	r, err := NewRegistry("", IDPlanSerial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{IDPlanSerial, IDDAG} {
+		p, err := r.Get(id)
+		if err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		var seq []string
+		for _, st := range p.UISteps {
+			if st.Group == "plan" {
+				seq = append(seq, st.ID)
+			}
+		}
+		if got := strings.Join(seq, ">"); got != "intent>requirement>design>split" {
+			t.Fatalf("%s 规划段 = %q, want intent>requirement>design>split", id, got)
+		}
+	}
+}

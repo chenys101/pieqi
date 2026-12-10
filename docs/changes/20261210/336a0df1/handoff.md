@@ -134,6 +134,44 @@ N1 是首波唯一实现节点，两张票一次 PR 交付：
   `go test ./internal/...` 已编译全部改动包。本 worktree 无 `web/dist`，未尝试 `go build ./cmd/pieqi`（既有前置条件，见 ed5e2024 handoff）。
 - 本机 calibration 用到工作区外的 sta 仓库，仅读数、未写入；产物在 `build/_calib/`（gitignored），交付前已清理。
 
+## N2 落地（TK-03 / TK-04）
+
+> 节点：N2 · 分支 `task/997845a1-1d25-4164-be40-3193d4e311c2` · 合入 `feature/20261210/336a0df1`
+
+### 改了什么
+
+| 文件 | 内容 |
+|---|---|
+| `internal/core/doc_gate.go`（新） | `runDocValidator`：node / `--doc <abs>` / `--json` / 5s / `exechide`；exit 0/1 → 报告，exit 2 / 超时 / 非 JSON / node 缺失 → error（校验器不可用） |
+| `internal/core/plan_stage.go`（新） | `planStagesFromPack`（`ui_steps` 的 `group=plan`）、`planStageSequence`（缺省回落四章）、`advancePlanStage[To]`、`StageDocSHA`、`maybeAdvancePlanStage` |
+| `internal/model/plan.go` | `PlanDraft.StageDocSHA string`（`omitempty`，无迁移） |
+| `internal/core/soft_complete.go` | `completeTask` 之后调 `maybeAdvancePlanStage` |
+| `internal/core/plan_stage_test.go`（新） | 序列 / 越级 / 四故障子例 / 真实校验器冒烟 |
+| `internal/core/plan_stage_hook_test.go`（新） | 收尾钩子：stage 前进、事件、续跑一次、同 SHA 不重复 |
+| `internal/workflow/pack_test.go` | `TestPlanStageSequence`：s1 / s2 的规划段 = `intent>requirement>design>split` |
+
+### 实现口径
+
+1. **序列**：`PackFor` → `ui_steps` 中 `group=plan` 的 id 顺序；包没有 plan 组（如 `s0-single`）→ 回落四章。越级由 `advancePlanStageTo(id, target)` 拒绝：`target` 必须等于序列中的下一章。
+2. **fail-closed**：`runDocValidator` 只在 exit 0/1 返回报告；exit 1 由 `report.OK=false` 表达。exit 2 / 超时 / 非 JSON / node 缺失 / 文档未生成全部返回 error，`advancePlanStage` 不写库。
+3. **幂等**：只比 `StageDocSHA`；相同 → no-op（不校验、不推进、不记事件）。最后一章（split）校验通过只写 SHA、不推进；因此同 SHA 二次收尾也不会重复跑校验器。
+4. **钩子**：只在 `IsPlanSessionTask && RequirementID != ""` 时触发；推进成功且有下一章 → `PlanContinuePrompt` + `ResumeRich` 一轮。续跑失败只记 `ReqEventPlan`，任务终态不动。
+5. **测试注入点**：`planStageRunValidator`（四个故障子例）与 `planStageResume`（断言续跑次数）。`planStageResume` 用包级 nil 变量而非初始化表达式 —— 默认实现引用 `ResumeRich → completeAfterTurn → maybeAdvancePlanStage`，写成初始化表达式会触发 Go init cycle。
+6. **事件文案**：推进为 `plan stage advanced: <from> → <to>`（含 `stage` / 下一章名，满足 AC-3.1 断言）；失败为 `plan stage not advanced: ...` / `... auto-resume failed: ...`。
+
+### 命令证据（默认环境，均 EXIT=0）
+
+- `go test ./internal/core -run TestPlanStage -v -count=1` → 7 PASS（`TestPlanStageAdvance`、`TestPlanStageHookResumeFailureKeepsTask`、`TestPlanStageSequence`、`TestPlanStageNoSkip`、`TestPlanStageFailClosed` 4 子例、`TestPlanStageCoreAdvance`、`TestPlanStageStructureFail`）。
+- `go test ./internal/workflow -run TestPlanStageSequence -v -count=1` → PASS；s1 / s2 均为 `intent>requirement>design>split`。
+- `go test ./internal/core -run TestRunDocValidator_Smoke -v -count=1` → PASS（真实 node + `ac-gate.mjs --doc`：合格稿 ok、短稿 exit 1 并命中 `min_size`；无 node / 脚本时 skip）。
+- `go test ./internal/core -count=1` → `ok pieqi/internal/core`（96s）。
+- `go test ./internal/... -count=1` → 17 包全绿（EXIT=0）。
+
+### 未验 / 留给 N5
+
+- 未起隔离实例、未编前端、未产出 exe（交付约定：自测只到单测）。
+- AC-3.1 的 `GET /api/requirements/:id` 观察 `stage` 由 TK-07 在隔离环境做；本节点已用 fake runner 断言 stage + 事件 + `ResumeRich` 一次。
+
 ## Next（下游票怎么接）
 
 ### TK-06 / N4（结构与拆票闸门验收）必读
@@ -154,14 +192,18 @@ N1 是首波唯一实现节点，两张票一次 PR 交付：
 - 本票提供的用例名：`TestACGateUC`（游离 AC 拒绝）、`TestACGateUCWiredIntoPutProposal`（经 PutProposal 接线）、
   `TestACGateUCOneWay`（空 UC 不拦）、`TestACGateUCMultipleFree`、`TestACGateUCParity`（Go 与 node 对拍）。
 
-### TK-03 / N2（章节推进核心）必读
+### TK-07 / N5（章节推进验收）必读
 
-- `runDocValidator` 请 exec `node web/scripts/ac-gate.mjs --doc <file> --json`，`cmd.Dir = r.ProjectPath`，
-  走 `exechide.Command` + 5s 超时（与 `ac_gate.go` 一致）；退出码按 0 / 1 / 2 分类，**fail-closed**。
-- `--doc` 分支**动态 import `./doc-structure.mjs`**：临时项目夹具里除了 `ac-gate.mjs` 还必须拷
-  `doc-structure.mjs`（`installACGateScript` 只拷了前者，Go 侧测试要补一个 `installDocGateScripts`）。
-- JSON 里 `ok` / `stats` / `violations` / `warnings` 齐备；exit 2 时只有 `{error}`，解析失败按「校验器不可用」处理。
-- 结构校验与四键校验**不共享 `ok`**：推进只读 `--doc`，拆票只读 `--stdin`，别把两边合并。
+- 实现口径与命令证据见上面「N2 落地」；`TestPlanStageFailClosed` 的四个子例走
+  `planStageRunValidator` 注入点，**不依赖真实 node / 墙钟超时**；`TestRunDocValidator_Smoke`
+  才真跑 node，缺 node 时 skip。
+- AC-3.1 的隔离实例验法：起独立 `PIEQI_HOME` + 端口 → 让规划会话写 `intent.md` 并正常收尾 →
+  `GET /api/requirements/:id` 看 `plan_draft.stage` 是否为 `requirement`，事件里是否有
+  `plan stage advanced`。自动续跑会真的起下一轮（消耗 token），观察后可用取消任务停住。
+- `StageDocSHA` 是**单字段**：记录「上次成功校验的当前章文档」。回退 stage 后文档没改 → 不重复推进
+  （`TestPlanStageAdvance` 已锁）。若 N5 要验证「改一版再推进」，请真的改文档内容。
+- 勾 `resume` 只看 `planStageResume` 的调用次数，别在测试里起真实会话。
+
 
 ## Watch outs
 
@@ -179,3 +221,5 @@ N1 是首波唯一实现节点，两张票一次 PR 交付：
 |---|---|---|---|---|
 | TK-01 | N1 | AC-1.4、AC-1.5、AC-1.6 | **完成**（已并入 `feature/20261210/336a0df1`，merge `6f9da3e`） | `npm run audit:doc:test` 18/18；三态 0/1/2；真实夹具校准；`--stdin` 回归 |
 | TK-02 | N1 | AC-2.1、AC-2.2 | **完成**（已并入 `feature/20261210/336a0df1`，merge `6f9da3e`） | `go test ./internal/core -run TestACGate -v` 10 PASS；`go test ./internal/...` 全绿 |
+| TK-03 | N2 | AC-3.2、AC-3.3 | **完成**（本节点提交；合入 `feature/20261210/336a0df1`） | `go test ./internal/core -run TestPlanStageFailClosed -v` 4/4；`TestPlanStageSequence` + `TestPlanStageNoSkip`；`TestRunDocValidator_Smoke`；`go test ./internal/...` 全绿 |
+| TK-04 | N2 | AC-3.1 | **完成**（本节点提交；合入 `feature/20261210/336a0df1`） | `go test ./internal/core -run TestPlanStageAdvance -v`：stage→requirement、事件、续跑 1 次、同 SHA 不再推进；`TestPlanStageHookResumeFailureKeepsTask` 终态不变 |
