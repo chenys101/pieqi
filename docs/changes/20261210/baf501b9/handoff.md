@@ -256,3 +256,17 @@ AC-4.5 / 票面验法要求 `grep -rn "ac-gate" --include=*.go internal/ cmd/` �
 - `go build ./...` 报 `web/embed.go: pattern all:dist` 缺失（前端未构建的既有前置条件，非本票代码）。
 
 **给下游**：mutator 内禁止任何取锁调用（`Get`/`List`/`DepsSatisfied`）；需要跨任务读取时用直读 helper。
+
+## Fix 结论（test 报告误判 · 5b072b1a）
+
+**问题**：`internal/core/soft_complete.go` 的 `testReportDeclaresFail` 对 output / `Task.Output` / 全部 `EventText` 做全文子串匹配。N7（eefbb1b5）在负向对照里如实写「脚本正确输出 `总评：FAIL`、exit 1，随后还原并重跑 PASS」，被判 `test report: FAIL`；实际交付已合入（`8aae386`、`ae50d9a`），并触发假 Issue / 假修复票。
+
+**改动**
+- `internal/core/soft_complete.go`：只认本票声明的报告文件最后一条独立成行的总评；报告缺失才退回最后一条 `EventText`（再退回 output），同样只认行首总评。行内提及与模板「PASS / FAIL」不算。
+- 报告路径来源：pinned plan 的节点票涉及面；plan 不可用时退回 task prompt。只读仓库内相对路径（拒绝绝对路径 / `..`），报告文件按 mtime 取最新一份。
+- 单测：`TestLastStandaloneVerdict`、`TestCompleteAfterTurn_ReportPassWinsOverNarrativeMention`、`TestCompleteAfterTurn_ReportLastVerdictFail`、`TestCompleteAfterTurn_ReportMissingDoesNotFail`、`TestCompleteAfterTurn_ReportMissingStandaloneFail`。
+- `docs/notes/requirement-delivery.md`：补「报告末条总评为准」的口径。
+
+**验证**：`go test ./internal/core -run 'TestCompleteAfterTurn|TestLastStandaloneVerdict' -count=1` → ok；全量 `go test ./internal/core` 仅剩 3 个既有环境失败（脏工作区 baseline / 沙箱 `sh` / `GOTMPDIR` 斜杠），与本改动无关。
+
+**N7 恢复**：部署含本修复的二进制后，按新判据重判 N7（或由人确认后手工置 `completed`）。N7 报告 `docs/changes/20261210/baf501b9/report-ac44.md` 末行是 `总评：PASS`，按新判据应恢复为 completed；对应假 Issue 需一并 resolve。
