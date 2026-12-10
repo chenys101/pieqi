@@ -367,6 +367,10 @@ func mergeHumanEvidence(existing, detail string) string {
 }
 
 // MarkDone 全部 AC 绿且无开放 Issue 时收口需求。
+//
+// 关单两闸在 DeriveRequirementOutcome / Update 之前依次过：文档对称校验 → 证据比例。
+// 文档 I/O 必须锁外做（checkMarkDoneGates 里经 readPlanDocForGate 读盘）——
+// Update 的 mutator 持写锁，锁内再 Get / ReadPlanDoc 会自锁死。
 func (s *RequirementStore) MarkDone(requirementID string) (*model.Requirement, error) {
 	s.mu.Lock()
 	ts := s.tasks
@@ -374,6 +378,9 @@ func (s *RequirementStore) MarkDone(requirementID string) (*model.Requirement, e
 	r, ok := s.Get(requirementID)
 	if !ok {
 		return nil, fmt.Errorf("requirement not found: %s", requirementID)
+	}
+	if err := s.checkMarkDoneGates(r); err != nil {
+		return nil, err
 	}
 	outcome := DeriveRequirementOutcome(r, tasksInRequirement(ts, requirementID))
 	if outcome == nil || !outcome.CanMarkDone {

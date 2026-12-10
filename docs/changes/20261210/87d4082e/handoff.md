@@ -1,0 +1,131 @@
+# Handoff · R1 闸门口径一致：关单对称校验、testing 态、证据前置
+
+> 需求 id `87d4082e-b338-413b-9e2a-a4131ecf4414` · 集成分支 `feature/20261210/87d4082e`
+> 本文件由 **N1 / TK-01**（关单两闸）落地后写回（结论 + 证据）。后续票 Start 请「只读本文 +
+> covers_ac 相关代码」，不要把前票 transcript 整段塞进上下文。各票结论可续写「票级结论」小节。
+
+## Goal / 范围
+
+TK-01（N1 唯一票）：关单入口 `MarkDone` 在 `Update` 之前依次过 **文档对称校验** 与 **证据比例** 两闸；
+文档读侧加 `ErrPlanDocNotGenerated` 哨兵、读失败包路径；`api/requirement_docs.go` 改用 `errors.Is`。
+覆盖 **AC-1.1～AC-1.6、AC-2.1～AC-2.3**（共 9 条）。
+**不含**：testing 状态机（TK-02）、前端标签（TK-03）、隔离环境功能验收（TK-04）、快照回归（TK-05）。
+
+## Decisions（本票拍定的实现口径）
+
+1. `requirement_gate.go`（新）放四个函数/缝，全部在 `package core` 内，TK-02 直接复用：
+   - `docACCountForGate(r) (int, error)`：`readPlanDocForGate(s, r.ID, "requirement.md")`；
+     `errors.Is(err, ErrPlanDocNotGenerated)` → `(0, nil)`（不存在=合法历史，**放行**）；
+     其它 err → `(0, fmt.Errorf("cannot read requirement.md: %w", err))`（**fail-closed**，错误带路径与底层原因）；
+     否则 `len(ParseRequirementACs(md))`。AC 解析**复用导入同源**的 `ParseRequirementACs`，不另写正则。
+   - `evidenceRatioOf(r) evidenceRatio`：`{Denominator, Numerator, Missing}`；分母 = 非 deferred AC，
+     分子 = 其中 `acHasEvidence` 为真（real / 人验 pass，复用 `requirement_outcome.go` 判据），
+     `Missing` 按 `r.Acceptance` 顺序收集。全 deferred → 分母 0 → 比例视为通过。
+   - `checkMarkDoneGates(r) error`：**顺序固定** 先闸① 后闸②。
+     闸①`docAC > 0 && len(r.Acceptance) == 0` → `acceptance_not_imported: ...`（与拆票 `checkACCoverage` 同结论，
+     **只拦「一条都没导入」，部分导入不拦**——AC-1.6）。
+     闸②`Denominator > 0 && Numerator < Denominator` → `证据比例不足：N/D 条 AC 有证据（缺 …）`（阈值固定 100%）。
+     文案前缀固定含 `acceptance_not_imported` / `证据比例不足`，便于断言与定位（intent U-8）。
+   - `readPlanDocForGate`：包级可替换读函数（生产恒等于 `s.ReadPlanDoc`）。仅为测试缝（design §2.3），
+     让「文档存在但读失败」这一 IO 故障在 Windows / CI 上从「纸面」变成可回归分支（AC-1.5）。
+     `formatMissingAC`：缺证据 AC 最多列前 10 条 + 「等 N 条」（intent U-9）。
+2. `MarkDone`（`requirement_issue.go:370`）：`Get` → `checkMarkDoneGates`（文档 I/O 在此，**锁外**）→
+   `DeriveRequirementOutcome` → `CanMarkDone` → `Update`。
+   **文档 I/O 绝不能放进 `Update` 的 mutator**：mutator 持 `s.mu` 写锁，锁内再 `Get`/`ReadPlanDoc` 取读锁会自锁死
+   （`requirement_ac_import.go:145` 有同款注释）。派生层 `DeriveRequirementOutcome` 保持纯函数、签名不变。
+   两闸在 `CanMarkDone` 之前，故闸① 先于「0 条 AC 容器分支」放行，避免把「文档有 AC、库里 0 条」当成 0/0 通过。
+3. `ErrPlanDocNotGenerated = errors.New("doc not generated yet")`（`requirement_docs.go`）：
+   `ReadPlanDoc` 未找到分支返回 `fmt.Errorf("%w: %s", ErrPlanDocNotGenerated, name)`，
+   **文案保留 `doc not generated yet` 子串**以兼容任何遗留字符串匹配；同时给调用方一个 `errors.Is` 可判定的稳定类型。
+   `os.ReadFile` 失败分支包一层路径 `fmt.Errorf("read %s: %w", path, err)`（design §3.5 / intent U-6）。
+4. `api/requirement_docs.go:233`：`strings.Contains(err.Error(), "not generated yet")` →
+   `errors.Is(err, core.ErrPlanDocNotGenerated)`，行为不变（仍 404），去掉文案耦合。
+   **`api/issues.go` 的 409 映射与 `api/plan.go` 守卫均未改**（design §5：MarkDone 任何错误 → 409 既有映射保证）。
+
+## Constraints（本票守住的硬规则）
+
+- 只改票面 6 个文件：`requirement_gate.go`（新）、`requirement_issue.go`、`requirement_docs.go`、
+  `api/requirement_docs.go`、`requirement_markdone_gate_test.go`（新）、`requirement_evidence_gate_test.go`（新）
+  + 本 handoff 文档。未碰 `task_runner.go` / `model/requirement.go` / 前端 / `DeriveRequirementOutcome`。
+- 自测 = 定向单测 / 组件测，**不起服务、不编前端、不产出 exe、不自重启**（交付约定）。
+- 不 `push`、不动 `main`、不改基线；提交后再合并回需求分支。
+- 本票**不引入 `testing` 状态、不改 `CanMarkDone` 判据、不动拆票闸门**：testing 与阶段刷新是 TK-02 的范围。
+
+## Current state（含命令证据）
+
+**改动落点**
+
+| 层 | 文件 | 内容 |
+|---|---|---|
+| core（新） | `internal/core/requirement_gate.go` | `readPlanDocForGate` 缝、`docACCountForGate`、`evidenceRatioOf`/`evidenceRatio`、`formatMissingAC`、`checkMarkDoneGates` |
+| core | `internal/core/requirement_issue.go` | `MarkDone` 在 `Get` 后、`DeriveRequirementOutcome` 前调 `checkMarkDoneGates` |
+| core | `internal/core/requirement_docs.go` | `ErrPlanDocNotGenerated` 哨兵；未找到 `%w` 包装；读失败 `read %s: %w` 包路径 |
+| api | `internal/api/requirement_docs.go` | `getRequirementDoc` 用 `errors.Is(err, core.ErrPlanDocNotGenerated)` |
+| test（新） | `internal/core/requirement_markdone_gate_test.go` | 6 条 `TestMarkDone*`（AC-1.1～1.6）+ 夹具 `stubGateDoc`/`gateTestStore`/`docWithACs`/`gateACs` |
+| test（新） | `internal/core/requirement_evidence_gate_test.go` | 2 条 `TestMarkDone*`（AC-2.1/2.2）+ 2 条 `TestEvidenceRatio*`（AC-2.3 + 证据分级） |
+
+**验法（默认环境，EXIT=0）**
+
+- `go test ./internal/core -run 'TestMarkDone' -count=1 -v` → **9 PASS**（含本票 8 条 `TestMarkDone*` 闸门用例
+  + 既有 `TestMarkDone_RequiresGreenAC`）：
+  `TestMarkDoneRejectsZeroImportedAC`(AC-1.1) / `TestMarkDoneAfterImportPasses`(AC-1.2) /
+  `TestMarkDoneContainerNoDocAC`(AC-1.3) / `TestMarkDoneMissingDocAllowed`(AC-1.4) /
+  `TestMarkDoneDocReadErrorFailClosed`(AC-1.5) / `TestMarkDonePartialImportNotThisGate`(AC-1.6) /
+  `TestMarkDoneRejectsMissingEvidence`(AC-2.1) / `TestMarkDoneEvidenceComplete`(AC-2.2)。
+- `go test ./internal/core -run 'TestEvidenceRatio' -count=1 -v` → **2 PASS**：
+  `TestEvidenceRatioSkipsDeferred`(AC-2.3，1 deferred + 1 人验 pass → 1/1) /
+  `TestEvidenceRatioKindsCounted`(real/human 算、adapted/none/空 不算，2/5)。
+- `go test ./internal/core -count=1` → **ok pieqi/internal/core 86.8s**（全包无新失败，AC-4.3 前置）。
+- `go test ./internal/api -count=1` → **ok pieqi/internal/api 37.9s**（验证 404 映射改动不回归）。
+- `go build ./internal/...` → **EXIT=0**；`go vet ./internal/core ./internal/api` → **EXIT=0**。
+- gofmt：3 个新文件已 `gofmt -w`（LF）；3 个既有文件在 `core.autocrlf=true` 下工作树是 CRLF、
+  提交 blob 是 LF，`gofmt -l` 的命中是纯 CRLF 假阳性（取 HEAD blob 复验为空），**未做整文件行尾 churn**。
+
+**逐 AC 结论（本票 covers_ac 9 条）**
+
+| AC | 结论 | 证据 |
+|---|---|---|
+| AC-1.1 文档 22 AC / 库 0 → 拒、含 acceptance_not_imported | PASS | `TestMarkDoneRejectsZeroImportedAC`；HTTP 409 由 `api/issues.go:165-171` 既有映射保证（design §4 B-3，core 单测断言错误串） |
+| AC-1.2 导入 22 + 证据齐 → done、无 acceptance_not_imported | PASS | `TestMarkDoneAfterImportPasses` |
+| AC-1.3 文档 0 AC 容器 → done | PASS | `TestMarkDoneContainerNoDocAC` |
+| AC-1.4 文档不存在 → 不被对称校验拦、done | PASS | `TestMarkDoneMissingDocAllowed`（缝注入包装过的 `ErrPlanDocNotGenerated`，验 `errors.Is` 分支） |
+| AC-1.5 文档读失败 → 拒、错误含 requirement.md 与 read | PASS | `TestMarkDoneDocReadErrorFailClosed`（缝注入带路径 `*fs.PathError`） |
+| AC-1.6 文档 22 / 库 3 → 不含 acceptance_not_imported | PASS | `TestMarkDonePartialImportNotThisGate`（由证据比例闸拒绝） |
+| AC-2.1 22 条无证据 → 拒、含「证据比例不足」与 0/22 | PASS | `TestMarkDoneRejectsMissingEvidence` |
+| AC-2.2 补齐证据 → done | PASS | `TestMarkDoneEvidenceComplete`（real / 人验 pass 交替） |
+| AC-2.3 1 deferred + 1 有证据 → 1/1 | PASS | `TestEvidenceRatioSkipsDeferred` |
+
+**降级 / 未验项（如实记录，不写 PASS）**
+
+- **HTTP 409 未在 core 单测断言**：按 design §4 B-3，409 由 `api/issues.go` 既有「MarkDone 错误→Conflict」映射保证，
+  留给 TK-04 隔离环境用真实 HTTP 复核（本票按交付约定只跑单测/组件测，不起服务）。
+- **AC-1.5 的「读失败」经测试缝注入**，未构造真实 IO 故障（权限/占用/半删在 CI/Windows 无法稳定复现，design §2.3 已定此缝）。
+  生产侧 `ReadPlanDoc` 的 `read %s: %w` 路径包装已实现但本票未用真实文件触发。
+- **TK-02 的复用未接线**：`docACCountForGate` / `readPlanDocForGate` 已就绪且可被 `RefreshAcceptanceStage` 调用，
+  但 testing 状态机、阶段刷新、三个终态漏斗、两处转正条件都属 TK-02，本票一律未碰。
+
+## Next（下游票怎么接）
+
+- **TK-02（testing 状态机）**：直接复用 `s.docACCountForGate(r)` 拿文档 AC 数，**仅库内 0 条时读**，
+  且状态机是 best-effort——**读失败/不存在都按 0 + warn 不推进**（与关单闸 fail-closed 不同，别把 `(int,error)`
+  的 error 直接当拒绝）。`checkMarkDoneGates` 是关单专用，不要拿去刷新阶段。
+- 阶段刷新调用点固定在 `completeTask` / `failTask` / `forceFailTask` 三个终态漏斗之后（design §3.2）；`Cancel` 不触发。
+- `ReadPlanDoc` 现在返回可 `errors.Is` 的哨兵；任何新代码要区分「未生成 / 读失败」一律用 `errors.Is`，
+  **不要**再写 `strings.Contains(err.Error(), "not generated yet")`。
+- 文案前缀 `acceptance_not_imported` / `证据比例不足` 已固定，TK-04 断言按此前缀写，不要改文案。
+
+## Watch outs
+
+- **闸门顺序不可调换**：`checkMarkDoneGates` 必须先闸① 再闸②；反了会把「文档有 AC、库内 0 条」算成 0/0 通过。
+- **文档 I/O 必须在 `Update` 写锁外**：`MarkDone` 的读盘全在 `checkMarkDoneGates`（锁外）完成。
+- `ErrPlanDocNotGenerated` 文案含 `doc not generated yet` 子串是刻意保留的兼容，不要「顺手」改成别的英文。
+- `evidenceRatio` 分母取 `r.Acceptance`（库内），**不是**文档 AC 数；对称校验只防止「库内 0 条」这一极端，
+  部分导入时证据分母随库内条数走（requirement §1 Q-1 已定不拦）。
+- `core.autocrlf=true`：既有 3 文件工作树 CRLF、提交 blob LF；改这几个文件不要 `gofmt -w`（会整文件行尾 churn），
+  新文件保持 LF 即可。
+
+## 票级结论（续写用）
+
+| 票 | 节点 | covers_ac | 结论 | 证据 |
+|---|---|---|---|---|
+| TK-01 | N1 | AC-1.1～1.6、AC-2.1～2.3 | **完成**（已并入 `feature/20261210/87d4082e`） | 见上「Current state」 |
