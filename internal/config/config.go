@@ -47,12 +47,13 @@ func DefaultDataRoot() string {
 
 // Config 全局配置
 type Config struct {
-	Server   ServerConfig   `mapstructure:"server"`
-	Channels ChannelsConfig `mapstructure:"channels"`
-	API      APIConfig      `mapstructure:"api"`
-	Pieqi    PieqiConfig    `mapstructure:"pieqi"`
-	Auth     AuthConfig     `mapstructure:"auth"`
-	Agents   AgentsConfig   `mapstructure:"agents"`
+	Server    ServerConfig    `mapstructure:"server"`
+	Channels  ChannelsConfig  `mapstructure:"channels"`
+	API       APIConfig       `mapstructure:"api"`
+	Pieqi     PieqiConfig     `mapstructure:"pieqi"`
+	Auth      AuthConfig      `mapstructure:"auth"`
+	Agents    AgentsConfig    `mapstructure:"agents"`
+	Reconcile ReconcileConfig `mapstructure:"reconcile"`
 
 	// Deprecations Load 时检测到的旧字段迁移提示（pieqi.acp.* → agents.*）。
 	// 仅由 Load 填充，无 YAML 反序列化来源；main.go 据此逐条打告警日志。
@@ -63,6 +64,16 @@ type Config struct {
 type ServerConfig struct {
 	Port int    `mapstructure:"port"`
 	Mode string `mapstructure:"mode"`
+}
+
+// ReconcileConfig 周期补拉（R3 调度自愈）参数。
+//
+// 补拉按状态周期扫描 active 且已 pin 计划的需求，把「依赖齐 + 就绪超阈值」却仍
+// 停在 planned 的票重新送进统一门禁。默认开启；置 enabled=false 可整块关闭。
+type ReconcileConfig struct {
+	Enabled  bool          `mapstructure:"enabled"`  // 默认 true
+	Interval time.Duration `mapstructure:"interval"` // 扫描周期，默认 30s
+	MinWait  time.Duration `mapstructure:"min_wait"` // 就绪阈值，默认 30s
 }
 
 // ChannelsConfig 渠道开关
@@ -367,6 +378,10 @@ func Load(configPath string) (*Config, error) {
 	v.SetDefault("auth.cloudflare_access.token_fallback", true)
 	v.SetDefault("channels.lark.event_mode", "webhook")
 	v.SetDefault("channels.lark.credentials_file", filepath.Join(DefaultDataRoot(), "lark_credentials.json"))
+	// R3 周期补拉：30s 周期 + 30s 就绪阈值 ⇒ 满足「60s 内自动拉起饥饿票」。
+	v.SetDefault("reconcile.enabled", true)
+	v.SetDefault("reconcile.interval", "30s")
+	v.SetDefault("reconcile.min_wait", "30s")
 
 	if err := v.ReadInConfig(); err != nil {
 		return nil, fmt.Errorf("read config: %w", err)
