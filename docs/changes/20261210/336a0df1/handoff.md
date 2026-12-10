@@ -177,5 +177,5 @@ N1 是首波唯一实现节点，两张票一次 PR 交付：
 
 | 票 | 节点 | covers_ac | 结论 | 证据 |
 |---|---|---|---|---|
-| TK-01 | N1 | AC-1.4、AC-1.5、AC-1.6 | **完成**（待并入 `feature/20261210/336a0df1`） | `npm run audit:doc:test` 18/18；三态 0/1/2；真实夹具校准；`--stdin` 回归 |
-| TK-02 | N1 | AC-2.1、AC-2.2 | **完成**（待并入 `feature/20261210/336a0df1`） | `go test ./internal/core -run TestACGate -v` 10 PASS；`go test ./internal/...` 全绿 |
+| TK-01 | N1 | AC-1.4、AC-1.5、AC-1.6 | **完成**（已并入 `feature/20261210/336a0df1`，merge `6f9da3e`） | `npm run audit:doc:test` 18/18；三态 0/1/2；真实夹具校准；`--stdin` 回归 |
+| TK-02 | N1 | AC-2.1、AC-2.2 | **完成**（已并入 `feature/20261210/336a0df1`，merge `6f9da3e`） | `go test ./internal/core -run TestACGate -v` 10 PASS；`go test ./internal/...` 全绿 |
