@@ -152,6 +152,11 @@ _Avoid_: GraphNode, 子任务列表挂在单 Task 下
 长路径计划质量层。`PlanDraft` → 门禁（Decision / SystemFact / Assumption / OpenQuestion）→ 不可变 `PlanRevision` + Execution Pin → 物化 planned Task。改图须新 Revision；禁止执行静默改 `depends_on`。Node/Attempt 见 `docs/notes/failure-rework-model.md`（另票）。
 _Avoid_: 单 Planner Agent 冒充整层；未过门禁即调度
 
+**规划文档（Plan Docs）—— ADR-0025**:
+需求规划期落盘的四份文档 `intent.md` / `requirement.md` / `design.md` / `tasks.md`（落点 `docs/changes/<分支末两段>/`，出章章程见 [notes/ssdd-chapters.md](notes/ssdd-chapters.md)）。**四章文档是规划期唯一真相**：AC / UC / 票与验法、结构校验对象、章节推进依据全部以文档为准（见 [ADR-0025](adr/0025-plan-docs-source-of-truth.md)）。`Requirement.Body` 只是建需求时的入口诉求快照，**body 只读**、不随文档定稿同步，不代表定稿结论。
+冲突口径：body 与四章文档冲突时**以四章文档为准**；body 差异**不回写**文档、**不重跑**规划，文档定稿也不回写 body —— 两者不自动同步。口径要变走新 ADR，不静默改词义；本词条与 ADR-0025 互链。
+_Avoid_: 把 body 当可编辑正文 / 需求真相；改 body 触发重新规划；以 body 覆盖文档结论；把四章文档当 body 的派生副本
+
 **SplitProposal（拆分/展开提案）**:
 split / expand 的短暂草案（内存）；confirm 前不进 Task 表。API：`PUT/GET/DELETE .../proposal`，`POST .../confirm`。校验 fail closed。
 _Avoid_: 计划（与 Plan Mode 冲突）, 未确认即落库的 Task
