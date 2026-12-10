@@ -130,6 +130,7 @@ TK-01（N1 唯一票）：关单入口 `MarkDone` 在 `Update` 之前依次过 *
 |---|---|---|---|---|
 | TK-01 | N1 | AC-1.1～1.6、AC-2.1～2.3 | **完成**（已并入 `feature/20261210/87d4082e`） | 见上「Current state」 |
 | TK-02 | N2 | AC-3.1～3.6 | **完成**（已并入 `feature/20261210/87d4082e`） | 见下「TK-02 结论」 |
+| TK-03 | N3 | AC-3.7 | **完成**（已并入 `feature/20261210/87d4082e`） | 见下「TK-03 结论」 |
 
 ## TK-02 结论（N2 · testing 状态机）
 
@@ -220,3 +221,79 @@ TK-01（N1 唯一票）：关单入口 `MarkDone` 在 `Update` 之前依次过 *
 - `RefreshAcceptanceStage` 是 **best-effort**（读失败按 0 + warn），关单的硬拦仍是
   `checkMarkDoneGates` 两道 fail-closed 闸；两处口径不同，别把阶段刷新的 error 当拒绝、也别把关单闸挪去刷新阶段。
 - 存量 `active` 需求在下一次票终态时自然进入 testing；`done/cancelled` 冻结不回写。
+
+## TK-03 结论（N3 · 前端容纳 testing）
+
+> 本票落地后写回（结论 + 证据）。依赖 TK-02：本工作树基线 `c9f1bee` 已含 N2 的
+> `model.RequirementTesting` 状态机，故夹具可直接用真实 `status: 'testing'` 取值，
+> 不必造占位态——这正是 N3 排在 N2 之后的原因。
+
+### Decisions（本票拍定的实现口径）
+
+1. `web/src/types/requirement.ts:3`：`RequirementStatus` 联合类型加 `'testing'`，与后端
+   `model.RequirementTesting`（TK-02 §3.4 第 1 项）对齐。审过 `web/src` 全量：
+   **无** `Record<RequirementStatus, …>` / 穷举 switch 等会因新增成员而报错的映射；
+   `statusLabel` 是 `Record<string, string>`（非 `Record<RequirementStatus, string>`），
+   加成员不会触发「unknown status」类报错（typecheck 实证 EXIT=0）。
+2. `web/src/pages/RequirementsPage.vue:33-38`：`statusLabel` 加 `testing: '验收中'`。
+   模板 `{{ statusLabel[r.status] || r.status }}` 命中标签即显示中文，未命中才回退英文原串——
+   加这一行同时满足 AC-3.7「显示『验收中』」与「不显示原始英文串」两个判据。
+3. `web/src/pages/RequirementsPage.spec.ts`：补一条标签断言用例。`statusLabel` 是 `<script setup>`
+   内的局部常量（本仓 `.vue` 无具名导出惯例，不额外加 `<script>` 块导出），故**经渲染结果**断言映射：
+   造一条 `status: 'testing'` 的需求、挂载真组件，断言状态标签 `textContent === '验收中'`，
+   且整行 `textContent` 不含原始英文串 `testing`。两条判据一起把映射锁死——
+   若标签表漏了 `testing`，模板回退成 `testing`，会同时被 `.toBe('验收中')` 与 `not.toContain('testing')` 拦下。
+   夹具沿用既有 `oneRow`（`status as const` 覆盖为 testing），与真实状态取值一致。
+
+### Constraints（本票守住的硬规则）
+
+- 只改票面 3 个文件 + 本 handoff 文档：`types/requirement.ts`、`RequirementsPage.vue`、
+  `RequirementsPage.spec.ts`、`handoff.md`。未碰后端 / 状态机 / 其它页面 / `DESIGN.md` / `tokens.css`。
+- 「前端改完先 `npm run build` 再编 Go」（速查 #2）：本票执行了 `npm run build`（产物落 `web/dist`，
+  已 gitignored），**未**编 Go / 未产出 exe / 未自重启（交付约定：自测 = 单测 / 组件测，不起服务）。
+- 改 `.vue` 前已读 `DESIGN.md` + `web/src/styles/tokens.css`（速查 #14）；本票为文案 + 类型改动，
+  **无新增视觉元素 / 颜色 / 布局**，不涉及令牌，故不触发真机量数字（速查 #11 留待 TK-04）。
+- 不 `push`、不动 `main`、不改基线；提交后再合并回需求分支。
+
+### Current state（含命令证据）
+
+**改动落点**
+
+| 层 | 文件 | 内容 |
+|---|---|---|
+| types | `web/src/types/requirement.ts` | `RequirementStatus` 加 `'testing'` |
+| 页面 | `web/src/pages/RequirementsPage.vue` | `statusLabel` 加 `testing: '验收中'` |
+| test | `web/src/pages/RequirementsPage.spec.ts` | 新增 `describe('RequirementsPage 状态标签')` 一条 AC-3.7 用例 |
+| docs | `docs/changes/20261210/87d4082e/handoff.md` | 票级结论表加 TK-03 行 + 本节结论与证据 |
+
+**验法（默认环境，EXIT=0）**
+
+- 前置：`web/` 原本无 `node_modules`，`npm ci --no-audit --no-fund` → **added 232 packages，EXIT=0**；
+  esbuild 原生二进制 `require('esbuild').version` = `0.21.5` 可用（allowScripts 仅告警不阻断）。
+- `cd web && npm run test -- RequirementsPage` → **vitest 2.1.9，4 passed（4）**，
+  `src/pages/RequirementsPage.spec.ts` 全绿（既有 3 条失败态重试 + 新增 1 条 AC-3.7 标签断言），EXIT=0。
+- `npm run typecheck`（`vue-tsc --noEmit && vue-tsc --noEmit -p tsconfig.e2e.json`）→ **EXIT=0**，
+  无 unknown status 报错（验证联合类型加成员不破坏任何映射）。
+- `npm run build`（`vue-tsc -b && vite build`）→ **EXIT=0**，343 modules transformed，
+  `dist/assets/RequirementsPage-CWzTQi2S.js` 产出；`web/dist` 已 gitignored，不入库。
+
+**逐 AC 结论（本票 covers_ac 1 条）**
+
+| AC | 结论 | 证据 |
+|---|---|---|
+| AC-3.7 需求页把 testing 显示为「验收中」，不显示原始英文串 | PASS | 新增 `RequirementsPage.spec.ts` AC-3.7 用例：状态标签 `textContent === '验收中'` 且整行 `not.toContain('testing')`；`npm run test -- RequirementsPage` 4/4 PASS |
+
+**降级 / 未验项（如实记录，不写 PASS）**
+
+- 未起服务、未跑真机 e2e、未编 Go / 产出 exe / 自重启（交付约定：自测 = 单测 / 组件测，不起系统）。
+- 「真机 1440 需求页显示『验收中』」属 **TK-04** 隔离环境功能验收（任务书 TK-04 明确点名）；
+  本票只交付前端类型 + 标签 + 组件级断言，**未**做真机尺寸 / 遮挡 / 滚动量数字（速查 #11）。
+
+### Next（下游票怎么接）
+
+- **TK-04（隔离环境验收）**：AC-3.7 的「页面显示『验收中』」由本票的标签表保证，隔离环境用真机
+  复核整页展示即可；本票已 `npm run build` 产出 `web/dist`，`//go:embed all:dist` 的 Go 构建
+  不再因缺 dist 报 `no matching files found`（TK-02 记的基线条件已解除）。
+- 前端 `statusLabel` 仍是 `Record<string, string>` 且以 `|| r.status` 兜底；若日后后端再增状态，
+  仍按「联合类型 + 标签表同步加一行 + 一条标签断言」三件套扩展，不要把表改成穷举映射而漏改。
+- 本票完成后 `feature/20261210/87d4082e` 前端已容纳 testing；TK-05 快照回归按既有判据跑即可。

@@ -139,3 +139,30 @@ describe('RequirementsPage 失败态重试入口', () => {
     app.unmount()
   })
 })
+
+describe('RequirementsPage 状态标签', () => {
+  // AC-3.7：需求页把 testing 显示为「验收中」，不显示原始英文串。
+  // statusLabel 是 <script setup> 内的局部常量（本仓 .vue 无具名导出惯例），
+  // 故经渲染结果断言该映射：模板 `statusLabel[r.status] || r.status` 命中标签时
+  // 输出「验收中」，未命中则回退成原始英文 status —— 两条判据一起把映射锁死。
+  it('AC-3.7：statusLabel.testing === 验收中，testing 行走标签不回退英文串', async () => {
+    listRequirements.mockReset()
+    listRequirements.mockResolvedValueOnce([
+      { ...oneRow, id: 'req-testing', status: 'testing' as const },
+    ])
+
+    const { host, app } = mount()
+    await settle()
+
+    const row = testid(host, 'req-row')
+    expect(row, 'testing 需求应渲染一行').not.toBeNull()
+
+    // 状态标签是带 shrink-0 + text-muted 的那个 span（徽标是 text-accent，项目路径是 div）。
+    const statusEl = row!.querySelector('span.shrink-0.text-muted')
+    expect(statusEl, '应有状态标签').not.toBeNull()
+    expect(statusEl!.textContent?.trim(), 'statusLabel.testing 应为「验收中」').toBe('验收中')
+    expect(row!.textContent, '不得显示原始英文串 testing').not.toContain('testing')
+
+    app.unmount()
+  })
+})
