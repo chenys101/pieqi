@@ -6,11 +6,13 @@
 //   审计器用。产品依赖测试目录是反向依赖，一次目录清理就会让闸门静默失效。
 //
 // 用法：
-//   node web/scripts/ac-gate.mjs <requirement.md> [--json]   # 文件
+//   node web/scripts/ac-gate.mjs <requirement.md> [--json]   # 文件（四键）
 //   node web/scripts/ac-gate.mjs --stdin [--json]            # 从 stdin 读全文（Go 用这个）
+//   node web/scripts/ac-gate.mjs --doc <文档.md> [--json]    # 结构校验（章节推进用）
 //
-// --stdin 一定输出 JSON（Go 要解析 stdout）；文件模式默认输出表格。
-// 退出码：0 = 全部通过；1 = 有 AC 不合格；2 = 用法错误 / 读不到输入。
+// --stdin 一定输出 JSON（Go 要解析 stdout）；文件模式默认输出表格；
+// --doc 恒输出 JSON（结构规则，不含四键条目），退出码 0 / 1 / 2 与 --stdin 同义但判据独立。
+// 退出码：0 = 全部通过；1 = 有 AC 不合格 / 结构不合格；2 = 用法错误 / 读不到输入。
 //
 // 判据只有两条：
 //   1. AC 下有没有验法块（缺块 = 规则1 缺 assert）；
@@ -61,11 +63,15 @@ export function kindOf(verifier = '') {
 
 /**
  * 解析 requirement.md 里的 AC 与验法块。
- * 返回 [{ id, text, block: null | { verifier, viewports, reach[], probe[][], assert[] } }]
+ * 返回 [{ id, text, line, uc, block: null | { verifier, viewports, reach[], probe[][], assert[] } }]
+ *
+ * line（1 基行号）与 uc（所属 UC-n）是结构校验器用的加法字段：让 doc-structure.mjs
+ * 只消费解析结果，不必再定义一份 AC/UC 正则。四键链路只看 id/text/block，行为不变。
  */
 export function parseAcBlocks(md) {
   const out = []
   let cur = null
+  let curUC = ''
   const flush = () => {
     if (cur) out.push(cur)
     cur = null
@@ -76,18 +82,21 @@ export function parseAcBlocks(md) {
     return cur.block
   }
 
-  for (const raw of md.split('\n')) {
+  for (const [idx, raw] of md.split('\n').entries()) {
     const line = raw.replace(/\r$/, '')
+    const lineNo = idx + 1
     const trimmed = line.trim()
 
-    if (UC_LINE.test(trimmed)) {
+    const uc = UC_LINE.exec(trimmed)
+    if (uc) {
       flush()
+      curUC = uc[1]
       continue
     }
     const ac = AC_LINE.exec(trimmed)
     if (ac) {
       flush()
-      cur = { id: ac[1], text: stripCode(ac[2]), block: null }
+      cur = { id: ac[1], text: stripCode(ac[2]), line: lineNo, uc: curUC, block: null }
       continue
     }
     const key = KEY_LINE.exec(line)
@@ -283,7 +292,41 @@ function usage() {
   return [
     '用法：node web/scripts/ac-gate.mjs <requirement.md> [--json]',
     '      node web/scripts/ac-gate.mjs --stdin [--json]',
+    '      node web/scripts/ac-gate.mjs --doc <文档.md> [--json]',
   ].join('\n')
+}
+
+// ── --doc：结构校验分支 ───────────────────────────────────────────────────────
+//
+// 为什么单独一个函数 + 动态 import：
+//   doc-structure.mjs 静态 import 本文件的 parseAcBlocks；本文件若再静态 import
+//   doc-structure.mjs 就成了静态循环依赖。动态 import 让两条链路不互相牵扯。
+//   --doc 只跑结构规则，绝不调用 auditMarkdown（四键判据属于拆票闸门）。
+//
+// 退出码三态（与 --stdin 同义但判据独立、输出不合并）：
+//   0 结构全过（warn 不影响）；1 结构不合格；2 用法错 / 文件不存在 / 校验器自身故障。
+async function mainDoc(argv) {
+  const file = argv.find((a) => !a.startsWith('--'))
+  if (!file || argv.includes('--stdin')) {
+    console.log(JSON.stringify({ error: usage() }))
+    return 2
+  }
+  let md
+  try {
+    md = readFileSync(resolve(process.cwd(), file), 'utf8')
+  } catch (err) {
+    console.log(JSON.stringify({ error: `读不到 ${file}：${err.message}` }))
+    return 2
+  }
+  try {
+    const { validateStructure } = await import('./doc-structure.mjs')
+    const report = validateStructure(md, file)
+    console.log(JSON.stringify({ source: file, mode: 'structure', ...report }, null, 2))
+    return report.ok ? 0 : 1
+  } catch (err) {
+    console.log(JSON.stringify({ error: `结构校验器故障：${err && err.message ? err.message : String(err)}` }))
+    return 2
+  }
 }
 
 function printTable(source, report) {
@@ -344,6 +387,19 @@ function main(argv) {
 }
 
 // 被 import 时不跑 CLI（selftest 直接引用上面的函数）。
+// --stdin / 文件模式的入口保持原样（process.exit(main(...))）；--doc 是新增分支，
+// 用 exitCode 让 stdout 自然刷完再退出，不影响既有闸门。
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  process.exit(main(process.argv.slice(2)))
+  const argv = process.argv.slice(2)
+  if (argv.includes('--doc')) {
+    mainDoc(argv).then(
+      (code) => { process.exitCode = code },
+      (err) => {
+        console.log(JSON.stringify({ error: `结构校验器故障：${err && err.message ? err.message : String(err)}` }))
+        process.exitCode = 2
+      },
+    )
+  } else {
+    process.exit(main(argv))
+  }
 }
