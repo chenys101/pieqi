@@ -17,13 +17,20 @@
 //     node web/e2e/node-completion.mjs --fixture=fail
 //       → 跑一遍完整场景，报告里给出 verdict / nodeDone / downstreamStarted。
 //
+// TK-06 追加：--scenario=starve 在同一隔离 home 内两阶段启停，构造「依赖齐 + 超阈值」
+//   的饥饿 planned 票（经 legacy JSON 迁移注入，模拟进程重启后无人唤醒），
+//   以 5s 周期补拉验证 60s 内拉起、且跨多轮 tick 只启动一次（AC-1.1、AC-2.2）。
+//   默认 --scenario=node 保持 TK-05 的三态场景不变。
+//
 // 安全边界：
 //   · PIEQI_HOME 默认建在 <repo>/build/.node-completion-<pid>-<rand>，跑完删除；
 //     调用方也可显式给 PIEQI_HOME（如 AC 里的 <tmp>），此时由调用方负责清理。
 //   · 假 claude 只在本 harness spawn 的子进程 PATH 里生效，不改全局安装。
 //   · 不缩短审批超时、不开 auto-approve：假 agent 不发工具调用，没有审批卡。
+//   · 补拉周期/阈值只在隔离实例内用 PIEQI_RECONCILE_* 缩到 5s（B-4），生产默认 30s 不变。
 
 import { spawn, spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -44,6 +51,7 @@ const opt = (name, fallback) => {
 }
 
 const selfCheck = flag('--self-check')
+const scenario = opt('--scenario', 'node')
 const fixture = opt('--fixture', process.env.PIEQI_NODE_COMPLETION_FIXTURE || 'fail')
 const port = Number(opt('--port', process.env.PIEQI_SERVER_PORT || '3100'))
 const keepHome = flag('--keep-home')
@@ -52,6 +60,11 @@ const outputPath = opt('--output', '')
 const FIXTURES = new Set(['fail', 'fault', 'timeout', 'none'])
 if (!FIXTURES.has(fixture)) {
   process.stderr.write(`[node-completion] --fixture 必须是 ${[...FIXTURES].join('|')}，收到 ${fixture}\n`)
+  process.exit(2)
+}
+const SCENARIOS = new Set(['node', 'starve'])
+if (!SCENARIOS.has(scenario)) {
+  process.stderr.write(`[node-completion] --scenario 必须是 ${[...SCENARIOS].join('|')}，收到 ${scenario}\n`)
   process.exit(2)
 }
 
@@ -172,7 +185,7 @@ function setupHome() {
   return { home, fakeBin, project }
 }
 
-// ---- 完整场景 -------------------------------------------------------------
+// ---- 完整场景（三态；TK-05 原有行为）--------------------------------------
 async function runFullScenario(project) {
   const req = await api('POST', '/api/requirements', {
     title: `node-completion-${fixture}-${Date.now()}`,
@@ -274,6 +287,148 @@ async function runSelfCheck(project) {
   }
 }
 
+// ---- TK-06：饥饿补拉 + 跨 tick 幂等（同一隔离 home 内两阶段启停）------------
+// 关键：用 legacy JSON 迁移（MigrateJSONTasks）注入「依赖已 completed、自身 planned、
+// 等待远超阈值」的票，模拟进程重启后没有任何完成回调来唤醒它；再用 5s 周期的
+// reconcile 拉起它。这是 AC-1.1「无新完成事件、按状态补拉」的真实端到端证据。
+async function runStarveScenario({ home, fakeBin, project }) {
+  const envCmd = Object.prototype.hasOwnProperty.call(process.env, 'PIEQI_DOC_VALIDATOR_CMD')
+    ? process.env.PIEQI_DOC_VALIDATOR_CMD : ''
+  const baseEnv = {
+    ...process.env,
+    PIEQI_HOME: home,
+    PIEQI_CONFIG: join(home, 'config.yaml'),
+    PIEQI_SERVER_PORT: String(port),
+    PIEQI_DOC_VALIDATOR_CMD: envCmd,
+    PATH: fakeBin + PATH_SEP + (process.env.PATH || ''),
+  }
+  const spawnSrv = (extra) => {
+    const logs = { out: '', err: '' }
+    const child = spawn(EXE, [], { cwd: REPO_ROOT, env: { ...baseEnv, ...extra }, stdio: ['ignore', 'pipe', 'pipe'] })
+    child.stdout.on('data', (d) => { logs.out = (logs.out + d.toString()).slice(-40000) })
+    child.stderr.on('data', (d) => { logs.err = (logs.err + d.toString()).slice(-40000) })
+    return { child, logs }
+  }
+  const stopSrv = async (child) => {
+    if (!child || child.exitCode !== null) return
+    try { child.kill('SIGTERM') } catch { /* 已退出 */ }
+    await sleep(400)
+    if (child.exitCode === null) { try { child.kill('SIGKILL') } catch { /* ignore */ } }
+    await sleep(300)
+  }
+
+  const report = { scenario: 'starve', home, validator_cmd: envCmd, errors: [] }
+
+  // 阶段 1：建 active + pinned 需求（不物化任务，reconcile 关掉）。
+  let s1 = null
+  try {
+    s1 = spawnSrv({ PIEQI_RECONCILE_ENABLED: 'false' })
+    if (!(await waitAPI(20000))) throw new Error(`phase1 server not ready: ${s1.logs.err.slice(-800)}`)
+    const req = await api('POST', '/api/requirements', {
+      title: `reconcile-starve-${Date.now()}`,
+      project_path: project.replace(/\\/g, '/'),
+      acceptance: [{ id: 'ac1', text: 'starved planned task gets reconciled', verifiable: true }],
+    })
+    const reqID = req.id
+    if (!reqID) throw new Error(`create requirement failed: ${JSON.stringify(req).slice(0, 300)}`)
+    await api('PATCH', `/api/requirements/${reqID}`, { status: 'active' })
+    await api('PUT', `/api/requirements/${reqID}/plan/draft`, {
+      stage: 'split',
+      nodes: [{
+        node_id: 'N-DEP', title: 'completed dep', role: 'backend', covers_ac: ['ac1'],
+        tickets: [{ id: 'TK-DEP', title: 'dep', scope: 'internal/core/dep.go' }],
+      }],
+    })
+    const pub = await api('POST', `/api/requirements/${reqID}/plan/publish?materialize=0`, {})
+    const pinned = await api('GET', `/api/requirements/${reqID}`)
+    report.phase1 = {
+      requirement_id: reqID, publish_ok: !pub.error,
+      status: pinned.status ?? null, pinned: Boolean(pinned.execution_pin),
+    }
+    if (pub.error || !pinned.execution_pin) throw new Error('phase1 pin failed')
+    if (pinned.status !== 'active') throw new Error(`phase1 requirement status=${pinned.status} want active`)
+  } catch (e) {
+    report.errors.push('phase1: ' + String(e?.stack || e))
+  } finally {
+    await stopSrv(s1?.child)
+  }
+  if (report.errors.length) return report
+
+  // 阶段 2：经 legacy JSON 迁移注入 completed 依赖 + starved planned 候选，
+  // 以 5s 周期 / 5s 阈值重启，观察候选在一个周期内被拉起且跨多 tick 只启动一次。
+  const reqID = report.phase1.requirement_id
+  const tasksDir = join(home, 'tasks')
+  mkdirSync(tasksDir, { recursive: true })
+  const old = new Date(Date.now() - 90000).toISOString() // 就绪起点：90s 前
+  const projectPath = project.replace(/\\/g, '/')
+  const common = {
+    project_id: 'starve-project', project_path: projectPath, worktree_path: projectPath,
+    agent: 'claude', role: 'backend', requirement_id: reqID, source: 'http',
+    claude_session_id: randomUUID(),
+  }
+  const depID = 'dep-' + randomUUID()
+  const candID = 'starve-' + randomUUID()
+  writeFileSync(join(tasksDir, depID + '.json'), JSON.stringify({
+    ...common, id: depID, status: 'completed', title: 'RECONCILE-COMPLETED-DEP',
+    prompt: 'completed dependency', node_id: 'N-DEP',
+    created_at: old, updated_at: old, finished_at: old,
+  }, null, 2))
+  writeFileSync(join(tasksDir, candID + '.json'), JSON.stringify({
+    ...common, id: candID, status: 'planned', title: 'STARVE-CANDIDATE',
+    prompt: 'starved candidate', node_id: 'N-STARVE', depends_on: [depID],
+    created_at: old, updated_at: old,
+  }, null, 2))
+  report.seeded = { dep_id: depID, candidate_id: candID, ready_since: old }
+
+  const t0 = Date.now()
+  let s2 = null
+  try {
+    s2 = spawnSrv({
+      PIEQI_RECONCILE_ENABLED: 'true',
+      PIEQI_RECONCILE_INTERVAL: '5s',
+      PIEQI_RECONCILE_MIN_WAIT: '5s',
+    })
+    if (!(await waitAPI(20000))) throw new Error(`phase2 server not ready: ${s2.logs.err.slice(-800)}`)
+
+    let cand = null
+    let startedAtMs = null
+    const deadline = Date.now() + 60000
+    while (Date.now() < deadline) {
+      const listed = await api('GET', `/api/tasks?include_planned=1&requirement_id=${encodeURIComponent(reqID)}`)
+      const tasks = (listed.projects || []).flatMap((p) => p.tasks || [])
+      cand = tasks.find((t) => t.id === candID)
+      if (cand && cand.status !== 'planned') { startedAtMs = Date.now(); break }
+      await sleep(250)
+    }
+    report.elapsed_to_start_ms = startedAtMs === null ? null : startedAtMs - t0
+    report.candidate_status = cand?.status ?? null
+
+    const startEvents = async () => {
+      const r = await api('GET', `/api/requirements/${reqID}`)
+      return ((r.events) || []).map((e) => String(e.text || ''))
+        .filter((t) => t.includes('reconcile started'))
+    }
+    report.start_events = await startEvents()
+    await sleep(12000) // 跨 2+ 个 5s tick：已在跑/已完成的票不应再被补拉
+    report.start_events_later = await startEvents()
+
+    report.assertions = {
+      started_within_60s: startedAtMs !== null && (startedAtMs - t0) <= 60000,
+      candidate_left_planned: Boolean(cand && cand.status && cand.status !== 'planned'),
+      started_exactly_once: report.start_events.length === 1 && report.start_events_later.length === 1,
+    }
+    report.pass = Object.values(report.assertions).every(Boolean)
+    if (!report.pass) report.errors.push('assertions failed: ' + JSON.stringify(report.assertions))
+  } catch (e) {
+    report.errors.push('phase2: ' + String(e?.stack || e))
+    report.server_tail = { stdout: s2?.logs.out.slice(-2000), stderr: s2?.logs.err.slice(-2000) }
+    report.pass = false
+  } finally {
+    await stopSrv(s2?.child)
+  }
+  return report
+}
+
 function finish(report, code) {
   report.pass = code === 0
   const text = JSON.stringify(report, null, 2) + '\n'
@@ -290,7 +445,7 @@ async function main() {
   const report = {
     generated_at: new Date().toISOString(),
     mode: selfCheck ? 'self-check' : 'full',
-    fixture, port, repo_root: REPO_ROOT,
+    scenario, fixture, port, repo_root: REPO_ROOT,
     pass: false, errors: [],
   }
 
@@ -315,6 +470,14 @@ async function main() {
     ? process.env.PIEQI_DOC_VALIDATOR_CMD : fixtureCmd(fixture)
   report.validator_cmd = envCmd
 
+  // TK-06 饥饿补拉场景：两阶段启停，自己管子进程生命周期。
+  if (scenario === 'starve') {
+    const starve = await runStarveScenario({ home, fakeBin, project })
+    Object.assign(report, starve)
+    finish(report, starve.pass && starve.errors.length === 0 ? 0 : 1)
+    return
+  }
+
   const childEnv = {
     ...process.env,
     PIEQI_HOME: home,
@@ -325,7 +488,8 @@ async function main() {
   }
   let serverOut = ''
   let serverErr = ''
-  const child = spawn(EXE, [], { cwd: REPO_ROOT, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] })
+  let child = null
+  child = spawn(EXE, [], { cwd: REPO_ROOT, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] })
   child.stdout.on('data', (d) => { serverOut = (serverOut + d.toString()).slice(-40000) })
   child.stderr.on('data', (d) => { serverErr = (serverErr + d.toString()).slice(-40000) })
 
@@ -345,10 +509,10 @@ async function main() {
       return
     }
 
-    const scenario = await runFullScenario(project)
-    Object.assign(report, scenario)
-    if (!scenario.matched) {
-      report.errors.push(`场景断言不符：期望 ${JSON.stringify(scenario.expected)}，实得 verdict=${scenario.verdict} nodeDone=${scenario.nodeDone} downstream=${scenario.downstreamStarted}`)
+    const scenarioReport = await runFullScenario(project)
+    Object.assign(report, scenarioReport)
+    if (!scenarioReport.matched) {
+      report.errors.push(`场景断言不符：期望 ${JSON.stringify(scenarioReport.expected)}，实得 verdict=${scenarioReport.verdict} nodeDone=${scenarioReport.nodeDone} downstream=${scenarioReport.downstreamStarted}`)
     }
     finish(report, report.errors.length === 0 ? 0 : 1)
   } catch (e) {
@@ -358,7 +522,7 @@ async function main() {
   } finally {
     try { child.kill('SIGTERM') } catch { /* 已退出 */ }
     await sleep(300)
-    if (child.exitCode === null) { try { child.kill('SIGKILL') } catch { /* ignore */ } }
+    if (child && child.exitCode === null) { try { child.kill('SIGKILL') } catch { /* ignore */ } }
     if (!keepHome) {
       try { rmSync(home, { recursive: true, force: true }) } catch { /* 占用则留待人工 */ }
     }
