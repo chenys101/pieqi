@@ -69,6 +69,10 @@ type TaskRunner struct {
 	// requirements 协作平面回流钩子（Fix→重验→Resolve）；nil = 短路径 / 未接线。
 	requirements *RequirementStore
 
+	// docValidatorFactory 节点完成判据的校验器构造；nil = 真实 exec（newDocValidator）。
+	// 单测据此注入 fake exec，避免真跑 node 子进程（R3 / TK-04）。
+	docValidatorFactory func(workDir string) docValidator
+
 	// ACP 路径（Task 4.4）：agentMgr 非空且 useACP=true 时 run 走 AgentManager 驱动；
 	// 否则保持 Phase 1 claude -p 路径。新增字段零值默认走旧路径，不破坏 Phase 1。
 	agentMgr    agentRunner // nil = Phase 1 claude -p 路径（默认）
@@ -2278,6 +2282,10 @@ func (tr *TaskRunner) completeTask(taskID, output string) {
 		t.FinishedAt = &now
 	})
 	tr.notifyFinished(updated, "✅ 任务完成")
+	// R3 / AC-3.1~3.3：任务已合法 completed 之后追加「规划文档产物」判据。
+	// 只写 Task.ArtifactCheck、不改终态；未声明产物的节点原样返回（AC-4.4）。
+	// 放在 notifyFinished 之后，是为了不改变「任务完成」通知本身的语义。
+	updated = tr.evaluateNodeArtifact(updated)
 	// 起草 AC 的会话是纯编排会话：交出一份 AC 草案就结束了，没有续问价值。
 	//
 	// 但它会一直占着项目并发槽（MaxConcurrentPerProject）直到 reaper 空闲回收 ——
@@ -2309,6 +2317,15 @@ func (tr *TaskRunner) completeTask(taskID, output string) {
 // 像「卡住」，实际是没人再去激活下一张票。节点顺序则始终写在 plan 里。
 func (tr *TaskRunner) scheduleReadyDependents(completed *model.Task) {
 	if completed == nil || completed.RequirementID == "" {
+		return
+	}
+	// R3：节点产物不通过（NodeDone=false）时不推进任何下游 —— 既包括票级 DependsOn，
+	// 也包括节点顺序兜底（后者不读 DependsOn，单靠 DepsSatisfied 挡不住）。
+	// 无产物任务 ArtifactCheck=nil → NodeDone=true，行为与改动前一致（AC-4.4）。
+	if !NodeDone(completed) {
+		tr.logger.Info("schedule skipped: node artifact not done",
+			zap.String("task", completed.ID),
+			zap.String("node", completed.NodeID))
 		return
 	}
 	ready := ReadyPlannedTasks(tr.store, completed.RequirementID)

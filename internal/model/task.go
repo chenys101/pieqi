@@ -247,6 +247,19 @@ type DiffStat struct {
 	CapturedAt time.Time `json:"captured_at"`
 }
 
+// ArtifactCheck 是节点完成判据里「规划文档产物」的校验结论（R3 / TK-04）。
+//
+// 它与「产物（Artifact）」不是同一个概念：这里指的是**节点在规划里声明的文档**
+// （票涉及面里 `docs/… .md` 那类路径）是否通过结构校验，不是 Agent 产出的可打开文件。
+// nil（Task.ArtifactCheck 为空）= 未声明规划文档产物 / 老数据，按完成处理。
+type ArtifactCheck struct {
+	Kind       string    `json:"kind"`                 // pass / fail / fault（与 DocVerdict 同词表）
+	Violations []string  `json:"violations,omitempty"` // 仅 fail：逐条原因
+	Fault      string    `json:"fault,omitempty"`      // 仅 fault：故障原因（含 unresolved_path）
+	Paths      []string  `json:"paths,omitempty"`      // 实际送校验的文档路径
+	CheckedAt  time.Time `json:"checked_at"`
+}
+
 // TaskSummary 列表/快照用的**轻量**任务视图：除事件流外与 Task 同构。
 //
 // 为什么要单独一个类型：`GET /api/tasks` 原先直接序列化 []*Task，把每个任务的
@@ -372,6 +385,12 @@ type Task struct {
 	// DiffStat 终态时的累计改动快照。**只有 completed 任务才有**（见 SnapshotDiffStat 的理由），
 	// failed/cancelled 为 nil —— 它们的改动不是有效产出，计入会污染概览。
 	DiffStat *DiffStat `json:"diff_stat,omitempty"`
+
+	// ArtifactCheck 节点完成时对规划文档产物的校验结论（R3）。nil = 未声明产物 / 老数据。
+	//
+	// 可选 JSON 字段，SQLite 存 Task payload，无需迁移；旧任务读出来为 nil，
+	// 语义等同「节点没有声明规划产物」→ 按任务终态正常完成（AC-4.4）。
+	ArtifactCheck *ArtifactCheck `json:"artifact_check,omitempty"`
 
 	// Baseline Task 创建时记录的工作区起始状态（Feedback P0）。nil = 旧任务未捕获。
 	Baseline *TaskBaseline `json:"baseline,omitempty"`

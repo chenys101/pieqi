@@ -138,3 +138,47 @@ AC-4.5 / 票面验法要求 `grep -rn "ac-gate" --include=*.go internal/ cmd/` �
 | 票 | 节点 | covers_ac | 结论 | 证据 |
 |---|---|---|---|---|
 | TK-01 | N1 | AC-4.1、AC-4.3、AC-4.5 | **完成**（已并入 `feature/20261210/baf501b9`） | 见上「Current state」 |
+| TK-04 | N4 | AC-3.1、AC-3.2、AC-3.3、AC-4.1、AC-4.4 | **完成**（已并入 `feature/20261210/baf501b9`） | 见下「TK-04 结论」 |
+
+## TK-04 结论（N4 · 节点完成判据）
+
+**改动落点**
+
+| 文件 | 内容 |
+|---|---|
+| `internal/model/task.go` | 新增 `ArtifactCheck{Kind,Violations,Fault,Paths,CheckedAt}` + `Task.ArtifactCheck`（可选 JSON，nil=未声明/老数据） |
+| `internal/core/node_completion.go`（新增） | `NodeDone`、`NodeArtifacts`、`nodeArtifactsFor`、`evaluateNodeArtifact`、`docValidatorFor`；`unresolved_path` 常量与路径正则 |
+| `internal/core/dag_schedule.go` | `DepsSatisfied` 改判 `NodeDone(dep)`（不再只比 `Status==completed`） |
+| `internal/core/task_runner.go` | `completeTask` 在 `transition(completed)`+`notifyFinished` 之后调 `evaluateNodeArtifact`；`scheduleReadyDependents` 先判 `NodeDone(completed)`；新增可注入 `docValidatorFactory` |
+| `docs/CONTEXT.md` | 新增「规划产物（Plan Artifact）」条目，与「产物（Artifact）」消歧 |
+
+**拍定口径**
+
+- `NodeDone`：先 `Status==completed`（running/planned 恒否，AC-3.3），再 `ArtifactCheck`：nil→true；pass/fault→true；fail→false。fault 继续 fail-open，绝不并入 fail。
+- `NodeArtifacts`：无 pinned plan / 无 NodeID / 无票 / 票涉及面全非「纯文档」→ `declared=false`（AC-4.4，不调校验器）；`declared=true` 却抽不到 `.md` → `fault/unresolved_path`（不改语义、仍放行）。
+- 影响面只为「下游是否被推进」：任务终态不动；`scheduleReadyDependents` 里再挡一道，覆盖票级 DependsOn 与**节点顺序兜底**（后者不读 DependsOn，单靠 `DepsSatisfied` 挡不住）。
+- 事件：fail → `EventStatus`「产物校验不通过：…」；fault → `EventStatus`「产物校验 warn（…）」+ `logger.Warn`。
+
+**验法（默认环境，EXIT=0）**
+
+- `go test ./internal/core -run 'TestNodeCompletion|TestNodeDone|TestNodeArtifacts' -count=1` → ok
+  - `TestNodeCompletion_CompletedAndValidPasses`（AC-3.1：pass → 下游 pending）
+  - `TestNodeCompletion_InvalidArtifactBlocksNode`（AC-3.2：fail → 终态不变、violations≥1、下游 planned）
+  - `TestNodeCompletion_NonTerminalNeverDone`（AC-3.3）
+  - `TestNodeCompletion_NoArtifactStaysComplete`（AC-4.4：不建 `ArtifactCheck`、下游仍推进）
+  - `TestNodeCompletion_FaultStillDoneWithWarn`（AC-4.1/4.3：fault 放行 + warn）
+  - `TestNodeCompletion_UnresolvedPathIsFault`（声明无路径 → fault/unresolved_path）
+  - `TestDepsSatisfied_ArtifactFailBlocks`（`DepsSatisfied` 追加 `NodeDone`）
+- `go test ./internal/core -run 'TestNodeDone|TestNodeArtifacts|TestDocValidator|TestACGate|TestScheduleReadyDependents|TestActivatePlanned|TestReadyPlannedTasks|TestDepsSatisfied' -count=1` → ok（含既有 DAG 回归）
+- `go build ./internal/...` → EXIT=0；`go vet ./internal/core ./internal/model` 通过；新文件 `gofmt` 干净。
+
+**降级 / 未验项（如实记录）**
+
+- 全量 `go test ./internal/core` 的 3 个失败与本票无关且属环境：`TestCaptureBaseline_NonGitWorktree`（脏工作区把本次改动算进 baseline）、`TestCheckRunner_RerunLifecycle`（沙箱内 `sh` 起不来）、`TestJournalPath_IsUnderDataRoot`（`GOTMPDIR` 用正斜杠导致与 `filepath.Dir` 反斜杠不等）。
+- 未跑真实 `--doc` 校验器（B-1 仍在）；本票单测用注入 fake exec，真三态由 TK-05/06 夹具覆盖。
+- `NodeArtifacts` 不预判文件是否存在（缺失交给校验器退 2 → fault/usage），与 design §3.4 一致。
+
+**给下游（TK-05/06/07）**
+
+- e2e 断言看 `Task.artifact_check.kind` 与下游 `planned/pending`；fault 的 warn 在任务事件文本里（含 `warn`）。
+- 代码/测试节点（Scope 含 `internal/`、`web/` 等）恒 `declared=false`，不要为回归去改 Scope 造文档假节点。

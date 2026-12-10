@@ -67,6 +67,10 @@ Agent 产出的可直接打开的文件（html / markdown / image / pdf）。变
 入口在「变更」文件清单行内，不在预览面板另列；时间线不重复列产物（ADR-0019）。文件清单按目录分组、**默认全展开**（不是默认收起）。
 _Avoid_: 附件, 下载区, 文件管理
 
+**规划产物（Plan Artifact）**:
+节点在规划里声明要写的文档（票 `Scope` 中 `docs/… .md` 那类路径）；完成判据对它跑结构校验，结论落 `Task.ArtifactCheck`（pass / fail / fault）。与上面的**产物（Artifact）不是一回事**：产物 = Agent 产出、可直接打开的文件（走 Preview / 文件清单）；规划产物 = 节点承诺的交付文档，只参与「节点是否完成」。未声明 / 老数据（`ArtifactCheck` 为空）按任务终态正常完成。
+_Avoid_: 把 `ArtifactCheck` 接进 Preview / 文件清单；把规划文档产物当成用户可见产物
+
 **DecisionKind**:
 `waiting_input` 的两种决策：`approval`（工具权限，agent 进程仍活，resolve 续跑）与 `choice`（文本选项，进程已死，resume 新进程）。启动恢复必须维持这个区分。
 `choice` 目前**没有生产者**（`maybePauseForChoice` 直接返回 false），读代码/写 UI 时不要假设它可用；恢复条件与替代方案见 [notes/structured-choice.md](notes/structured-choice.md)。
