@@ -64,9 +64,12 @@ function fail(reason) {
 function finish() {
   const verdict = exitCode === 0 ? 'PASS' : 'FAIL'
   if (verdictRows.length === 0) {
-    const ev = runEvidence
+    let ev = runEvidence
       ? `node web/e2e/no-artifact-regression.mjs -> exit ${exitCode}；${runEvidence}`
       : reasonEvidence()
+    // FAIL 必须带原因（交付口径）：断言失败明细也在证据里，而不是只有总评。
+    const failLines = lines.filter((l) => l.startsWith('FAIL:'))
+    if (verdict === 'FAIL' && runEvidence && failLines.length) ev += `；${failLines.join('；')}`
     verdictRows.push(['AC-4.4', verdict, ev])
   }
   writeReport(verdict)
