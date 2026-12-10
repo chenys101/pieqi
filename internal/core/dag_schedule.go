@@ -11,10 +11,13 @@ import (
 	"go.uber.org/zap"
 )
 
-// DepsSatisfied 报告同需求内 DependsOn 是否均已 completed。
+// DepsSatisfied 报告同需求内 DependsOn 是否均已满足。
 //
 // 短路径（无 DependsOn）恒为 true。
 // 前置为 failed/cancelled/planned/pending/running → 未满足（不得开跑）。
+//
+// R3：前置不仅要 completed，还要节点完成（NodeDone）—— 产物校验不通过的前置不算完成，
+// 下游必须继续等。无产物 / 老数据 ArtifactCheck=nil → NodeDone=true，行为不变（AC-4.4）。
 func DepsSatisfied(store *TaskStore, t *model.Task) bool {
 	if t == nil || len(t.DependsOn) == 0 {
 		return true
@@ -24,7 +27,7 @@ func DepsSatisfied(store *TaskStore, t *model.Task) bool {
 			continue
 		}
 		dep, ok := store.Get(depID)
-		if !ok || dep.Status != model.TaskCompleted {
+		if !ok || !NodeDone(dep) {
 			return false
 		}
 	}
