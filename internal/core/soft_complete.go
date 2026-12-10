@@ -194,6 +194,7 @@ func (tr *TaskRunner) reportPathsFor(t *model.Task) []string {
 	for _, s := range raw {
 		// Windows 形态的涉及面（docs\changes\x.md）也要认。
 		s = strings.ReplaceAll(s, `\`, "/")
+		// 复用 node_completion.go 的 docs/*.md 提取；非报告文档没有总评行，会被跳过。
 		for _, m := range artifactPathRe.FindAllString(s, -1) {
 			p := strings.TrimSpace(m)
 			if p == "" || seen[p] {
