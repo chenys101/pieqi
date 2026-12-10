@@ -82,6 +82,13 @@ func (tr *TaskRunner) completeAfterTurn(taskID, output string) {
 		}
 	}
 	tr.completeTask(taskID, output)
+
+	// 章节推进：规划会话正常收尾后校验当前章，通过则 stage 前进并自动续跑一轮。
+	// 必须放在 completeTask 之后（任务已是终态、可 Resume），且不改任务终态；
+	// 失败只记需求事件，让人还能手动续问（见 plan_stage.go）。
+	if updated, ok := tr.store.Get(taskID); ok && updated != nil {
+		tr.maybeAdvancePlanStage(updated)
+	}
 }
 
 // closeHungToolsBeforeComplete ACP tool wire 存在时：轮末对无 result 的 id 合成闭合。
