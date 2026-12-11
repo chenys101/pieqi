@@ -23,6 +23,7 @@ func TestRequirementConfirm_CreatesPlannedTasks(t *testing.T) {
 	_, err = rs.PutProposal(req.ID, []model.ProposedTaskNode{
 		{TempID: "d", Prompt: "design it", Role: model.RoleDesign, CoversAC: []string{"ac1"}},
 		{TempID: "f", Prompt: "build ui", Role: model.RoleFrontend, DependsOn: []string{"d"}, CoversAC: []string{"ac1"}},
+		{TempID: "t", Prompt: "verify", Role: model.RoleTest, DependsOn: []string{"f"}, CoversAC: []string{"ac1"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +39,7 @@ func TestRequirementConfirm_CreatesPlannedTasks(t *testing.T) {
 	if out.Requirement.Status != model.RequirementActive {
 		t.Fatalf("status=%s", out.Requirement.Status)
 	}
-	if len(out.Tasks) != 2 {
+	if len(out.Tasks) != 3 {
 		t.Fatalf("tasks=%d", len(out.Tasks))
 	}
 	byRole := map[model.TaskRole]*model.Task{}
@@ -73,7 +74,7 @@ func TestRequirementConfirm_WritesAgentModel(t *testing.T) {
 		Acceptance: []model.AcceptanceItem{{ID: "ac1", Text: "a", Verifiable: true}},
 	})
 	out, err := rs.Confirm(req.ID, []model.ProposedTaskNode{
-		{TempID: "n1", Prompt: "p", CoversAC: []string{"ac1"}, Agent: "qoder", Model: "Qwen3.8-Flash"},
+		{TempID: "n1", Prompt: "p", Role: model.RoleTest, CoversAC: []string{"ac1"}, Agent: "qoder", Model: "Qwen3.8-Flash"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -114,7 +115,7 @@ func TestRequirementConfirmReplace_AbandonsOldWorkTasks(t *testing.T) {
 		t.Fatal(err)
 	}
 	first, err := rs.Confirm(req.ID, []model.ProposedTaskNode{
-		{TempID: "old", Prompt: "old work", CoversAC: []string{"ac1"}, Agent: "qoder"},
+		{TempID: "old", Prompt: "old work", Role: model.RoleTest, CoversAC: []string{"ac1"}, Agent: "qoder"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -126,7 +127,7 @@ func TestRequirementConfirmReplace_AbandonsOldWorkTasks(t *testing.T) {
 
 	out, err := rs.ConfirmReplace(req.ID, []model.ProposedTaskNode{
 		{TempID: "n1", Prompt: "new work", CoversAC: []string{"ac1"}, Agent: "claude"},
-		{TempID: "n2", Prompt: "new work 2", CoversAC: []string{"ac1"}, DependsOn: []string{"n1"}},
+		{TempID: "n2", Prompt: "new work 2", Role: model.RoleTest, CoversAC: []string{"ac1"}, DependsOn: []string{"n1"}},
 	}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -159,7 +160,7 @@ func TestRequirementConfirmReplace_AbandonsOldWorkTasks(t *testing.T) {
 
 	// 再次覆盖：只废弃本轮 active，不计历史 abandoned。
 	out2, err := rs.ConfirmReplace(req.ID, []model.ProposedTaskNode{
-		{TempID: "z", Prompt: "third", CoversAC: []string{"ac1"}},
+		{TempID: "z", Prompt: "third", Role: model.RoleTest, CoversAC: []string{"ac1"}},
 	}, false)
 	if err != nil {
 		t.Fatal(err)

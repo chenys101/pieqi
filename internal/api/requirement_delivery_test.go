@@ -159,7 +159,7 @@ func TestAPI_ConfirmReplace_NeedsForce(t *testing.T) {
 		t.Fatal(err)
 	}
 	first, err := rs.Confirm(reqObj.ID, []model.ProposedTaskNode{
-		{TempID: "a", Prompt: "old", Role: model.RoleBackend, CoversAC: []string{"ac1"}},
+		{TempID: "a", Prompt: "old", Role: model.RoleTest, CoversAC: []string{"ac1"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -189,7 +189,7 @@ func TestAPI_ConfirmReplace_NeedsForce(t *testing.T) {
 		"replace": true,
 		"force":   true,
 		"nodes": []map[string]any{
-			{"temp_id": "n", "prompt": "new", "role": "backend", "covers_ac": []string{"ac1"}},
+			{"temp_id": "n", "prompt": "new", "role": "test", "covers_ac": []string{"ac1"}},
 		},
 	})
 	w = httptest.NewRecorder()
@@ -223,6 +223,7 @@ func TestAPI_DeliveryFlow_SoftReplaceAndBlockerIssue(t *testing.T) {
 	confirm, _ := json.Marshal(map[string]any{
 		"nodes": []map[string]any{
 			{"temp_id": "be", "prompt": "impl", "role": "backend", "covers_ac": []string{"ac1"}},
+			{"temp_id": "te", "prompt": "verify", "role": "test", "covers_ac": []string{"ac1"}, "depends_on": []string{"be"}},
 		},
 	})
 	w = httptest.NewRecorder()
@@ -238,6 +239,7 @@ func TestAPI_DeliveryFlow_SoftReplaceAndBlockerIssue(t *testing.T) {
 		"replace": true,
 		"nodes": []map[string]any{
 			{"temp_id": "n", "prompt": "new", "role": "backend", "covers_ac": []string{"ac1"}},
+			{"temp_id": "t", "prompt": "verify", "role": "test", "covers_ac": []string{"ac1"}, "depends_on": []string{"n"}},
 		},
 	})
 	w = httptest.NewRecorder()
@@ -251,7 +253,7 @@ func TestAPI_DeliveryFlow_SoftReplaceAndBlockerIssue(t *testing.T) {
 		Tasks []*model.Task `json:"tasks"`
 	}
 	_ = json.Unmarshal(w.Body.Bytes(), &softOut)
-	if len(softOut.Tasks) != 1 || !strings.Contains(softOut.Tasks[0].Prompt, "vitest") {
+	if len(softOut.Tasks) != 2 || !strings.Contains(softOut.Tasks[0].Prompt, "vitest") {
 		t.Fatalf("soft replace DoD missing: %+v", softOut.Tasks)
 	}
 

@@ -94,7 +94,7 @@ func TestConfirmReplace_NeedsForceWhenProgressed(t *testing.T) {
 		t.Fatal(err)
 	}
 	first, err := rs.Confirm(req.ID, []model.ProposedTaskNode{
-		{TempID: "old", Prompt: "old", CoversAC: []string{"ac1"}, Role: model.RoleBackend},
+		{TempID: "old", Prompt: "old", Role: model.RoleTest, CoversAC: []string{"ac1"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -119,7 +119,7 @@ func TestConfirmReplace_NeedsForceWhenProgressed(t *testing.T) {
 		t.Fatal("expected replace without force to fail")
 	}
 	out, err := rs.ConfirmReplace(req.ID, []model.ProposedTaskNode{
-		{TempID: "n", Prompt: "new", CoversAC: []string{"ac1"}},
+		{TempID: "n", Prompt: "new", Role: model.RoleTest, CoversAC: []string{"ac1"}},
 	}, true)
 	if err != nil {
 		t.Fatal(err)

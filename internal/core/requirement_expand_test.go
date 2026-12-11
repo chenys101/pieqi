@@ -20,7 +20,7 @@ func TestExpand_DependsOnExistingTask(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, err := rs.Confirm(req.ID, []model.ProposedTaskNode{
-		{TempID: "design", Prompt: "design", CoversAC: []string{"ac1"}},
+		{TempID: "design", Prompt: "design", Role: model.RoleTest, CoversAC: []string{"ac1"}},
 	})
 	if err != nil {
 		t.Fatal(err)

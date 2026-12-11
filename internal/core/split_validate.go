@@ -43,6 +43,36 @@ func previewIDs(ids []string, n int) []string {
 	return append(out, "…")
 }
 
+// acCitingTicket 引用了验收 AC、但角色不是 test 的票：只用于 ErrAcceptanceOwnership 的逐条诊断，
+// 让存量数据里「role 缺失 / 错标」的票能被定位到，而不是只给一句「无人负责」。
+type acCitingTicket struct {
+	ID     string   // existing: Task.ID；提案: Node.TempID
+	Source string   // "task" | "proposal"
+	Role   string   // 原值，空串保留（不猜角色、不补默认值）
+	Covers []string // 与 need 的交集，升序、去重
+}
+
+// ErrAcceptanceOwnership 每条 AC 都被引用了，却没有一张 role=test 的票负责验收。
+//
+// 与 ErrAcceptanceRequired（零 AC）、「uncovered acceptance:」（完全无人引用）三分：
+// 这里点名没人负责的 AC，并附上「引用了这些 AC 但角色不是 test」的票，
+// 让作者一眼看出该补 test 票、以及哪些历史票的 role 需要补正。
+type ErrAcceptanceOwnership struct {
+	Missing []string         // 无人负责的 AC，升序、去重
+	Citing  []acCitingTicket // 引用了 Missing 中任一 AC 且 role != test 的票
+}
+
+func (e *ErrAcceptanceOwnership) Error() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "acceptance not owned by any test ticket: %s\n", strings.Join(e.Missing, ", "))
+	for _, tk := range e.Citing {
+		fmt.Fprintf(&b, "- %s %s (role=%q) covers %s but is not a test ticket\n",
+			tk.Source, tk.ID, tk.Role, strings.Join(tk.Covers, ", "))
+	}
+	b.WriteString("add at least one role=test ticket whose covers_ac includes the ACs above; implementation tickets citing an AC express scope and do not count as acceptance")
+	return b.String()
+}
+
 // hasActiveAcceptance 需求是否至少有一条可核对的 AC（有 id 且未 deferred）。
 func hasActiveAcceptance(acs []model.AcceptanceItem) bool {
 	for _, ac := range acs {
@@ -138,7 +168,12 @@ func validateProposal(req *model.Requirement, p *model.SplitProposal, existing [
 		return err
 	}
 	if req != nil {
+		// 顺序固定：先判「有没有人引用」，全过后再判「有没有 test 票负责」。
+		// 两类错误互不吞并（R-U5），且都走结构校验阶段，早于文档闸门 / skip_ac_gate。
 		if err := checkACCoverage(req.Acceptance, p.Nodes, existing); err != nil {
+			return err
+		}
+		if err := checkACOwnership(req.Acceptance, p.Nodes, existing); err != nil {
 			return err
 		}
 	}
@@ -159,48 +194,165 @@ func ValidateSplitProposalWithPack(req *model.Requirement, p *model.SplitProposa
 	return nil
 }
 
-func checkACCoverage(acs []model.AcceptanceItem, nodes []model.ProposedTaskNode, existing []*model.Task) error {
-	need := make(map[string]struct{})
+// acCoverageSnapshot 一次扫描算齐两组判据共用的口径：
+// need（非 deferred、id 非空，升序）、cited（任意角色引用的 AC）、
+// owned（仅 role=test 引用的 AC）、citing（引用了 need 但角色不是 test 的票）。
+//
+// checkACCoverage 与 checkACOwnership 都从这里取数，避免「引用」与「负责」各算一份 need
+// 而在扩 deferred / trim / 角色规则时各自漂移。收集器是内部函数，对调用方不可见。
+type acCoverageSnapshot struct {
+	need   []string
+	cited  map[string]struct{}
+	owned  map[string]struct{}
+	citing []acCitingTicket
+}
+
+func collectACCoverage(acs []model.AcceptanceItem, nodes []model.ProposedTaskNode, existing []*model.Task) acCoverageSnapshot {
+	snap := acCoverageSnapshot{
+		cited: make(map[string]struct{}),
+		owned: make(map[string]struct{}),
+	}
+	needSet := make(map[string]struct{})
 	for _, ac := range acs {
 		if ac.Deferred || strings.TrimSpace(ac.ID) == "" {
 			continue
 		}
-		need[ac.ID] = struct{}{}
+		needSet[ac.ID] = struct{}{}
 	}
-	if len(need) == 0 {
-		// 零 AC（或全 deferred）不给过：票的 covers_ac 会变成一串悬空引用。
-		return acceptanceRequiredErr(acs, nodes)
+	for id := range needSet {
+		snap.need = append(snap.need, id)
 	}
-	covered := make(map[string]struct{})
+	sort.Strings(snap.need)
+
+	// coversInNeed 取一张票引用的、且确实属于需求集合的 AC（升序、去重），用于诊断行。
+	coversInNeed := func(ids []string) []string {
+		seen := make(map[string]struct{})
+		var out []string
+		for _, id := range ids {
+			id = strings.TrimSpace(id)
+			if id == "" {
+				continue
+			}
+			if _, ok := needSet[id]; !ok {
+				continue
+			}
+			if _, dup := seen[id]; dup {
+				continue
+			}
+			seen[id] = struct{}{}
+			out = append(out, id)
+		}
+		sort.Strings(out)
+		return out
+	}
+
+	collectTicket := func(covers []string, isTest bool, ticket acCitingTicket, includeCiting bool) {
+		for _, ac := range covers {
+			ac = strings.TrimSpace(ac)
+			if ac == "" {
+				continue
+			}
+			snap.cited[ac] = struct{}{}
+			if isTest {
+				snap.owned[ac] = struct{}{}
+			}
+		}
+		if includeCiting {
+			ticket.Covers = coversInNeed(covers)
+			if len(ticket.Covers) > 0 {
+				snap.citing = append(snap.citing, ticket)
+			}
+		}
+	}
+
 	for _, t := range existing {
 		if t == nil {
 			continue
 		}
-		for _, ac := range t.CoversAC {
-			ac = strings.TrimSpace(ac)
-			if ac != "" {
-				covered[ac] = struct{}{}
-			}
-		}
+		isTest := t.Role == model.RoleTest
+		collectTicket(t.CoversAC, isTest, acCitingTicket{
+			ID: t.ID, Source: "task", Role: string(t.Role),
+		}, !isTest)
 	}
 	for _, n := range nodes {
-		for _, ac := range n.CoversAC {
-			ac = strings.TrimSpace(ac)
-			if ac != "" {
-				covered[ac] = struct{}{}
-			}
+		isTest := n.Role == model.RoleTest
+		collectTicket(n.CoversAC, isTest, acCitingTicket{
+			ID: n.TempID, Source: "proposal", Role: string(n.Role),
+		}, !isTest)
+	}
+
+	// 诊断行稳定顺序：历史票在前、提案票在后，各按 id 升序。
+	sort.SliceStable(snap.citing, func(i, j int) bool {
+		ri, rj := sourceRank(snap.citing[i].Source), sourceRank(snap.citing[j].Source)
+		if ri != rj {
+			return ri < rj
+		}
+		return snap.citing[i].ID < snap.citing[j].ID
+	})
+	return snap
+}
+
+func sourceRank(source string) int {
+	if source == "task" {
+		return 0
+	}
+	return 1
+}
+
+// missingAC 返回 need 中不在 have 里的 id；need 已升序，故结果也升序、稳定。
+func missingAC(need []string, have map[string]struct{}) []string {
+	var out []string
+	for _, id := range need {
+		if _, ok := have[id]; !ok {
+			out = append(out, id)
 		}
 	}
-	var missing []string
-	for id := range need {
-		if _, ok := covered[id]; !ok {
-			missing = append(missing, id)
-		}
+	return out
+}
+
+func checkACCoverage(acs []model.AcceptanceItem, nodes []model.ProposedTaskNode, existing []*model.Task) error {
+	snap := collectACCoverage(acs, nodes, existing)
+	if len(snap.need) == 0 {
+		// 零 AC（或全 deferred）不给过：票的 covers_ac 会变成一串悬空引用。
+		return acceptanceRequiredErr(acs, nodes)
 	}
+	missing := missingAC(snap.need, snap.cited)
 	if len(missing) > 0 {
 		return fmt.Errorf("uncovered acceptance: %s", strings.Join(missing, ", "))
 	}
 	return nil
+}
+
+// checkACOwnership 每条非 deferred AC 除了「被引用」，还必须被至少一张 role=test 的票负责。
+// 与 checkACCoverage 分开：失败含义、错误类型、修复动作都不同（补任意票 vs 补 test 票）。
+func checkACOwnership(acs []model.AcceptanceItem, nodes []model.ProposedTaskNode, existing []*model.Task) error {
+	snap := collectACCoverage(acs, nodes, existing)
+	if len(snap.need) == 0 {
+		return nil // 防御性：零 AC 由 checkACCoverage 先拦，单独调用也不误伤
+	}
+	missing := missingAC(snap.need, snap.owned)
+	if len(missing) == 0 {
+		return nil
+	}
+	missingSet := make(map[string]struct{}, len(missing))
+	for _, id := range missing {
+		missingSet[id] = struct{}{}
+	}
+	var citing []acCitingTicket
+	for _, tk := range snap.citing {
+		var covers []string
+		for _, id := range tk.Covers {
+			if _, ok := missingSet[id]; ok {
+				covers = append(covers, id)
+			}
+		}
+		if len(covers) == 0 {
+			continue
+		}
+		tk.Covers = covers
+		citing = append(citing, tk)
+	}
+	return &ErrAcceptanceOwnership{Missing: missing, Citing: citing}
 }
 
 func detectCycle(nodes []model.ProposedTaskNode) error {
