@@ -1,6 +1,7 @@
 package core
 
 import (
+	"regexp"
 	"strings"
 
 	"pieqi/internal/model"
@@ -116,26 +117,61 @@ func effectiveEvidenceKind(ac model.AcceptanceItem) string {
 
 // classifyEvidence 按证据正文分档。
 //
-// 只做「是不是未证」这一条硬判据：出现未证/无原始输出/未验证等字样一律 none；
-// 说明是人工或环境适配的记 adapted；其余带命令/退出码/数字的视为 real。
+// 判据顺序（ADR-0021 §3.5 的原意是「只判非空不行」，不是「见到人验就降级」）：
+//
+//  1. 正文开头就是「未证/无原始输出」→ none（历史写法如「未证 | 规则7 改前红未证」，
+//     即使后面带了命令字样也不得升 real）。
+//  2. 命中可复核的命令证据（退出码 / go test ok / HTTP 状态）→ real。
+//     这些是断言本身；「人验」「无证据」等词常出现在描述测试场景的句子里
+//     （如「人验补齐 → POST /done 200」「无证据时不能绕关单」），不能据此降级。
+//  3. 没有命令证据时，才用关键词降级：未证类 → none；人验/环境适配类 → adapted。
+//  4. 其余视为 real。
 func classifyEvidence(text string) string {
 	t := strings.TrimSpace(text)
 	if t == "" {
 		return model.EvidenceKindNone
 	}
 	low := strings.ToLower(t)
-	for _, bad := range []string{"未证", "无原始输出", "未验证", "未运行", "无证据", "not verified", "unverified", "no evidence"} {
+	// 1. 开头即未证：防「未证 | ... exit 0」这类历史写法被误升。
+	for _, bad := range evidenceUnprovenMarkers {
+		if strings.HasPrefix(low, bad) {
+			return model.EvidenceKindNone
+		}
+	}
+	// 2. 先判命令证据，再判关键词。
+	for _, re := range evidenceCommandPatterns {
+		if re.MatchString(low) {
+			return model.EvidenceKindReal
+		}
+	}
+	// 3. 无命令证据：关键词降级。
+	for _, bad := range evidenceNoneMarkers {
 		if strings.Contains(low, bad) {
 			return model.EvidenceKindNone
 		}
 	}
-	for _, adapted := range []string{"人验", "人工确认", "人工验证", "手动验证", "环境适配", "adapted"} {
+	for _, adapted := range evidenceAdaptedMarkers {
 		if strings.Contains(low, adapted) {
 			return model.EvidenceKindAdapted
 		}
 	}
 	return model.EvidenceKindReal
 }
+
+var (
+	// evidenceCommandPatterns 可复核的命令证据形态：命令 + 退出码、go test 的 ok N s、HTTP 状态码。
+	evidenceCommandPatterns = []*regexp.Regexp{
+		regexp.MustCompile(`\bexit\s*=?\s*\d+`),
+		regexp.MustCompile(`\bok\s+\d+(?:\.\d+)?s\b`),
+		regexp.MustCompile(`\bhttp(?:/\d(?:\.\d)?)?\s+\d{3}\b`),
+	}
+	// evidenceUnprovenMarkers 出现在正文开头即判 none 的词。
+	evidenceUnprovenMarkers = []string{"未证", "无原始输出", "未验证", "未运行", "not verified", "unverified"}
+	// evidenceNoneMarkers 无命令证据时降级为 none 的词。
+	evidenceNoneMarkers = []string{"未证", "无原始输出", "未验证", "未运行", "无证据", "not verified", "unverified", "no evidence"}
+	// evidenceAdaptedMarkers 无命令证据时降级为 adapted 的词。
+	evidenceAdaptedMarkers = []string{"人验", "人工确认", "人工验证", "手动验证", "环境适配", "adapted"}
+)
 
 func hasCompletedCover(tasks []*model.Task) bool {
 	for _, t := range tasks {

@@ -92,6 +92,64 @@ func TestDeriveRequirementOutcome_EvidenceKindGrading(t *testing.T) {
 	}
 }
 
+// TestClassifyEvidence 证据分级：先判命令证据，再判关键词。
+//
+// 前三条是线上真实 AC 证据：都含「人验」「无证据」，但它们是完整命令 + 退出码，
+// 关键词只出现在描述测试场景的句子里，必须判 real。
+func TestClassifyEvidence(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want string
+	}{
+		{
+			"AC-1.2 人验补齐 + exit 0",
+			`go test ./internal/core -run '^TestMarkDoneAfterImportPasses$' -> exit 0, ok 0.154s；隔离 HTTP 导入 22 条 + 人验补齐 -> POST /done 200`,
+			model.EvidenceKindReal,
+		},
+		{
+			"AC-2.3 人验 pass + exit 0",
+			`go test ./internal/core -run '^TestEvidenceRatioSkipsDeferred$' -> exit 0；1 deferred + 1 人验 pass -> Denominator=1, Numerator=1`,
+			model.EvidenceKindReal,
+		},
+		{
+			"AC-3.5 无证据场景 + exit 0",
+			`go test ./internal/core -run '^TestTestingDoesNotBypassCanMarkDone$' -> exit 0；隔离 HTTP testing 态且无证据 GET /outcome -> can_mark_done=false`,
+			model.EvidenceKindReal,
+		},
+		{
+			"历史未证写法",
+			`未证 | 规则7 改前红未证（无原始输出）`,
+			model.EvidenceKindNone,
+		},
+		{
+			"人验 pass 无命令",
+			`人验 pass：真机点了一遍`,
+			model.EvidenceKindAdapted,
+		},
+		{
+			"命令失败也是可复核证据",
+			`go test ./internal/core -> exit 1`,
+			model.EvidenceKindReal,
+		},
+		{
+			"开头未证即使带命令也不升",
+			`未证 | 规则7 改前红未证（无原始输出）; 重跑 -> exit 0`,
+			model.EvidenceKindNone,
+		},
+		{
+			"空串",
+			``,
+			model.EvidenceKindNone,
+		},
+	}
+	for _, c := range cases {
+		if got := classifyEvidence(c.text); got != c.want {
+			t.Errorf("%s: classifyEvidence(%q) = %q, want %q", c.name, c.text, got, c.want)
+		}
+	}
+}
+
 func TestDeriveRequirementOutcome_ZeroACStillDone(t *testing.T) {
 	req := &model.Requirement{ID: "r1"}
 	out := DeriveRequirementOutcome(req, nil)
