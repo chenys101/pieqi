@@ -1,0 +1,141 @@
+{
+  "_comment": "AC-1.2 / AC-1.3 夹具：需求 15 条 AC，3 张实现票引用全部 15 条。partial 只有一张 role=test 票覆盖 7 条，其余 8 条仅被实现票引用；full 在 partial 之上补一张 role=test 票覆盖剩余 8 条。两组节点只差最后一张 test 票，用来证明拒绝与放行只取决于「谁负责验收」。",
+  "requirement": {
+    "id": "ac15-split-fixture",
+    "title": "15 条 AC 的拆票夹具",
+    "project_path": "<fixture-project-path>",
+    "acceptance": [
+      { "id": "AC-1.1", "text": "无人引用时以 uncovered acceptance 拒绝", "verifiable": true },
+      { "id": "AC-1.2", "text": "15 条 AC 中 8 条无人负责时拒绝并点名", "verifiable": true },
+      { "id": "AC-1.3", "text": "补 test 票覆盖后放行", "verifiable": true },
+      { "id": "AC-1.4", "text": "仅实现票引用与完全无人引用可区分", "verifiable": true },
+      { "id": "AC-1.5", "text": "缺失列表全量、升序、稳定", "verifiable": true },
+      { "id": "AC-2.1", "text": "design/review/fix 引用不计负责", "verifiable": true },
+      { "id": "AC-2.2", "text": "空角色引用不计负责", "verifiable": true },
+      { "id": "AC-2.3", "text": "deferred AC 不要求 test 负责", "verifiable": true },
+      { "id": "AC-2.4", "text": "同一 AC 允许多张 test 票共管", "verifiable": true },
+      { "id": "AC-3.1", "text": "expand 计入已有 test 任务", "verifiable": true },
+      { "id": "AC-3.2", "text": "expand 仅有实现任务时拒绝", "verifiable": true },
+      { "id": "AC-3.3", "text": "split 与 expand 结论一致", "verifiable": true },
+      { "id": "AC-3.4", "text": "历史票角色缺失时逐条点名", "verifiable": true },
+      { "id": "AC-4.1", "text": "零 AC 路径不回归", "verifiable": true },
+      { "id": "AC-4.5", "text": "零 AC 关单路径不回归", "verifiable": true }
+    ]
+  },
+  "partial": {
+    "_note": "1 张 test 票只覆盖 7 条（AC-1.1、AC-2.1、AC-2.2、AC-2.3、AC-2.4、AC-3.2、AC-3.4）；缺的 8 条由 3 张实现票引用。期望：拒绝，Missing 恰为这 8 条。",
+    "nodes": [
+      {
+        "temp_id": "impl-backend-1",
+        "title": "后端实现（引用全部 AC）",
+        "prompt": "实现后端部分；covers_ac 引用全部 15 条以表达范围",
+        "role": "backend",
+        "covers_ac": [
+          "AC-1.1", "AC-1.2", "AC-1.3", "AC-1.4", "AC-1.5",
+          "AC-2.1", "AC-2.2", "AC-2.3", "AC-2.4",
+          "AC-3.1", "AC-3.2", "AC-3.3", "AC-3.4",
+          "AC-4.1", "AC-4.5"
+        ]
+      },
+      {
+        "temp_id": "impl-frontend",
+        "title": "前端实现（引用全部 AC）",
+        "prompt": "实现前端部分；covers_ac 引用全部 15 条以表达范围",
+        "role": "frontend",
+        "depends_on": ["impl-backend-1"],
+        "covers_ac": [
+          "AC-1.1", "AC-1.2", "AC-1.3", "AC-1.4", "AC-1.5",
+          "AC-2.1", "AC-2.2", "AC-2.3", "AC-2.4",
+          "AC-3.1", "AC-3.2", "AC-3.3", "AC-3.4",
+          "AC-4.1", "AC-4.5"
+        ]
+      },
+      {
+        "temp_id": "impl-backend-2",
+        "title": "后端收尾（引用全部 AC）",
+        "prompt": "补齐后端收尾；covers_ac 引用全部 15 条以表达范围",
+        "role": "backend",
+        "depends_on": ["impl-backend-1"],
+        "covers_ac": [
+          "AC-1.1", "AC-1.2", "AC-1.3", "AC-1.4", "AC-1.5",
+          "AC-2.1", "AC-2.2", "AC-2.3", "AC-2.4",
+          "AC-3.1", "AC-3.2", "AC-3.3", "AC-3.4",
+          "AC-4.1", "AC-4.5"
+        ]
+      },
+      {
+        "temp_id": "test-partial",
+        "title": "验收 7 条",
+        "prompt": "只验收 7 条 AC；剩余 8 条本轮无人负责",
+        "role": "test",
+        "depends_on": ["impl-backend-1"],
+        "covers_ac": [
+          "AC-1.1", "AC-2.1", "AC-2.2", "AC-2.3", "AC-2.4", "AC-3.2", "AC-3.4"
+        ]
+      }
+    ]
+  },
+  "full": {
+    "_note": "partial 的同一组节点 + 1 张 role=test 票覆盖剩余 8 条（AC-1.2、AC-1.3、AC-1.4、AC-1.5、AC-3.1、AC-3.3、AC-4.1、AC-4.5）。期望：通过。",
+    "nodes": [
+      {
+        "temp_id": "impl-backend-1",
+        "title": "后端实现（引用全部 AC）",
+        "prompt": "实现后端部分；covers_ac 引用全部 15 条以表达范围",
+        "role": "backend",
+        "covers_ac": [
+          "AC-1.1", "AC-1.2", "AC-1.3", "AC-1.4", "AC-1.5",
+          "AC-2.1", "AC-2.2", "AC-2.3", "AC-2.4",
+          "AC-3.1", "AC-3.2", "AC-3.3", "AC-3.4",
+          "AC-4.1", "AC-4.5"
+        ]
+      },
+      {
+        "temp_id": "impl-frontend",
+        "title": "前端实现（引用全部 AC）",
+        "prompt": "实现前端部分；covers_ac 引用全部 15 条以表达范围",
+        "role": "frontend",
+        "depends_on": ["impl-backend-1"],
+        "covers_ac": [
+          "AC-1.1", "AC-1.2", "AC-1.3", "AC-1.4", "AC-1.5",
+          "AC-2.1", "AC-2.2", "AC-2.3", "AC-2.4",
+          "AC-3.1", "AC-3.2", "AC-3.3", "AC-3.4",
+          "AC-4.1", "AC-4.5"
+        ]
+      },
+      {
+        "temp_id": "impl-backend-2",
+        "title": "后端收尾（引用全部 AC）",
+        "prompt": "补齐后端收尾；covers_ac 引用全部 15 条以表达范围",
+        "role": "backend",
+        "depends_on": ["impl-backend-1"],
+        "covers_ac": [
+          "AC-1.1", "AC-1.2", "AC-1.3", "AC-1.4", "AC-1.5",
+          "AC-2.1", "AC-2.2", "AC-2.3", "AC-2.4",
+          "AC-3.1", "AC-3.2", "AC-3.3", "AC-3.4",
+          "AC-4.1", "AC-4.5"
+        ]
+      },
+      {
+        "temp_id": "test-partial",
+        "title": "验收 7 条",
+        "prompt": "只验收 7 条 AC",
+        "role": "test",
+        "depends_on": ["impl-backend-1"],
+        "covers_ac": [
+          "AC-1.1", "AC-2.1", "AC-2.2", "AC-2.3", "AC-2.4", "AC-3.2", "AC-3.4"
+        ]
+      },
+      {
+        "temp_id": "test-rest",
+        "title": "验收剩余 8 条",
+        "prompt": "补齐剩余 8 条 AC 的验收",
+        "role": "test",
+        "depends_on": ["impl-backend-2"],
+        "covers_ac": [
+          "AC-1.2", "AC-1.3", "AC-1.4", "AC-1.5", "AC-3.1", "AC-3.3", "AC-4.1", "AC-4.5"
+        ]
+      }
+    ]
+  }
+}

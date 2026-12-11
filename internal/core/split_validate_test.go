@@ -1,8 +1,10 @@
 package core
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -487,5 +489,83 @@ func TestSplitValidate_OwnershipNotBypassedBySkipACGate(t *testing.T) {
 	var own *ErrAcceptanceOwnership
 	if !errors.As(err, &own) || len(missingIds(err)) < 1 {
 		t.Fatalf("err=%v, want ErrAcceptanceOwnership with >=1 missing", err)
+	}
+}
+
+// ── N3 / TK-04：15 条 AC 夹具驱动的拆票校验 ────────────────────────────────────
+//
+// 夹具 testdata/ac15_split.json 只差最后一张 test 票：partial 覆盖 7 条，full 补上
+// 剩余 8 条。两例共用同一份需求与前三张实现票，把「拒绝 / 放行」的差异收敛到
+// 「有没有 test 票负责」这一个变量上。
+
+// ac15Fixture 是夹具文件的顶层结构；partial / full 只取 nodes。
+type ac15Fixture struct {
+	Requirement model.Requirement `json:"requirement"`
+	Partial     struct {
+		Nodes []model.ProposedTaskNode `json:"nodes"`
+	} `json:"partial"`
+	Full struct {
+		Nodes []model.ProposedTaskNode `json:"nodes"`
+	} `json:"full"`
+}
+
+func loadAC15Fixture(t *testing.T) ac15Fixture {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/ac15_split.json")
+	if err != nil {
+		t.Fatalf("读夹具失败：%v", err)
+	}
+	var f ac15Fixture
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatalf("解析夹具失败：%v", err)
+	}
+	if len(f.Requirement.Acceptance) != 15 {
+		t.Fatalf("夹具需求应有 15 条 AC，got %d", len(f.Requirement.Acceptance))
+	}
+	if len(f.Partial.Nodes) == 0 || len(f.Full.Nodes) == 0 {
+		t.Fatal("夹具缺 partial / full 节点")
+	}
+	return f
+}
+
+// AC-1.2 15 条 AC 中 8 条只被实现票引用：拒绝，Missing 恰为那 8 条（升序、无多无少）。
+func TestSplitValidate_SevenOfFifteenOwnedRejected(t *testing.T) {
+	f := loadAC15Fixture(t)
+	err := ValidateSplitProposal(&f.Requirement, &model.SplitProposal{Nodes: f.Partial.Nodes})
+	if err == nil {
+		t.Fatal("8 条 AC 无 test 票负责，拆票应被拒")
+	}
+	var own *ErrAcceptanceOwnership
+	if !errors.As(err, &own) {
+		t.Fatalf("err=%v, want ErrAcceptanceOwnership", err)
+	}
+	const want = "AC-1.2,AC-1.3,AC-1.4,AC-1.5,AC-3.1,AC-3.3,AC-4.1,AC-4.5"
+	got := strings.Join(own.Missing, ",")
+	if got != want {
+		t.Fatalf("Missing 应恰为 8 条指定 id\n got: %s\nwant: %s", got, want)
+	}
+	if len(own.Missing) != 8 {
+		t.Fatalf("Missing 应为 8 条，got %d: %v", len(own.Missing), own.Missing)
+	}
+	// 拒绝信息必须点名每条缺失 id，且把「引用但不是 test」的票列出来。
+	for _, id := range own.Missing {
+		if !strings.Contains(err.Error(), id) {
+			t.Fatalf("错误信息应点名 %s，实际：%s", id, err.Error())
+		}
+	}
+	if len(own.Citing) == 0 {
+		t.Fatal("应列出引用了缺失 AC 但不是 test 的票")
+	}
+}
+
+// AC-1.3 同一提案补一张 role=test 票覆盖剩余 8 条后，校验通过。
+func TestSplitValidate_SevenOfFifteenOwnedPassesAfterTestNode(t *testing.T) {
+	f := loadAC15Fixture(t)
+	// 先确认 partial 确实被拒，否则「补票后通过」证明不了是补票起的作用。
+	if err := ValidateSplitProposal(&f.Requirement, &model.SplitProposal{Nodes: f.Partial.Nodes}); err == nil {
+		t.Fatal("前置：partial 应被拒")
+	}
+	if err := ValidateSplitProposal(&f.Requirement, &model.SplitProposal{Nodes: f.Full.Nodes}); err != nil {
+		t.Fatalf("补 test 票覆盖剩余 8 条后应通过，got %v", err)
 	}
 }
