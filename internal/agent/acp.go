@@ -833,8 +833,16 @@ func (a *ACPAgent) applyModel(ctx context.Context, sessionID, model string) erro
 	// 清单非空时先本地校验：未知模型立刻失败，禁止空转到 set_config_option deadline
 	// （一周日志：unknown model option / set model "default[]" context deadline）。
 	if len(cat.Options) > 0 && !catalogHasModel(cat, model) {
-		return fmt.Errorf("acp: model %q not in %s catalog (%d options); refuse set_config_option",
-			model, a.cmdName, len(cat.Options))
+		// 清单外只有一个合法来源：本地 models.json 的自定义模型（见 custom_models.go）。
+		// codebuddy 的 ACP 清单只含产品目录、不含自定义模型，但它的 set_config_option
+		// 不校验存在性、运行时按 id 查 provider 合并表能解析到 —— 所以放行。
+		// 只在 codebuddy 上放开：其它 agent 的清单外值仍按未知模型拒绝。
+		if a.cfg.AgentType != "codebuddy" || !IsCustomModelID(model) {
+			return fmt.Errorf("acp: model %q not in %s catalog (%d options); refuse set_config_option",
+				model, a.cmdName, len(cat.Options))
+		}
+		a.logger.Info("acp: model outside ACP catalog, taken from local models.json",
+			zap.String("model", model), zap.String("agent", a.cfg.AgentType))
 	}
 	_, err := a.conn.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{
 		ValueId: &acp.SetSessionConfigOptionValueId{

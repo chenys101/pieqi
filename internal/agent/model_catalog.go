@@ -260,7 +260,25 @@ func defaultCatalogDir() string { return "" }
 // 非 ACP agent（如 claude 的桥）或未改造、不下发清单的 agent 返回**空清单且无错误**
 // —— 语义是"这个 agent 不支持外部指定模型"，前端据此隐藏下拉框，不是故障。
 // 只有探测本身失败（进程起不来 / 未登录 / profile 的模型配置失效）才返回错误。
+//
+// codebuddy 还会并上本地 models.json 的自定义模型（见 custom_models.go）：那些模型
+// 不在 ACP 的 configOptions 里（codebuddy 只下发产品目录），但它的 set_config_option
+// 接受它们，运行时也能按 id 解析到 —— 所以「不在清单里」不等于「不能用」。
 func ListAgentModels(ctx context.Context, agentName string) (ModelCatalog, error) {
+	cat, err := listACPModels(ctx, agentName)
+	if err != nil {
+		return cat, err
+	}
+	// 只对 codebuddy 合并：models.json 是 codebuddy/WorkBuddy 的私有配置，
+	// 并进 dsh/cursor 的清单等于给它们塞一批根本解析不了的 id。
+	if acpConfigFor(agentName).AgentType == "codebuddy" {
+		cat = mergeCustomModels(cat)
+	}
+	return cat, nil
+}
+
+// listACPModels 只取 agent 自己下发的清单（不含本地自定义模型）。
+func listACPModels(ctx context.Context, agentName string) (ModelCatalog, error) {
 	modelCatalogMu.Lock()
 	if e, ok := modelCatalogCache[agentName]; ok && time.Now().Before(e.expires) {
 		modelCatalogMu.Unlock()
