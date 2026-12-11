@@ -104,11 +104,13 @@ func (c AcceptanceReportContext) enabled() bool {
 }
 
 var (
-	// 「需求 id：9f408f43-...」——报告头部的归属声明。
+	// 「需求 id `9f408f43`」——报告头部的归属声明。
 	//
-	// 兼容两种实际写法：「需求 id：<uuid>」与历史报告里的「需求：`<uuid>`」（可带反引号）。
+	// 冒号只在「需求 id」分支上可选：真实模板写的是「需求 id `<id>`」（空格 + 反引号，无冒号，
+	// 全仓 432 份），带冒号的是历史少数（5 份）。裸「需求：」分支仍强制冒号 —— 少了它，
+	// 散文里的「本需求 `<id>` 的…」会被当成归属声明。
 	// 只认后面跟着 id 形状 token 的行；散文里的「需求：…」不会误判。
-	reportReqIDRe = regexp.MustCompile("(?i)需求\\s*(?:id\\s*)?[:：][`\\s]*([0-9a-f][0-9a-f-]{5,})")
+	reportReqIDRe = regexp.MustCompile("(?i)需求(?:\\s*id\\s*[:：]?|\\s*[:：])[`\\s]*([0-9a-f][0-9a-f-]{5,})")
 	// 「对象：docs/changes/<slug>/requirement.md」——被评审对象路径。
 	reportObjectPathRe = regexp.MustCompile("docs/changes/([^\\s`|，。、）)】]+)")
 )

@@ -34,6 +34,10 @@ func newEvidenceTestStore(t *testing.T) (*RequirementStore, *model.Requirement) 
 
 // writeAcceptanceReport 写一份带归属头的结论表。归属头是采信的前提（见 ParseAcceptanceReport）：
 // 无归属声明的报告一律不参与，所以测试夹具必须写清「需求 id」。
+//
+// 头部按**真实模板**写「需求 id `<id>`」：空格 + 反引号、无冒号（全仓 432 份是这个形状）。
+// 早先夹具写的是带冒号的「需求 id：<id>」，与模板不一致 —— 正则要求冒号时测试全绿，
+// 真实报告却全部被判无归属。夹具照抄模板才有回归保护。
 func writeAcceptanceReport(t *testing.T, root, reqID string, rows ...string) {
 	t.Helper()
 	dir := filepath.Join(root, "docs", "acceptance")
@@ -41,7 +45,7 @@ func writeAcceptanceReport(t *testing.T, root, reqID string, rows ...string) {
 		t.Fatal(err)
 	}
 	var b strings.Builder
-	b.WriteString("需求 id：" + reqID + "\n\n")
+	b.WriteString("需求 id `" + reqID + "`\n\n")
 	b.WriteString("| AC | 结论 | 证据 |\n|---|---|---|\n")
 	for _, row := range rows {
 		b.WriteString(row)
@@ -399,6 +403,87 @@ func TestParseAcceptanceReport_AcceptsHistoricalHeader(t *testing.T) {
 	got := ParseAcceptanceReport(root, AcceptanceReportContext{RequirementID: reqID})
 	if len(got) != 1 || got[0].AC != "AC-1.1" {
 		t.Fatalf("历史归属头应被采信，got %+v", got)
+	}
+}
+
+// TestParseAcceptanceReport_RealTemplateHeader 真实报告模板是「需求 id `<id>`」——
+// 空格 + 反引号、**没有冒号**（全仓 432 份 .md 是这个形状，带冒号的只有 5 份）。
+//
+// 正则曾经强制要求冒号，于是真实报告全部被判「无归属声明」而整份跳过，
+// acceptance/ingest 恒为 applied=0。这条用例直接锁真实形状。
+func TestParseAcceptanceReport_RealTemplateHeader(t *testing.T) {
+	const reqID = "7b65f954-0c9e-4b6a-8f11-2d3e4f5a6b7c"
+	// id 声明：声明成立且与当前需求匹配。
+	raw := "需求 id `" + reqID + "`\n合入目标：feature/20261210/87d4082e\n\n" +
+		"| AC-1.1 | PASS | go test ./x -run T01 -> ok; 3 passed |\n"
+	declared, match := reportOwnership(raw, AcceptanceReportContext{RequirementID: reqID})
+	if !declared || !match {
+		t.Fatalf("真实模板「需求 id `<id>`」应 declared=true match=true，got declared=%v match=%v", declared, match)
+	}
+
+	root := t.TempDir()
+	dir := filepath.Join(root, "reports")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "test-report.md"), []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := ParseAcceptanceReport(root, AcceptanceReportContext{RequirementID: reqID})
+	if len(got) != 1 || got[0].AC != "AC-1.1" {
+		t.Fatalf("真实模板报告应被采信，got %+v", got)
+	}
+}
+
+// TestParseAcceptanceReport_RealTemplateHeaderOtherRequirement 无冒号写法下，
+// 他人的 id 仍必须 match=false —— 放开冒号不能把归属过滤一起放开。
+func TestParseAcceptanceReport_RealTemplateHeaderOtherRequirement(t *testing.T) {
+	const ourID = "7b65f954-0c9e-4b6a-8f11-2d3e4f5a6b7c"
+	const otherID = "ed5e2024-a254-4f20-b9a8-998abd8c88c0"
+	raw := "需求 id `" + otherID + "`\n\n| AC-1.1 | PASS | 别人的证据 |\n"
+	declared, match := reportOwnership(raw, AcceptanceReportContext{RequirementID: ourID})
+	if !declared {
+		t.Fatal("他人 id 也是归属声明，declared 应为 true")
+	}
+	if match {
+		t.Fatal("他人 id 不得 match=true")
+	}
+
+	root := t.TempDir()
+	dir := filepath.Join(root, "reports")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "test-report.md"), []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := ParseAcceptanceReport(root, AcceptanceReportContext{RequirementID: ourID}); len(got) != 0 {
+		t.Fatalf("他人需求的报告不得采信，got %+v", got)
+	}
+}
+
+// TestReportOwnership_ProseIsNotDeclaration 散文里的「本需求 `<id>` 的…」不是归属声明。
+//
+// 冒号一旦从裸「需求」分支上放开，这类句子就会被当成归属头 —— 报告正文随便提一句
+// 需求 id 就能让整份文件被采信。这条夹具把形状钉死：没有 id 关键字就必须有冒号。
+func TestReportOwnership_ProseIsNotDeclaration(t *testing.T) {
+	const ourID = "7b65f954-0c9e-4b6a-8f11-2d3e4f5a6b7c"
+	raw := "## 复盘\n\n本需求 `7b65f954` 的验收表见下，另附旧需求 `ed5e2024` 的对照。\n\n" +
+		"| AC-1.1 | PASS | go test -> ok |\n"
+	if declared, match := reportOwnership(raw, AcceptanceReportContext{RequirementID: ourID}); declared || match {
+		t.Fatalf("散文不得被当成归属声明，got declared=%v match=%v", declared, match)
+	}
+
+	root := t.TempDir()
+	dir := filepath.Join(root, "reports")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "prose.md"), []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := ParseAcceptanceReport(root, AcceptanceReportContext{RequirementID: ourID}); len(got) != 0 {
+		t.Fatalf("散文报告的结论表不得被采信，got %+v", got)
 	}
 }
 
