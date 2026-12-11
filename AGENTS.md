@@ -9,7 +9,7 @@
 1. **术语**用 `docs/CONTEXT.md`；冲突决策写新 ADR，勿静默推翻。
 2. **前端改完**必须先 `npm run build` 再编 Go（`//go:embed`）。
 3. **构建落点**只写 `build/pieqi.new.exe`，绝不直接写 `pieqi.exe`；运行位在 `~/.pieqi\bin\`，安装用 **copy/cp** 不用 move。
-4. **`GOTMPDIR`** 必须在工作区内（`build\.gotmp`）；工作区外（含 `%TEMP%`）编不过。见 ADR-0016。
+4. **`GOTMPDIR`** 必须在工作区内（`build\.gotmp`）；工作区外（含 `%TEMP%`）编不过。见 ADR-0016。**只给构建，不传给 `go test`**：`testing.T.TempDir()` 会跟着落进 git 工作树，`TestCaptureBaseline_NonGitWorktree`、`TestJournalPath_IsUnderDataRoot` 这类环境敏感断言会反转；`TMPDIR` 写成正斜杠还会与 `filepath.Dir` 的分隔符对不上（`TestAPI_CreateAndListTasks`）。判「新失败」只认改前改后基线对比：同一套命令在 stash 前后各跑一次，失败项一致才叫「无新失败」。
 5. **PowerShell** 禁止把 `$home`/`$HOME` 当自定义变量；禁止对目录通配 `Remove-Item * -Recurse -Force`（会清空用户目录）。
 6. **鉴权**：`X-Forwarded-For` 只取**末段**；勿改回首跳（commit 25aea94）。
 7. **删除 = L3**，永远人工审；工作区外写、`git push`、改基线同属硬边界（ADR-0015）。
