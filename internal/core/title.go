@@ -371,6 +371,25 @@ func (tr *TaskRunner) sessionLive(taskID string) bool {
 	return ok && t != nil && t.Status == model.TaskRunning
 }
 
+// titleOpenParams 标题会话的打开参数。
+//
+// **必须带 Model**：漏了会让标题轮落到 agent 自己的默认上 —— ACP agent 的"默认"
+// 其实是清单首项（见 acp.go 的 fallbackModel，codebuddy 是 hy4std），于是用户明明
+// 选了自定义模型，标题却另发一次平台模型请求（走 credits，不是他选的那条通道）。
+// 2026-10-21 引入本路径时模型通道还没做，属于漏传；2026-12-11 补上。
+//
+// Model 为空时行为不变（applyModel 仍按清单首项兜底），不选模型的用户不受影响。
+func titleOpenParams(t *model.Task) (agent.OpenParams, error) {
+	dir := t.WorktreePath
+	if dir == "" {
+		dir = t.ProjectPath
+	}
+	if dir == "" {
+		return agent.OpenParams{}, errors.New("任务没有可用工作目录")
+	}
+	return agent.OpenParams{Agent: t.Agent, Cwd: dir, Model: t.Model}, nil
+}
+
 // titleFromTaskAgent 用**任务自己的 agent** 起一个独立会话生成标题。
 //
 // 关键取舍：不占任务自己的会话与 turn 队列。
@@ -382,18 +401,14 @@ func (tr *TaskRunner) sessionLive(taskID string) bool {
 // 代价是每个任务多起一次 agent 进程（冷启动可达数分钟），换来的是"标题不属于任务
 // 语义"这条判据在代码里成立。
 func (tr *TaskRunner) titleFromTaskAgent(ctx context.Context, t *model.Task) (string, error) {
-	req := t.Prompt
-	dir := t.WorktreePath
-	if dir == "" {
-		dir = t.ProjectPath
-	}
-	if dir == "" {
-		return "", errors.New("任务没有可用工作目录")
-	}
 	ctx, cancel := context.WithTimeout(ctx, titleAgentTimeout)
 	defer cancel()
 
-	sess, err := agent.Open(ctx, agent.OpenParams{Agent: t.Agent, Cwd: dir})
+	params, err := titleOpenParams(t)
+	if err != nil {
+		return "", err
+	}
+	sess, err := agent.Open(ctx, params)
 	if err != nil {
 		return "", fmt.Errorf("打开 %s 会话: %w", t.Agent, err)
 	}
@@ -426,7 +441,7 @@ func (tr *TaskRunner) titleFromTaskAgent(ctx context.Context, t *model.Task) (st
 			cancel()
 		}
 	})
-	if err := sess.Prompt(ctx, buildTitlePrompt(req)); err != nil {
+	if err := sess.Prompt(ctx, buildTitlePrompt(t.Prompt)); err != nil {
 		mu.Lock()
 		pe := permErr
 		mu.Unlock()

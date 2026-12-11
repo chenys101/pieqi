@@ -360,3 +360,43 @@ func TestTitleClaudeFallbackTimeoutBudget(t *testing.T) {
 		t.Fatalf("titleClaudeFallbackTimeout=%v，超过 10s 预算", titleClaudeFallbackTimeout)
 	}
 }
+
+// TestTitleOpenParamsCarriesModel 标题会话必须带上任务选的模型。
+//
+// 守的是 2026-12-11 用户实测到的现象：选了自定义模型（group/wb-df-flash，走本地网关），
+// 建任务时却另发了一次 hy4std 请求。根因是 titleFromTaskAgent 漏传 Model，标题轮于是
+// 落到 acp.go 的 fallbackModel（清单首项 = hy4std），多走一次平台 credits。
+func TestTitleOpenParamsCarriesModel(t *testing.T) {
+	task := &model.Task{Agent: "codebuddy", Model: "group/wb-df-flash", WorktreePath: "/w"}
+
+	p, err := titleOpenParams(task)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if p.Model != "group/wb-df-flash" {
+		t.Fatalf("标题会话漏传模型: Model=%q", p.Model)
+	}
+	if p.Agent != "codebuddy" || p.Cwd != "/w" {
+		t.Fatalf("agent/cwd 透传错: %+v", p)
+	}
+}
+
+// 不选模型时保持空串：applyModel 仍按清单首项兜底，行为与改动前一致。
+func TestTitleOpenParamsEmptyModelStaysEmpty(t *testing.T) {
+	p, err := titleOpenParams(&model.Task{Agent: "codebuddy", ProjectPath: "/p"})
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if p.Model != "" {
+		t.Fatalf("空模型应保持空，实际 %q", p.Model)
+	}
+	if p.Cwd != "/p" {
+		t.Fatalf("应回退到 ProjectPath，实际 %q", p.Cwd)
+	}
+}
+
+func TestTitleOpenParamsNoWorkDir(t *testing.T) {
+	if _, err := titleOpenParams(&model.Task{Agent: "codebuddy"}); err == nil {
+		t.Fatal("没有工作目录时应当报错，而不是拿空 cwd 去 Open")
+	}
+}
