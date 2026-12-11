@@ -327,7 +327,8 @@ func TestParseAcceptanceReport_IgnoresOtherRequirementReport(t *testing.T) {
 	}
 	writeAt("docs/changes/pieqi-ui/ac-audit-report.md", other.String())
 
-	// 本需求的 test-report：头部带需求 id + 合入目标。
+	// 本需求的 test-report：头部带需求 id + 合入目标，放在本需求的 slug 目录下
+	//（带 slug 时只扫 docs/changes/<slug>/，见 reportScanBases）。
 	const ourID = "9f408f43-1111-2222-3333-444455556666"
 	our := "需求 id：" + ourID + "\n合入目标：feature/20261208/req-list-retry\n\n" +
 		"| AC | 结论 | 证据 |\n|---|---|---|\n" +
@@ -335,7 +336,7 @@ func TestParseAcceptanceReport_IgnoresOtherRequirementReport(t *testing.T) {
 		"| AC-1.2 | PASS | go test -run T2 -> ok; 4 passed |\n" +
 		"| AC-1.3 | PASS | go test -run T3 -> ok; 4 passed |\n" +
 		"| AC-1.4 | PASS | go test -run T4 -> ok; 4 passed |\n"
-	writeAt("reports/test-report.md", our)
+	writeAt("docs/changes/20261208/req-list-retry/test-report.md", our)
 
 	ctx := AcceptanceReportContext{RequirementID: ourID, Slug: "20261208/req-list-retry"}
 	got := ParseAcceptanceReport(root, ctx)
@@ -368,7 +369,8 @@ func TestParseAcceptanceReport_IgnoresOtherRequirementReport(t *testing.T) {
 // 却靠行数最多胜出。归属过滤开启后，没有声明的文件连候选都不算。
 func TestParseAcceptanceReport_SkipsUnownedReport(t *testing.T) {
 	root := t.TempDir()
-	dir := filepath.Join(root, "docs", "acceptance")
+	// 放在本需求的 slug 目录里：证明收窄后归属过滤仍然生效，不只是「别的目录没扫到」。
+	dir := filepath.Join(root, "docs", "changes", "20261210", "87d4082e")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -595,5 +597,92 @@ func TestIngestAcceptanceResults_SkipsUnprovenEvidence(t *testing.T) {
 	out := DeriveRequirementOutcome(r, []*model.Task{task})
 	if out.Acceptance[0].State != model.ACPending {
 		t.Fatalf("state=%s want pending", out.Acceptance[0].State)
+	}
+}
+
+// mustWriteReportFile 写一份报告（自动建父目录）。
+func mustWriteReportFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestParseAcceptanceReport_SlugScanSurvivesAdrAndArchiveBudget 回归 2026-12 实测：
+// docs/adr/ 与 docs/archive/ 按字典序排在 docs/changes 之前，先把 1MB 预算吃光，
+// 真正的报告目录永远走不到。有 slug 时只扫 docs/changes/<slug>/，预算不再是瓶颈。
+func TestParseAcceptanceReport_SlugScanSurvivesAdrAndArchiveBudget(t *testing.T) {
+	root := t.TempDir()
+	// 每个文件 ~200KB，两个目录合计 2MB+，远超 reportScanMaxBytes。
+	blob := strings.Repeat("x", 200*1024)
+	for _, dir := range []string{"docs/adr", "docs/archive"} {
+		for i := 0; i < 5; i++ {
+			mustWriteReportFile(t, filepath.Join(root, filepath.FromSlash(dir), fmt.Sprintf("filler-%02d.md", i)), blob)
+		}
+	}
+
+	const reqID = "336a0df1-aaaa-bbbb-cccc-ddddeeeeffff"
+	const slug = "20261210/336a0df1"
+	body := "需求 id `" + reqID + "`\n\n| AC | 结论 | 证据 |\n|---|---|---|\n" +
+		"| AC-3.1 | PASS | go test ./internal/core -> ok 1.2s |\n"
+	mustWriteReportFile(t, filepath.Join(root, "docs", "changes", "20261210", "336a0df1", "report.md"), body)
+
+	got := ParseAcceptanceReport(root, AcceptanceReportContext{RequirementID: reqID, Slug: slug})
+	if len(got) != 1 || got[0].AC != "AC-3.1" {
+		t.Fatalf("预算被 adr/archive 吃光后仍应解析出本需求报告，got %+v", got)
+	}
+}
+
+// TestParseAcceptanceReport_SlugScanSkipsOtherRequirementDir slug 收窄后，别的需求目录
+// 根本不会被遍历 —— 即使那份报告没有归属声明也不会被读到。
+func TestParseAcceptanceReport_SlugScanSkipsOtherRequirementDir(t *testing.T) {
+	root := t.TempDir()
+	const slug = "20261210/336a0df1"
+	// 别的需求目录：报告没有归属声明，且条数更多。
+	other := "| AC-9.1 | PASS | 别的需求 |\n| AC-9.2 | PASS | 别的需求 |\n"
+	mustWriteReportFile(t, filepath.Join(root, "docs", "changes", "20261210", "ffffffff", "report.md"), other)
+	if got := ParseAcceptanceReport(root, AcceptanceReportContext{Slug: slug}); len(got) != 0 {
+		t.Fatalf("别的需求目录不应被读到，got %+v", got)
+	}
+
+	// 本需求目录的报告照常解析，证明收窄不是一刀切返回空。
+	const reqID = "336a0df1-aaaa-bbbb-cccc-ddddeeeeffff"
+	ours := "需求 id `" + reqID + "`\n\n| AC-3.1 | PASS | ok |\n"
+	mustWriteReportFile(t, filepath.Join(root, "docs", "changes", "20261210", "336a0df1", "report.md"), ours)
+	got := ParseAcceptanceReport(root, AcceptanceReportContext{RequirementID: reqID, Slug: slug})
+	if len(got) != 1 || got[0].AC != "AC-3.1" {
+		t.Fatalf("本需求目录应被解析，got %+v", got)
+	}
+}
+
+// TestParseAcceptanceReport_SlugDotDotFallsBackWithoutEscape slug 含 ".." 时回退全树，
+// 但不得越出 root：root 外的报告即使归属匹配也不能被读到。
+func TestParseAcceptanceReport_SlugDotDotFallsBackWithoutEscape(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "wt")
+	const reqID = "336a0df1-aaaa-bbbb-cccc-ddddeeeeffff"
+	mustWriteReportFile(t, filepath.Join(root, "reports", "report.md"),
+		"需求 id `"+reqID+"`\n\n| AC-3.1 | PASS | 本树 |\n")
+
+	// root 外的报告：同样声明本需求 id，且条数更多；若 slug 越界就会读到它。
+	outside := "需求 id `" + reqID + "`\n\n| AC-9.1 | PASS | 越界 |\n| AC-9.2 | PASS | 越界 |\n| AC-9.3 | PASS | 越界 |\n"
+	mustWriteReportFile(t, filepath.Join(parent, "evil", "report.md"), outside)
+
+	got := ParseAcceptanceReport(root, AcceptanceReportContext{RequirementID: reqID, Slug: "../../evil"})
+	if len(got) != 1 || got[0].AC != "AC-3.1" {
+		t.Fatalf("slug 含 .. 应回退全树且不得越界，got %+v", got)
+	}
+}
+
+// TestParseAcceptanceReport_NoSlugStillScansFullTree 无 slug 时保留历史全树行为。
+func TestParseAcceptanceReport_NoSlugStillScansFullTree(t *testing.T) {
+	root := t.TempDir()
+	mustWriteReportFile(t, filepath.Join(root, "docs", "changes", "20261210", "x", "report.md"),
+		"| AC-4.1 | PASS | legacy |\n")
+	if got := ParseAcceptanceReport(root); len(got) != 1 || got[0].AC != "AC-4.1" {
+		t.Fatalf("无 slug 应保留全树扫描，got %+v", got)
 	}
 }

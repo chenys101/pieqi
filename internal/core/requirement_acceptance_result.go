@@ -85,6 +85,11 @@ var acceptanceRowRe = regexp.MustCompile(`^AC-\d+\.\d+$`)
 
 // reportScanMaxFiles / reportScanMaxBytes 扫描上限：报告目录不该无限大，
 // 一张票的验收报告通常就是几百行；超了直接放弃解析（宁可退回人验）。
+//
+// 1MB 只是兜底：预算按遍历顺序消耗，docs/adr/ 与 docs/archive/ 排在最前就能把它吃光，
+// docs/changes/<slug>/ 里的报告永远轮不到（实测 acceptance/ingest 恒为 applied=0）。
+// 调大预算只是推迟问题；主路径已改为按 slug 收窄（见 reportScanBases），
+// 预算只对「无 slug 的全树兼容路径」生效。
 const (
 	reportScanMaxFiles = 200
 	reportScanMaxBytes = 1 << 20
@@ -129,6 +134,9 @@ var (
 //
 // 不带 ctx（零值）时不启用归属过滤，保留「取条数最多」的旧行为，供历史报告与只按
 // 目录取表的调用方使用。
+//
+// 扫描范围：ctx 带 Slug 时只扫 <root>/docs/changes/<slug>/ 一个目录，不再全树遍历。
+// 理由见 reportScanBases。
 func ParseAcceptanceReport(root string, ctx ...AcceptanceReportContext) []AcceptanceResultItem {
 	var rc AcceptanceReportContext
 	if len(ctx) > 0 {
@@ -137,8 +145,7 @@ func ParseAcceptanceReport(root string, ctx ...AcceptanceReportContext) []Accept
 	enforceOwnership := rc.enabled()
 	best, bestN := []AcceptanceResultItem(nil), 0
 	files, n := 0, 0
-	for _, dir := range []string{"docs", "reports"} {
-		base := filepath.Join(root, dir)
+	for _, base := range reportScanBases(root, rc.Slug) {
 		_ = filepath.WalkDir(base, func(path string, d os.DirEntry, err error) error {
 			if err != nil || files >= reportScanMaxFiles || n > reportScanMaxBytes {
 				return nil
@@ -175,6 +182,42 @@ func ParseAcceptanceReport(root string, ctx ...AcceptanceReportContext) []Accept
 		})
 	}
 	return best
+}
+
+// reportScanBases 返回要遍历的根目录。
+//
+// 有 slug 时只扫 docs/changes/<slug>/ 一个目录：全树扫描的 1MB 预算按遍历顺序消耗，
+// docs/adr/ 与 docs/archive/ 排在前面就能把它吃光，真正的报告目录永远走不到
+// （实测 acceptance/ingest 恒为 applied=0）。调大预算只是推迟问题；按 slug 收窄既
+// 绕开预算，又从源头上不会读到别的需求的报告 —— 比事后用归属正则过滤更根本。
+//
+// slug 为空、含 ".." 或清理后越出 root 时回退全树（历史需求兼容）。
+func reportScanBases(root, slug string) []string {
+	if dir, ok := slugDocsDir(root, slug); ok {
+		return []string{dir}
+	}
+	return []string{filepath.Join(root, "docs"), filepath.Join(root, "reports")}
+}
+
+// slugDocsDir 把 slug（形如 20261210/336a0df1）映射到 <root>/docs/changes/<slug>。
+// 返回 ok=false 表示 slug 不可用（空 / 含 .. / 越出 root），调用方回退全树。
+func slugDocsDir(root, slug string) (string, bool) {
+	s := strings.Trim(strings.TrimSpace(slug), "/\\")
+	if s == "" {
+		return "", false
+	}
+	for _, seg := range strings.Split(strings.ReplaceAll(s, "\\", "/"), "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", false
+		}
+	}
+	base := filepath.Join(root, "docs", "changes", filepath.FromSlash(s))
+	// 双保险：清理后仍必须落在 root 之下，防止分支名里的路径分隔符把扫描带出去。
+	rel, err := filepath.Rel(root, base)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return base, true
 }
 
 // reportOwnership 解析报告头部的归属声明，返回（是否声明, 是否匹配当前需求）。
