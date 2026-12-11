@@ -41,6 +41,57 @@ var planStageDocNames = map[string]string{
 	model.PlanStageSplit:       "tasks.md",
 }
 
+// 章节推进的结构校验入口。
+//
+// 调用 + 解析 + 三态都在适配层（doc_validate.go 的 docValidator.check），这里只保留
+// 章节推进自己的口径：拿不到报告就报错、停在原章（fail-closed）。故障策略属于调用方，
+// 不随适配层合并而合并 —— 节点完成侧对同一个 fault 是 fail-open。
+//
+// 退出码语义（design.md §6.1）：
+//   0 结构全过（warn 可有）→ 推进
+//   1 结构不合格（violations）→ 不推进
+//   2 无法校验（用法错 / 文件不存在 / node 异常 / 超时）→ 不推进
+
+// docGateTimeout 单次结构校验上限。变量而非常量：超时路径要有单测。
+var docGateTimeout = 5 * time.Second
+
+// docValidatorFn 跑一次结构校验；测试注入故障（node 缺失 / 超时 / 非 JSON）。
+//
+// 生产实现是 runDocValidator；这里做成变量是为了让 fail-closed 的四个子例
+// （AC-3.2）不依赖真实 node 与墙钟超时。
+type docValidatorFn func(ctx context.Context, projectPath, docPath string) (*docGateReport, error)
+
+// planStageRunValidator 章节推进实际调用的校验入口；测试可替换后恢复。
+var planStageRunValidator docValidatorFn = runDocValidator
+
+// runDocValidator 走唯一适配层，按章节推进的口径把结果转成 (report, error)。
+//
+// 返回：
+//   - (report, nil)：脚本跑通（exit 0 或 1）。report.OK 区分结构通过与否。
+//   - (nil, err)：**校验器不可用**（命令缺失 / 起不来 / 超时 / 非 JSON / exit 2）。
+//     调用方必须 fail-closed（停在原章），不得当成「通过」。
+func runDocValidator(ctx context.Context, projectPath, docPath string) (*docGateReport, error) {
+	projectPath = strings.TrimSpace(projectPath)
+	docPath = strings.TrimSpace(docPath)
+	if projectPath == "" {
+		return nil, fmt.Errorf("doc validator: project path empty")
+	}
+	if docPath == "" {
+		return nil, fmt.Errorf("doc validator: doc path empty")
+	}
+
+	res := docValidator{workDir: projectPath, timeout: docGateTimeout}.check(ctx, []string{docPath})
+	// 有报告就交给调用方判 OK：退出码 0 但 ok=false 的畸形报告也按「未通过」处理，
+	// 与合并前的文案保持一致。
+	if res.Report != nil {
+		return res.Report, nil
+	}
+	if res.Err != nil {
+		return nil, res.Err
+	}
+	return nil, fmt.Errorf("doc validator: exit 1 but output is not JSON")
+}
+
 // planStageAdvance 一次推进的事实（Advanced=false 时 Next 为空）。
 type planStageAdvance struct {
 	From     string

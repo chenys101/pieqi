@@ -144,6 +144,24 @@ func TestPlanStageFailClosed(t *testing.T) {
 	}
 }
 
+// 适配层真实故障（命令起不来）→ 章节推进 fail-closed：不推进、返回错误。
+// 与 TestPlanStageFailClosed 互补：那条注入 planStageRunValidator，这条走真实
+// 适配层（exec 边界起不来），确认合并适配层后章节推进的故障口径没被改成 fail-open。
+func TestPlanStageFailClosedViaAdapter(t *testing.T) {
+	t.Setenv(docValidatorCmdEnv, "pieqi-doc-validator-definitely-not-installed")
+	rs, req := newPlanStageTestStore(t)
+	writePlanDoc(t, req, "intent.md", "# Intent\n\n正文\n")
+
+	_, err := rs.advancePlanStage(req.ID)
+	if err == nil || !strings.Contains(err.Error(), "fail-closed") {
+		t.Fatalf("适配层故障应 fail-closed，got %v", err)
+	}
+	got, _ := rs.Get(req.ID)
+	if got.PlanDraft == nil || got.PlanDraft.Stage != model.PlanStageIntent {
+		t.Fatalf("stage 应保持 intent，got %+v", got.PlanDraft)
+	}
+}
+
 // TestPlanStageCoreAdvance 校验通过才推进；同一份文档（SHA 未变）不重复处理。
 func TestPlanStageCoreAdvance(t *testing.T) {
 	rs, req := newPlanStageTestStore(t)
@@ -223,7 +241,7 @@ func TestPlanStageStructureFail(t *testing.T) {
 // TestRunDocValidator_Smoke 真实 node + 真实脚本：合格稿 exit 0，短稿 exit 1。
 //
 // 故障注入的四个子例走的是 planStageRunValidator 注入点；这条测试守住
-// 「runDocValidator 的参数与 JSON 形状确实对得上 ac-gate.mjs --doc」。
+// 「runDocValidator 的参数与 JSON 形状确实对得上结构校验脚本」。
 // 环境缺 node / 脚本时 skip，不让本地没装 node 的机器误红。
 func TestRunDocValidator_Smoke(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {
@@ -234,8 +252,8 @@ func TestRunDocValidator_Smoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := filepath.Clean(filepath.Join(wd, "..", ".."))
-	if st, err := os.Stat(filepath.Join(root, "web", "scripts", "ac-gate.mjs")); err != nil || st.IsDir() {
-		t.Skip("web/scripts/ac-gate.mjs not found")
+	if st, err := os.Stat(filepath.Join(root, filepath.FromSlash(acGateScriptPath))); err != nil || st.IsDir() {
+		t.Skip(acGateScriptPath + " not found")
 	}
 
 	dir := t.TempDir()

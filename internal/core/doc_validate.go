@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -12,17 +13,18 @@ import (
 	"pieqi/internal/exechide"
 )
 
-// 文档产物三态校验器适配层（R3 / TK-01；AC-4.1、AC-4.3、AC-4.5）。
+// 文档产物校验器的适配层（R2 章节推进 + R3 节点完成的**唯一**调用/解析点）。
 //
-// 为什么单独一层：R2 的 --doc 是进程边界（退出码 0/1/2 + JSON），完成判定不该
-// 直接拼命令行、也不该直接解析它的 JSON —— 否则 R2 改字段就要改完成判定。
-// 生产代码里「调用 + 解析」该校验器的位置只有本文件（AC-4.5）；脚本路径字面量
-// 也只在这里定义一次，拆票闸门（ac_gate.go）共用同一常量。
+// 两条需求都要跑结构校验脚本的 `--doc` 模式，但故障口径不同：
+//   - 章节推进（R2）：校验器故障 → fail-closed（停在原章 + 报错）；
+//   - 节点完成（R3）：校验器故障 → fail-open（节点仍完成 + warn）。
+//
+// 所以本文件只做三件事：拼命令、exec、把输出解析成三态 DocVerdict。
+// 「故障怎么处理」属于调用方，不在这里合并 —— 合并适配层不等于合并策略。
 //
 // 三态必须在类型上分开：pass（通过）/ fail（不通过，带逐条原因）/ fault（故障）。
-// fault 是环境问题（起不来 / 超时 / 输出不可解析 / 用法错），按已定口径 fail-open；
-// 它与「不通过」严格区分 —— 任何调用方不得把 fault 归并进 fail。
-// 唯一判据表见 Validate 里的 switch；退出码与输出语义以本文件为准。
+// fault 是环境问题（起不来 / 超时 / 输出不可解析 / 用法错），与「不通过」严格区分；
+// 任何调用方不得把 fault 归并进 fail。唯一判据表见 check 里的 switch。
 
 // DocVerdictKind 是校验结论的三态词表。
 type DocVerdictKind string
@@ -74,6 +76,38 @@ func (v DocVerdict) Decided() bool {
 	return v.Kind == DocVerdictPass || v.Kind == DocVerdictFail
 }
 
+// docGateReport 是结构校验脚本 `--doc --json` 的完整输出（只含结构条目，没有四键）。
+type docGateReport struct {
+	Source     string             `json:"source"`
+	Doc        string             `json:"doc"`
+	Mode       string             `json:"mode"`
+	OK         bool               `json:"ok"`
+	Stats      docGateStats       `json:"stats"`
+	Violations []docGateViolation `json:"violations"`
+	Warnings   []docGateWarning   `json:"warnings"`
+	Error      string             `json:"error"`
+}
+
+type docGateStats struct {
+	Lines int `json:"lines"`
+	Bytes int `json:"bytes"`
+	ACs   int `json:"acs"`
+	UCs   int `json:"ucs"`
+}
+
+type docGateViolation struct {
+	Rule    string `json:"rule"`
+	Line    int    `json:"line"`
+	AC      string `json:"ac"`
+	Message string `json:"message"`
+}
+
+type docGateWarning struct {
+	Rule    string `json:"rule"`
+	Line    int    `json:"line"`
+	Message string `json:"message"`
+}
+
 // docValidatorRun 是 exec 边界，测试可替换（design §5「测试可替换」）。
 // 返回 stdout、进程退出码、以及「起不来」错误（非 ExitError 的启动错误）。
 type docValidatorRun func(ctx context.Context, name string, args []string, dir string) ([]byte, int, error)
@@ -108,7 +142,7 @@ func newDocValidator(workDir string) docValidator {
 }
 
 // prefix 按「运行期环境变量 > 注入的配置命令 > 缺省常量」解析命令前缀。
-// 环境变量显式设为空 = 「未配置校验器命令」，返回空串由 Validate 判 missing_command，
+// 环境变量显式设为空 = 「未配置校验器命令」，返回空串由 check 判 missing_command，
 // 不回落缺省常量（否则 AC-4.3 的「未配置」造不出来）。
 func (v docValidator) prefix() string {
 	if s, ok := os.LookupEnv(docValidatorCmdEnv); ok {
@@ -160,7 +194,18 @@ func violationText(raw json.RawMessage) string {
 	return strings.TrimSpace(string(raw))
 }
 
-// Validate 跑一次校验，按「退出码 / 输出」映射三态（唯一判据表）。
+// docCheckResult 是一次校验的完整产物：三态结论 + 结构化报告 + 故障详情。
+//
+// Report 仅在 stdout 能解析成 --doc 报告时非 nil；Err 仅在 fault 且能说明原因时非 nil。
+// 两者都是给调用方的素材：三态决定放行/阻断，报告与原因决定文案；
+// 故障怎么处理（fail-open / fail-closed）仍由调用方按各自口径决定。
+type docCheckResult struct {
+	Report  *docGateReport
+	Verdict DocVerdict
+	Err     error
+}
+
+// check 是生产代码里调用/解析该校验器的**唯一**位置。
 //
 //	0 + JSON ok=true            → pass
 //	0 + 非 JSON / 缺 ok / ok=false → fault/bad_output（退出码说通过却不给证据，不能当通过）
@@ -168,12 +213,13 @@ func violationText(raw json.RawMessage) string {
 //	2 / 其他非 0/1              → fault/usage
 //	进程起不来                   → fault/missing_command
 //	超时 / 被杀                  → fault/timeout
-//
-// 故障一律 fail-open（调用方据此放行 + warn），绝不退化成「不通过」。
-func (v docValidator) Validate(ctx context.Context, paths []string) DocVerdict {
+func (v docValidator) check(ctx context.Context, paths []string) docCheckResult {
 	fields := strings.Fields(v.prefix())
 	if len(fields) == 0 {
-		return v.fault(DocFaultMissingCommand, 0, paths)
+		return docCheckResult{
+			Verdict: v.fault(DocFaultMissingCommand, 0, paths),
+			Err:     errors.New("doc validator: command not configured"),
+		}
 	}
 
 	args := append([]string{}, fields[1:]...)
@@ -181,35 +227,73 @@ func (v docValidator) Validate(ctx context.Context, paths []string) DocVerdict {
 	args = append(args, paths...)
 	args = append(args, "--json")
 
-	runCtx, cancel := context.WithTimeout(ctx, v.timeoutOrDefault())
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	timeout := v.timeoutOrDefault()
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	out, code, startErr := v.runner()(runCtx, fields[0], args, v.workDir)
 	if runCtx.Err() != nil {
 		// 超时 / 被杀：环境给不出结论，不能当「不通过」。
-		return v.fault(DocFaultTimeout, 0, paths)
+		return docCheckResult{
+			Verdict: v.fault(DocFaultTimeout, 0, paths),
+			Err:     fmt.Errorf("doc validator timed out after %s: %w", timeout, runCtx.Err()),
+		}
 	}
 	if startErr != nil {
-		return v.fault(DocFaultMissingCommand, 0, paths)
+		return docCheckResult{
+			Verdict: v.fault(DocFaultMissingCommand, 0, paths),
+			Err:     docValidatorStartError(fields[0], startErr),
+		}
 	}
 
 	switch code {
 	case 0:
-		var rep struct {
+		var probe struct {
 			OK *bool `json:"ok"`
 		}
-		if err := json.Unmarshal(out, &rep); err != nil || rep.OK == nil || !*rep.OK {
-			return v.fault(DocFaultBadOutput, 0, paths)
+		if err := json.Unmarshal(out, &probe); err != nil {
+			return docCheckResult{
+				Verdict: v.fault(DocFaultBadOutput, 0, paths),
+				Err:     fmt.Errorf("doc validator output is not JSON: %w", err),
+			}
 		}
-		return DocVerdict{Kind: DocVerdictPass, Paths: paths, CheckedAt: time.Now()}
+		var rep docGateReport
+		repErr := json.Unmarshal(out, &rep)
+		if probe.OK == nil || repErr != nil {
+			res := docCheckResult{Verdict: v.fault(DocFaultBadOutput, 0, paths)}
+			if repErr != nil {
+				res.Err = fmt.Errorf("doc validator output is not a usable report: %w", repErr)
+			} else {
+				// 报告形状可解析、只是缺 ok：仍交调用方判 OK（章节推进侧按「未通过」措辞）。
+				res.Err = errors.New(`doc validator output is missing "ok"`)
+				res.Report = &rep
+			}
+			return res
+		}
+		if !*probe.OK {
+			// 退出码说通过、报告却说 ok=false：三态按 fault（自相矛盾）。
+			// 报告仍带出去，章节推进侧据此给出「未通过」的具体文案。
+			return docCheckResult{
+				Report:  &rep,
+				Verdict: v.fault(DocFaultBadOutput, 0, paths),
+				Err:     errors.New("doc validator exited 0 with ok=false"),
+			}
+		}
+		return docCheckResult{
+			Report:  &rep,
+			Verdict: DocVerdict{Kind: DocVerdictPass, Paths: paths, CheckedAt: time.Now()},
+		}
 	case 1:
 		verdict := DocVerdict{Kind: DocVerdictFail, ExitCode: 1, Paths: paths, CheckedAt: time.Now()}
-		var rep struct {
+		var raw struct {
 			Violations []json.RawMessage `json:"violations"`
 		}
-		if err := json.Unmarshal(out, &rep); err == nil {
-			for _, raw := range rep.Violations {
-				if s := violationText(raw); s != "" {
+		if err := json.Unmarshal(out, &raw); err == nil {
+			for _, item := range raw.Violations {
+				if s := violationText(item); s != "" {
 					verdict.Violations = append(verdict.Violations, s)
 				}
 			}
@@ -217,8 +301,71 @@ func (v docValidator) Validate(ctx context.Context, paths []string) DocVerdict {
 		if len(verdict.Violations) == 0 {
 			verdict.Violations = []string{"validator reported failure"}
 		}
-		return verdict
+		res := docCheckResult{Verdict: verdict}
+		var rep docGateReport
+		if err := json.Unmarshal(out, &rep); err == nil {
+			res.Report = &rep
+		}
+		return res
 	default:
-		return v.fault(DocFaultUsage, code, paths)
+		return docCheckResult{
+			Verdict: v.fault(DocFaultUsage, code, paths),
+			Err:     docValidatorExitError(code, out),
+		}
 	}
+}
+
+// Validate 跑一次校验，返回三态结论（节点完成侧使用；fault 按 fail-open 处理）。
+func (v docValidator) Validate(ctx context.Context, paths []string) DocVerdict {
+	return v.check(ctx, paths).Verdict
+}
+
+// docValidatorStartError 把「进程起不来」转成可读原因。
+func docValidatorStartError(name string, err error) error {
+	if errors.Is(err, exec.ErrNotFound) {
+		return fmt.Errorf("doc validator: %s not found in PATH: %w", name, err)
+	}
+	return fmt.Errorf("doc validator: cannot start %s: %w", name, err)
+}
+
+// docValidatorExitError 把非 0/1 退出码转成可读原因（优先用报告里的 error 字段）。
+func docValidatorExitError(code int, out []byte) error {
+	msg := ""
+	var rep docGateReport
+	if json.Unmarshal(out, &rep) == nil {
+		msg = strings.TrimSpace(rep.Error)
+	}
+	if msg == "" {
+		msg = strings.TrimSpace(string(out))
+	}
+	if msg == "" {
+		msg = "no output"
+	}
+	if code == 2 {
+		return fmt.Errorf("doc validator unavailable (exit 2): %s", msg)
+	}
+	return fmt.Errorf("doc validator failed (exit %d): %s", code, msg)
+}
+
+// docGateViolationSummary 把不合格报告压成一行，供事件与错误信息使用。
+func docGateViolationSummary(rep *docGateReport) string {
+	if rep == nil {
+		return "校验器未返回报告"
+	}
+	if len(rep.Violations) == 0 {
+		return "校验器报告不合格，但没有列出具体规则"
+	}
+	parts := make([]string, 0, 3)
+	for i, v := range rep.Violations {
+		if i >= 3 {
+			parts = append(parts, fmt.Sprintf("… 共 %d 条", len(rep.Violations)))
+			break
+		}
+		loc := fmt.Sprintf("第 %d 行", v.Line)
+		if v.AC != "" {
+			loc += " " + v.AC
+		}
+		parts = append(parts, fmt.Sprintf("%s（%s）", v.Rule, loc))
+	}
+	return strings.Join(parts, "；")
 }

@@ -296,7 +296,7 @@ func TestACGateUCParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	script, err := filepath.Abs(filepath.Join("..", "..", "web", "scripts", "ac-gate.mjs"))
+	script, err := filepath.Abs(filepath.Join("..", "..", filepath.FromSlash(acGateScriptPath)))
 	if err != nil {
 		t.Fatal(err)
 	}
