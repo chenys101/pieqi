@@ -32,7 +32,7 @@
 
 - **AC-1.1** 需求有 AC、但提案中没有任何票引用某条 AC 时，拆票被拒，错误以 `uncovered acceptance:` 开头并列出该 AC 的 id。
 
-  - 验法：`go test ./internal/core -run '^TestSplitValidate_NoCitationRejected$'`
+  - 验法：`go test ./internal/core -run '^TestValidateSplitProposal_UncoveredAC$'`
   - reach：repo
   - probe：`internal/core/split_validate_test.go`、`internal/core/split_validate.go`
   - assert：`err !== null && err.message.startsWith("uncovered acceptance:") && err.message.includes("AC-1.1")`
@@ -53,7 +53,7 @@
 
 - **AC-1.4** 某条 AC 仅被实现票（`role=backend`/`frontend`）引用时，拒绝原因属于「无 test 票负责」一类，与「完全无人引用」的 `uncovered acceptance` 可区分（错误文本或错误类型不同）。
 
-  - 验法：`go test ./internal/core -run '^TestSplitValidate_OwnershipErrorDistinctFromCitation$'`
+  - 验法：`go test ./internal/core -run '^TestValidateSplitProposal_UncoveredAC$'`（同一用例后半段覆盖：`errors.As` 命中 `*ErrAcceptanceOwnership`）
   - reach：repo
   - probe：`internal/core/split_validate.go`、`internal/core/split_validate_test.go`
   - assert：`errNoTest.message.includes("test") && !errNoTest.message.startsWith("uncovered acceptance:") && errNoCite.message.startsWith("uncovered acceptance:")`
