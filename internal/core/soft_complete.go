@@ -26,9 +26,23 @@ const (
 // 未登录/网络超时/worktree 失败时灌进自愈链只会 fix→reverify→再次起不来→又开 Issue
 // 无限空转（2026-11-30 需求 5afc8691 在 20 分钟内空转出 3 个 Issue、5 张票）。
 // 这类失败留给界面标红 + 用户修环境/续问，不开 blocker Issue。
+//
+// 只用于 failTask 落盘的 Task.Error，不扫 agent 的正常输出——否则测试报告里
+// 引用一段 429 报文就会把真实 FAIL 吞掉。
+//
+// 第二层（2026-12-11）：配额/鉴权/上下文超限从 agent 层以自由文本返回，没有固定前缀，
+// 只能按正文标记兜底。实测 R4 test 票 5bcda768 报
+//   agent run: acp: prompt: code -32003: Quota exceeded: 429 ... 17:48:07 重置
+// 被当成真实失败，派生 18 条 AC 全红的 blocker Issue + 跑不起来的 fix 票 ee7c0763。
 func isInfraFailure(errMsg string) bool {
 	s := strings.TrimSpace(errMsg)
+	if s == "" {
+		return false
+	}
+	// 第一层：整条错误的前缀（agent 层没跑起来，不是测试结论）。
+	// 必须 HasPrefix——正文里出现一行 "agent run:" 不算。
 	for _, p := range []string{
+		"agent run:",
 		"agent open:",
 		"create worktree:",
 		"自重启后自动接续失败：",
@@ -38,8 +52,66 @@ func isInfraFailure(errMsg string) bool {
 			return true
 		}
 	}
+	// 第二层：正文标记兜底（配额 / 限流 / 鉴权 / 上下文超限）。
+	lower := strings.ToLower(s)
+	for _, kw := range infraKeywords {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	for _, code := range infraStatusCodes {
+		if hasStatusCode(s, code) {
+			return true
+		}
+	}
 	return false
 }
+
+// infraKeywords 是配额/鉴权/上下文类失败的正文标记，一律小写后匹配。
+var infraKeywords = []string{
+	// 配额 / 限流（ACP 的 -32003 是同一家族的网关错误码）
+	"quota exceeded",
+	"rate limit",
+	"-32003",
+	// 鉴权
+	"unauthorized",
+	"authentication",
+	"not logged in",
+	"登录",
+	// 上下文超限
+	"context length",
+	"token limit",
+	"max_tokens",
+}
+
+// infraStatusCodes 是「单独成词」才认的 HTTP 状态码——
+// 直接 Contains("429") 会把 1429 / 42900 / 端口号误伤。
+var infraStatusCodes = []string{"429", "401"}
+
+// hasStatusCode 判断 code 是否作为独立数字出现（前后不是数字）。
+// 覆盖 "429 " / "429:" / "429," / "(429)" / 行尾 "429" 等分隔形态。
+func hasStatusCode(s, code string) bool {
+	start := 0
+	for {
+		i := strings.Index(s[start:], code)
+		if i < 0 {
+			return false
+		}
+		i += start
+		end := i + len(code)
+		beforeOK := i == 0 || !isASCIIDigit(s[i-1])
+		afterOK := end == len(s) || !isASCIIDigit(s[end])
+		if beforeOK && afterOK {
+			return true
+		}
+		start = i + 1
+		if start >= len(s) {
+			return false
+		}
+	}
+}
+
+func isASCIIDigit(b byte) bool { return b >= '0' && b <= '9' }
 
 // completeAfterTurn 是 ACP / print 轮末「有产出 → 终态」的唯一入口。
 //

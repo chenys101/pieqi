@@ -136,6 +136,12 @@ func TestOnTaskFailed_InfraFailureSkipsIssue(t *testing.T) {
 		"agent open: agent: primary new session: Cursor 未登录：请本机执行 agent login，或设置 CURSOR_API_KEY",
 		"agent open: agent: primary new session: Cursor 连接失败（网络不可达/超时）",
 		"create worktree: access denied",
+		// 2026-12-11 实测：配额耗尽被当成测试结论，18 条 AC 全红 + 派了 fix 票 ee7c0763。
+		"agent run: acp: prompt: code -32003: Quota exceeded: 429 您的使用量已超出频率限制，将在 2026-12-11 17:48:07 UTC+8 重置，您也可以切换其他模型继续使用。",
+		// 无 agent run: 前缀、只有正文标记的鉴权失败也要拦住。
+		"acp: prompt: unauthorized: invalid api key",
+		"session start failed: not logged in",
+		"prompt rejected: context length exceeded (max_tokens)",
 	} {
 		t.Run(errMsg[:20], func(t *testing.T) {
 			ts := newTestTaskStore(t)
@@ -162,7 +168,63 @@ func TestOnTaskFailed_InfraFailureSkipsIssue(t *testing.T) {
 			if len(r.Issues) != 0 {
 				t.Fatalf("infra failure must not open issue; got %d: %+v", len(r.Issues), r.Issues)
 			}
+			// fix 票是 OpenIssue 的副作用：Issue 没开，票数必须与失败前一致。
+			if got := len(ts.List()); got != 1 {
+				t.Fatalf("infra failure must not spawn fix ticket; tasks=%d want 1", got)
+			}
 		})
+	}
+}
+
+// isInfraFailure 的判据表：前缀 / 关键词 / 状态码各自单测钉死。
+// 反向用例同样重要——真失败被吞掉会让 test 票永远不派修复票。
+func TestIsInfraFailure(t *testing.T) {
+	infra := []string{
+		// 2026-12-11 实测报文（原样）
+		"agent run: acp: prompt: code -32003: Quota exceeded: 429 您的使用量已超出频率限制，将在 2026-12-11 17:48:07 UTC+8 重置，您也可以切换其他模型继续使用。",
+		// 前缀回归
+		"agent open: agent: primary new session: Cursor 未登录：请本机执行 agent login，或设置 CURSOR_API_KEY",
+		"create worktree: access denied",
+		"自重启后自动接续失败：permission denied",
+		"claude exit: signal: killed",
+		// 关键词兜底（无前缀）
+		"acp: prompt: code -32003: quota exceeded",
+		"upstream returned rate limit error",
+		"http 429 too many requests",
+		"HTTP 401 Unauthorized",
+		"authentication failed: bad token",
+		"agent says: not logged in",
+		"会话失败：请先登录",
+		"request failed: context length exceeded",
+		"model rejected: token limit 200000",
+		"bad request: max_tokens too large",
+		// 状态码分隔形态
+		"error (429)",
+		"status=401,",
+	}
+	for _, msg := range infra {
+		if !isInfraFailure(msg) {
+			t.Errorf("want infra for %q", msg)
+		}
+	}
+
+	notInfra := []string{
+		// 真失败不得被吞
+		"test report: FAIL",
+		"approval unresolved: req-abc",
+		"tool hung without result",
+		"prompt cancelled",
+		"functional check red: expected 200, got 500",
+		"",
+		// 数字包含关系不得误伤
+		"latency 1429 ms",
+		"order id 4290 not found",
+		"port 4010 refused",
+	}
+	for _, msg := range notInfra {
+		if isInfraFailure(msg) {
+			t.Errorf("must not be infra: %q", msg)
+		}
 	}
 }
 
