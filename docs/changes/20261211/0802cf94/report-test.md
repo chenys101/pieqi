@@ -82,7 +82,7 @@ git diff --stat
 
 ## 6. 偏差与观察（不影响结论）
 
-- design §6 给 AC-1.1 的验法写的是 `^TestSplitValidate_NoCitationRejected$`、AC-1.4 写的是 `^TestSplitValidate_OwnershipErrorDistinctFromCitation$`；这两个名字在 TK-01/TK-02 落地后并不存在。两条 AC 的断言实际由既有 `TestValidateSplitProposal_UncoveredAC` 覆盖（前缀断言 + `errors.As` 类型区分），本报告按真实用例取证；未为凑名字新增用例，因为 TK-04 的范围限定为两例夹具测试。建议在后续文档维护中把 design §6 的这两个命令名改成真实用例名，避免后人按名字跑到 `[no tests to run]` 的空绿。
+- design §6 给 AC-1.1 的验法写的是 `^TestSplitValidate_NoCitationRejected$`、AC-1.4 写的是 `^TestSplitValidate_OwnershipErrorDistinctFromCitation$`；这两个名字在 TK-01/TK-02 落地后并不存在。两条 AC 的断言实际由既有 `TestValidateSplitProposal_UncoveredAC` 覆盖（前缀断言 + `errors.As` 类型区分），本报告按真实用例取证；未为凑名字新增用例，因为 TK-04 的范围限定为两例夹具测试。建议在后续文档维护中把 design §6 的这两个命令名改成真实用例名，避免后人按名字跑到 `[no tests to run]` 的空绿。**该建议已执行**：design §6 的 AC-1.1 / AC-1.4 行已改用 `^TestValidateSplitProposal_UncoveredAC$`，并在 AC-1.4 的观察点注明由同一用例后半段覆盖，见 89a2dbd。
 - 全量 `go test ./internal/...` 在 `GOTMPDIR` 指向工作区内时，`internal/core` 的 3 个用例会因 `t.TempDir()` 落在 git 工作区内而误判（非 git 目录、路径分隔符、`sh` 崩溃），`internal/api` 的 2 个用例并发跑时抖动；去掉 `GOTMPDIR` 后 `internal/core` 整包 PASS，`internal/api` 两例单独重跑均 `ok 1.718s`。均为环境/并发问题，与本票改动无关，也不涉及本需求的判据。
 
 总评：PASS
