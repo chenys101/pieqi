@@ -115,7 +115,7 @@ func TestConfirm_SetsIntegrationBranch(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err := rs.Confirm(req.ID, []model.ProposedTaskNode{
-		{TempID: "be", Prompt: "impl", Role: model.RoleBackend, CoversAC: []string{"ac1"}},
+		{TempID: "be", Prompt: "impl", Role: model.RoleTest, CoversAC: []string{"ac1"}},
 	})
 	if err != nil {
 		t.Fatal(err)

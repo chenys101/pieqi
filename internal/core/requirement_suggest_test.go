@@ -149,7 +149,7 @@ func TestIngestBlocked_NoProposal_ThenPutProposalClearsBlock(t *testing.T) {
 		t.Fatalf("%+v", out)
 	}
 	_, err = rs.PutProposal(req.ID, []model.ProposedTaskNode{
-		{TempID: "n1", Prompt: "do", CoversAC: []string{"ac1"}},
+		{TempID: "n1", Prompt: "do", Role: model.RoleTest, CoversAC: []string{"ac1"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -186,7 +186,7 @@ func TestStartSplitSuggest_AndIngest(t *testing.T) {
 	}
 	_, _ = ts.Update(task.ID, func(x *model.Task) bool {
 		x.Status = model.TaskCompleted
-		x.Output = `[{"temp_id":"design","title":"设计","prompt":"写方案","role":"design","covers_ac":["ac1"]}]`
+		x.Output = `[{"temp_id":"design","title":"设计","prompt":"写方案","role":"test","covers_ac":["ac1"]}]`
 		return true
 	})
 	done, _ := ts.Get(task.ID)

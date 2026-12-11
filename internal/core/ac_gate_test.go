@@ -90,12 +90,21 @@ func newGateFixture(t *testing.T, doc string) (*RequirementStore, *model.Require
 }
 
 func gateNodes() []model.ProposedTaskNode {
-	return []model.ProposedTaskNode{{
-		TempID:   "d",
-		Prompt:   "实现导出",
-		Role:     model.RoleFrontend,
-		CoversAC: []string{"AC-1.1"},
-	}}
+	return []model.ProposedTaskNode{
+		{
+			TempID:   "d",
+			Prompt:   "实现导出",
+			Role:     model.RoleFrontend,
+			CoversAC: []string{"AC-1.1"},
+		},
+		{
+			TempID:    "t",
+			Prompt:    "验收导出",
+			Role:      model.RoleTest,
+			DependsOn: []string{"d"},
+			CoversAC:  []string{"AC-1.1"},
+		},
+	}
 }
 
 func TestACGate_AllBlocksValid_Passes(t *testing.T) {
@@ -107,7 +116,7 @@ func TestACGate_AllBlocksValid_Passes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PutProposal: %v", err)
 	}
-	if p == nil || len(p.Nodes) != 1 {
+	if p == nil || len(p.Nodes) != 2 {
 		t.Fatalf("proposal=%+v", p)
 	}
 	if p.ACGateSkipped {

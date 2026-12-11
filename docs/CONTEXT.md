@@ -171,6 +171,8 @@ _Avoid_: Task Graph 作为与 Task 并列的实体名（旧 0014 用语）
 
 **Acceptance Item / AC（验收标准）**:
 Requirement 上的可验收条目。Task 用 `covers_ac` 声明覆盖；Issue 钉同一 AC。
+**引用 vs 负责**：任意角色的票在 `covers_ac` 里写一条 AC，只表达「本票与该 AC 有关」的改动/关联范围，不产生验收责任。
+验收责任只认 `role=test` 的票；拆票闸门据此拆成「引用 / 负责」两道判据，落地见 `internal/core/split_validate.go` 的 `checkACOwnership`（与 `checkACCoverage` 并列，引用先于负责、缺负责即 fail-closed 拒绝），实现票照常可引用 AC。
 _Avoid_: 需求点, 功能点
 
 **Issue（问题单）**:
