@@ -166,10 +166,10 @@ add at least one role=test ticket whose covers_ac includes the ACs above; implem
 
 | AC | 落点（代码/分支） | 验法（命令） | 观察点 |
 |---|---|---|---|
-| AC-1.1 | `checkACCoverage` 的引用缺失分支保持原样 | `go test ./internal/core -run '^TestSplitValidate_NoCitationRejected$' -count=1` | 退出码 0；错误以 `uncovered acceptance:` 开头且含该 AC |
+| AC-1.1 | `checkACCoverage` 的引用缺失分支保持原样 | `go test ./internal/core -run '^TestValidateSplitProposal_UncoveredAC$' -count=1` | 退出码 0；错误以 `uncovered acceptance:` 开头且含该 AC |
 | AC-1.2 | `checkACOwnership` 缺失集合 | `go test ./internal/core -run '^TestSplitValidate_SevenOfFifteenOwnedRejected$' -count=1` | 退出码 0；`Missing` 为 8 条指定 id |
 | AC-1.3 | 同上（正向） | `go test ./internal/core -run '^TestSplitValidate_SevenOfFifteenOwnedPassesAfterTestNode$' -count=1` | 补 test 节点后 `err == nil` |
-| AC-1.4 | `ErrAcceptanceOwnership` 类型 + 前缀差异 | `go test ./internal/core -run '^TestSplitValidate_OwnershipErrorDistinctFromCitation$' -count=1` | 两错误 `errors.As` 结果不同、前缀不同 |
+| AC-1.4 | `ErrAcceptanceOwnership` 类型 + 前缀差异 | `go test ./internal/core -run '^TestValidateSplitProposal_UncoveredAC$' -count=1` | 同上用例后半段：`errors.As` 命中 `*ErrAcceptanceOwnership`，且前缀不是 `uncovered acceptance:`（两类错误可区分） |
 | AC-1.5 | `need` 排序 + `Missing` 全量 | `go test ./internal/core -run '^TestSplitValidate_MissingListCompleteAndStable$' -count=1` | 15 条全量、升序、两次结果深比较相等 |
 | AC-2.1 | `collectACCoverage` 白名单（design/review/fix） | `go test ./internal/core -run '^TestSplitValidate_NonTestRolesDoNotOwn$' -count=1` | 三张非 test 票引用仍被拒 |
 | AC-2.2 | 白名单对空串的判定 | `go test ./internal/core -run '^TestSplitValidate_EmptyRoleDoesNotOwn$' -count=1` | `Role:""` 引用仍被拒 |
