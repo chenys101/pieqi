@@ -238,9 +238,20 @@ func TestResumeInterruptedWithInitiator_OnlyInitiatorGetsSpecialPrompt(t *testin
 // TestJournalPath_IsUnderDataRoot 交接单必须落在数据目录下（~/.pieqi），
 // 而不是工作区 —— 它的读者是**新进程**，而新进程的 cwd 是 <dataRoot>/bin。
 func TestJournalPath_IsUnderDataRoot(t *testing.T) {
-	dir := t.TempDir()
+	// 显式给一个自己的数据根，不借用 t.TempDir()：
+	//   - 沙箱会把 TMP 指进仓库，GOTMPDIR 还可能写成相对/正斜杠形态；
+	//   - 真正要验的是 "journalPath 落在给定 dataRoot 下"，与临时目录落点无关。
+	// 路径先 Clean：journalPath 内部走 filepath.Join，输出是规范化的分隔符；
+	// 拿未规范化的原始串比对，测的就是 TMP 的写法而不是被测函数。
+	dir, err := os.MkdirTemp(testTempBase(t), "journal-root-*")
+	if err != nil {
+		t.Skipf("无法创建数据根（环境限制）：%v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir = filepath.Clean(dir)
+
 	p := journalPath(dir)
-	if filepath.Dir(p) != dir {
+	if got := filepath.Dir(p); got != dir {
 		t.Fatalf("journalPath=%q, want 位于 %q 下", p, dir)
 	}
 	if _, err := os.Stat(p); !os.IsNotExist(err) {

@@ -78,7 +78,14 @@ func TestAPI_CreateAndListTasks(t *testing.T) {
 	_, store, r := setupAPITest(t)
 
 	// create：project_path 必须是真实存在的目录（createTask 会 os.Stat）
-	repoDir := t.TempDir()
+	//
+	// 目录用 apiTestTempDir（build/ 下）而不是 t.TempDir()：沙箱/GOTMPDIR 不可用时
+	// t.TempDir 直接 t.Fatal，这里没有"环境不满足"的表达空间。
+	//
+	// 断言口径必须与产品一致：createTask 在边界做 filepath.Abs + Clean
+	// （tasks.go:211），所以回包是**规范化**路径；拿原始输入去比，GOTMPDIR 带
+	// 正斜杠时必红 —— 那是断言写错，产品对分隔符是健壮的（Abs/Clean 两者都吃）。
+	repoDir := filepath.Clean(apiTestTempDir(t))
 	body, _ := json.Marshal(createTaskReq{ProjectPath: repoDir, Prompt: "fix bug"})
 	w := httptest.NewRecorder()
 	req, _ := http.NewRequest("POST", "/api/tasks", bytes.NewReader(body))

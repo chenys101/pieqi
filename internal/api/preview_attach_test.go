@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -57,15 +58,28 @@ func TestAttachPreviewURL(t *testing.T) {
 // 覆盖命令用 node 一行 HTTP server 监听 $PORT（framework=node → env 注入 PORT）。
 func setupAttachTest(t *testing.T) (*Server, *core.TaskStore, *gin.Engine, *model.Task) {
 	t.Helper()
+	// preview 把 dev server 日志写到 $PIEQI_HOME（默认 ~/.pieqi）。两件事：
+	//   1) 测试不该往用户真实数据目录里丢 preview-*.log；
+	//   2) 沙箱/低完整性进程对 ~/.pieqi 的写入会被拒（Access is denied），
+	//      preview 直接 state=error，表面症状是"15s 起不来"——2026-12-11 实测根因，
+	//      与 preview 逻辑无关。指到测试自己的可写目录即可，不需要 skip。
+	t.Setenv("PIEQI_HOME", apiTestTempDir(t))
+
+	// 前提：PATH 里有 node —— 下面的 docs/preview.json 覆盖命令就是 node 单行服务。
+	// 缺 node 是环境不满足，不是产品缺陷。
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skipf("前提不成立：PATH 中没有 node（preview 覆盖命令依赖它）：%v", err)
+	}
+
 	gin.SetMode(gin.TestMode)
-	store := openTaskStore(t, t.TempDir())
+	store := openTaskStore(t, apiTestTempDir(t))
 	bus := core.NewEventBus()
 	hooks := core.NewHookService(0)
-	wm := core.NewWorktreeManager(zap.NewNop(), t.TempDir())
+	wm := core.NewWorktreeManager(zap.NewNop(), apiTestTempDir(t))
 	runner := core.NewTaskRunner(zap.NewNop(), store, wm, bus, hooks, "", "bypassPermissions", false, "", 0, nil, 0, 0)
 
 	// worktree：docs/preview.json 覆盖 → node 单行 server
-	wt := t.TempDir()
+	wt := apiTestTempDir(t)
 	override := `{"framework":"node","command":["node","-e","require('http').createServer((q,s)=>s.end('ok')).listen(process.env.PORT)"],"port":0,"cwd":""}`
 	if err := os.MkdirAll(filepath.Join(wt, "docs"), 0755); err != nil {
 		t.Fatal(err)
@@ -79,8 +93,8 @@ func setupAttachTest(t *testing.T) (*Server, *core.TaskStore, *gin.Engine, *mode
 	}
 
 	srv := NewServer(&config.Config{}, store, runner, hooks, bus, nil, nil)
-	srv.SetFeedback(core.NewFeedbackStore(zap.NewNop(), t.TempDir()), core.NewPreviewManager(zap.NewNop()))
-	srv.SetCheckRunner(core.NewCheckRunner(zap.NewNop(), t.TempDir()))
+	srv.SetFeedback(core.NewFeedbackStore(zap.NewNop(), apiTestTempDir(t)), core.NewPreviewManager(zap.NewNop()))
+	srv.SetCheckRunner(core.NewCheckRunner(zap.NewNop(), apiTestTempDir(t)))
 
 	// 隧道：fake cloudflared（复用 tunnel_test 的桩）
 	svc := newAuthSvcForTest(t)
@@ -97,6 +111,11 @@ func setupAttachTest(t *testing.T) (*Server, *core.TaskStore, *gin.Engine, *mode
 }
 
 // waitPreviewRunning 轮询 preview 状态直到 running（node 启动 ~百毫秒）。
+//
+// 超时**不**跳过：setupAttachTest 已把 PIEQI_HOME 指到测试自己的可写目录、
+// 并确认 PATH 里有 node —— 造成「15s 起不来」的两类环境原因都被排除了
+// （日志目录不可写、命令不存在），此时起不来就是产品问题，要看见它。
+// 失败时把最后的 state 与 dev server 日志尾带出来，省掉二次复现。
 func waitPreviewRunning(t *testing.T, srv *Server, task *model.Task) {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
@@ -106,7 +125,11 @@ func waitPreviewRunning(t *testing.T, srv *Server, task *model.Task) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	t.Fatal("preview not running within 15s")
+	st := srv.preview.Status(task)
+	logPath := filepath.Join(os.Getenv("PIEQI_HOME"), "preview-"+task.ID+".log")
+	logTail, _ := os.ReadFile(logPath)
+	t.Fatalf("preview not running within 15s: state=%q framework=%q port=%d log=%q",
+		st.State, st.Framework, st.Port, string(logTail))
 }
 
 func TestAPI_P1_PreviewAttach(t *testing.T) {

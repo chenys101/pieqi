@@ -17,7 +17,7 @@ import (
 
 func newAuthSvcForTest(t *testing.T) *auth.Service {
 	t.Helper()
-	bindings, err := auth.NewBindingStore(filepath.Join(t.TempDir(), "b.json"))
+	bindings, err := auth.NewBindingStore(filepath.Join(apiTestTempDir(t), "b.json"))
 	if err != nil {
 		t.Fatalf("binding store: %v", err)
 	}

@@ -20,7 +20,8 @@ import (
 
 func fakeCFForAPITest(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
+	// build/ 下（apiTestTempDir）而不是 t.TempDir：沙箱不可用 TMP 时后者会 t.Fatal。
+	dir := apiTestTempDir(t)
 	url := "https://api-test.trycloudflare.com"
 	if runtime.GOOS == "windows" {
 		p := filepath.Join(dir, "cf.bat")

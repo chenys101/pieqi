@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -402,7 +403,30 @@ func TestCaptureBaseline_HugeTreeDoesNotHang(t *testing.T) {
 }
 
 func TestCaptureBaseline_NonGitWorktree(t *testing.T) {
-	wt := t.TempDir() // 普通目录，非 git 仓库
+	// 前提：一个**不在任何 git 仓库里**的目录。
+	// 用 os.MkdirTemp 而非 t.TempDir：TMP/GOTMPDIR 不可用时 t.TempDir 直接 t.Fatal，
+	// 那样「前提不成立」只会伪装成失败；这里要把它如实报成 skip。
+	// 基址也取 GOTMPDIR：Go 1.27 的 testing.TempDir 就是这么选基址的
+	// （$GOROOT/src/testing/testing.go 的 makeTempDir），跟随它才能让诊断对上号。
+	tmpBase := os.Getenv("GOTMPDIR")
+	wt, err := os.MkdirTemp(tmpBase, "pieqi-nongit-*")
+	if err != nil {
+		t.Skipf("前提不成立：建不了临时目录（GOTMPDIR=%q TMP=%q）：%v", tmpBase, os.TempDir(), err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(wt) })
+
+	// 沙箱/GOTMPDIR 把临时目录指进 pieqi 仓库时，git 会向上找到 pieqi 的 .git，
+	// 「非 git 工作区」就构造不出来了。先取证再决定，别让断言替环境背锅。
+	rev := exec.Command("git", "rev-parse", "--show-toplevel")
+	rev.Dir = wt
+	revOut, revErr := rev.CombinedOutput()
+	if revErr == nil {
+		t.Skipf("前提不成立：临时目录落在 git 仓库内（GOTMPDIR=%q）。\n"+
+			"  实际路径            = %q\n"+
+			"  git rev-parse 顶层  = %q\n"+
+			"  提示：让 GOTMPDIR 指向仓库外即可恢复本用例", tmpBase, wt, strings.TrimSpace(string(revOut)))
+	}
+
 	for _, dir := range []string{"src", "node_modules", "dist"} {
 		if err := os.MkdirAll(filepath.Join(wt, dir), 0755); err != nil {
 			t.Fatal(err)
