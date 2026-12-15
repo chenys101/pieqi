@@ -1,0 +1,254 @@
+package sandbox
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+)
+
+// M2-9：TaskFilesystem 是某一任务 Attempt 的 Filesystem Service 绑定。
+//
+// 把 (LeasePlan, TaskID, Attempt) 与同句柄 FilesystemService 绑定为一个最小写面：
+//   - 所有操作都必须从显式 LeasePlan 中选出覆盖目标的租约（按 operation + path 包含关系）；
+//   - 无匹配租约/无服务/无 taskID 一律 fail-closed（返回结构化 *FsRejection）；
+//   - 不自带任何裸 os 写路径；写入统一经 FilesystemService 的同句柄校验与句柄写。
+//
+// 非沙箱路径不构造本对象（核心/agent 保持原行为）；沙箱任务缺 provider 时调用方
+// 也必须 fail-closed，绝不回退到裸写。
+
+// TaskFilesystemOptions 构造 TaskFilesystem 的输入。
+type TaskFilesystemOptions struct {
+	Service                FilesystemService
+	Plan                   LeasePlan
+	TaskID                 string
+	Attempt                int
+	BaseDir                string
+	AuthorizedReparsePaths []string
+	Forbidden              *ForbiddenSet
+}
+
+// TaskFilesystem 绑定某一任务 Attempt 的 Filesystem Service 写入口。
+type TaskFilesystem struct {
+	service   FilesystemService
+	plan      LeasePlan
+	taskID    string
+	attempt   int
+	baseDir   string
+	reparse   []string
+	forbidden *ForbiddenSet
+}
+
+// NewTaskFilesystem 构造 TaskFilesystem（不执行 I/O；具体操作逐次校验，缺服务 fail-closed）。
+func NewTaskFilesystem(opts TaskFilesystemOptions) *TaskFilesystem {
+	attempt := opts.Attempt
+	if attempt <= 0 {
+		attempt = 1
+	}
+	return &TaskFilesystem{
+		service:   opts.Service,
+		plan:      opts.Plan,
+		taskID:    strings.TrimSpace(opts.TaskID),
+		attempt:   attempt,
+		baseDir:   strings.TrimSpace(opts.BaseDir),
+		reparse:   append([]string(nil), opts.AuthorizedReparsePaths...),
+		forbidden: opts.Forbidden,
+	}
+}
+
+func rejectionForTaskFS(code, target string, op Operation, detail string) *FsRejection {
+	if code == "" {
+		code = FsCodeInvalidRequest
+	}
+	return &FsRejection{
+		Code:          code,
+		RequestedPath: target,
+		Operation:     op,
+		Detail:        detail,
+	}
+}
+
+func (tf *TaskFilesystem) options() ResolveOptions {
+	if tf == nil {
+		return ResolveOptions{}
+	}
+	return ResolveOptions{BaseDir: tf.baseDir, AuthorizedReparsePaths: tf.reparse}
+}
+
+func (tf *TaskFilesystem) resolve(target string, op Operation) (ResolveResult, *FsRejection) {
+	p := strings.TrimSpace(target)
+	if p == "" {
+		return ResolveResult{}, rejectionForTaskFS(FsCodeInvalidRequest, target, op, "requested path is required")
+	}
+	res, err := ResolvePath(p, tf.options())
+	if err != nil {
+		code := ReasonCode(err)
+		if code == "" {
+			code = FsCodeInvalidRequest
+		}
+		return ResolveResult{}, &FsRejection{
+			Code:          code,
+			RequestedPath: p,
+			Operation:     op,
+			Detail:        err.Error(),
+			Err:           err,
+		}
+	}
+	return res, nil
+}
+
+// requestFor 解析目标路径并从 LeasePlan 选择覆盖该目标的最具体租约。
+func (tf *TaskFilesystem) requestFor(target string, op Operation) (ValidateWriteRequest, *FsRejection) {
+	if tf == nil {
+		return ValidateWriteRequest{}, rejectionForTaskFS(FsCodeInvalidRequest, target, op, "nil task filesystem")
+	}
+	if tf.service == nil {
+		return ValidateWriteRequest{}, rejectionForTaskFS(FsCodeInvalidRequest, target, op, "filesystem service is required")
+	}
+	if tf.taskID == "" {
+		return ValidateWriteRequest{}, rejectionForTaskFS(FsCodeInvalidRequest, target, op, "task id is required")
+	}
+	if _, ok := accessForOperation(op); !ok {
+		return ValidateWriteRequest{}, rejectionForTaskFS(FsCodeOperationNotAllowed, target, op,
+			fmt.Sprintf("unsupported operation %q", op))
+	}
+	targetRes, rej := tf.resolve(target, op)
+	if rej != nil {
+		return ValidateWriteRequest{}, rej
+	}
+	var best *LeaseGrant
+	bestLen := -1
+	anyMatchingOp := false
+	for i := range tf.plan.Grants {
+		g := tf.plan.Grants[i]
+		if strings.TrimSpace(g.LeaseID) == "" || !isPathResource(g.Resource) {
+			continue
+		}
+		if g.Operation != op {
+			continue
+		}
+		if strings.TrimSpace(g.TaskID) != tf.taskID || normalizedAttempt(g.Attempt) != tf.attempt {
+			continue
+		}
+		anyMatchingOp = true
+		grantRes, gerr := ResolvePath(strings.TrimSpace(g.Resource.Value), tf.options())
+		if gerr != nil {
+			continue
+		}
+		if !pathWithin(targetRes.CanonicalPath, grantRes.CanonicalPath) {
+			continue
+		}
+		if len(grantRes.CanonicalPath) > bestLen {
+			bestLen = len(grantRes.CanonicalPath)
+			gcopy := g
+			best = &gcopy
+		}
+	}
+	if best == nil {
+		code := FsCodeLeaseNotFound
+		if anyMatchingOp {
+			code = FsCodeOutOfLease
+		}
+		return ValidateWriteRequest{}, rejectionForTaskFS(code, targetRes.AbsolutePath, op,
+			fmt.Sprintf("no LeasePlan grant allows %q on %q", op, targetRes.CanonicalPath))
+	}
+	req := ValidateWriteRequest{
+		Plan:                   tf.plan,
+		LeaseID:                best.LeaseID,
+		Operation:              op,
+		RequestedPath:          targetRes.AbsolutePath,
+		TaskID:                 tf.taskID,
+		Attempt:                tf.attempt,
+		Principal:              AttemptPrincipal(tf.taskID, tf.attempt),
+		BaseDir:                tf.baseDir,
+		AuthorizedReparsePaths: tf.reparse,
+		Forbidden:              tf.forbidden,
+	}
+	return req, nil
+}
+
+// EnsureDir 通过 Filesystem Service 校验并创建目录（同句柄语义）。
+func (tf *TaskFilesystem) EnsureDir(ctx context.Context, dir string) error {
+	req, rej := tf.requestFor(dir, OperationWrite)
+	if rej != nil {
+		return rej
+	}
+	if rej := tf.service.EnsureDir(ctx, req); rej != nil {
+		return rej
+	}
+	return nil
+}
+
+// WriteFile 通过 Filesystem Service 写入文件（必要时先经 EnsureDir 创建父目录），
+// 返回校验后的 canonical 路径。
+func (tf *TaskFilesystem) WriteFile(ctx context.Context, target string, content []byte) (string, error) {
+	req, rej := tf.requestFor(target, OperationWrite)
+	if rej != nil {
+		return "", rej
+	}
+	parent := filepath.Dir(req.RequestedPath)
+	if sameResolvedPath(parent, req.RequestedPath) {
+		return "", rejectionForTaskFS(FsCodeInvalidRequest, target, OperationWrite, "target has no parent directory")
+	}
+	preq, prej := tf.requestFor(parent, OperationWrite)
+	if prej != nil {
+		return "", prej
+	}
+	if rej := tf.service.EnsureDir(ctx, preq); rej != nil {
+		return "", rej
+	}
+	canonical, rej := tf.service.PutFile(ctx, req, content)
+	if rej != nil {
+		return "", rej
+	}
+	if canonical == "" {
+		canonical = req.RequestedPath
+	}
+	return canonical, nil
+}
+
+// Delete 通过 Filesystem Service 删除文件（同句柄校验父目录与目标句柄）。
+func (tf *TaskFilesystem) Delete(ctx context.Context, target string) error {
+	req, rej := tf.requestFor(target, OperationDelete)
+	if rej != nil {
+		return rej
+	}
+	if rej := tf.service.Delete(ctx, req); rej != nil {
+		return rej
+	}
+	return nil
+}
+
+// Rename 通过 Filesystem Service 移动文件（同时校验源与目标父目录句柄）。
+func (tf *TaskFilesystem) Rename(ctx context.Context, src, dst string) error {
+	req, rej := tf.requestFor(src, OperationMove)
+	if rej != nil {
+		return rej
+	}
+	dstRes, rej := tf.resolve(dst, OperationMove)
+	if rej != nil {
+		return rej
+	}
+	if rej := tf.service.Rename(ctx, req, dstRes.AbsolutePath); rej != nil {
+		return rej
+	}
+	return nil
+}
+
+// FsRejectionCode 提取错误中的结构化拒绝码（兼容 ReasonError）。
+func FsRejectionCode(err error) string {
+	if err == nil {
+		return ""
+	}
+	var rej *FsRejection
+	if errors.As(err, &rej) {
+		return rej.Code
+	}
+	return ReasonCode(err)
+}
+
+// IsFsRejectionCode 判断错误是否为指定拒绝码。
+func IsFsRejectionCode(err error, code string) bool {
+	return code != "" && FsRejectionCode(err) == code
+}

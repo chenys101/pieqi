@@ -69,6 +69,9 @@ type TaskRunner struct {
 	// nil = 未接线（测试/旧部署），捕获钩子全部 no-op。
 	feedback *FeedbackStore
 
+	// sandboxFS 沙箱任务 Filesystem Service 提供者（M2-9）；nil = 沙箱任务写入口 fail-closed。
+	sandboxFS sandboxFSProvider
+
 	// requirements 协作平面回流钩子（Fix→重验→Resolve）；nil = 短路径 / 未接线。
 	requirements *RequirementStore
 
@@ -1482,6 +1485,11 @@ func (tr *TaskRunner) ensureACPSession(ctx context.Context, task *model.Task, re
 		Cwd: task.WorktreePath, ResumeFrom: resumeFrom, Agent: task.Agent,
 		TaskID: task.ID, Model: task.Model, Mode: task.Mode,
 		Sandbox: task.IsSandbox(), SandboxEnv: sandboxEnv,
+	}
+	// M2-9a/9d：沙箱任务注入 Filesystem Service 适配器；缺 provider 时 nil，
+	// ACP 宿主代写 fail-closed（不回退 M0-5 裸写或宿主 home）。
+	if fs := tr.sandboxFilesystem(task); fs != nil {
+		cfg.SandboxFS = sandboxFileSystemAdapter{fs: fs}
 	}
 	if resumeFrom != "" {
 		tr.logger.Debug("agent session open (resume)",

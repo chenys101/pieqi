@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -99,6 +100,14 @@ type FsRejection struct {
 	Err           error     `json:"-"`
 }
 
+// ReasonCode 实现统一原因码提取（ReasonCode(err)）。
+func (r *FsRejection) ReasonCode() string {
+	if r == nil {
+		return ""
+	}
+	return r.Code
+}
+
 func (r *FsRejection) Error() string {
 	if r == nil {
 		return ""
@@ -124,9 +133,14 @@ func (r *FsRejection) Unwrap() error {
 type FilesystemService interface {
 	ValidateWrite(ctx context.Context, req ValidateWriteRequest) (*ValidatedWrite, *FsRejection)
 	WriteFile(ctx context.Context, req ValidateWriteRequest, content []byte) *FsRejection
+	// PutFile 经同句柄校验写入：目标已存在走 ValidateWrite，不存在走 CreateFile(父句柄)；
+	// 返回校验后的 canonical 路径。M2-9：宿主写入口统一走这里，不接受裸路径写。
+	PutFile(ctx context.Context, req ValidateWriteRequest, content []byte) (string, *FsRejection)
 	CreateFile(ctx context.Context, req ValidateWriteRequest) (*ValidatedWrite, *FsRejection)
 	Delete(ctx context.Context, req ValidateWriteRequest) *FsRejection
 	Rename(ctx context.Context, req ValidateWriteRequest, destinationPath string) *FsRejection
+	// EnsureDir 经父目录句柄逐级创建/校验目录（MkdirAll 的同句柄语义；不暴露任意路径写 API）。
+	EnsureDir(ctx context.Context, req ValidateWriteRequest) *FsRejection
 }
 
 type sameHandleFS struct{}
@@ -480,6 +494,150 @@ func (s *sameHandleFS) WriteFile(ctx context.Context, req ValidateWriteRequest, 
 	defer func() { _ = v.Close() }()
 	if err := v.handle.platformWrite(content); err != nil {
 		return rejectionFromHandleErr(req, v.LeaseID, FsCodeIOError, "write via validated handle failed", err)
+	}
+	return nil
+}
+
+// PutFile 校验并写入文件：已存在 → ValidateWrite + 同句柄 Write；不存在 → 父句柄 CreateFile +
+// 同句柄 Write。返回校验后的 canonical 路径。
+func (s *sameHandleFS) PutFile(ctx context.Context, req ValidateWriteRequest, content []byte) (string, *FsRejection) {
+	if req.Operation != OperationWrite {
+		return "", newFsRejection(FsCodeOperationNotAllowed, req,
+			fmt.Sprintf("PutFile requires operation %q, got %q", OperationWrite, req.Operation), nil)
+	}
+	if err := ctxErr(ctx); err != nil {
+		return "", rejectionFromErr(req, req.LeaseID, FsCodeIOError, err)
+	}
+	v, rej := s.ValidateWrite(ctx, req)
+	if rej == nil {
+		canonical := v.CanonicalPath
+		if err := v.Write(content); err != nil {
+			_ = v.Close()
+			return "", rejectionFromHandleErr(req, v.LeaseID, FsCodeIOError, "write via validated handle failed", err)
+		}
+		if err := v.Close(); err != nil {
+			return "", rejectionFromHandleErr(req, v.LeaseID, FsCodeIOError, "close validated handle failed", err)
+		}
+		return canonical, nil
+	}
+	if rej.Code != FsCodeNotFound {
+		return "", rej
+	}
+	cv, crej := s.CreateFile(ctx, req)
+	if crej != nil {
+		return "", crej
+	}
+	canonical := cv.CanonicalPath
+	if err := cv.Write(content); err != nil {
+		_ = cv.Close()
+		return "", rejectionFromHandleErr(req, cv.LeaseID, FsCodeIOError, "write created handle failed", err)
+	}
+	if err := cv.Close(); err != nil {
+		return "", rejectionFromHandleErr(req, cv.LeaseID, FsCodeIOError, "close created handle failed", err)
+	}
+	return canonical, nil
+}
+
+// EnsureDir 校验/创建目录：目标已存在则校验目录句柄（不跟随 reparse）；不存在则从租约内
+// 最近存在祖先句柄起逐级创建子目录句柄并校验身份/最终路径；任一步失败 fail-closed。
+func (s *sameHandleFS) EnsureDir(ctx context.Context, req ValidateWriteRequest) *FsRejection {
+	if req.Operation != OperationWrite {
+		return newFsRejection(FsCodeOperationNotAllowed, req,
+			fmt.Sprintf("EnsureDir requires operation %q, got %q", OperationWrite, req.Operation), nil)
+	}
+	if err := ctxErr(ctx); err != nil {
+		return rejectionFromErr(req, req.LeaseID, FsCodeIOError, err)
+	}
+	wc, rej := prepareWriteContext(req)
+	if rej != nil {
+		return rej
+	}
+	targetRes, rej := resolveTargetWithinLease(wc, req.RequestedPath)
+	if rej != nil {
+		return rej
+	}
+	if targetRes.Exists {
+		h, err := platformOpenExisting(targetRes.AbsolutePath, fsAccessDir, true)
+		if err != nil {
+			return rejectionFromHandleErr(req, wc.grant.LeaseID, FsCodeIOError, "open directory handle failed", err)
+		}
+		v, rej := validateOpenedHandle(h, targetRes, req, wc.grant.LeaseID)
+		if rej != nil {
+			return rej
+		}
+		isDir, derr := v.handle.platformIsDir()
+		if derr != nil {
+			_ = v.Close()
+			return rejectionFromHandleErr(req, wc.grant.LeaseID, FsCodeIOError, "query directory handle type failed", derr)
+		}
+		if cerr := v.Close(); cerr != nil {
+			return rejectionFromHandleErr(req, wc.grant.LeaseID, FsCodeIOError, "close directory handle failed", cerr)
+		}
+		if !isDir {
+			return newFsRejection(FsCodeInvalidRequest, req,
+				fmt.Sprintf("target is not a directory: %q", targetRes.CanonicalPath), nil)
+		}
+		return nil
+	}
+	abs := filepath.Clean(targetRes.AbsolutePath)
+	var missing []string
+	cur := abs
+	for {
+		if _, err := os.Stat(cur); err == nil {
+			break
+		} else if !os.IsNotExist(err) {
+			return rejectionFromHandleErr(req, wc.grant.LeaseID, FsCodeIOError, "stat nearest ancestor failed", err)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return newFsRejection(FsCodeNotFound, req, fmt.Sprintf("no existing ancestor for %q", abs), nil)
+		}
+		missing = append([]string{filepath.Base(cur)}, missing...)
+		cur = parent
+	}
+	parentHandle, parentRes, rej := validateParentDirHandle(wc, cur)
+	if rej != nil {
+		return rej
+	}
+	curCanon := parentRes.CanonicalPath
+	for _, name := range missing {
+		if !validSingleChildName(name) {
+			_ = parentHandle.Close()
+			return newFsRejection(FsCodeInvalidRequest, req, fmt.Sprintf("invalid directory child name %q", name), nil)
+		}
+		child, err := platformCreateDirChild(parentHandle, name)
+		if err != nil {
+			_ = parentHandle.Close()
+			return rejectionFromHandleErr(req, wc.grant.LeaseID, FsCodeIOError, "create child directory via parent handle failed", err)
+		}
+		expected := ResolveResult{CanonicalPath: filepath.Join(curCanon, name)}
+		if rej := validateOpenTargetHandle(child, expected, req, wc.grant.LeaseID); rej != nil {
+			_ = child.Close()
+			_ = parentHandle.Close()
+			return rej
+		}
+		isDir, derr := child.platformIsDir()
+		if derr != nil {
+			_ = child.Close()
+			_ = parentHandle.Close()
+			return rejectionFromHandleErr(req, wc.grant.LeaseID, FsCodeIOError, "query created directory handle type failed", derr)
+		}
+		if !isDir {
+			_ = child.Close()
+			_ = parentHandle.Close()
+			return newFsRejection(FsCodeInvalidRequest, req, "created child is not a directory", nil)
+		}
+		_ = parentHandle.Close()
+		parentHandle = child
+		curCanon = expected.CanonicalPath
+	}
+	if !sameResolvedPath(curCanon, targetRes.CanonicalPath) {
+		_ = parentHandle.Close()
+		return newFsRejection(FsCodeIdentityMismatch, req,
+			fmt.Sprintf("created directory path %q != resolved target %q", curCanon, targetRes.CanonicalPath), nil)
+	}
+	if err := parentHandle.Close(); err != nil {
+		return rejectionFromHandleErr(req, wc.grant.LeaseID, FsCodeIOError, "close created directory handle failed", err)
 	}
 	return nil
 }

@@ -15,6 +15,10 @@ func platformOpenChild(*fsHandle, string, fsAccessLevel, bool) (*fsHandle, error
 	return nil, errFsUnsupported
 }
 
+func platformCreateDirChild(*fsHandle, string) (*fsHandle, error) {
+	return nil, errFsUnsupported
+}
+
 func (h *fsHandle) platformFinalPath() (string, error) { return "", errFsUnsupported }
 
 func (h *fsHandle) platformIdentity() (FileIdentity, error) { return FileIdentity{}, errFsUnsupported }

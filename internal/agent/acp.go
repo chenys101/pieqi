@@ -86,8 +86,11 @@ type ACPAgent struct {
 	workDir string
 
 	// fsGuard 是会话 FS 代读/代写的临时路径防线（M0-5）；nil = 默认 realFsPathGuard。
-	// M2 接入 fs-helper 时经 SetFsPathGuard 替换。
+	// M2-9：沙箱模式仍用其做路径形态/兜底校验，但最终写入必须经 sandboxFS（同句柄服务）。
 	fsGuard FsPathGuard
+
+	// sandboxFS 沙箱模式宿主代写服务（M2-9a/9d）；nil 且 sandbox=true 时写入 fail-closed。
+	sandboxFS SandboxFileSystem
 
 	// binPath 是实际 exec 的路径：由 cmdName 经 spawnNameResolver 解析而来
 	// （裸名补查常见安装落点，见 resolveSpawnName）。解析不到时等于 cmdName，
@@ -724,8 +727,10 @@ func (a *ACPAgent) NewSession(ctx context.Context, cfg SessionConfig) (string, e
 	a.sandbox = cfg.Sandbox
 	if cfg.Sandbox {
 		a.sandboxEnv = append([]string(nil), cfg.SandboxEnv...)
+		a.sandboxFS = cfg.SandboxFS
 	} else {
 		a.sandboxEnv = nil
+		a.sandboxFS = nil
 	}
 	// M2-10：沙箱模式仅允许 stdio MCP；http/sse 过滤并记录原因（非沙箱保持现状）。
 	mcpFilter := FilterMCPServersForSandbox(cfg.MCP, cfg.Sandbox)
@@ -2375,12 +2380,34 @@ func (a *ACPAgent) ReadTextFile(ctx context.Context, params acp.ReadTextFileRequ
 // 落盘前按原文件行尾风格还原（见 restoreLineEndings）：读侧把 CRLF 折成 LF 给 agent，
 // 写侧必须折回去，否则一次 Edit 就把整文件行尾翻成 LF。
 func (a *ACPAgent) WriteTextFile(ctx context.Context, params acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
-	_ = ctx
-	// M0-5 临时防线：路径真实目标校验 + 建目录后二次校验，入口抽象为可替换
-	// FsPathGuard（M2 fs-helper 接入预留）。不关闭 G7。
-	path, err := a.fsPathGuard().WriteTextFile(a.workDir, a.fsExtraRoots(), params.Path, params.Content)
-	if err != nil {
-		return acp.WriteTextFileResponse{}, toACPFileError(err)
+	path := ""
+	if a.sandbox {
+		// M2-9a：沙箱任务宿主代写以 Filesystem Service 为准（ValidateWrite → 同句柄写入）。
+		// M0-5 FsPathGuard 保留为路径形态/兜底校验（只做 ResolvePath，不落盘）。
+		if a.sandboxFS == nil {
+			return acp.WriteTextFileResponse{}, toACPFileError(errors.New(
+				"sandbox mode requires filesystem service for write_text_file"))
+		}
+		resolved, err := a.fsPathGuard().ResolvePath(a.workDir, a.fsExtraRoots(), params.Path)
+		if err != nil {
+			return acp.WriteTextFileResponse{}, toACPFileError(err)
+		}
+		body := restoreLineEndings(resolved, params.Content)
+		canonical, err := a.sandboxFS.WriteTextFile(ctx, resolved, []byte(body))
+		if err != nil {
+			return acp.WriteTextFileResponse{}, toACPFileError(fmt.Errorf("sandbox write %s: %w", resolved, err))
+		}
+		path = canonical
+		if path == "" {
+			path = resolved
+		}
+	} else {
+		// 非沙箱保持原行为：M0-5 路径校验 + 应用内写盘（写/建目录都不变）。
+		var err error
+		path, err = a.fsPathGuard().WriteTextFile(a.workDir, a.fsExtraRoots(), params.Path, params.Content)
+		if err != nil {
+			return acp.WriteTextFileResponse{}, toACPFileError(err)
+		}
 	}
 	a.logger.Debug("acp writeTextFile",
 		zap.String("path", path),

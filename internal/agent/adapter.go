@@ -145,6 +145,9 @@ type SessionConfig struct {
 	Sandbox bool
 	// SandboxEnv 沙箱模式的完整子进程环境（仅 Sandbox=true 时使用）。
 	SandboxEnv []string
+	// SandboxFS 沙箱模式宿主代写服务（M2-9a/9d）；core/main 用 sandbox.TaskFilesystem 适配。
+	// Sandbox=true 且 nil 时 WriteTextFile 等宿主代写 fail-closed（不回退裸写）。
+	SandboxFS SandboxFileSystem
 }
 
 // UsageInfo 一次上下文用量上报（映射 ACP 的 SessionUsageUpdate）。

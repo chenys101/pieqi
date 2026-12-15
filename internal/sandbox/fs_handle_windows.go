@@ -98,6 +98,39 @@ func platformOpenChild(parent *fsHandle, name string, access fsAccessLevel, crea
 	return &fsHandle{h: h}, nil
 }
 
+// platformCreateDirChild 以父目录句柄为根用 NtCreateFile 创建子目录（FILE_CREATE + FILE_DIRECTORY_FILE）。
+func platformCreateDirChild(parent *fsHandle, name string) (*fsHandle, error) {
+	if parent == nil || parent.closed || parent.h == 0 {
+		return nil, fmt.Errorf("sandbox: invalid parent handle")
+	}
+	if !validSingleChildName(name) {
+		return nil, fmt.Errorf("sandbox: invalid child name %q", name)
+	}
+	ntName, err := windows.NewNTUnicodeString(name)
+	if err != nil {
+		return nil, err
+	}
+	oa := &windows.OBJECT_ATTRIBUTES{
+		RootDirectory: parent.h,
+		ObjectName:    ntName,
+	}
+	oa.Length = uint32(unsafe.Sizeof(*oa))
+	var iosb windows.IO_STATUS_BLOCK
+	var allocSize int64
+	options := uint32(windows.FILE_OPEN_REPARSE_POINT | windows.FILE_SYNCHRONOUS_IO_NONALERT | windows.FILE_DIRECTORY_FILE)
+	var h windows.Handle
+	err = windows.NtCreateFile(&h, flagsForAccess(fsAccessDir), oa, &iosb, &allocSize, 0,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		windows.FILE_CREATE, options, 0, 0)
+	if err != nil {
+		return nil, err
+	}
+	if h == 0 || h == windows.InvalidHandle {
+		return nil, fmt.Errorf("sandbox: NtCreateFile returned invalid directory handle for %q", name)
+	}
+	return &fsHandle{h: h}, nil
+}
+
 func (h *fsHandle) platformFinalPath() (string, error) {
 	if h == nil || h.closed {
 		return "", fmt.Errorf("sandbox: handle is closed")
