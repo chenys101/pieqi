@@ -1187,7 +1187,11 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
-	tr.injectHookSettings(task)
+	if err := tr.injectHookSettings(task); err != nil && task.IsSandbox() {
+		// M2-9b：沙箱任务的 hook settings 写入失败必须 fail-closed（不带着缺失的 hook 跑）。
+		tr.failTask(task.ID, "sandbox hook settings: "+err.Error())
+		return
+	}
 	// M0-4：print 路径每 Attempt 生成独立随机 hook token，仅经 env 传给 claude/hook 子进程；
 	// 不进 hookCmd/argv、不落盘、不进沙箱可读文件。
 	hookToken := ""
@@ -1994,18 +1998,35 @@ func (tr *TaskRunner) isACPPath(taskID string) bool {
 }
 
 // injectHookSettings 往 task 的 worktree 写 .claude/settings.json，配置 PreToolUse hook。
-// 仅 bypassPermissions 时注入（plan 模式 claude 自身会 ask）。失败仅 warn，不阻塞主流程。
-func (tr *TaskRunner) injectHookSettings(task *model.Task) {
+// 仅 bypassPermissions 时注入（plan 模式 claude 自身会 ask）。
+// 非沙箱保持原行为（失败仅 warn，不阻塞主流程）；沙箱任务 M2-9b 经 Filesystem Service
+// 写入并返回错误（调用方 fail-closed）；缺 provider 时同样失败不裸写。
+func (tr *TaskRunner) injectHookSettings(task *model.Task) error {
 	if tr.permissionMode != "bypassPermissions" || tr.execPath == "" || len(tr.hookTools) == 0 {
-		return
+		return nil
 	}
-	if task.WorktreePath == "" {
-		return
+	if task == nil || task.WorktreePath == "" {
+		return nil
 	}
 	hookCmd := buildHookCmd(tr.execPath, task.ID, tr.port)
+	if task.IsSandbox() {
+		fs := tr.sandboxFilesystem(task)
+		if fs == nil {
+			err := errors.New("sandbox hook settings: filesystem service provider is not configured")
+			tr.logger.Warn("write hook settings", zap.String("task", task.ID), zap.Error(err))
+			return err
+		}
+		if err := WriteHookSettingsViaFS(context.Background(), fs, task.WorktreePath, hookCmd, tr.hookTools, tr.hookTimeoutSec); err != nil {
+			tr.logger.Warn("write hook settings", zap.String("task", task.ID), zap.Error(err))
+			return err
+		}
+		return nil
+	}
 	if err := WriteHookSettings(task.WorktreePath, hookCmd, tr.hookTools, tr.hookTimeoutSec); err != nil {
 		tr.logger.Warn("write hook settings", zap.String("task", task.ID), zap.Error(err))
+		return err
 	}
+	return nil
 }
 
 // parseStream 逐行读取 stream-json 并转换状态。返回读取的行数与字节数，
