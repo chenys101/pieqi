@@ -121,7 +121,7 @@ type PieqiConfig struct {
 	PermissionMode          string        `mapstructure:"permission_mode"` // 默认 "bypassPermissions"，hook 真正拦截
 	CleanupWorktrees        bool          `mapstructure:"cleanup_worktrees"`
 	HookTimeout             time.Duration `mapstructure:"hook_timeout"`               // hook 等决策上限，Phase 0 验证后定
-	HookTools               []string      `mapstructure:"hook_tools"`                 // PreToolUse 拦截的工具名，默认 Bash/Write/Edit/NotebookEdit
+	HookTools               []string      `mapstructure:"hook_tools"`                 // PreToolUse 拦截的工具名，默认 Bash/Write/Edit/NotebookEdit/PowerShell
 	MaxConcurrentPerProject int           `mapstructure:"max_concurrent_per_project"` // 每项目并发上限，默认 4
 	BotsDir                 string        `mapstructure:"bots_dir"`                   // IM 机器人绑定记录目录；空 = ~/.pieqi/bots
 	// TraceGate 结论闸门档位：off（默认，不校验）/ mark（标注不拦）/ require（非 0 重试一次后阻断）。
@@ -341,7 +341,7 @@ func Load(configPath string) (*Config, error) {
 	// 而非"卡住"，30 分钟太容易误伤；超时后 agent 收 Deny、任务继续跑，代价却已经付出。
 	// 2h 覆盖一个午休/一段会议，超时前 5 分钟会经 IM 提醒一次（core.PermissionWire）。
 	v.SetDefault("pieqi.hook_timeout", "2h")
-	v.SetDefault("pieqi.hook_tools", []string{"Bash", "Write", "Edit", "NotebookEdit"})
+	v.SetDefault("pieqi.hook_tools", []string{"Bash", "Write", "Edit", "NotebookEdit", "PowerShell"})
 	v.SetDefault("pieqi.max_concurrent_per_project", 4)
 	v.SetDefault("pieqi.worktree_base", "") // 空 = 建议 <RepoPath>/.worktrees（WorktreeManager）
 	v.SetDefault("pieqi.bots_dir", filepath.Join(DefaultDataRoot(), "bots"))
@@ -487,6 +487,24 @@ func Load(configPath string) (*Config, error) {
 			"pieqi.acp.* 的 qoder 配置已不再生效（agents.qoder 节已移除）；"+
 				"如需保留自定义启动参数，请走宿主本机配置（agents.spawn_overrides；"+
 				"不接受 API/运行期设置热改）")
+	}
+
+	// 4) M0-6（P5）：hook_tools 旧默认四项不含 PowerShell。Windows 上 agent 走
+	//    PowerShell 工具时 PreToolUse hook 不会触发，bypassPermissions 下会直接放行。
+	//    显式配置仍按用户所写生效（不静默覆盖），但必须告警提示补上该工具。
+	if v.InConfig("pieqi.hook_tools") {
+		hasPS := false
+		for _, t := range cfg.Pieqi.HookTools {
+			if t == "PowerShell" {
+				hasPS = true
+				break
+			}
+		}
+		if !hasPS {
+			cfg.Deprecations = append(cfg.Deprecations,
+				"pieqi.hook_tools 未包含 PowerShell（旧默认四项在 Windows 上会让 PowerShell 工具调用绕过 PreToolUse hook）；"+
+					"当前显式配置保持不变，请自行加入 PowerShell")
+		}
 	}
 
 	return &cfg, nil

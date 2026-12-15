@@ -260,7 +260,7 @@ agents:
 pieqi:
   max_concurrent_per_project: 4
   hook_timeout: 30m        # 审批等待上限（print 回退路径）
-  hook_tools: [Bash, Write, Edit, NotebookEdit]
+  hook_tools: [Bash, Write, Edit, NotebookEdit, PowerShell]
   # worktree 基准分支不配：按每个仓库现算（origin/HEAD → main → master → HEAD）
 
 auth:

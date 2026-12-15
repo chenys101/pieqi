@@ -43,7 +43,7 @@ type TaskRunner struct {
 	// hook 注入：仅 permissionMode==bypassPermissions 时写 settings.json
 	execPath       string   // pieqi 可执行文件绝对路径，os.Executable() 取
 	port           int      // 主进程端口，hook 子进程回连 /internal/hook 用
-	hookTools      []string // 拦截的工具名，如 ["Bash","Write","Edit","NotebookEdit"]
+	hookTools      []string // 拦截的工具名，如 ["Bash","Write","Edit","NotebookEdit","PowerShell"]
 	hookTimeoutSec int      // hook 等决策上限（秒），应 ≥ HookService 超时
 
 	// pendingMu/pendingImages 是"某任务首轮待发的图片"，只在内存里过一手。

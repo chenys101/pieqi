@@ -37,7 +37,7 @@ type settingsFile struct {
 // WriteHookSettings 往 worktreePath/.claude/settings.json 写入 PreToolUse hook 配置。
 //
 // hookCmd 是调 pieqi pre-tool-use 的完整命令行（含 --task/--port）。
-// tools 是要拦截的工具名列表（如 ["Bash","Write","Edit","NotebookEdit"]）。
+// tools 是要拦截的工具名列表（如 ["Bash","Write","Edit","NotebookEdit","PowerShell"]）。
 // timeoutSec 是 hook 等人类决策的上限（秒），应 ≥ HookService 超时，否则 hook 先超时放行/拒绝。
 //
 // 每个 tool 一个 matcher-group，共享同一 hookCmd。worktree 是新建隔离目录，直接覆盖写。
