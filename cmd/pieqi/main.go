@@ -8,6 +8,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -1106,9 +1108,17 @@ func runPreToolUse(args []string) {
 		return
 	}
 
+	// M0-4：hook token 仅经环境变量传入（不落盘/不进 argv）；缺失即 fail-closed。
+	hookToken := strings.TrimSpace(os.Getenv("PIEQI_HOOK_TOKEN"))
+	if hookToken == "" {
+		outputHookResult("deny", "missing hook token")
+		return
+	}
+
 	// 解析 hook 输入
 	var hookInput struct {
 		SessionID string          `json:"session_id"`
+		ToolUseID string          `json:"tool_use_id"`
 		ToolName  string          `json:"tool_name"`
 		ToolInput json.RawMessage `json:"tool_input"`
 	}
@@ -1118,23 +1128,48 @@ func runPreToolUse(args []string) {
 		}
 	}
 
+	// 一次性请求 ID（防重放）；ToolUseID 缺失时用它作为 decision ID。
+	reqBytes := make([]byte, 16)
+	if _, err := rand.Read(reqBytes); err != nil {
+		outputHookResult("deny", "generate request id failed")
+		return
+	}
+	requestID := hex.EncodeToString(reqBytes)
+	toolUseID := strings.TrimSpace(hookInput.ToolUseID)
+	if toolUseID == "" {
+		toolUseID = requestID
+	}
+
 	summary := buildToolSummary(hookInput.ToolName, hookInput.ToolInput)
 
-	// POST 到主进程 /internal/hook
+	// POST 到主进程 /internal/hook（token 放 header，不放 URL/日志）
 	payload := core.HookPayload{
-		TaskID:   *taskID,
-		ToolName: hookInput.ToolName,
-		Summary:  summary,
+		TaskID:    *taskID,
+		ToolName:  hookInput.ToolName,
+		ToolUseID: toolUseID,
+		Summary:   summary,
+		RequestID: requestID,
 	}
 	payloadBytes, _ := json.Marshal(payload)
 
 	url := fmt.Sprintf("http://localhost:%d/internal/hook", *port)
-	resp, err := http.Post(url, "application/json", bytes.NewReader(payloadBytes))
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(payloadBytes))
+	if err != nil {
+		outputHookResult("deny", "build hook request: "+err.Error())
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Pieqi-Hook-Token", hookToken)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		outputHookResult("deny", "pieqi server unreachable: "+err.Error())
 		return
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		outputHookResult("deny", fmt.Sprintf("hook unauthorized (status %d)", resp.StatusCode))
+		return
+	}
 
 	var result core.HookResult
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {

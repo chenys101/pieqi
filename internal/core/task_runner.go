@@ -1136,6 +1136,21 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 	defer cancel()
 
 	tr.injectHookSettings(task)
+	// M0-4：print 路径每 Attempt 生成独立随机 hook token，仅经 env 传给 claude/hook 子进程；
+	// 不进 hookCmd/argv、不落盘、不进沙箱可读文件。
+	hookToken := ""
+	if tr.hooks != nil {
+		attempt := task.Attempt
+		if attempt <= 0 {
+			attempt = 1
+		}
+		tok, err := tr.hooks.IssueHookToken(task.ID, attempt)
+		if err != nil {
+			tr.failTask(task.ID, "issue hook token: "+err.Error())
+			return
+		}
+		hookToken = tok
+	}
 
 	// TrimSpace：PWA 文本框常带末尾换行，claude -p 收到尾部 \n 会退出码 0 却不产任何输出
 	// （空输出被兜底标成 completed）。发给 claude 前统一去首尾空白，覆盖所有来源。
@@ -1173,6 +1188,9 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 	runClaude := func(resume bool, sessionID string) (error, string, int, int) {
 		cmd := exec.CommandContext(ctx, "claude", buildArgs(resume, sessionID)...)
 		cmd.Dir = task.WorktreePath
+		if hookToken != "" {
+			cmd.Env = append(os.Environ(), "PIEQI_HOOK_TOKEN="+hookToken)
+		}
 		exechide.Command(cmd)
 
 		stdin, err := cmd.StdinPipe()
@@ -2556,6 +2574,10 @@ func (tr *TaskRunner) transition(taskID string, target model.TaskStatus, mutator
 	if target == model.TaskCompleted || target == model.TaskFailed || target == model.TaskCancelled {
 		tr.captureTurnEnd(taskID)
 		tr.clearTurnAutoPass(taskID)
+		if tr.hooks != nil {
+			tr.hooks.RevokeHookTokens(taskID)
+			tr.hooks.AbandonTask(taskID)
+		}
 	}
 	evType := "task_updated"
 	if target == model.TaskCompleted {

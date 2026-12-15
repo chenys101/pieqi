@@ -355,14 +355,20 @@ func (s *Service) HostBootstrapHandler(c *gin.Context) {
 
 // --- URL ?token= 访问日志脱敏 ---
 
-const originalTokenContextKey = "pieqi.original_token_query"
+const (
+	originalTokenContextKey    = "pieqi.original_token_query"
+	originalRawQueryContextKey = "pieqi.original_raw_query"
+)
 
 // RedactTokenQueryMiddleware 在访问日志/错误信息看到 URL 之前，把 ?token= 值替换为
-// REDACTED；原值只放 gin context 供认证/bootstrap 使用，绝不写日志。
+// REDACTED；原值只放 gin context 供认证/bootstrap/preview 跳转使用，绝不写日志。
 func RedactTokenQueryMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		raw := c.Request.URL.RawQuery
 		if raw != "" {
+			if _, ok := c.Get(originalRawQueryContextKey); !ok {
+				c.Set(originalRawQueryContextKey, raw)
+			}
 			if vals, err := url.ParseQuery(raw); err == nil {
 				if toks, ok := vals["token"]; ok && len(toks) > 0 {
 					if toks[0] != "REDACTED" {
@@ -375,6 +381,20 @@ func RedactTokenQueryMiddleware() gin.HandlerFunc {
 		}
 		c.Next()
 	}
+}
+
+// OriginalRawQueryFromContext 返回脱敏前的原始 query（仅供需要原样转发的内部逻辑，
+// 如 preview 旧路径 302 跳转；不得写日志/事件/错误信息）。
+func OriginalRawQueryFromContext(c *gin.Context) string {
+	if c == nil {
+		return ""
+	}
+	if v, ok := c.Get(originalRawQueryContextKey); ok {
+		if s, ok := v.(string); ok {
+			return s
+		}
+	}
+	return ""
 }
 
 func originalTokenFromContext(c *gin.Context) string {

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -649,16 +650,36 @@ func (s *Server) deleteTask(c *gin.Context) {
 }
 
 // hookCallback PreToolUse hook 子进程回连：阻塞等决策。
+// M0-4：必须经 hookAuthMiddleware 验证 hook token；token create-only，只能创建 pending。
 func (s *Server) hookCallback(c *gin.Context) {
+	token := c.GetString(hookTokenContextKey)
+	taskID := c.GetString(hookTaskContextKey)
+	if s.hooks == nil || token == "" || taskID == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "hook token required"})
+		return
+	}
 	var p core.HookPayload
 	if err := c.ShouldBindJSON(&p); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	if strings.TrimSpace(p.TaskID) == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "task_id required"})
+	if strings.TrimSpace(p.TaskID) != "" && p.TaskID != taskID {
+		c.JSON(http.StatusForbidden, gin.H{"error": "hook task mismatch"})
 		return
 	}
-	res := s.hooks.RegisterPending(p)
+	res, err := s.hooks.RegisterPendingWithToken(token, p)
+	if err != nil {
+		switch {
+		case errors.Is(err, core.ErrHookTokenInvalid):
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid hook token"})
+		case errors.Is(err, core.ErrHookTaskMismatch), errors.Is(err, core.ErrHookReplay):
+			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+		case errors.Is(err, core.ErrHookRequestIDRequired):
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		default:
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		}
+		return
+	}
 	c.JSON(http.StatusOK, res)
 }

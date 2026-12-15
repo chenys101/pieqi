@@ -188,6 +188,9 @@ func (s *Server) Register(r gin.IRouter) {
 		}
 	}
 
+	// M0-2b：URL ?token= 访问日志/错误信息脱敏（与 main 的 Logger 前中间件幂等叠加）。
+	r.Use(auth.RedactTokenQueryMiddleware())
+
 	// 全局 gzip：`GET /api/tasks` 实测 5.42 MB 且原先完全不压缩（见 gzip.go 顶部）。
 	// 挂在这里而不是各子组：/api 与 /preview 是分别 Group 出来的，挂一处才不会有
 	// "某条路径忘了加"；不该压的路径（/api/ws、preview、file）在 shouldGzip 里集中排除。
@@ -397,8 +400,8 @@ func (s *Server) Register(r gin.IRouter) {
 		}
 	}
 
-	// hook 子进程回连（仅本地，不走 auth）
-	r.POST("/internal/hook", s.hookCallback)
+	// hook 子进程回连：只接受 create-only hook token（M0-4），不走业务/远程凭据。
+	r.POST("/internal/hook", s.hookAuthMiddleware(), s.hookCallback)
 
 	// 全局偏好（审批自动放行 / 免打扰 / 事件保留上限）。
 	// 读写同套鉴权（内网放行 / 外网需有效 token）—— 它是一组不含秘密的偏好值，
