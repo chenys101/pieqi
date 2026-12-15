@@ -61,7 +61,7 @@ func TestAPI_RequirementGitMergeAndBatchVerify(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	branch := "task/api-git"
+	branch := "req/api-git"
 	gitIn(t, proj, "checkout", "-b", branch)
 	if err := os.WriteFile(filepath.Join(proj, "feat.txt"), []byte("f"), 0644); err != nil {
 		t.Fatal(err)
@@ -106,7 +106,7 @@ func TestAPI_RequirementGitMergeAndBatchVerify(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(proj, "README.md"), []byte("dirty"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	gitIn(t, proj, "checkout", "-b", "task/dirty")
+	gitIn(t, proj, "checkout", "-b", "req/dirty")
 	if err := os.WriteFile(filepath.Join(proj, "d.txt"), []byte("d"), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestAPI_RequirementGitMergeAndBatchVerify(t *testing.T) {
 	gitIn(t, proj, "-c", "user.email=t@t.com", "-c", "user.name=t", "commit", "-m", "d")
 	gitIn(t, proj, "checkout", "main")
 	if _, err := rs.Update(req.ID, func(x *model.Requirement) bool {
-		x.IntegrationBranch = "task/dirty"
+		x.IntegrationBranch = "req/dirty"
 		return true
 	}); err != nil {
 		t.Fatal(err)

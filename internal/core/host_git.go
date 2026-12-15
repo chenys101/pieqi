@@ -144,22 +144,40 @@ func validLocalBranchName(branch string) bool {
 	return true
 }
 
-// validateMergeBranchRef 校验宿主 merge 的**源** refspec 前缀：仅允许本地
-// refs/heads/task/<taskID>（任务分支合并进需求分支）。
-//
-// 需求集成分支（feature/*、req/*）只能作为 merge 的 target，不能作为待合并 source；
-// 本函数拒绝 feature/req/evil 等任意前缀与完整 refs/... 输入，返回完整 refspec。
+// validateMergeBranchRef 校验任务合入源 refspec：仅允许本地 refs/heads/task/<taskID>。
+// 需求集成分支（feature/*、req/*）不能作为任务合入源；拒绝完整 refs/... 输入。
 func validateMergeBranchRef(branch string) (string, error) {
 	b := strings.TrimSpace(branch)
 	if !validLocalBranchName(b) {
 		return "", fmt.Errorf("invalid merge branch refspec %q", branch)
 	}
 	if !strings.HasPrefix(b, "task/") {
-		return "", fmt.Errorf("merge refspec prefix not allowed: %q (only refs/heads/task/<taskID>; target integration branch cannot be merge source)", branch)
+		return "", fmt.Errorf("merge refspec prefix not allowed: %q (only refs/heads/task/<taskID>; integration branch cannot be task source)", branch)
 	}
 	id := strings.TrimPrefix(b, "task/")
 	if id == "" || strings.Contains(id, "/") {
 		return "", fmt.Errorf("task merge refspec must be refs/heads/task/<taskID>, got %q", branch)
+	}
+	return "refs/heads/" + b, nil
+}
+
+// validateIntegrationBranchRef 校验需求集成分支（合入基线的 source）：
+// 只接受已持久化 Requirement.IntegrationBranch 的 feature/ 或 req/ 短本地分支名；
+// 拒绝选项注入、refs/... 完整形式、..、@{、~^:?*[\ 等（validLocalBranchName 统一拦截）。
+func validateIntegrationBranchRef(branch string) (string, error) {
+	b := strings.TrimSpace(branch)
+	if !validLocalBranchName(b) {
+		return "", fmt.Errorf("invalid integration branch refspec %q", branch)
+	}
+	if strings.HasPrefix(b, "refs/") {
+		return "", fmt.Errorf("integration branch must be short local branch name, got %q", branch)
+	}
+	if !strings.HasPrefix(b, "feature/") && !strings.HasPrefix(b, "req/") {
+		return "", fmt.Errorf("integration branch refspec prefix not allowed: %q (only persisted feature/ or req/ integration branch)", branch)
+	}
+	suffix := strings.TrimPrefix(strings.TrimPrefix(b, "feature/"), "req/")
+	if suffix == "" {
+		return "", fmt.Errorf("integration branch refspec missing name: %q", branch)
 	}
 	return "refs/heads/" + b, nil
 }

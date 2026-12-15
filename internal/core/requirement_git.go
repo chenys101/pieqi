@@ -121,19 +121,29 @@ func requirementGitNote(st *model.RequirementGitStatus) string {
 	}
 }
 
-// MergeRequirementBranch 把源分支合入当前基线（--no-ff）。
+// MergeIntegrationBranch 把需求集成分支合入当前基线（--no-ff）。
 //
-// M0-9：integrationBranch 参数是待合并的 **source** refspec，仅允许
-// refs/heads/task/<taskID>；需求集成分支（feature/*、req/*）只能作为 target，
-// 不能作为待合并 source。
+// M0-9：integrationBranch 必须来自已持久化的 Requirement.IntegrationBranch，
+// 仅允许 feature/ 或 req/ 本地短分支名（validateIntegrationBranchRef）；
+// 不接受 API 原始用户输入绕过、任意分支名、完整 refs/... 或选项注入。
+// merge 走 runGit → hostGitCommand 的隔离 git config + -c 硬化。
 //
-// 三条硬边界，都是为了不制造更难查的状态：
+// 三条硬边界：
 //   - 工作区脏：合并在脏工作区里失败会把错误摊在别人的改动上 —— 直接拒绝；
 //   - 不在基线：替用户 checkout 会静默改变他正在干的事 —— 说清楚让他自己切；
 //   - 冲突：先取冲突文件再 `merge --abort`，不留半合入的 MERGE_HEAD。
-func MergeRequirementBranch(ctx context.Context, repoPath, integrationBranch string) (*model.RequirementMergeResult, error) {
+func MergeIntegrationBranch(ctx context.Context, repoPath, integrationBranch string) (*model.RequirementMergeResult, error) {
 	branch := strings.TrimSpace(integrationBranch)
 	res := &model.RequirementMergeResult{Branch: branch}
+	if branch == "" {
+		res.Message = "需求没有登记分支"
+		return res, nil
+	}
+	fullRef, vErr := validateIntegrationBranchRef(branch)
+	if vErr != nil {
+		res.Message = vErr.Error()
+		return res, nil
+	}
 	st := InspectRequirementGit(ctx, repoPath, branch)
 	if st.Error != "" {
 		res.Message = st.Error
@@ -141,9 +151,6 @@ func MergeRequirementBranch(ctx context.Context, repoPath, integrationBranch str
 	}
 	res.Base = st.Base
 	switch {
-	case branch == "":
-		res.Message = "需求没有登记分支"
-		return res, nil
 	case !st.BranchExists:
 		res.Message = "需求分支 " + branch + " 不存在"
 		return res, nil
@@ -164,15 +171,6 @@ func MergeRequirementBranch(ctx context.Context, repoPath, integrationBranch str
 		res.Message = "当前在 " + st.Branch + "，请先切到 " + st.Base + " 再合并（系统不替你切分支）"
 		return res, nil
 	}
-
-	// M0-9：宿主 merge 仅允许校验过的本地 refs/heads 分支（task/<taskID> 或
-	// feature/req 集成分支），以完整 refspec 传给 merge；runGit 对 merge 使用
-	// 隔离 git config + 空 hooksPath + fsmonitor=false。
-	fullRef, vErr := validateMergeBranchRef(branch)
-	if vErr != nil {
-		res.Message = vErr.Error()
-		return res, nil
-	}
 	if !localBranchRefExists(ctx, repoPath, branch) {
 		res.Message = "需求分支 " + branch + " 不存在"
 		return res, nil
@@ -188,7 +186,88 @@ func MergeRequirementBranch(ctx context.Context, repoPath, integrationBranch str
 		if len(conflicts) > 0 {
 			res.Message = "合并冲突，已回滚；冲突文件：" + strings.Join(conflicts, ", ")
 		} else {
-			// 没有冲突标记 ⇒ 失败发生在合并之前（untracked 会被覆盖、索引锁等）。
+			res.Message = "合并失败，已回滚：" + firstNonEmptyLine(out)
+		}
+		return res, nil
+	}
+	res.Merged = true
+	if head, herr := runGit(ctx, repoPath, "rev-parse", "--short", "HEAD"); herr == nil {
+		res.Commit = strings.TrimSpace(head)
+	}
+	return res, nil
+}
+
+// MergeRequirementBranch 保留兼容入口，等价 MergeIntegrationBranch
+// （需求集成分支合入基线；source 仅允许已持久化 feature/req 集成分支）。
+func MergeRequirementBranch(ctx context.Context, repoPath, integrationBranch string) (*model.RequirementMergeResult, error) {
+	return MergeIntegrationBranch(ctx, repoPath, integrationBranch)
+}
+
+// MergeTaskBranch 把任务分支合入需求集成分支（--no-ff）。
+//
+// source 严格只允许本地 refs/heads/task/<taskID>（validateMergeBranchRef）；
+// target 省略时合并到当前分支，提供时必须是 feature/ 或 req/ 集成分支且当前已检出。
+func MergeTaskBranch(ctx context.Context, repoPath, taskBranch string, target ...string) (*model.RequirementMergeResult, error) {
+	branch := strings.TrimSpace(taskBranch)
+	res := &model.RequirementMergeResult{Branch: branch}
+	fullRef, vErr := validateMergeBranchRef(branch)
+	if vErr != nil {
+		res.Message = vErr.Error()
+		return res, nil
+	}
+	repoPath = strings.TrimSpace(repoPath)
+	if repoPath == "" {
+		res.Message = "需求没有关联仓库路径"
+		return res, nil
+	}
+	if out, err := runGit(ctx, repoPath, "rev-parse", "--is-inside-work-tree"); err != nil || strings.TrimSpace(out) != "true" {
+		res.Message = "目标目录不是 git 工作区"
+		return res, nil
+	}
+	if !localBranchRefExists(ctx, repoPath, branch) {
+		res.Message = "任务分支 " + branch + " 不存在"
+		return res, nil
+	}
+	curOut, err := runGit(ctx, repoPath, "rev-parse", "--abbrev-ref", "HEAD")
+	if err != nil {
+		res.Message = "无法确定当前分支"
+		return res, nil
+	}
+	current := strings.TrimSpace(curOut)
+	targetBranch := current
+	if len(target) > 0 && strings.TrimSpace(target[0]) != "" {
+		targetBranch = strings.TrimSpace(target[0])
+		if _, terr := validateIntegrationBranchRef(targetBranch); terr != nil {
+			res.Message = terr.Error()
+			return res, nil
+		}
+		if current != targetBranch {
+			res.Message = fmt.Sprintf("当前在 %s，请先切到 %s 再合并（系统不替你切分支）", current, targetBranch)
+			return res, nil
+		}
+	}
+	res.Base = targetBranch
+	if _, err := runGit(ctx, repoPath, "merge-base", "--is-ancestor", fullRef, "HEAD"); err == nil {
+		res.AlreadyMerged = true
+		res.Merged = true
+		res.Message = "任务分支已合入 " + targetBranch + "，无需再合"
+		return res, nil
+	}
+	if out, err := runGit(ctx, repoPath, "status", "--porcelain"); err == nil && strings.TrimSpace(out) != "" {
+		res.Message = "工作区有未提交改动，先提交或 stash 再合并"
+		return res, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	msg := "merge task " + branch + " into " + targetBranch
+	out, err := runGit(ctx, repoPath, "merge", "--no-ff", "--no-edit", "-m", msg, fullRef)
+	if err != nil {
+		conflicts := mergeConflictFiles(ctx, repoPath)
+		_, _ = runGit(context.Background(), repoPath, "merge", "--abort")
+		res.Conflicts = conflicts
+		if len(conflicts) > 0 {
+			res.Message = "合并冲突，已回滚；冲突文件：" + strings.Join(conflicts, ", ")
+		} else {
 			res.Message = "合并失败，已回滚：" + firstNonEmptyLine(out)
 		}
 		return res, nil
