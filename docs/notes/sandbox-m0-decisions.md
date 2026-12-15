@@ -324,3 +324,20 @@ CREATE INDEX IF NOT EXISTS idx_sandbox_audit_type ON sandbox_audit_events(event_
 - `internal/agent/acp.go` 的 `ReadTextFile`/`WriteTextFile`/`resolveSessionPath` 与 `acp_cursor.go` 生图产物路径均接入 `FsPathGuard`（默认 `realFsPathGuard`）：真实路径校验（Windows 走 `GetFinalPathNameByHandle` 解析 junction/symlink，非 Windows `EvalSymlinks`）、拒绝指向 workDir/`fsExtraRoots` 之外的链接、`..` 段、UNC/设备路径、冒号/ADS、8.3 短名与 Windows 保留设备名；写前建目录后二次校验；保留 `fsExtraRoots` 白名单行为。
 - 写入口抽象为可替换接口 `FsPathGuard`（`ACPAgent.SetFsPathGuard`），为 M2 `fs-helper` 同句柄受控写入预留。
 - **明确：M0-5 只是 M0 临时防线，不关闭 G7**（G7 关闭条件唯一是 M2-9e 全仓收口完成）；**M0–M1 期间不得启用沙箱模式**。
+
+## 13. M0-9 落地记录（宿主 git 最小硬化）
+
+- 所有宿主 git 调用统一经 `internal/core/host_git.go` 的 `hostGitCommand`：全程
+  `-c core.fsmonitor=false -c core.hooksPath=<dataRoot>/git-hooks-empty`（真实存在空目录，
+  仓库外、不落租约）`-c maintenance.auto=false -c gc.auto=0`；`merge/checkout` 额外使用临时
+  空 `GIT_CONFIG_GLOBAL` / `GIT_CONFIG_SYSTEM`（`GIT_CONFIG_NOSYSTEM=1`）+ 必要身份项
+  `user.name=pieqi / user.email=pieqi@localhost`。数据根由 main 调 `core.SetHostGitDataRoot(dataRoot)`
+  注入，未注入时优先 `PIEQI_HOME`，否则系统临时目录（测试不写真实 `~/.pieqi`）。
+- `git_diff.go`、`worktree.go`、`requirement_git.go`、`repo_preflight.go` 全部改走该封装；
+  `git_diff` 的 `cat-file` 直调也收口。
+- 宿主 merge 校验本地 `refs/heads/` 分支 refspec：拒绝选项注入/非 refs/heads 形态，
+  仅允许 `task/<taskID>` 或既有需求集成分支前缀 `feature/` / `req/`（兼容验收与产品命名）；
+  cleanup 只按 `refs/heads/task/<taskID>` 本地分支名（`show-ref --verify` 精确校验）与
+  `.worktrees/` 边界删除；worktree branch 统一 `refs/heads/task/<taskID>`。
+- 当前仓库无宿主 `git init` 调用路径；如后续新增，必须把 `maintenance.auto=false`、
+  `gc.auto=0` 持久化写进初始化仓库配置（本批已在每条宿主 git 命令上强制生效）。

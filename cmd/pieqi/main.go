@@ -80,6 +80,8 @@ func main() {
 
 	// --- 数据目录（默认 ~/.pieqi，PIEQI_HOME 可覆盖；运行时数据不入仓库） ---
 	dataRoot := config.DefaultDataRoot()
+	// M0-9：宿主 git 硬化（空 hooksPath 目录/隔离 config）落在 dataRoot 下，仓库外且不落租约。
+	core.SetHostGitDataRoot(dataRoot)
 
 	// --- 日志 ---
 	// 同时写控制台与 <dataRoot>/logs/pieqi-YYYY-MM-DD.log。

@@ -46,7 +46,8 @@ func InspectRequirementGit(ctx context.Context, repoPath, integrationBranch stri
 	st.OnBase = sameBranch(st.Branch, base)
 
 	if st.IntegrationBranch != "" {
-		st.BranchExists = gitRefExists(ctx, st.RepoPath, st.IntegrationBranch)
+		// M0-9：集成分支必须是真实存在的本地 refs/heads 分支（不接受任意 rev/选项注入）。
+		st.BranchExists = localBranchRefExists(ctx, st.RepoPath, st.IntegrationBranch)
 	}
 	if st.BranchExists && st.BaseExists && st.IntegrationBranch != st.Base {
 		// base...branch：左边(第一个字段)=只在 base 的=需求分支落后数，右边=只在 branch 的=领先数。
@@ -160,10 +161,22 @@ func MergeRequirementBranch(ctx context.Context, repoPath, integrationBranch str
 		return res, nil
 	}
 
+	// M0-9：宿主 merge 仅允许校验过的本地 refs/heads 分支（task/<taskID> 或
+	// feature/req 集成分支），以完整 refspec 传给 merge；runGit 对 merge 使用
+	// 隔离 git config + 空 hooksPath + fsmonitor=false。
+	fullRef, vErr := validateMergeBranchRef(branch)
+	if vErr != nil {
+		res.Message = vErr.Error()
+		return res, nil
+	}
+	if !localBranchRefExists(ctx, repoPath, branch) {
+		res.Message = "需求分支 " + branch + " 不存在"
+		return res, nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	msg := "merge requirement " + branch
-	out, err := runGit(ctx, repoPath, "merge", "--no-ff", "--no-edit", "-m", msg, branch)
+	out, err := runGit(ctx, repoPath, "merge", "--no-ff", "--no-edit", "-m", msg, fullRef)
 	if err != nil {
 		conflicts := mergeConflictFiles(ctx, repoPath)
 		_, _ = runGit(context.Background(), repoPath, "merge", "--abort")
@@ -233,12 +246,14 @@ func ReapRequirementWorktrees(ctx context.Context, repoPath string, tasks []*mod
 			continue
 		}
 		wt := strings.TrimSpace(t.WorktreePath)
-		branches := []string{TaskWorktreeBranch(t.ID)}
-		existing := branches[:0]
-		for _, b := range branches {
-			if b != "" && gitRefExists(ctx, root, b) {
-				existing = append(existing, b)
-			}
+		// M0-9：cleanup 只按 refs/heads/task/<taskID> 本地分支名判定与删除。
+		taskBranch, fullTaskRef, berr := taskWorktreeRef(t.ID)
+		if berr != nil || !strings.HasPrefix(fullTaskRef, "refs/heads/task/") {
+			continue
+		}
+		existing := []string{}
+		if localBranchRefExists(ctx, root, taskBranch) {
+			existing = append(existing, taskBranch)
 		}
 		if wt == "" && len(existing) == 0 {
 			continue
@@ -284,7 +299,11 @@ func ReapRequirementWorktrees(ctx context.Context, repoPath string, tasks []*mod
 			continue
 		}
 		for _, b := range existing {
-			n, _ := commitsAhead(ctx, root, target, b)
+			if !strings.HasPrefix("refs/heads/"+b, "refs/heads/task/") {
+				item.Action, item.Reason = "skipped", "分支不在 refs/heads/task/ 命名空间："+b
+				break
+			}
+			n, _ := commitsAhead(ctx, root, target, "refs/heads/"+b)
 			if n > 0 {
 				item.Action = "skipped"
 				item.Reason = fmt.Sprintf("分支 %s 有 %d 个提交未合入 %s", b, n, target)
@@ -324,6 +343,9 @@ func ReapRequirementWorktrees(ctx context.Context, repoPath string, tasks []*mod
 			}
 		}
 		for _, b := range existing {
+			if !localBranchRefExists(ctx, root, b) {
+				continue
+			}
 			_, _ = runGit(ctx, root, "branch", "-D", b)
 		}
 		item.Action = "removed"
@@ -337,8 +359,8 @@ func ReapRequirementWorktrees(ctx context.Context, repoPath string, tasks []*mod
 // cleanupCompareRef 分支上的提交要合进哪个 ref 才算「已合入」。
 // 需求分支优先；没有（老需求）退到基线；都没有返回空 = 无法判定。
 func cleanupCompareRef(ctx context.Context, repoPath, integrationBranch string) string {
-	if integrationBranch != "" && gitRefExists(ctx, repoPath, integrationBranch) {
-		return integrationBranch
+	if integrationBranch != "" && localBranchRefExists(ctx, repoPath, integrationBranch) {
+		return "refs/heads/" + strings.TrimSpace(integrationBranch)
 	}
 	if base, err := resolveBaseRef(ctx, repoPath); err == nil {
 		return base

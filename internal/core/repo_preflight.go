@@ -2,12 +2,10 @@ package core
 
 import (
 	"context"
-	"os/exec"
 	"strconv"
 	"strings"
 	"time"
 
-	"pieqi/internal/exechide"
 	"pieqi/internal/model"
 )
 
@@ -184,8 +182,11 @@ func isPieqiRuntimePath(p string) bool {
 func gitOut(dir string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), preflightGitTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-	exechide.Command(cmd)
+	cmd, cleanup, err := hostGitCommand(ctx, dir, args...)
+	if err != nil {
+		return "", err
+	}
+	defer cleanup()
 	out, err := cmd.Output()
 	return string(out), err
 }
