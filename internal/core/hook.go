@@ -193,10 +193,7 @@ func (h *HookService) AbandonTask(taskID string) {
 }
 
 func normalizeAttempt(attempt int) int {
-	if attempt <= 0 {
-		return 1
-	}
-	return attempt
+	return model.NormalizeAttempt(attempt)
 }
 
 // RegisterPending 注册一个待决策，阻塞等待 Intervene 或超时。

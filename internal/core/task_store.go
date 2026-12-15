@@ -148,6 +148,10 @@ func (s *TaskStore) Create(t *model.Task) (*model.Task, error) {
 	if t.ID == "" {
 		t.ID = uuid.New().String()
 	}
+	// 短路径/未显式指定逻辑任务 ID 时回退 TaskID（plan materialize 会显式传新值）。
+	if t.LogicalTaskID == "" {
+		t.LogicalTaskID = t.ID
+	}
 	if t.ClaudeSessionID == "" {
 		t.ClaudeSessionID = uuid.New().String()
 	}
@@ -411,6 +415,12 @@ func (s *TaskStore) load() error {
 	}
 	for _, tp := range list {
 		t := *tp
+		// M1-3：旧任务 payload 无 logical_task_id（omitempty）→ 回填 LogicalTaskID = TaskID。
+		// 幂等：仅空时写回；不改 SQLite 表结构（Task 以 JSON payload 存储）。
+		if t.LogicalTaskID == "" {
+			t.LogicalTaskID = t.ID
+			_ = s.persist(&t)
+		}
 		// 进程重启后 claude 子进程已死。
 		// - running：进程被杀，标 failed。
 		// - waiting_input(approval, 路径 A)：进程挂在 hook channel，channel 已丢无法恢复，标 failed。

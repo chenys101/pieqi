@@ -15,6 +15,7 @@ import (
 	"pieqi/internal/model"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
 type createTaskReq struct {
@@ -123,16 +124,20 @@ func (s *Server) createTask(c *gin.Context) {
 	// 且已持久化，WS 推送不会丢。续问事件由 Resume 以 EventUser 追加，风格一致。
 	// 带图时记图片**元数据**（类型/大小/哈希），base64 本体绝不入任务文件
 	// —— 理由见 model.TaskEvent.Images。
+	// 短路径任务：LogicalTaskID = TaskID（沙箱 v5 身份模型；Attempt 缺省按 1）。
+	taskID := uuid.New().String()
 	task, err := s.store.Create(&model.Task{
-		Source:       model.SourceHTTP,
-		Agent:        agentName,
-		Model:        strings.TrimSpace(req.Model),
-		Mode:         modeID,
-		Modes:        seedModes,
-		ProjectID:    projectID,
-		ProjectPath:  projectPath,
-		WorktreePath: worktreePath,
-		Prompt:       req.Prompt,
+		ID:            taskID,
+		LogicalTaskID: taskID,
+		Source:        model.SourceHTTP,
+		Agent:         agentName,
+		Model:         strings.TrimSpace(req.Model),
+		Mode:          modeID,
+		Modes:         seedModes,
+		ProjectID:     projectID,
+		ProjectPath:   projectPath,
+		WorktreePath:  worktreePath,
+		Prompt:        req.Prompt,
 		Events: []model.TaskEvent{{
 			Type: model.EventUser, Text: req.Prompt, Seq: 1, At: time.Now(),
 			Images: core.ImageMeta(reqImages),

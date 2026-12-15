@@ -79,9 +79,9 @@ type Decision struct {
 	// 而路径 B（Claude 文本提问）没有工具语义，硬套一个等级只会给出假信息。
 	// 空串 = 未知（旧持久化任务 / choice 类决策），前端按 L2 的视觉强度兜底：
 	// 未定级不等于低风险，"不知道"必须往保守那侧倒。
-	Risk      RiskLevel `json:"risk,omitempty"`
-	ToolName  string    `json:"tool_name,omitempty"` // 路径 A: Bash/Edit/...；路径 B: 空
-	Summary   string    `json:"summary"`             // 路径 A: 工具摘要；路径 B: 问题文本
+	Risk     RiskLevel `json:"risk,omitempty"`
+	ToolName string    `json:"tool_name,omitempty"` // 路径 A: Bash/Edit/...；路径 B: 空
+	Summary  string    `json:"summary"`             // 路径 A: 工具摘要；路径 B: 问题文本
 	// Segments 复合 shell 命令的逐段风险（仅路径 A；len<2 时不下发）。
 	// 整卡 Risk 仍是最严段；本字段只帮人定位「哪一段在拖后腿」，不参与放行。
 	Segments  []DecisionSegment `json:"segments,omitempty"`
@@ -361,17 +361,17 @@ type Task struct {
 	// 随会话协商刷新，不跨 agent 复用。
 	Modes []ModeOption `json:"modes,omitempty"`
 	// Plan 当前 ACP Agent Plan 快照（整表替换；nil = 尚未收到 / 已清空）。
-	Plan *PlanPayload `json:"plan,omitempty"`
-	ProjectID       string      `json:"project_id"`
-	ProjectPath     string      `json:"project_path"`             // repo root，REQ-01 分组依据
-	WorktreePath    string      `json:"worktree_path"`            // worktree 建好后填
-	ClaudeSessionID string      `json:"claude_session_id"`        // uuid.New()，--resume 目标
-	ACPSessionID    string      `json:"acp_session_id,omitempty"` // ACP 路径：真实协议 sessionId（session/load/resume 目标）。PrintAgent 回退路径仍用 ClaudeSessionID。
-	Status          TaskStatus  `json:"status"`
-	Prompt          string      `json:"prompt"`
-	Title           string      `json:"title,omitempty"`  // 一句话标题（异步大模型摘要生成；缺失时前端用 prompt 智能截断兜底）
-	Output          string      `json:"output,omitempty"` // 流式累积的最新文本
-	Events          []TaskEvent `json:"events,omitempty"` // 执行事件流(文本/工具调用/结果),供详情视图
+	Plan            *PlanPayload `json:"plan,omitempty"`
+	ProjectID       string       `json:"project_id"`
+	ProjectPath     string       `json:"project_path"`             // repo root，REQ-01 分组依据
+	WorktreePath    string       `json:"worktree_path"`            // worktree 建好后填
+	ClaudeSessionID string       `json:"claude_session_id"`        // uuid.New()，--resume 目标
+	ACPSessionID    string       `json:"acp_session_id,omitempty"` // ACP 路径：真实协议 sessionId（session/load/resume 目标）。PrintAgent 回退路径仍用 ClaudeSessionID。
+	Status          TaskStatus   `json:"status"`
+	Prompt          string       `json:"prompt"`
+	Title           string       `json:"title,omitempty"`  // 一句话标题（异步大模型摘要生成；缺失时前端用 prompt 智能截断兜底）
+	Output          string       `json:"output,omitempty"` // 流式累积的最新文本
+	Events          []TaskEvent  `json:"events,omitempty"` // 执行事件流(文本/工具调用/结果),供详情视图
 	// NextEventSeq 是**下一个**事件序号（单调递增，不从 0 开始计数）。
 	//
 	// 为什么不能继续用 len(Events)+1 推：事件保留上限会把最旧的裁掉，
@@ -433,14 +433,57 @@ type Task struct {
 	// DependsOn 同需求内前置 Task id（DAG）；短路径应为空。
 	DependsOn []string `json:"depends_on,omitempty"`
 	// NodeID 计划职责稳定身份（ADR-0023）；空 = 读路径视作自身 ID。
+	// NodeID 只在 plan/需求内作依赖身份，不作全局键（跨需求可重名）。
 	NodeID string `json:"node_id,omitempty"`
-	// Attempt 同一 Node 执行序号；0/缺省按 1。
+	// LogicalTaskID 逻辑任务 ID（沙箱 v5 身份模型）：执行身份 = (LogicalTaskID, Attempt)。
+	//   - plan materialize 每个节点生成新值（Attempt=1）；
+	//   - Attempt+1 复用同一 LogicalTaskID（跨 Attempt 权限/租约/凭据默认不继承）；
+	//   - plan 替换（重建）生成新值；
+	//   - 短路径任务 = TaskID；旧任务读取/回填 = TaskID。
+	LogicalTaskID string `json:"logical_task_id,omitempty"`
+	// Attempt 同一逻辑任务执行序号；0/缺省按 1（见 NormalizeAttempt）。
 	Attempt int `json:"attempt,omitempty"`
 
 	CreatedAt  time.Time  `json:"created_at"`
 	UpdatedAt  time.Time  `json:"updated_at"`
 	StartedAt  *time.Time `json:"started_at,omitempty"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
+}
+
+// NormalizeAttempt 把缺省/非法 Attempt 归一为 1（0/缺省按 1）。
+func NormalizeAttempt(attempt int) int {
+	if attempt <= 0 {
+		return 1
+	}
+	return attempt
+}
+
+// EffectiveAttempt 返回任务的有效 Attempt（0/缺省按 1；nil-safe）。
+func (t *Task) EffectiveAttempt() int {
+	if t == nil {
+		return 1
+	}
+	return NormalizeAttempt(t.Attempt)
+}
+
+// EffectiveLogicalTaskID 返回任务的逻辑任务 ID；旧数据为空时回退 TaskID。
+func (t *Task) EffectiveLogicalTaskID() string {
+	if t == nil {
+		return ""
+	}
+	if t.LogicalTaskID != "" {
+		return t.LogicalTaskID
+	}
+	return t.ID
+}
+
+// NextAttempt 预留：同一 LogicalTaskID 的下一个 Attempt 元数据（复用 LogicalTaskID，Attempt+1）。
+// 本批只预留 helper/字段，不实现重跑入口（M4-1 接线）。
+func (t *Task) NextAttempt() (logicalTaskID string, attempt int) {
+	if t == nil {
+		return "", 1
+	}
+	return t.EffectiveLogicalTaskID(), t.EffectiveAttempt() + 1
 }
 
 // TaskUsage 上下文用量快照（映射 agent.UsageInfo）。

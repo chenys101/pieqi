@@ -93,9 +93,9 @@ func (s *RequirementStore) MaterializePinnedPlan(requirementID string, force boo
 			ID: idMap[nodeID], Source: model.SourceHTTP, Status: model.TaskPlanned,
 			RequirementID: requirementID, ProjectID: r.ProjectID, ProjectPath: r.ProjectPath,
 			Prompt: AppendDeliveryDoDFrom(n.Role, prompt, dodImpl, dodTest),
-			Title: title, Role: n.Role, Agent: strings.TrimSpace(n.Agent), Model: strings.TrimSpace(n.Model),
+			Title:  title, Role: n.Role, Agent: strings.TrimSpace(n.Agent), Model: strings.TrimSpace(n.Model),
 			CoversAC: append([]string(nil), n.CoversAC...), Verify: n.Verify, DependsOn: deps,
-			NodeID: nodeID, Attempt: 1,
+			NodeID: nodeID, LogicalTaskID: uuid.New().String(), Attempt: 1,
 		}
 		got, err := ts.Create(task)
 		if err != nil {
