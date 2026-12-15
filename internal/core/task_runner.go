@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"pieqi/internal/agent"
+	"pieqi/internal/config"
 	"pieqi/internal/exechide"
 	"pieqi/internal/model"
 	"pieqi/internal/sandbox"
@@ -1189,6 +1190,13 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 
 	// TrimSpace：PWA 文本框常带末尾换行，claude -p 收到尾部 \n 会退出码 0 却不产任何输出
 	// （空输出被兜底标成 completed）。发给 claude 前统一去首尾空白，覆盖所有来源。
+	// M2-2：沙箱模式用零继承白名单 env；非沙箱返回 nil（保持 os.Environ 原行为）。
+	sandboxEnv, sandboxEnvErr := tr.buildSandboxTaskEnv(task)
+	if sandboxEnvErr != nil {
+		tr.failTask(task.ID, "sandbox env: "+sandboxEnvErr.Error())
+		return
+	}
+
 	prompt := strings.TrimSpace(task.Prompt)
 	isResume := resumePrompt != ""
 	if isResume {
@@ -1223,7 +1231,13 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 	runClaude := func(resume bool, sessionID string) (error, string, int, int) {
 		cmd := exec.CommandContext(ctx, "claude", buildArgs(resume, sessionID)...)
 		cmd.Dir = task.WorktreePath
-		if hookToken != "" {
+		if task.IsSandbox() {
+			cmd.Env = append([]string(nil), sandboxEnv...)
+			// PIEQI_HOOK_TOKEN 仅由 print 路径显式注入给 hook 子进程，绝不来自宿主 env 透传。
+			if hookToken != "" {
+				cmd.Env = append(cmd.Env, "PIEQI_HOOK_TOKEN="+hookToken)
+			}
+		} else if hookToken != "" {
 			cmd.Env = append(os.Environ(), "PIEQI_HOOK_TOKEN="+hookToken)
 		}
 		exechide.Command(cmd)
@@ -1383,6 +1397,26 @@ func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resume
 	tr.runACPTurn(ctx, task, prompt, !fellBack, turnModel, images)
 }
 
+// buildSandboxTaskEnv 构造任务沙箱 env（M2-2）；非沙箱任务返回 nil。
+// 私有目录落在 <dataRoot>/sandbox/tasks/<task>/attempt-<n>（测试用 PIEQI_HOME 临时目录）。
+func (tr *TaskRunner) buildSandboxTaskEnv(task *model.Task) ([]string, error) {
+	if task == nil || !task.IsSandbox() {
+		return nil, nil
+	}
+	dataRoot := config.DefaultDataRoot()
+	attempt := task.EffectiveAttempt()
+	te, err := sandbox.BuildTaskEnv(sandbox.TaskEnvOptions{
+		TaskID:      task.ID,
+		Attempt:     attempt,
+		WorkDir:     task.WorktreePath,
+		PrivateRoot: sandbox.TaskPrivateRoot(dataRoot, task.ID, attempt),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return te.Env, nil
+}
+
 // ensureACPSession 为 task 建立 agent 会话：Open（spawn/握手/LoadSession）+ 注册 wires +
 // 持久化真实 session ID。已存在活会话时 no-op（复用，wires 已在 Open 时注册）。
 //
@@ -1398,6 +1432,14 @@ func (tr *TaskRunner) ensureACPSession(ctx context.Context, task *model.Task, re
 	if tr.agentMgr.Adapter(task.ID) != nil {
 		return false, true // 复用活会话（wires 已注册），历史仍在
 	}
+	// M2-2：沙箱模式构造零继承白名单 env；非沙箱返回 nil（保持 os.Environ 原行为）。
+	sandboxEnv, sandboxEnvErr := tr.buildSandboxTaskEnv(task)
+	if sandboxEnvErr != nil {
+		tr.appendEvent(task.ID, model.TaskEvent{Type: model.EventStatus,
+			Text: "沙箱环境初始化失败：" + sandboxEnvErr.Error()})
+		tr.forceFailTask(task.ID, "sandbox env: "+sandboxEnvErr.Error())
+		return false, false
+	}
 	// TaskID 必须带上：它经 SessionConfig 一路传到 ACP spawn，成为子进程的
 	// PIEQI_TASK_ID。这是"会话能标识自己"的唯一途径，也是自重启后能把发起者
 	// 接回来的前提（见 core.RestartJournal.InitiatorTaskID）。
@@ -1407,6 +1449,7 @@ func (tr *TaskRunner) ensureACPSession(ctx context.Context, task *model.Task, re
 	cfg := agent.SessionConfig{
 		Cwd: task.WorktreePath, ResumeFrom: resumeFrom, Agent: task.Agent,
 		TaskID: task.ID, Model: task.Model, Mode: task.Mode,
+		Sandbox: task.IsSandbox(), SandboxEnv: sandboxEnv,
 	}
 	if resumeFrom != "" {
 		tr.logger.Debug("agent session open (resume)",

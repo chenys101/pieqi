@@ -50,9 +50,10 @@ var ErrNoConversation = errors.New("print: claude session not found (No conversa
 // 解析（print_stream.go），接口对齐 ACPAgent。一次只驱动一个 prompt turn（一个 running 进程）；
 // 多 turn 由 AgentManager（4b）串行调 SendPrompt。
 type PrintAgent struct {
-	cfg    PrintConfig
-	logger *zap.Logger
-	spawn  spawnFunc // 可注入：默认 defaultSpawn（exec.Command），测试用 fake
+	cfg      PrintConfig
+	logger   *zap.Logger
+	spawn    spawnFunc    // 可注入：默认 defaultSpawn（exec.Command），测试用 fake
+	spawnEnv spawnEnvFunc // 沙箱模式：默认 defaultSpawnEnv（完整白名单 env，零继承）
 
 	// 会话登记：sessionID -> 会话状态（cwd / 是否跑过首轮 / 真实 claude session id）
 	sessMu sync.Mutex
@@ -77,6 +78,9 @@ type PrintAgent struct {
 // printSession 一个 claude 会话的登记信息。
 type printSession struct {
 	cwd string
+	// sandbox/env 沙箱模式会话的完整白名单环境（M2-2）；非沙箱为 nil（继承 os.Environ）。
+	sandbox bool
+	env     []string
 	// ran 是否已跑过首轮（区分 --session-id vs --resume）。
 	// 首次 SendPrompt 用 -p <prompt> --session-id <sid>；后续用 --resume <sid> -p <prompt>。
 	ran bool
@@ -109,6 +113,9 @@ type claudeProcess interface {
 // 返回 claudeProcess + stdin（4b 写 stdin 用）+ error。
 type spawnFunc func(ctx context.Context, name string, args []string, dir string) (claudeProcess, io.WriteCloser, error)
 
+// spawnEnvFunc 沙箱模式 spawn：显式传入完整 env（零继承宿主环境）。
+type spawnEnvFunc func(ctx context.Context, name string, args []string, dir string, env []string) (claudeProcess, io.WriteCloser, error)
+
 // 编译期断言：PrintAgent 实现 AgentAdapter。
 var _ AgentAdapter = (*PrintAgent)(nil)
 
@@ -125,11 +132,12 @@ func NewPrintAgent(cfg PrintConfig, logger *zap.Logger) *PrintAgent {
 		logger = zap.NewNop()
 	}
 	return &PrintAgent{
-		cfg:    cfg,
-		logger: logger,
-		spawn:  defaultSpawn,
-		sess:   make(map[string]*printSession),
-		done:   make(chan struct{}),
+		cfg:      cfg,
+		logger:   logger,
+		spawn:    defaultSpawn,
+		spawnEnv: defaultSpawnEnv,
+		sess:     make(map[string]*printSession),
+		done:     make(chan struct{}),
 	}
 }
 
@@ -147,6 +155,13 @@ func (a *PrintAgent) NewSession(ctx context.Context, cfg SessionConfig) (string,
 	}
 	sid := uuid.New().String()
 	s := &printSession{cwd: cfg.Cwd}
+	if cfg.Sandbox {
+		if len(cfg.SandboxEnv) == 0 {
+			return "", errors.New("print: sandbox mode requires sandbox env")
+		}
+		s.sandbox = true
+		s.env = append([]string(nil), cfg.SandboxEnv...)
+	}
 	if cfg.ResumeFrom != "" {
 		// 续问：预填真实 session id，让首次 SendPrompt 走 --resume <ResumeFrom>
 		s.realSessionID = cfg.ResumeFrom
@@ -210,7 +225,18 @@ func (a *PrintAgent) SendPrompt(ctx context.Context, sessionID, prompt string) e
 
 	// spawn 进程（默认 exec；测试可注入 fake spawn）
 	procCtx, cancel := context.WithCancel(ctx)
-	proc, stdin, err := a.spawn(procCtx, a.cfg.Binary, args, sess.cwd)
+	var proc claudeProcess
+	var stdin io.WriteCloser
+	var err error
+	if sess.sandbox {
+		if a.spawnEnv == nil {
+			cancel()
+			return errors.New("print: sandbox spawn env func missing")
+		}
+		proc, stdin, err = a.spawnEnv(procCtx, a.cfg.Binary, args, sess.cwd, sess.env)
+	} else {
+		proc, stdin, err = a.spawn(procCtx, a.cfg.Binary, args, sess.cwd)
+	}
 	if err != nil {
 		cancel()
 		return fmt.Errorf("print: spawn claude: %w", err)
@@ -529,8 +555,20 @@ func (p *execProcess) Write(b []byte) (int, error) {
 
 // defaultSpawn 默认 spawn 实现：exec.Command + StdoutPipe + StderrPipe + StdinPipe。
 func defaultSpawn(ctx context.Context, name string, args []string, dir string) (claudeProcess, io.WriteCloser, error) {
+	return startPrintCmd(ctx, name, args, dir, nil)
+}
+
+// defaultSpawnEnv 沙箱模式 spawn：显式设置完整 env（零继承宿主环境）。
+func defaultSpawnEnv(ctx context.Context, name string, args []string, dir string, env []string) (claudeProcess, io.WriteCloser, error) {
+	return startPrintCmd(ctx, name, args, dir, append([]string(nil), env...))
+}
+
+func startPrintCmd(ctx context.Context, name string, args []string, dir string, env []string) (claudeProcess, io.WriteCloser, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
+	if env != nil {
+		cmd.Env = env
+	}
 	exechide.Command(cmd)
 	proc := &execProcess{}
 	cmd.Stderr = proc // proc 实现 io.Writer

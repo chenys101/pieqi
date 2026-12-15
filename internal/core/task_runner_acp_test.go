@@ -42,9 +42,9 @@ type fakeAgentRunner struct {
 	openErrOnlyResume bool
 	openCalls         []fakeOpenCall
 	closeN            int
-	runN              int // Run（prompt turn）调用次数，断言保活复用时用
-	busyN             int // 接下来 N 次 Run 返回 ErrSessionBusy（模拟并发提交撞上"已有轮次在跑"）
-	imagesN           int // 最近一次 RunRich 收到的图片数（0 = 纯文本）；读用 lastImages()
+	runN              int      // Run（prompt turn）调用次数，断言保活复用时用
+	busyN             int      // 接下来 N 次 Run 返回 ErrSessionBusy（模拟并发提交撞上"已有轮次在跑"）
+	imagesN           int      // 最近一次 RunRich 收到的图片数（0 = 纯文本）；读用 lastImages()
 	prompts           []string // 每次 Run/RunRich 收到的 prompt（断言无历史锚点）
 	sessSeq           int
 	onClosed          func(taskID, reason string) // SetOnSessionClosed 注册；Close 时触发（镜像 AgentManager）
@@ -65,6 +65,8 @@ type fakeScript struct {
 type fakeOpenCall struct {
 	taskID, projectID, cwd string
 	resumeFrom             string
+	sandbox                bool
+	sandboxEnv             []string
 }
 
 func newFakeAgentRunner(script fakeScript, fellBack bool) *fakeAgentRunner {
@@ -80,7 +82,8 @@ func newFakeAgentRunner(script fakeScript, fellBack bool) *fakeAgentRunner {
 func (f *fakeAgentRunner) Open(ctx context.Context, taskID, projectID string, cfg agent.SessionConfig) (agent.AgentAdapter, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.openCalls = append(f.openCalls, fakeOpenCall{taskID: taskID, projectID: projectID, cwd: cfg.Cwd, resumeFrom: cfg.ResumeFrom})
+	f.openCalls = append(f.openCalls, fakeOpenCall{taskID: taskID, projectID: projectID, cwd: cfg.Cwd, resumeFrom: cfg.ResumeFrom,
+		sandbox: cfg.Sandbox, sandboxEnv: append([]string(nil), cfg.SandboxEnv...)})
 	if f.openErr != nil && (!f.openErrOnlyResume || cfg.ResumeFrom != "") {
 		return nil, false, f.openErr
 	}

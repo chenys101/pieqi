@@ -138,6 +138,12 @@ type SessionConfig struct {
 	// Mode 打开会话时指定的运行模式（ACP SessionModeId；空 = 沿用 agent 协商默认）。
 	// 取值必须来自该会话 session/new 下发的 availableModes，原样回传。
 	Mode string
+	// Sandbox 是否沙箱模式（M2-2）。false 时传输层保持原 os.Environ() 行为不变。
+	// true 时必须提供 SandboxEnv（由 internal/sandbox.BuildTaskEnv 构造的零继承白名单 env），
+	// 缺失则 fail-closed（绝不回退继承宿主环境）。
+	Sandbox bool
+	// SandboxEnv 沙箱模式的完整子进程环境（仅 Sandbox=true 时使用）。
+	SandboxEnv []string
 }
 
 // UsageInfo 一次上下文用量上报（映射 ACP 的 SessionUsageUpdate）。
@@ -243,6 +249,7 @@ type ImagePromptCapable interface {
 // 为什么需要它：同样一句"不支持图片"，用户能做的动作完全不同 ——
 //   - 走了一次性回退（桥不可用 → claude -p）：这是**瞬时故障**，稍后重试就好；
 //   - 对端本就不支持：只能换 agent 或去掉图。
+//
 // 分不清这两者时，用户会对着一个"重试就能好"的提示去做无用的排查（或反之）。
 //
 // 返回空串 = 没有额外可说的（调用方用通用文案）。

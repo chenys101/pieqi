@@ -34,6 +34,11 @@ type ProcConfig struct {
 	IdleTimeout time.Duration // 桥 idle 回收阈值；<=0 用桥默认（30m）
 	LogPath     string        // 桥 stdout/stderr 落盘；空 = ~/.pieqi/bridge.log
 	Logger      *zap.Logger
+	// Env 非 nil 时作为子进程完整环境（沙箱模式：由 internal/sandbox 构造的零继承白名单 env）。
+	// nil 保持原 os.Environ() 行为不变（M2-2）。
+	Env []string
+	// NoInheritEnv 为 true 且 Env 为空时 fail-closed（沙箱模式禁止继承宿主 env）。
+	NoInheritEnv bool
 }
 
 // Proc 托管一个 claude-sdk-bridge 子进程。
@@ -105,17 +110,15 @@ func (p *Proc) EnsureRunning(ctx context.Context) error {
 		return fmt.Errorf("claude: bridge log: %w", err)
 	}
 
+	env, err := p.childEnv()
+	if err != nil {
+		_ = logFile.Close()
+		return err
+	}
 	cmd := exec.Command(p.cfg.NodeCmd, "src/index.js")
 	cmd.Dir = dir
 	exechide.Command(cmd)
-	cmd.Env = append(os.Environ(),
-		"BRIDGE_PORT="+p.portStr(),
-		"BRIDGE_HOST=127.0.0.1",
-		"BRIDGE_TOKEN="+p.cfg.Token,
-	)
-	if p.cfg.IdleTimeout > 0 {
-		cmd.Env = append(cmd.Env, fmt.Sprintf("BRIDGE_IDLE_TIMEOUT_MS=%d", p.cfg.IdleTimeout.Milliseconds()))
-	}
+	cmd.Env = env
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 
@@ -150,6 +153,30 @@ func (p *Proc) EnsureRunning(ctx context.Context) error {
 	p.cfg.Logger.Info("claude sdk-bridge auto-started",
 		zap.String("base_url", p.baseURL), zap.String("dir", dir), zap.String("log", logPath))
 	return nil
+}
+
+// childEnv 构造桥子进程环境。
+// 沙箱模式（Env 非 nil 或 NoInheritEnv）零继承宿主环境，缺失 env 时 fail-closed；
+// 非沙箱保持 os.Environ() 原行为。
+func (p *Proc) childEnv() ([]string, error) {
+	var env []string
+	switch {
+	case p.cfg.Env != nil:
+		env = append(env, p.cfg.Env...)
+	case p.cfg.NoInheritEnv:
+		return nil, errors.New("claude: sandbox mode requires sandbox env")
+	default:
+		env = append(env, os.Environ()...)
+	}
+	env = append(env,
+		"BRIDGE_PORT="+p.portStr(),
+		"BRIDGE_HOST=127.0.0.1",
+		"BRIDGE_TOKEN="+p.cfg.Token,
+	)
+	if p.cfg.IdleTimeout > 0 {
+		env = append(env, fmt.Sprintf("BRIDGE_IDLE_TIMEOUT_MS=%d", p.cfg.IdleTimeout.Milliseconds()))
+	}
+	return env, nil
 }
 
 // Running 是否托管了一个桥子进程（且 watcher 尚未清状态）。

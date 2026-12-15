@@ -57,6 +57,12 @@ type ACPAgent struct {
 	// 空值表示非任务场景，此时不注入。见 SessionConfig.TaskID 的说明。
 	taskID string
 
+	// sandbox/sandboxEnv 沙箱模式（M2-2）：true 时子进程环境完全使用 sandboxEnv
+	// （由 internal/sandbox.BuildTaskEnv 构造的零继承白名单 env），绝不继承宿主 env；
+	// false 时保持原 os.Environ() 行为。
+	sandbox    bool
+	sandboxEnv []string
+
 	// workDir 是子进程的工作目录（= 任务的项目/worktree 目录），
 	// 在 NewSession 里于 spawn 之前落定，Start 时作为 cmd.Dir。
 	//
@@ -252,6 +258,32 @@ func NewACPAgent(cfg config.ACPConfig, logger *zap.Logger) *ACPAgent {
 		lifeCtx:      lifeCtx,
 		lifeCancel:   lifeCancel,
 	}
+}
+
+// buildStartEnv 构造 ACP 子进程环境。
+// 沙箱模式（M2-2）：必须提供由 internal/sandbox.BuildTaskEnv 构造的白名单 env，
+// 零继承宿主环境；缺失 fail-closed。非沙箱保持原 os.Environ() 行为不变。
+func (a *ACPAgent) buildStartEnv() ([]string, error) {
+	if a.sandbox {
+		if len(a.sandboxEnv) == 0 {
+			return nil, fmt.Errorf("acp: sandbox mode requires sandbox env (agent_type=%q)", a.cfg.AgentType)
+		}
+		return append([]string(nil), a.sandboxEnv...), nil
+	}
+	// 把"我是替哪个任务在跑"注入子进程环境。这不是可选装饰：agent 里执行的
+	// shell 正是靠读它才能在自己发起的 HTTP 请求里带上 taskId（当前唯一消费者
+	// 是 POST /api/admin/restart —— 服务要据此知道该把哪个会话接回来）。
+	// 见 SessionConfig.TaskID 的完整理由。空值不注入，保持环境干净。
+	env := os.Environ()
+	if a.taskID != "" {
+		env = append(env, "PIEQI_TASK_ID="+a.taskID)
+	}
+	// Cursor：把本机已有的 CURSOR_API_KEY / CURSOR_AUTH_TOKEN 传给子进程
+	// （有才注入）。不要依赖交互式浏览器登录在 pieqi 子进程里完成。
+	if isCursorACP(a.cfg) {
+		env = appendCursorEnv(env)
+	}
+	return env, nil
 }
 
 // initToolInputCond 惰性初始化条件变量（需在 toolInputsMu 上）。
@@ -528,18 +560,9 @@ func (a *ACPAgent) startInternal(ctx context.Context) error {
 		cmd.Dir = dir
 	}
 	cmd.Stderr = newLineCollector(a.logger, "acp agent stderr")
-	// 把"我是替哪个任务在跑"注入子进程环境。这不是可选装饰：agent 里执行的
-	// shell 正是靠读它才能在自己发起的 HTTP 请求里带上 taskId（当前唯一消费者
-	// 是 POST /api/admin/restart —— 服务要据此知道该把哪个会话接回来）。
-	// 见 SessionConfig.TaskID 的完整理由。空值不注入，保持环境干净。
-	env := os.Environ()
-	if a.taskID != "" {
-		env = append(env, "PIEQI_TASK_ID="+a.taskID)
-	}
-	// Cursor：把本机已有的 CURSOR_API_KEY / CURSOR_AUTH_TOKEN 传给子进程
-	// （有才注入）。不要依赖交互式浏览器登录在 pieqi 子进程里完成。
-	if isCursorACP(a.cfg) {
-		env = appendCursorEnv(env)
+	env, err := a.buildStartEnv()
+	if err != nil {
+		return err
 	}
 	cmd.Env = env
 
@@ -693,6 +716,12 @@ func (a *ACPAgent) NewSession(ctx context.Context, cfg SessionConfig) (string, e
 	// 而环境变量只在那一刻注入。续问路径走的是同一个已存在进程，不会重新
 	// inject，所以这里赋值对两条路径都成立（同一任务的 id 不会变）。
 	a.taskID = cfg.TaskID
+	a.sandbox = cfg.Sandbox
+	if cfg.Sandbox {
+		a.sandboxEnv = append([]string(nil), cfg.SandboxEnv...)
+	} else {
+		a.sandboxEnv = nil
+	}
 	// 工作目录同样必须在 spawn 前落定：它决定子进程的 cwd，
 	// 也就是 dsh 沙箱眼里的 workspaceRoot（见 acpWorkDir 的完整说明）。
 	a.workDir = cfg.Cwd
@@ -1212,6 +1241,7 @@ const maxImageBytes = 5 << 20
 //   - ACP 的 ToolCall/ToolCallUpdate.Content 是**给人看的**（客户端渲染成卡片内容），
 //     改文件类工具在这里带的是 diff，dsh 的读图工具在这里带的是图片块；
 //   - 而"模型看到的工具结果"是另一条通道（ToolCall.RawOutput），pieqi 只能拿到文本部分。
+//
 // 若不做工具名过滤，任何 Bash 的输出里都能塞 image 块，图片就会绕过"这条调用是什么"
 // 的语义直接进到界面 —— 那等于给 agent 开了一个不经审批对外的展示通道。
 var acpImageToolNames = map[string]bool{

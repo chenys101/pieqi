@@ -1,0 +1,169 @@
+package sandbox
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func envMap(t *testing.T, env []string) map[string]string {
+	t.Helper()
+	m := map[string]string{}
+	for _, kv := range env {
+		i := strings.IndexByte(kv, '=')
+		if i <= 0 {
+			t.Fatalf("malformed env entry %q", kv)
+		}
+		k := kv[:i]
+		if _, dup := m[k]; dup {
+			t.Fatalf("duplicate env key %q", k)
+		}
+		m[k] = kv[i+1:]
+	}
+	return m
+}
+
+func TestBuildTaskEnv_WhitelistAndPrivateHome(t *testing.T) {
+	base := t.TempDir()
+	workDir := filepath.Join(base, "worktree")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	privateRoot := TaskPrivateRoot(filepath.Join(base, "data"), "task-123", 2)
+	hostHome := filepath.Join(base, "host-home")
+	hostEnv := []string{
+		"HOME=" + hostHome,
+		"USERPROFILE=" + hostHome,
+		"PATH=C:\tools;C:\bin",
+		"SystemRoot=C:/Windows",
+		"HTTPS_PROXY=http://127.0.0.1:60080",
+		"NO_PROXY=127.0.0.1,localhost",
+		"http_proxy=http://127.0.0.1:60080",
+		"CURSOR_API_KEY=cursor-secret",
+		"CODEBUDDY_API_KEY=cb-secret",
+		"ANTHROPIC_API_KEY=ant-secret",
+		// 绝不能进沙箱 env 的宿主秘密/凭据/管理凭据：
+		"PIEQI_HOOK_TOKEN=hook-secret",
+		"PIEQI_TUNNEL_CREDENTIAL=host:tunnel:secret",
+		"PIEQI_HOST_CREDENTIAL=host:admin:secret",
+		"HOST_CREDENTIAL=host:admin:other",
+		"AWS_SECRET_ACCESS_KEY=aws-secret",
+		"GITHUB_TOKEN=gh-secret",
+		"PIEQI_CONFIG=/secret/config.yaml",
+		"UNRELATED_HOST_VAR=should-not-leak",
+	}
+	te, err := BuildTaskEnv(TaskEnvOptions{
+		TaskID: "task-123", Attempt: 2, WorkDir: workDir, PrivateRoot: privateRoot, HostEnv: hostEnv,
+	})
+	if err != nil {
+		t.Fatalf("BuildTaskEnv: %v", err)
+	}
+	m := envMap(t, te.Env)
+
+	// HOME 非空且为任务私有（不是宿主 HOME/USERPROFILE）。
+	if m["HOME"] == "" || m["HOME"] != te.HomeDir || m["USERPROFILE"] != te.HomeDir {
+		t.Fatalf("HOME/USERPROFILE not private: HOME=%q USERPROFILE=%q want %q", m["HOME"], m["USERPROFILE"], te.HomeDir)
+	}
+	if strings.EqualFold(m["HOME"], hostHome) {
+		t.Fatalf("HOME leaked host home %q", hostHome)
+	}
+	if !strings.HasPrefix(filepath.Clean(te.HomeDir), filepath.Clean(privateRoot)) {
+		t.Fatalf("home %q not under private root %q", te.HomeDir, privateRoot)
+	}
+	for _, k := range []string{"CLAUDE_CONFIG_DIR", "CODEBUDDY_CONFIG_DIR", "TMP", "TEMP", "TMPDIR"} {
+		if m[k] == "" || !strings.HasPrefix(filepath.Clean(m[k]), filepath.Clean(privateRoot)) {
+			t.Fatalf("%s=%q must be private under %q", k, m[k], privateRoot)
+		}
+	}
+	for _, dir := range []string{te.HomeDir, te.ClaudeConfigDir, te.CodebuddyConfigDir, te.TmpDir} {
+		if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+			t.Fatalf("private dir %q not created: %v", dir, err)
+		}
+	}
+
+	// 四类透传：代理 / 凭据白名单 / PATH / HOME。
+	if m["HTTPS_PROXY"] != "http://127.0.0.1:60080" || m["NO_PROXY"] != "127.0.0.1,localhost" || m["http_proxy"] == "" {
+		t.Fatalf("proxy pass-through missing: %v", m)
+	}
+	if m["CURSOR_API_KEY"] != "cursor-secret" || m["CODEBUDDY_API_KEY"] != "cb-secret" || m["ANTHROPIC_API_KEY"] != "ant-secret" {
+		t.Fatalf("credential whitelist pass-through missing: %v", m)
+	}
+	if m["PATH"] != "C:\tools;C:\bin" {
+		t.Fatalf("PATH not passed through: %q", m["PATH"])
+	}
+
+	// 宿主秘密/管理凭据/未列出的宿主 env 绝不出现。
+	for _, k := range []string{
+		"PIEQI_HOOK_TOKEN", "PIEQI_TUNNEL_CREDENTIAL", "PIEQI_HOST_CREDENTIAL",
+		"HOST_CREDENTIAL", "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN",
+		"PIEQI_CONFIG", "UNRELATED_HOST_VAR",
+	} {
+		if _, ok := m[k]; ok {
+			t.Fatalf("host secret/var %s leaked into sandbox env: %q", k, m[k])
+		}
+	}
+	for k, v := range m {
+		if strings.Contains(v, "host:admin") || strings.Contains(v, "hook-secret") {
+			t.Fatalf("secret value leaked via %s=%q", k, v)
+		}
+	}
+
+	// 固定 GIT_CONFIG_GLOBAL/SYSTEM/COUNT + 精确 safe.directory。
+	if m["GIT_CONFIG_GLOBAL"] != te.GitConfigGlobal || m["GIT_CONFIG_SYSTEM"] != te.GitConfigSystem {
+		t.Fatalf("git config env wrong: %v", m)
+	}
+	if !strings.HasPrefix(filepath.Clean(te.GitConfigGlobal), filepath.Clean(privateRoot)) ||
+		!strings.HasPrefix(filepath.Clean(te.GitConfigSystem), filepath.Clean(privateRoot)) {
+		t.Fatalf("git config files must be private: %q %q", te.GitConfigGlobal, te.GitConfigSystem)
+	}
+	if m["GIT_CONFIG_COUNT"] != "1" || m["GIT_CONFIG_KEY_0"] != "safe.directory" ||
+		!sameCleanPath(m["GIT_CONFIG_VALUE_0"], workDir) {
+		t.Fatalf("safe.directory env must be exact worktree: count=%q key=%q value=%q want %q",
+			m["GIT_CONFIG_COUNT"], m["GIT_CONFIG_KEY_0"], m["GIT_CONFIG_VALUE_0"], workDir)
+	}
+	globalCfg, err := os.ReadFile(te.GitConfigGlobal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(globalCfg), workDir) {
+		t.Fatalf("global gitconfig missing exact safe.directory %q: %s", workDir, globalCfg)
+	}
+	if strings.Contains(string(globalCfg), "directory = *") || strings.Contains(string(globalCfg), "directory = *\n") {
+		t.Fatalf("global gitconfig must not contain wildcard safe.directory: %s", globalCfg)
+	}
+	sysCfg, err := os.ReadFile(te.GitConfigSystem)
+	if err != nil || len(sysCfg) != 0 {
+		t.Fatalf("system gitconfig must be empty file: len=%d err=%v", len(sysCfg), err)
+	}
+}
+
+func TestBuildTaskEnv_RequiredFieldsAndNoHostEnv(t *testing.T) {
+	base := t.TempDir()
+	if _, err := BuildTaskEnv(TaskEnvOptions{WorkDir: base, PrivateRoot: filepath.Join(base, "p")}); err == nil {
+		t.Fatal("missing task id must fail")
+	}
+	if _, err := BuildTaskEnv(TaskEnvOptions{TaskID: "t", PrivateRoot: filepath.Join(base, "p")}); err == nil {
+		t.Fatal("missing workdir must fail")
+	}
+	if _, err := BuildTaskEnv(TaskEnvOptions{TaskID: "t", WorkDir: base}); err == nil {
+		t.Fatal("missing private root must fail")
+	}
+	te, err := BuildTaskEnv(TaskEnvOptions{
+		TaskID: "t1", WorkDir: base, PrivateRoot: filepath.Join(base, "private"),
+		HostEnv: []string{"CURSOR_API_KEY=agent-key", "PIEQI_HOOK_TOKEN=hook"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := envMap(t, te.Env)
+	if m["CURSOR_API_KEY"] != "agent-key" {
+		t.Fatal("credential whitelist missing")
+	}
+	if _, ok := m["PIEQI_HOOK_TOKEN"]; ok {
+		t.Fatal("hook token must never enter sandbox env")
+	}
+	if m["HOME"] == "" {
+		t.Fatal("HOME must be non-empty even without host HOME")
+	}
+}

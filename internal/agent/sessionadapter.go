@@ -85,7 +85,7 @@ func (a *sessionBackedAdapter) NewSession(ctx context.Context, cfg SessionConfig
 	}
 	a.mu.Unlock()
 
-	sess, err := a.open(ctx, OpenParams{Agent: a.name, Cwd: cfg.Cwd, ResumeFrom: cfg.ResumeFrom, TaskID: cfg.TaskID, Model: cfg.Model})
+	sess, err := a.open(ctx, OpenParams{Agent: a.name, Cwd: cfg.Cwd, ResumeFrom: cfg.ResumeFrom, TaskID: cfg.TaskID, Model: cfg.Model, Sandbox: cfg.Sandbox, SandboxEnv: cfg.SandboxEnv})
 	if err != nil {
 		return "", err
 	}
@@ -135,10 +135,11 @@ func (a *sessionBackedAdapter) SendPrompt(ctx context.Context, sessionID, prompt
 // 于是"agent 明明支持收图、pieqi 却说它不支持"。
 //
 // ★ 为什么在这里**补一句降级理由**，而不是在 AgentManager 里：
-//   AgentSession 层的 PromptRich 是**一定存在**的（print 的 sessionAdapter 也实现了它，
-//   见 session.go），所以 manager 的 `sess.adapter.(RichPromptSender)` 断言**永远成功** ——
-//   错误是从 PromptRich 内部返回的。把理由判断放在 manager 的"断言失败"分支里
-//   就永远走不到（实测：那样写测试会红）。理由必须在**错误真正产生的地方**附加。
+//
+//	AgentSession 层的 PromptRich 是**一定存在**的（print 的 sessionAdapter 也实现了它，
+//	见 session.go），所以 manager 的 `sess.adapter.(RichPromptSender)` 断言**永远成功** ——
+//	错误是从 PromptRich 内部返回的。把理由判断放在 manager 的"断言失败"分支里
+//	就永远走不到（实测：那样写测试会红）。理由必须在**错误真正产生的地方**附加。
 func (a *sessionBackedAdapter) SendRichPrompt(ctx context.Context, sessionID, prompt string, images []ImageInput) error {
 	a.mu.Lock()
 	sess := a.sess

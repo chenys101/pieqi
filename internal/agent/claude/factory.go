@@ -125,7 +125,7 @@ func openSession(ctx context.Context, cfg Config, p agent.OpenParams) (agent.Age
 // 让用户知道"稍后重试就好"而不是"这个 agent 天生不支持图片"。
 func openPrintFallback(ctx context.Context, pc agent.PrintConfig, p agent.OpenParams, degradedReason string) (agent.AgentSession, error) {
 	pa := agent.NewPrintAgent(pc, nil)
-	sid, err := pa.NewSession(ctx, agent.SessionConfig{Cwd: p.Cwd, ResumeFrom: p.ResumeFrom})
+	sid, err := pa.NewSession(ctx, agent.SessionConfig{Cwd: p.Cwd, ResumeFrom: p.ResumeFrom, Sandbox: p.Sandbox, SandboxEnv: p.SandboxEnv})
 	if err != nil {
 		return nil, err
 	}
