@@ -2392,6 +2392,12 @@ func (a *ACPAgent) WriteTextFile(ctx context.Context, params acp.WriteTextFileRe
 		if err != nil {
 			return acp.WriteTextFileResponse{}, toACPFileError(err)
 		}
+		// M2-9d 状态子目录策略：agent 私有配置只允许写状态子目录/精确状态文件，
+		// 拒绝写 CLAUDE.md / agents/ / commands/ 等指令文件（防持久化后门）。
+		if !a.sandboxWriteAllowed(resolved) {
+			return acp.WriteTextFileResponse{}, toACPFileError(fmt.Errorf(
+				"sandbox write rejected: %s is not a writable state path for agent config", resolved))
+		}
 		body := restoreLineEndings(resolved, params.Content)
 		canonical, err := a.sandboxFS.WriteTextFile(ctx, resolved, []byte(body))
 		if err != nil {
@@ -2472,6 +2478,11 @@ func (a *ACPAgent) resolveSessionPath(p string) (string, error) {
 // 也不放行任意 TEMP（那才是真的放开手）。映射缺失（未知 agent 类型）时返回 nil，
 // 行为与修复前完全一致。
 func (a *ACPAgent) fsExtraRoots() []string {
+	// M2-9d：沙箱模式只允许写任务私有 HOME/agent 配置目录（来自 SandboxEnv），
+	// 绝不使用宿主 os.UserHomeDir()/宿主私有目录。
+	if a.sandbox {
+		return a.sandboxPrivateRoots()
+	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return nil

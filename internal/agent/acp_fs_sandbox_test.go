@@ -156,3 +156,95 @@ func TestACPWriteTextFile_SandboxRestoresCRLFBeforeServiceWrite(t *testing.T) {
 		t.Fatalf("service content=%q want %q", got, want)
 	}
 }
+
+func TestACPWriteTextFile_SandboxPrivateConfigRootsFromEnv(t *testing.T) {
+	hostHome := t.TempDir()
+	t.Setenv("USERPROFILE", hostHome)
+	t.Setenv("HOME", hostHome)
+	work := t.TempDir()
+	privateHome := filepath.Join(t.TempDir(), "attempt-1", "home")
+	privateCB := filepath.Join(privateHome, ".codebuddy")
+	if err := os.MkdirAll(privateCB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeSandboxFS{}
+	a := NewACPAgent(config.ACPConfig{AgentType: "codebuddy"}, nil)
+	a.workDir = work
+	a.sandbox = true
+	a.sandboxEnv = []string{
+		"HOME=" + privateHome,
+		"USERPROFILE=" + privateHome,
+		"CODEBUDDY_CONFIG_DIR=" + privateCB,
+	}
+	a.SetSandboxFileSystem(fake)
+
+	// 任务私有 HOME 下的 agent 状态子目录：走服务。
+	state := filepath.Join(privateCB, "projects", "p1", "memory", "MEMORY.md")
+	if _, err := a.WriteTextFile(context.Background(), acp.WriteTextFileRequest{
+		Path: state, Content: "- 记忆\n",
+	}); err != nil {
+		t.Fatalf("private config state write: %v", err)
+	}
+	if fake.calls != 1 {
+		t.Fatalf("service calls=%d, want 1", fake.calls)
+	}
+	// 指令文件（CLAUDE.md / agents/ / commands/）不在状态子目录内：拒绝且不调服务。
+	for _, p := range []string{
+		filepath.Join(privateCB, "CLAUDE.md"),
+		filepath.Join(privateCB, "agents", "a.md"),
+		filepath.Join(privateCB, "commands", "c.md"),
+	} {
+		if _, err := a.WriteTextFile(context.Background(), acp.WriteTextFileRequest{Path: p, Content: "x"}); err == nil {
+			t.Fatalf("non-state agent config path %q must be rejected", p)
+		}
+	}
+	if fake.calls != 1 {
+		t.Fatalf("service called for forbidden agent config path: calls=%d", fake.calls)
+	}
+	// 精确状态文件（~/.claude.json）允许。
+	stateFile := filepath.Join(privateHome, ".claude.json")
+	if _, err := a.WriteTextFile(context.Background(), acp.WriteTextFileRequest{
+		Path: stateFile, Content: "{}",
+	}); err != nil {
+		t.Fatalf("exact state file write: %v", err)
+	}
+	if fake.calls != 2 {
+		t.Fatalf("service calls=%d, want 2", fake.calls)
+	}
+	// 宿主家目录路径：即使沙箱有服务，也必须在 guard 路径根校验被拒（不调服务）。
+	hostTarget := filepath.Join(hostHome, ".codebuddy", "host-secret.json")
+	if _, err := a.WriteTextFile(context.Background(), acp.WriteTextFileRequest{
+		Path: hostTarget, Content: "x",
+	}); err == nil {
+		t.Fatal("host home path must be rejected in sandbox mode")
+	}
+	if fake.calls != 2 {
+		t.Fatalf("service called for host path: calls=%d", fake.calls)
+	}
+	roots := a.fsExtraRoots()
+	if len(roots) == 0 {
+		t.Fatal("sandbox extra roots empty")
+	}
+	for _, r := range roots {
+		if sameCleanPath(r, hostHome) {
+			t.Fatalf("host home leaked into sandbox extra roots: %v", roots)
+		}
+	}
+}
+
+func TestACPAgentNewSession_SandboxFSPropagated(t *testing.T) {
+	fake := &fakeSandboxFS{}
+	a := NewACPAgent(deadAgentCfg(), nil)
+	_, _ = a.NewSession(t.Context(), SessionConfig{
+		Cwd: t.TempDir(), Sandbox: true, SandboxEnv: []string{"SystemRoot=C:\\Windows"}, SandboxFS: fake,
+	})
+	if a.sandboxFS != fake {
+		t.Fatal("SessionConfig.SandboxFS not propagated in sandbox mode")
+	}
+	b := NewACPAgent(deadAgentCfg(), nil)
+	b.SetSandboxFileSystem(fake)
+	_, _ = b.NewSession(t.Context(), SessionConfig{Cwd: t.TempDir()})
+	if b.sandboxFS != nil {
+		t.Fatal("non-sandbox NewSession must clear sandboxFS")
+	}
+}
