@@ -12,7 +12,7 @@
 | 验收门 | G4–G12 按 v5 冻结定义执行；**A1 卡片三层等价性单列**，不冒充 G4 |
 | G3-A/G3-B | 结构化事件 schema 见 §3；G3-B 先做 M2-0 spike，结构化不成立则回 v5 裁决，不静默降级 |
 | G3-C | 配置开关 `sandbox.g3c_audit.enabled=false` 默认关闭，仅 opt-in 诊断、不阻断、覆盖率不作保证 |
-| `spawn_overrides` 替代入口 | **host-only `config.yaml`**（启动期读取、重启生效）；API 永不写入；旧 `settings.json` 仅启动读取兼容 |
+| `spawn_overrides` 替代入口 | 目标入口 **host-only `config.yaml`**（尚未接线）；**本批后无 spawn 命令配置入口**；API 永不写入；旧 `settings.json` 仅加载兼容但已忽略（启动期也不生效，加载期告警） |
 | `on_failure: fallback` | 新配置**不提供**该字段；未知/`fallback` 值加载期告警并忽略；禁止静默降级 |
 | `approve_turn` / `approve_session` | v1 保留；非沙箱保持现状；沙箱 OutOfLease 默认 allow-once + scoped session（绑 Attempt + TTL） |
 | hook token | **create-only**：只 `create_request`，永不 resolve/decide；env 传参；保留同步阻塞等待；仅 print 路径，ACP 不走 hook |
@@ -174,7 +174,8 @@
 - 该配置只在宿主启动期读取；**不通过 `PATCH /api/settings`、不通过 `settings.json` 运行期热应用**。
 - 文件位于宿主私有位置/显式 deny-read/write 集合；不得位于任何沙箱租约可读/可写路径；不得进沙箱 env。
 - 变更后重启生效并记审计（版本/哈希入任务元数据）。
-- M0-1 已落地：API 拒绝写入（403）、`SettingsStore.Patch` 拒绝、旧 `settings.json` 仅启动读取兼容、OnChange 热应用投影不再携带 `spawn_overrides`。后续接入 host-only `config.yaml` 字段时沿用本结论。
+- M0-1 已落地：API 拒绝写入（403，大小写不敏感扫描 `agents` / `spawn_overrides`）、`SettingsStore.Patch` 拒绝非空写入且空 map/省略字段不清空旧兼容数据、旧 `settings.json` 仅加载兼容（**启动投影与 OnChange 投影都不携带 `spawn_overrides`**，加载期告警说明已忽略）。
+- **本批后无 spawn 命令配置入口**：host-only `config.yaml` 字段（如 `pieqi.agents_spawn_overrides`）尚未接线；后续接入时须在本文件写明读取点（启动期）与对应测试，并继续禁止 API/热应用写入。
 
 ## 5. `on_failure: fallback`
 
@@ -216,6 +217,7 @@
 - **loopback 匿名一律拒**：控制面 API 全部鉴权，`IsInternalRequest` 不再作为鉴权旁路；LAN 直连由 M0-8 监听收口（`127.0.0.1` / `::1`）解决。
 - **凭据存储**：仅宿主可读，不落沙箱可读路径；Windows 下以仅宿主用户 ACL（叠加 sandbox 账户/SID 显式拒绝）或 DPAPI 保护；doctor 反探针：沙箱内读凭据路径必须失败。若 M2-0 spike 证明 srt-win 不支持 denyRead，则宿主秘密只留内存/管道，不落盘。
 - `debug_skip_all_auth` 仅开发显式使用，生产禁用并由 doctor 告警；不得作为回环匿名旁路。
+- **URL `?token=` 脱敏**：所有出现在 URL 查询串里的 token（本机 bootstrap code、外链 `?token=`）必须做访问日志/事件/错误信息脱敏：不得进入访问日志、审计事件、错误响应、日志/堆栈或诊断包；服务端只记录认证方式/结果/角色，不记录 token 值。
 
 ## 9. 持久化
 
@@ -296,7 +298,7 @@ CREATE INDEX IF NOT EXISTS idx_sandbox_audit_type ON sandbox_audit_events(event_
 
 - M0-1（已完成）：API 拒绝 `spawn_overrides`、旧 settings 读取兼容、OnChange 不热应用。
 - M0-2a（本文配套）：宿主凭据设计与调用方迁移方案。
-- M0-2b：按 M0-2a 落地宿主凭据基础设施 + loopback 鉴权收口。
+- M0-2b：按 M0-2a 落地宿主凭据基础设施 + loopback 鉴权收口；实施前先确认 cloudflared 回源携带 `host:tunnel` 的可行形态（origin header/本机反代/适配器），验收必须包含「无远程凭据的 tunnel 请求 401/403」用例。
 - M0-3：`intervene`/`Resolve` 拒绝自批与 decisionID 严格匹配。
 - M0-4：`/internal/hook` 鉴权 + hook token create-only + pending 隔离。
 - M0-5/M0-6/M0-7/M0-8/M0-9 按实施计划 v2 并行。

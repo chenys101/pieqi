@@ -61,7 +61,7 @@
 - **角色派生**：`roleToken = HMAC-SHA256(HOST_MASTER, "pieqi-host-role:" + role + ":" + version)`（或 HKDF），常量时间比较；派生值默认仅宿主内存持有，按需传给受控子进程（cloudflared 的 tunnel 角色经 env，hook token 是独立随机值而非主凭据派生）。
 - **轮换**：启动时可保持主凭据；用户显式重置或疑似泄漏时生成新版本（旧版本立即失效，cloudflared/CLI 需重启/重读）；轮换记审计，不打印凭据值。
 - **不落沙箱可读路径**：`<dataRoot>/secrets` 与配置/绑定/渠道凭据文件统一纳入宿主秘密集合：显式 deny-read + deny-write（不依赖 profile grant）。若 M2-0 spike 证明 srt-win 不支持 denyRead，则宿主秘密改为仅内存/管道，不落盘（M2-11 按 v5 执行）。
-- **日志/事件**：任何凭据值不进日志、事件流、错误信息、URL、审计 payload；只记角色名、认证方式、结果。
+- **日志/事件**：任何凭据值不进日志、事件流、错误信息、URL、审计 payload；只记角色名、认证方式、结果。**所有 URL 中的 `?token=`（本机 bootstrap / 外链 token）必须做访问日志脱敏**：访问日志、审计事件、错误响应、日志堆栈与诊断包都不得包含 token 值（URL 记录前剥离/掩码 query 中的 token）。
 - **doctor 反探针**（M2/M5）：沙箱内读 `host_credential.json`、渠道凭据、隧道 token、管理员绑定文件必须失败；失败即上线阻断。
 
 ## 4. 调用方清单与认证/迁移方案
@@ -71,7 +71,7 @@
 - **调用链**：浏览器 → `http://127.0.0.1:<port>/api/*`（或经隧道域名）。
 - **目标认证**：浏览器不持有长期主凭据。宿主提供**本机启动器**（桌面快捷方式 / `start.bat` / `pieqi ui` 等宿主进程）：
   1. 启动器向宿主申请一次性、短 TTL（如 30s）、单次使用的 `bootstrap code`（宿主内存生成，绑定来源角色 `host:admin`）。
-  2. 启动器打开 `http://127.0.0.1:<port>/?token=<bootstrap>`（或专用 `/__host_bootstrap` 路由）；服务端校验后立刻消费并换发 `HttpOnly; SameSite=Strict; Secure` 的会话 cookie（绑定 `host:admin` 会话，可设滑动 TTL），随后重定向去掉 URL 中的 code。
+  2. 启动器打开 `http://127.0.0.1:<port>/?token=<bootstrap>`（或专用 `/__host_bootstrap` 路由）；服务端校验后立刻消费并换发 `HttpOnly; SameSite=Strict; Secure` 的会话 cookie（绑定 `host:admin` 会话，可设滑动 TTL），随后重定向去掉 URL 中的 code。访问日志/审计/错误信息对 `?token=` 做脱敏，不记录 bootstrap code。
   3. 前端 API 请求凭同源 cookie 鉴权；现有 `?token=`/sessionStorage 逻辑只用于远程外链 token，不承载长期宿主主凭据。
   4. PWA 已装会话 cookie 未过期可继续；过期后需经宿主启动器重新 bootstrap。直接打开书签 `127.0.0.1:<port>` 而未带有效会话/凭据时 API 401（静态页可提示从宿主启动）。
 - **迁移（M0-2b）**：新增 bootstrap 路由与 cookie 会话；前端/设置页不改业务协议，仅确认同源 cookie 生效；`GET /api/*` 也要求凭据（不因 loopback 放行）。本机 UI 不再依赖 `IsInternalRequest`。
@@ -93,6 +93,7 @@
 - **目标认证**：
   - 远程业务请求仍必须通过源站验签的 **Cloudflare Access JWT**（`internal/auth/access.go`：RS256、aud、iss、exp/nbf，JWKS 缓存）或（若 `token_fallback` 开启）**外链 `?token=`**（32 位 base32，内存 TTL）。
   - cloudflared 携带的 `host:tunnel` 凭据**只证明回源来自本机隧道进程**，不得绕过远程 CF Access/外链 token 校验；两者是 AND 关系（隧道路径需要 tunnel 凭据 + 远程用户凭据）。
+  - 外链 `?token=` 同样做访问日志/事件/错误信息脱敏，不得记录 token 值。
   - `token_fallback=false` 且 Access 未启用/验签失败 ⇒ 外网请求一律 401（deny-by-default 保留）。
   - 内网/LAN 不再因 `IsInternalRequest` 放行；M0-8 将监听收口到 `127.0.0.1`/`::1` 并验证 IPv4/IPv6 与 `LocalURL`。
 - **凭据位置**：Access 的 team_domain/audience/JWKS URL 在宿主配置（视为宿主私有配置，进 deny-read/write）；外链 token 仅进程内存；CF Access JWT 由浏览器持有、源站验签。
@@ -102,7 +103,8 @@
 - **调用链**：宿主 `TunnelManager` 启动 cloudflared 子进程，向本机端口回源。
 - **目标认证**：
   - 宿主为隧道生成/派生 `host:tunnel` 角色凭据，经**环境变量**传给 cloudflared 启动链（不走命令行参数，避免进程列表泄漏；不写入任务/沙箱 env）。
-  - cloudflared 回源必须携带该凭据（实现形态 M0-2b 定：本机回环认证适配器/cloudflared origin header 能力/本机反向代理；无论哪种，源站校验 tunnel 角色且远程用户凭据仍必须有效）。
+  - cloudflared 回源必须携带该凭据。**M0-2b 实施前先确认可行形态**（cloudflared origin header 能力 / 本机反向代理 / 回环认证适配器）并记录选型；无论哪种，源站校验 tunnel 角色且远程用户凭据仍必须有效。
+  - M0-2b 验收必须包含「无远程凭据的 tunnel 请求返回 401/403」用例（tunnel 凭据单独存在不得放行）。
   - 源站不得把「带 tunnel 凭据」当作内网身份；若 tunnel 请求没有有效 CF Access/外链 token，直接 401/403。
 - **凭据位置**：`host:tunnel` 仅内存/env；cloudflared 的 `TUNNEL_TOKEN` 现有仓外文件/环境变量规则保留（宿主私有）；均不进沙箱。
 
@@ -142,7 +144,7 @@
 6. **CLI**：读取宿主凭据存储并携带 Bearer；`pre-tool-use` 使用 hook token。
 7. **IM**：确认无匿名 loopback HTTP；管理员绑定/渠道凭据仅宿主可读；必要时经宿主内部调用或带 admin 凭据。
 8. **测试**（定向）：
-   - `go test ./internal/auth ./internal/api`：loopback 匿名 mutation 全部 401/403；本机 UI bootstrap/cookie、CLI、cloudflared tunnel 凭据、health、hook 各自通过；CF Access JWT 与外链 token 回归；tunnel 凭据 + 无远程凭据拒绝；跨角色拒绝（health 不能调 admin，hook 不能 resolve）。
+   - `go test ./internal/auth ./internal/api`：loopback 匿名 mutation 全部 401/403；本机 UI bootstrap/cookie、CLI、cloudflared tunnel 凭据、health、hook 各自通过；CF Access JWT 与外链 token 回归；**无远程凭据的 tunnel 请求 401/403**；跨角色拒绝（health 不能调 admin，hook 不能 resolve）；URL `?token=`（bootstrap/外链）不出现在访问日志/事件/错误信息。
    - 沙箱读凭据路径否定探针在 M2/M5 doctor 阶段补齐（真机）。
    - 所有测试临时目录，不写真实用户目录；不绑定 3000 端口、不跑 e2e。
 
@@ -152,7 +154,7 @@
 - **不锁死自己**：宿主启动器/CLI 是恢复通道；`debug_skip_all_auth` 仅开发；外链 token 兜底在 Access 未配置时保留；Access-only 模式按现有开关。
 - **配置/文档**：`config.example.yaml`、`README.md`、`docs/security-hardening.md` 同步更新「loopback 匿名拒绝」「宿主凭据角色」「cloudflared 不绕过远程校验」；旧「内网放行」描述标注已被 M0-2b 取代。
 - **风险与未决（M0-2b 前需确认实现细节）**：
-  1. cloudflared 回源携带 tunnel 凭据的传输形态（header 注入适配器/本机代理/URL 凭据）需在 M0-2b 选型并验证不泄漏到日志；硬约束不变：不得绕过远程 CF Access/外链 token。
+  1. cloudflared 回源携带 tunnel 凭据的传输形态（origin header 能力/本机反代/适配器）需在 **M0-2b 实施前**确认可行并选型，验证不泄漏到日志；硬约束不变：不得绕过远程 CF Access/外链 token，且无远程凭据的 tunnel 请求必须 401/403。
   2. 本机 UI/PWA 的 bootstrap 入口与用户习惯（直接打开 localhost 书签）需要产品确认提示方式；PWA 会话 cookie 生命周期需与隧道 token 轮换解耦。
   3. Windows 凭据存储采用 DPAPI 还是纯 ACL 文件，M0-2b 实现时定；两者都必须满足「沙箱读必须失败」的 doctor 否定探针；若 M2-0 证明 denyRead 不可用，则回退为宿主内存/管道。
   4. `host:admin` 同时覆盖本机 UI/CLI/管理 API；是否进一步拆分只读/管理角色留待后续（v1 最小角色：admin/tunnel/health/hook）。
