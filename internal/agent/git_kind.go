@@ -131,15 +131,21 @@ var gitDangerousFlags = map[string][]string{
 	"worktree": {"remove", "prune"},
 }
 
-// gitSubcommandISH 是要跳过的 git 全局选项（它们可能带值，也可能不带）。
+// git 全局选项（可能带值，也可能不带）。
 //
 // `git -C /path status`、`git -c k=v log`、`git --no-pager diff` 都是常见写法，
 // 不跳过就会把 `-C` 的值当成子命令。
 //
 // 只列"确定吃一个值"的：`-C`/`-c`/`--git-dir`/`--work-tree`/`--namespace`。
 // 不吃值的（`--no-pager`/`-P`/`--bare`/`--version`）单独列出，避免误吞子命令。
+//
+// M0-7（P6）：其中 `-c`/`--git-dir`/`--work-tree`/`-C`/`--exec-path` 的**值**
+// 会改变执行语义（`-c core.fsmonitor=<bat>` 可执行任意程序、`-C`/`--git-dir`/
+// `--work-tree` 可指向任意仓库或目录、`--exec-path` 可换 git 子命令二进制）。
+// 这些值无法可靠静态白名单 ⇒ 只要出现就强制至少 execute（L2 人工），绝不放 read/edit。
 var gitGlobalOptionsWithValue = []string{"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 var gitGlobalOptionsNoValue = []string{"--no-pager", "-P", "--bare", "--literal-pathspecs", "--no-replace-objects"}
+var gitUnsafeGlobalOptions = []string{"-C", "-c", "--git-dir", "--work-tree", "--exec-path"}
 
 // gitKindFor 由一条**纯 git 命令**求它的分档 kind。
 //
@@ -164,7 +170,7 @@ func gitKindFor(cmd string) (string, bool) {
 		return "", false
 	}
 
-	sub, rest, ok := splitGitSubcommand(words[1:])
+	sub, rest, unsafeGlobal, ok := splitGitSubcommand(words[1:])
 	if !ok {
 		return "", false
 	}
@@ -175,36 +181,52 @@ func gitKindFor(cmd string) (string, bool) {
 		return "", false
 	}
 
+	kind := base
 	// 高危标志优先：把档位**升**到 L3。
 	if flags, ok := gitDangerousFlags[sub]; ok {
 		for _, f := range flags {
 			if hasFlag(rest, f) {
-				return "delete", true
+				kind = "delete"
+				break
 			}
 		}
 	}
 
-	// 参数敏感的子命令：按首个参数细分（见各 case 注释）。
-	switch sub {
-	case "branch", "tag", "remote", "stash", "config", "worktree":
-		return gitKindForParamSensitive(sub, rest)
-	case "restore":
-		// `git restore <path>` / `git restore .` 丢弃工作区改动 —— 与 `--` 无关，
-		// **有路径参数就是丢弃**。只有 `-s <tree>`（指定源）之类的少数形态不是。
-		// 判据取保守侧：只要出现非标志参数就 L3。
-		if hasNonFlagArg(rest) {
-			return "delete", true
+	if kind != "delete" {
+		// 参数敏感的子命令：按首个参数细分（见各 case 注释）。
+		switch sub {
+		case "branch", "tag", "remote", "stash", "config", "worktree":
+			k, ok := gitKindForParamSensitive(sub, rest)
+			if !ok {
+				return "", false
+			}
+			kind = k
+		case "restore":
+			// `git restore <path>` / `git restore .` 丢弃工作区改动 —— 与 `--` 无关，
+			// **有路径参数就是丢弃**。只有 `-s <tree>`（指定源）之类的少数形态不是。
+			// 判据取保守侧：只要出现非标志参数就 L3。
+			if hasNonFlagArg(rest) {
+				kind = "delete"
+			} else {
+				return "", false // 无路径的 restore 语义不明确 ⇒ 不猜
+			}
+		case "checkout":
+			// `git checkout -- <path>` 由 gitDangerousFlags("--") 拦下（L3）。
+			// 但 `git checkout <path>`（无 --）在某些 git 版本同样丢弃改动；
+			// 而 `git checkout <branch>` 是切分支（本地可逆）。
+			// 两者无法从文本区分（同名既可能是分支也可能是文件）⇒ **不猜**，维持 L2。
+			return "", false
 		}
-		return "", false // 无路径的 restore 语义不明确 ⇒ 不猜
-	case "checkout":
-		// `git checkout -- <path>` 由 gitDangerousFlags("--") 拦下（L3）。
-		// 但 `git checkout <path>`（无 --）在某些 git 版本同样丢弃改动；
-		// 而 `git checkout <branch>` 是切分支（本地可逆）。
-		// 两者无法从文本区分（同名既可能是分支也可能是文件）⇒ **不猜**，维持 L2。
-		return "", false
 	}
 
-	return base, true
+	// M0-7（P6）：带危险全局选项值（-c/--git-dir/--work-tree/-C/--exec-path）的
+	// 命令，值本身就能改变仓库/配置/可执行文件语义 ⇒ 至少 execute（L2 人工）。
+	// 已判 L3 的保留 delete（不能因升级规则把破坏性降档）。
+	if unsafeGlobal && kind != "delete" {
+		kind = "execute"
+	}
+
+	return kind, true
 }
 
 // gitKindForParamSensitive 处理"基础只读、但可能只是参数写"的子命令。
@@ -287,45 +309,76 @@ func gitKindForParamSensitive(sub string, rest []string) (string, bool) {
 	return "", false
 }
 
-// splitGitSubcommand 跳过 git 全局选项，返回子命令与其余参数。
+// splitGitSubcommand 跳过 git 全局选项，返回子命令、其余参数以及是否出现危险全局选项。
 //
 // 处理三种形态：
 //
-//	git -C /path status        → sub=status, rest=[]
-//	git -c core.pager=cat log  → sub=log
-//	git --no-pager diff        → sub=diff
-func splitGitSubcommand(args []string) (sub string, rest []string, ok bool) {
+//	git -C /path status        → sub=status, rest=[], unsafeGlobal=true
+//	git -c core.pager=cat log  → sub=log, unsafeGlobal=true
+//	git --no-pager diff        → sub=diff, unsafeGlobal=false
+func splitGitSubcommand(args []string) (sub string, rest []string, unsafeGlobal bool, ok bool) {
 	i := 0
 	for i < len(args) {
 		w := args[i]
 		if !strings.HasPrefix(w, "-") {
 			break // 子命令
 		}
-		// 吃一个值的全局选项：`-C /path`（也可能是 `-C/path`）
+		// 危险全局选项：值参与校验（至少 execute）；解析上仍跳过它及其值。
+		if isUnsafeGitGlobalOption(w) {
+			unsafeGlobal = true
+			if gitGlobalOptionConsumesNext(w) {
+				i += 2
+			} else {
+				i++
+			}
+			continue
+		}
 		if matched, consumesValue := matchOption(w, gitGlobalOptionsWithValue); matched {
-			if consumesValue && !strings.Contains(w, "=") && len(w) == len(strings.SplitN(w, "=", 2)[0]) {
-				// 形如 `-C` 且没有 `=`：下一个词是它的值
-				if !strings.Contains(w, "/") || w == "-C" || w == "-c" {
-					i += 2
-					continue
-				}
+			if consumesValue && !strings.Contains(w, "=") {
+				i += 2 // 形如 `--namespace`：下一个词是它的值
+				continue
 			}
 			i++
 			continue
 		}
-		if _, ok := matchOption(w, gitGlobalOptionsNoValue); ok {
+		if _, matched := matchOption(w, gitGlobalOptionsNoValue); matched {
 			i++
 			continue
 		}
 		// 其它不认识的标志（如 `--paginate`）：保守起见，**当作子命令解析失败**。
 		// 猜它吃不吃值都可能把后面的词误当子命令 —— 不猜。
-		return "", nil, false
+		return "", nil, unsafeGlobal, false
 	}
 	if i >= len(args) {
 		// 只有 `git` 或 `git -C x`：没有子命令 ⇒ 不认识（不降级）
-		return "", nil, false
+		return "", nil, unsafeGlobal, false
 	}
-	return args[i], args[i+1:], true
+	return args[i], args[i+1:], unsafeGlobal, true
+}
+
+// isUnsafeGitGlobalOption 判断 w 是否是会改变执行语义的全局选项
+// （-c/--git-dir/--work-tree/-C/--exec-path，含 `--opt=value` 与 `-Cpath`/`-c...` 贴写形态）。
+func isUnsafeGitGlobalOption(w string) bool {
+	for _, o := range gitUnsafeGlobalOptions {
+		if w == o || strings.HasPrefix(w, o+"=") {
+			return true
+		}
+	}
+	// 短选项贴写：`-C/path`、`-cfoo=bar`。
+	if len(w) > 2 && (strings.HasPrefix(w, "-C") || strings.HasPrefix(w, "-c")) {
+		return true
+	}
+	return false
+}
+
+// gitGlobalOptionConsumesNext 报告该危险全局选项是否吃下一个词作为值。
+// `--opt=value` 与短选项贴写形态已自带值，不吃下一个词。
+func gitGlobalOptionConsumesNext(w string) bool {
+	switch w {
+	case "-C", "-c", "--git-dir", "--work-tree", "--exec-path":
+		return true
+	}
+	return false
 }
 
 // matchOption 判断 w 是否匹配 opts 之一（支持 `--opt=value` 形态）。
