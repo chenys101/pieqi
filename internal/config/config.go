@@ -56,6 +56,7 @@ type Config struct {
 	Auth      AuthConfig      `mapstructure:"auth"`
 	Agents    AgentsConfig    `mapstructure:"agents"`
 	Reconcile ReconcileConfig `mapstructure:"reconcile"`
+	Sandbox   SandboxConfig   `mapstructure:"sandbox"`
 
 	// Deprecations Load 时检测到的旧字段迁移提示（pieqi.acp.* → agents.*）。
 	// 仅由 Load 填充，无 YAML 反序列化来源；main.go 据此逐条打告警日志。
@@ -121,6 +122,24 @@ type ReconcileConfig struct {
 	Enabled  bool          `mapstructure:"enabled"`  // 默认 true
 	Interval time.Duration `mapstructure:"interval"` // 扫描周期，默认 30s
 	MinWait  time.Duration `mapstructure:"min_wait"` // 就绪阈值，默认 30s
+}
+
+// SandboxConfig 沙箱 v5 配置骨架（M1-6）。
+//
+// 默认关闭（Enabled=false）；M0–M1 期间禁止启用（加载期告警并忽略 true）。
+// 新配置不提供 on_failure/fallback 语义：显式写 sandbox.on_failure（含 fallback）
+// 只产生 Deprecation 告警并被忽略，失败一律 fail-closed。
+// g3c_audit 是 G3-C（Advanced Audit + SACL + 4656 Failure）opt-in 诊断开关，默认关闭。
+// 注：listen_addr 属 server 段，不在此重复定义。
+type SandboxConfig struct {
+	Enabled   bool                  `mapstructure:"enabled"`
+	OnFailure string                `mapstructure:"on_failure"` // 已移除/忽略（仅用于加载期告警）
+	G3CAudit  SandboxG3CAuditConfig `mapstructure:"g3c_audit"`
+}
+
+// SandboxG3CAuditConfig G3-C 诊断审计开关（默认关闭，不阻断、不保证覆盖率）。
+type SandboxG3CAuditConfig struct {
+	Enabled bool `mapstructure:"enabled"`
 }
 
 // ChannelsConfig 渠道开关
@@ -430,6 +449,10 @@ func Load(configPath string) (*Config, error) {
 	v.SetDefault("reconcile.enabled", true)
 	v.SetDefault("reconcile.interval", "30s")
 	v.SetDefault("reconcile.min_wait", "30s")
+	// M1-6 沙箱配置骨架：默认关闭；on_failure 不提供（加载期告警忽略）。
+	v.SetDefault("sandbox.enabled", false)
+	v.SetDefault("sandbox.on_failure", "")
+	v.SetDefault("sandbox.g3c_audit.enabled", false)
 
 	if err := v.ReadInConfig(); err != nil {
 		return nil, fmt.Errorf("read config: %w", err)
@@ -553,6 +576,21 @@ func Load(configPath string) (*Config, error) {
 		cfg.Deprecations = append(cfg.Deprecations,
 			"pieqi.hook_tools 未包含 PowerShell（旧默认四项在 Windows 上会让 PowerShell 工具调用绕过 PreToolUse hook）；"+
 				"当前配置保持不变，请自行加入 PowerShell")
+	}
+
+	// 5) M1-6 沙箱配置门：
+	//    - on_failure 新配置不提供（禁止 fallback/静默降级）；未知值/fallback 加载期告警并忽略；
+	//    - M0–M1 期间不得启用沙箱模式：enabled=true 告警并强制关闭（默认 false 不影响现有行为）。
+	if v.InConfig("sandbox.on_failure") || strings.TrimSpace(cfg.Sandbox.OnFailure) != "" {
+		val := strings.TrimSpace(cfg.Sandbox.OnFailure)
+		cfg.Deprecations = append(cfg.Deprecations,
+			fmt.Sprintf("sandbox.on_failure=%q 已移除且不生效（新配置不提供 fallback 语义；失败 fail-closed，降级只能用户显式确认后走 Attempt+1），已忽略", val))
+		cfg.Sandbox.OnFailure = ""
+	}
+	if cfg.Sandbox.Enabled {
+		cfg.Deprecations = append(cfg.Deprecations,
+			"sandbox.enabled=true 在 M0–M1 阶段禁止启用（沙箱初始化/fs-helper 等未完成），已按关闭处理")
+		cfg.Sandbox.Enabled = false
 	}
 
 	return &cfg, nil

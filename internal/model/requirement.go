@@ -83,16 +83,16 @@ func (p SolutionPreference) Valid() bool {
 
 // Requirement 协作平面的需求容器（文件夹 + 验收总账）。ADR-0021。
 type Requirement struct {
-	ID           string            `json:"id"`
-	Title        string            `json:"title"`
-	Body         string            `json:"body,omitempty"`
-	ProjectID    string            `json:"project_id,omitempty"`
-	ProjectPath  string            `json:"project_path"` // 显式 cwd；禁止猜仓库
-	Status       RequirementStatus `json:"status"`
-	Acceptance   []AcceptanceItem  `json:"acceptance,omitempty"`
-	Issues       []Issue           `json:"issues,omitempty"`
+	ID           string             `json:"id"`
+	Title        string             `json:"title"`
+	Body         string             `json:"body,omitempty"`
+	ProjectID    string             `json:"project_id,omitempty"`
+	ProjectPath  string             `json:"project_path"` // 显式 cwd；禁止猜仓库
+	Status       RequirementStatus  `json:"status"`
+	Acceptance   []AcceptanceItem   `json:"acceptance,omitempty"`
+	Issues       []Issue            `json:"issues,omitempty"`
 	Events       []RequirementEvent `json:"events,omitempty"`
-	GraphVersion int               `json:"graph_version"`
+	GraphVersion int                `json:"graph_version"`
 	// IntegrationBranch 需求分支（合入目标）：规范 feature/<年月日>/<小写·短横线>；
 	// 未手填时系统生成 feature/<年月日>/<id8> 并从默认基线拉出。
 	// 各实现/test 票 worktree 以此为 base；合入目标也是它，不是 main。
@@ -120,6 +120,10 @@ type Requirement struct {
 	PlanRevisions []PlanRevision `json:"plan_revisions,omitempty"`
 	ExecutionPin  *ExecutionPin  `json:"execution_pin,omitempty"`
 	PlanChanges   []PlanChange   `json:"plan_changes,omitempty"`
+
+	// SandboxEnabled 需求级沙箱默认值（M1-6 字段冻结，默认 false）。
+	// 只影响之后启动/物化的任务；任务在创建/启动时快照到 SandboxMode。
+	SandboxEnabled bool `json:"sandbox_enabled,omitempty"`
 
 	// Preflight 建需求时对目标仓库的体检结果（untracked 基线、无提交、脏工作区）。
 	// 挂在这里而不是只写一条事件：界面要在每次打开时都能看到「带病开工」，
@@ -253,23 +257,23 @@ type RequirementOutcome struct {
 type RequirementEventType string
 
 const (
-	ReqEventCreated  RequirementEventType = "created"
-	ReqEventUpdated  RequirementEventType = "updated"
-	ReqEventConfirm  RequirementEventType = "confirm"
-	ReqEventExpand   RequirementEventType = "expand"
-	ReqEventPromote  RequirementEventType = "promote"
-	ReqEventIssue    RequirementEventType = "issue"
-	ReqEventStatus   RequirementEventType = "status"
-	ReqEventPlan     RequirementEventType = "plan"
+	ReqEventCreated RequirementEventType = "created"
+	ReqEventUpdated RequirementEventType = "updated"
+	ReqEventConfirm RequirementEventType = "confirm"
+	ReqEventExpand  RequirementEventType = "expand"
+	ReqEventPromote RequirementEventType = "promote"
+	ReqEventIssue   RequirementEventType = "issue"
+	ReqEventStatus  RequirementEventType = "status"
+	ReqEventPlan    RequirementEventType = "plan"
 )
 
 // RequirementEvent append-only 需求事件（审计 / graph 快照）。
 type RequirementEvent struct {
-	Seq       int                  `json:"seq"`
-	Type      RequirementEventType `json:"type"`
-	Text      string               `json:"text,omitempty"`
-	Payload   string               `json:"payload,omitempty"` // 结构化快照 JSON
-	At        time.Time            `json:"at"`
+	Seq     int                  `json:"seq"`
+	Type    RequirementEventType `json:"type"`
+	Text    string               `json:"text,omitempty"`
+	Payload string               `json:"payload,omitempty"` // 结构化快照 JSON
+	At      time.Time            `json:"at"`
 }
 
 // SplitProposal 拆分/展开的短暂结构化草案（ADR-0021）。
@@ -307,12 +311,12 @@ const (
 
 // ProposedTaskNode 提案里的一格；DependsOn 引用同提案内其它节点的 TempID。
 type ProposedTaskNode struct {
-	TempID    string     `json:"temp_id"` // 提案内稳定 id，confirm 时映射成真实 Task.ID
-	Title     string     `json:"title,omitempty"`
-	Prompt    string     `json:"prompt"`
-	Role      TaskRole   `json:"role,omitempty"`
-	Skills    []string   `json:"skills,omitempty"`
-	Agent     string     `json:"agent,omitempty"`
+	TempID string   `json:"temp_id"` // 提案内稳定 id，confirm 时映射成真实 Task.ID
+	Title  string   `json:"title,omitempty"`
+	Prompt string   `json:"prompt"`
+	Role   TaskRole `json:"role,omitempty"`
+	Skills []string `json:"skills,omitempty"`
+	Agent  string   `json:"agent,omitempty"`
 	// Model 本票模型（空 = agent 默认）；与 Task.Model 同口径，confirm 时写入 planned Task。
 	// planned 阶段允许 Agent/Model 皆空；启动前必须有 Agent。
 	Model     string     `json:"model,omitempty"`

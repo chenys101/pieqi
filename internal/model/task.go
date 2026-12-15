@@ -2,6 +2,7 @@ package model
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -534,12 +535,41 @@ type Task struct {
 	LogicalTaskID string `json:"logical_task_id,omitempty"`
 	// Attempt 同一逻辑任务执行序号；0/缺省按 1（见 NormalizeAttempt）。
 	Attempt int `json:"attempt,omitempty"`
+	// SandboxMode 沙箱模式快照（JSON 字段 sandbox_mode_at_start，M1-6 字段冻结）。
+	// 每个 Attempt 创建/启动时快照，启动后不可修改；默认空/off（旧任务兼容）。
+	SandboxMode SandboxMode `json:"sandbox_mode_at_start,omitempty"`
+	// FailureClass 失败分类（M1-6 字段冻结；M4-3 填行为，如 sandbox_denied）。
+	FailureClass string `json:"failure_class,omitempty"`
 
 	CreatedAt  time.Time  `json:"created_at"`
 	UpdatedAt  time.Time  `json:"updated_at"`
 	StartedAt  *time.Time `json:"started_at,omitempty"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
 }
+
+// SandboxMode 任务沙箱模式快照（M1-6 字段冻结）。
+//
+// 每个 Attempt 在创建/启动时快照，启动后不可修改；默认 off/空（旧任务兼容）。
+// 取值：off | sandbox（兼容 on/true/enabled 归一为 sandbox）。
+type SandboxMode string
+
+const (
+	SandboxModeOff     SandboxMode = "off"
+	SandboxModeSandbox SandboxMode = "sandbox"
+)
+
+// NormalizeSandboxMode 把输入归一为 off/sandbox；空/off/false/0 归 off。
+func NormalizeSandboxMode(v string) SandboxMode {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "sandbox", "on", "true", "1", "enabled":
+		return SandboxModeSandbox
+	default:
+		return SandboxModeOff
+	}
+}
+
+// IsSandbox 报告该模式是否为沙箱模式。
+func (m SandboxMode) IsSandbox() bool { return NormalizeSandboxMode(string(m)) == SandboxModeSandbox }
 
 // NormalizeAttempt 把缺省/非法 Attempt 归一为 1（0/缺省按 1）。
 func NormalizeAttempt(attempt int) int {
@@ -566,6 +596,22 @@ func (t *Task) EffectiveLogicalTaskID() string {
 		return t.LogicalTaskID
 	}
 	return t.ID
+}
+
+// IsSandbox 报告该任务是否处于沙箱模式（默认 off/空 => false，旧任务兼容）。
+func (t *Task) IsSandbox() bool {
+	if t == nil {
+		return false
+	}
+	return t.SandboxMode.IsSandbox()
+}
+
+// EffectiveSandboxMode 返回归一后的沙箱模式（空/未知按 off）。
+func (t *Task) EffectiveSandboxMode() SandboxMode {
+	if t == nil {
+		return SandboxModeOff
+	}
+	return NormalizeSandboxMode(string(t.SandboxMode))
 }
 
 // NextAttempt 预留：同一 LogicalTaskID 的下一个 Attempt 元数据（复用 LogicalTaskID，Attempt+1）。

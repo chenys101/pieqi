@@ -89,6 +89,10 @@ func (s *RequirementStore) MaterializePinnedPlan(requirementID string, force boo
 		if pack, err := s.PackFor(r); err == nil && pack != nil {
 			dodImpl, dodTest = pack.DoDImplement, pack.DoDTest
 		}
+		var sandboxMode model.SandboxMode
+		if r.SandboxEnabled {
+			sandboxMode = model.SandboxModeSandbox
+		}
 		task := &model.Task{
 			ID: idMap[nodeID], Source: model.SourceHTTP, Status: model.TaskPlanned,
 			RequirementID: requirementID, ProjectID: r.ProjectID, ProjectPath: r.ProjectPath,
@@ -96,6 +100,7 @@ func (s *RequirementStore) MaterializePinnedPlan(requirementID string, force boo
 			Title:  title, Role: n.Role, Agent: strings.TrimSpace(n.Agent), Model: strings.TrimSpace(n.Model),
 			CoversAC: append([]string(nil), n.CoversAC...), Verify: n.Verify, DependsOn: deps,
 			NodeID: nodeID, LogicalTaskID: uuid.New().String(), Attempt: 1,
+			SandboxMode: sandboxMode,
 		}
 		got, err := ts.Create(task)
 		if err != nil {

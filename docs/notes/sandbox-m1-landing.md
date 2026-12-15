@@ -28,3 +28,13 @@
 - TTL/MaxUses：`CheckLease` 到期拒绝（`lease_expired` / `max_uses_exhausted`），`Consume` 计入使用次数；租约绑定 Attempt，不跨 Attempt 继承。
 - `Sandbox.Check` 占位接入：`NoSandbox` / 默认关（`LeaseSandbox{Enabled:false}` 或 Manager=nil）恒 `InLease`；启用后按 revision/身份/资源/操作/TTL/MaxUses 判定，未命中返回 `OutOfLease`（强制人工，不直接 Forbidden）。
 - 持久化：本批仅内存状态；`sandbox_leases` SQLite 表/迁移/重启对账按 M0-0 §9.1 留 M2-4/M5-6（本批不建表，已在 M1-4 风险节记录）。
+
+## M1-6 沙箱配置 / 能力矩阵骨架 + 字段落地
+
+- `internal/config`：新增 `sandbox` 段（`enabled=false` 默认、`g3c_audit.enabled=false`、`on_failure` 仅兼容读取）；`config.example.yaml` 同步且不写 on_failure。
+  - `sandbox.on_failure`（含 `fallback`/未知值）加载期 Deprecation 告警并清空忽略（禁止 fallback/静默降级）。
+  - M0–M1 启用门：`sandbox.enabled=true` 加载期告警并强制关闭（默认 false 不改变现有任务行为）。
+  - `listen_addr` 保持只在 `server` 段，不混入 sandbox。
+- `internal/model`：`Task.SandboxMode`（JSON `sandbox_mode_at_start`，omitempty；默认空/off，旧任务兼容）与 `Task.FailureClass`（omitempty）；`Requirement.SandboxEnabled`（JSON `sandbox_enabled`，默认 false）；`NormalizeSandboxMode`/`IsSandbox` 等 helper。
+- `internal/api` 需求创建/PATCH 支持 `sandbox_enabled`；`internal/core/plan_materialize.go` 物化时按需求快照 `SandboxMode`（false 留空，保持旧任务 JSON 不变）。
+- 能力矩阵骨架见 M1-7（`internal/agent/capability.go`）。
