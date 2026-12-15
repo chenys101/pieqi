@@ -135,7 +135,7 @@
 1. **凭据存储**：`internal/auth/host_credential.go`（或 core 层）实现生成/加载/角色派生/常量时间校验；文件 ACL 仅宿主用户；不打印值；测试用 `t.TempDir()`，不写真实 `~/.pieqi`。
 2. **中间件**：
    - `ExternalAuthMiddleware` 移除「内网直接放行」：先校验 `host:<role>`（按路径映射角色），再校验远程 CF Access/外链 token；tunnel 角色只作附加证明，远程请求仍需用户凭据。
-   - 路径权限表：`/api/admin/*`、`/api/settings`、`/api/tasks/*/intervene` 等 mutation 只接受 `host:admin`；`/ready` 接受 `host:health`；`/internal/hook` 只接受 `hook:<attempt>` create-only。
+   - 路径权限表（M0-2b/M0-3 已按此实现）：`/api/admin/*`、`/api/auth/bind|unbind`、`/api/larkreg/*`、`/api/bots` 写接口等管理/绑定类只接受 `host:admin`（或本机 admin 会话 cookie）；`PATCH /api/settings`（`spawn_overrides` 已禁）、`POST /api/tasks/:id/intervene` 与其他业务 `/api/*` 允许 `host:admin`/本机 admin 会话或已认证人类远程（CF Access JWT / 外链 `?token=`），loopback 匿名、`host:health`、`host:tunnel`、hook token 一律拒；`/ready` 仅 `host:health`；`/internal/hook` 仅 `hook:<attempt>` create-only。
    - `BindOpGateMiddleware` 保留「仅本机」语义但叠加凭据校验（loopback 不再自动通过）。
    - `debug_skip_all_auth` 仅开发显式配置，审计标记；生产 doctor 告警。
 3. **本机 UI/PWA**：一次性 bootstrap 路由 + HttpOnly 会话 cookie；前端同源 cookie 鉴权；PWA 过期重新 bootstrap；不影响远程 `?token=` 流程。
@@ -172,3 +172,12 @@
 | 自重启健康检查 | `host:health` | 仅宿主内存 | 拒 |
 | hook 回连 | `hook:<attempt>` create-only（env） | 宿主内存 + hook 子进程 env | 拒 |
 | 本地 CLI | `host:admin`（从宿主私有存储读取） | OS ACL/DPAPI 宿主私有 | 拒 |
+
+## 8. M0-2b 完成状态 / 未接线条目
+
+本批（M0-2b）已落地宿主凭据存储/角色派生、loopback 匿名拒绝、路径角色化、bootstrap+HttpOnly 会话 cookie、URL `?token=` 日志脱敏、`/ready` health 凭据与 `waitServing` 携带 health 凭据、hook token create-only 接入（M0-4）。以下为**尚未接线 / 部署前置**，不得宣称已关闭：
+
+1. **cloudflared 回源携带 `host:tunnel` 的 header/适配器尚未接线**：当前仅通过 env `PIEQI_TUNNEL_CREDENTIAL` 注入占位，源站校验逻辑已实现并有单测（`host:tunnel` 单独不替代远程凭据；无远程凭据的 tunnel 请求 401/403）。上线前必须补齐实际回源 header/本机反代/适配器形态，并完成「无远程凭据的 tunnel 请求 401/403」真机验收。
+2. **本机 UI/PWA 启动器尚未接线**：一次性 bootstrap code 路由/换 cookie/会话鉴权与 Secure 条件已实现，但当前需要宿主侧调用 `HostSessionStore.IssueBootstrap` 生成 code 并打开 `?token=`；由 `start.bat`/托盘/CLI 自动发放 bootstrap code 的启动器仍是后续项。
+3. **Windows 凭据文件保护不足**：当前 `os.Chmod 0600` 在 Windows 上不等于显式 ACL/DPAPI；主凭据文件仅依赖父目录继承 ACL（仅当前用户目录），未显式拒绝沙箱 SID。在 **M2-11 沙箱内读凭据路径必须失败的否定探针**通过前，不得宣称「秘密读隔离」已成立；后续需显式 ACL 或 DPAPI 加固（M2-0 若证明 denyRead 不可用则回退为仅内存/管道不落盘）。
+4. **`authStatus` 身份回显仍按 `IsInternalRequest` 判断**：该路由已要求凭据，但回显绑定身份的条件尚未改为 host:admin/会话角色判断，后续收紧（避免把 loopback 当内网回显）。

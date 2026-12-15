@@ -250,3 +250,121 @@ func TestHostBootstrapCookieAndRedaction(t *testing.T) {
 		t.Fatal("remote token leaked into handler-visible URL")
 	}
 }
+
+func TestHostSessionStore_ExpiredEntriesCleaned(t *testing.T) {
+	now := time.Now()
+	s := NewHostSessionStoreWithNow(func() time.Time { return now })
+
+	// 过期 bootstrap 换发失败且条目已被删除。
+	code, _ := s.IssueBootstrap(HostRoleAdmin, time.Second)
+	now = now.Add(2 * time.Second)
+	if _, _, ok := s.ExchangeBootstrap(code); ok {
+		t.Fatal("expired bootstrap must fail")
+	}
+	s.mu.Lock()
+	bootstrapCount := len(s.bootstraps)
+	s.mu.Unlock()
+	if bootstrapCount != 0 {
+		t.Fatalf("expired bootstrap should be cleaned, still have %d", bootstrapCount)
+	}
+
+	// 过期 session 校验失败且条目已被删除。
+	sess, _ := s.IssueSession(HostRoleAdmin, time.Second)
+	now = now.Add(2 * time.Second)
+	if _, ok := s.ValidateSession(sess); ok {
+		t.Fatal("expired session must fail")
+	}
+	s.mu.Lock()
+	sessionCount := len(s.sessions)
+	s.mu.Unlock()
+	if sessionCount != 0 {
+		t.Fatalf("expired session should be cleaned, still have %d", sessionCount)
+	}
+
+	// IssueBootstrap/IssueSession 时顺带清理过期项。
+	oldCode, _ := s.IssueBootstrap(HostRoleAdmin, time.Second)
+	oldSess, _ := s.IssueSession(HostRoleAdmin, time.Second)
+	now = now.Add(2 * time.Second)
+	newCode, _ := s.IssueBootstrap(HostRoleAdmin, time.Minute)
+	s.mu.Lock()
+	_, oldCodeExists := s.bootstraps[oldCode]
+	_, oldSessExists := s.sessions[oldSess]
+	_, newCodeExists := s.bootstraps[newCode]
+	s.mu.Unlock()
+	if oldCodeExists || oldSessExists || !newCodeExists {
+		t.Fatalf("IssueBootstrap cleanup wrong: oldCode=%v oldSess=%v newCode=%v", oldCodeExists, oldSessExists, newCodeExists)
+	}
+
+	// ExchangeBootstrap 时顺带清理其它过期项。
+	validCode, _ := s.IssueBootstrap(HostRoleAdmin, time.Minute)
+	expiredSess, _ := s.IssueSession(HostRoleAdmin, time.Second)
+	now = now.Add(2 * time.Second)
+	if _, _, ok := s.ExchangeBootstrap(validCode); !ok {
+		t.Fatal("valid bootstrap should exchange")
+	}
+	s.mu.Lock()
+	_, expiredSessExists := s.sessions[expiredSess]
+	s.mu.Unlock()
+	if expiredSessExists {
+		t.Fatal("ExchangeBootstrap should clean expired sessions")
+	}
+
+	// ValidateSession 时顺带清理过期 bootstrap。
+	validSess, _ := s.IssueSession(HostRoleAdmin, time.Minute)
+	expiredCode, _ := s.IssueBootstrap(HostRoleAdmin, time.Second)
+	now = now.Add(2 * time.Second)
+	if _, ok := s.ValidateSession(validSess); !ok {
+		t.Fatal("valid session should validate")
+	}
+	s.mu.Lock()
+	_, expiredCodeExists := s.bootstraps[expiredCode]
+	s.mu.Unlock()
+	if expiredCodeExists {
+		t.Fatal("ValidateSession should clean expired bootstraps")
+	}
+}
+
+func TestHostBootstrapCookieSecureConditional(t *testing.T) {
+	svc, _ := hostTestService(t)
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.GET("/__host_bootstrap", svc.HostBootstrapHandler)
+
+	getCookie := func(req *http.Request) *http.Cookie {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusFound {
+			t.Fatalf("bootstrap status = %d body=%s", w.Code, w.Body.String())
+		}
+		for _, ck := range w.Result().Cookies() {
+			if ck.Name == HostSessionCookie {
+				return ck
+			}
+		}
+		t.Fatal("missing host session cookie")
+		return nil
+	}
+
+	code1, _ := svc.HostSessions.IssueBootstrap(HostRoleAdmin, time.Minute)
+	plainReq := httptest.NewRequest("GET", "http://127.0.0.1:3000/__host_bootstrap?token="+code1, nil)
+	plainCookie := getCookie(plainReq)
+	if plainCookie.Secure {
+		t.Fatal("plain local HTTP cookie should not be Secure")
+	}
+
+	code2, _ := svc.HostSessions.IssueBootstrap(HostRoleAdmin, time.Minute)
+	fwdReq := httptest.NewRequest("GET", "http://127.0.0.1:3000/__host_bootstrap?token="+code2, nil)
+	fwdReq.Header.Set("X-Forwarded-Proto", "https")
+	fwdCookie := getCookie(fwdReq)
+	if !fwdCookie.Secure {
+		t.Fatal("X-Forwarded-Proto: https cookie must be Secure")
+	}
+
+	code3, _ := svc.HostSessions.IssueBootstrap(HostRoleAdmin, time.Minute)
+	tlsReq := httptest.NewRequest("GET", "https://example.com/__host_bootstrap?token="+code3, nil)
+	tlsCookie := getCookie(tlsReq)
+	if !tlsCookie.Secure {
+		t.Fatal("TLS request cookie must be Secure")
+	}
+}

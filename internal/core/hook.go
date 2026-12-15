@@ -135,8 +135,10 @@ func (h *HookService) RevokeHookTokens(taskID string) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	var revokedTokens []string
 	for tok, b := range h.tokens {
 		if b.taskID == taskID {
+			revokedTokens = append(revokedTokens, tok)
 			delete(h.tokens, tok)
 		}
 	}
@@ -144,6 +146,15 @@ func (h *HookService) RevokeHookTokens(taskID string) {
 	for key := range h.attempts {
 		if strings.HasPrefix(key, prefix) {
 			delete(h.attempts, key)
+		}
+	}
+	// 清理该任务 token 前缀下的重放记录，避免 seen 无限增长（内存泄漏）。
+	for _, tok := range revokedTokens {
+		seenPrefix := tok + "|"
+		for key := range h.seen {
+			if strings.HasPrefix(key, seenPrefix) {
+				delete(h.seen, key)
+			}
 		}
 	}
 }
@@ -159,6 +170,17 @@ func (h *HookService) AbandonTask(taskID string) {
 		if k.taskID == taskID {
 			victims = append(victims, pd)
 			delete(h.pending, k)
+		}
+	}
+	// 任务结束时也按该任务 token 前缀清理重放表（即使调用方只调 AbandonTask）。
+	for tok, b := range h.tokens {
+		if b.taskID == taskID {
+			seenPrefix := tok + "|"
+			for key := range h.seen {
+				if strings.HasPrefix(key, seenPrefix) {
+					delete(h.seen, key)
+				}
+			}
 		}
 	}
 	h.mu.Unlock()

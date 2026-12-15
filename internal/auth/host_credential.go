@@ -210,8 +210,10 @@ func (s *HostSessionStore) IssueBootstrap(role string, ttl time.Duration) (strin
 	if err != nil {
 		return "", err
 	}
+	now := s.now()
 	s.mu.Lock()
-	s.bootstraps[tok] = hostSessionEntry{role: role, expires: s.now().Add(ttl)}
+	s.cleanupExpiredLocked(now)
+	s.bootstraps[tok] = hostSessionEntry{role: role, expires: now.Add(ttl)}
 	s.mu.Unlock()
 	return tok, nil
 }
@@ -231,10 +233,27 @@ func (s *HostSessionStore) IssueSession(role string, ttl time.Duration) (string,
 	if err != nil {
 		return "", err
 	}
+	now := s.now()
 	s.mu.Lock()
-	s.sessions[tok] = hostSessionEntry{role: role, expires: s.now().Add(ttl)}
+	s.cleanupExpiredLocked(now)
+	s.sessions[tok] = hostSessionEntry{role: role, expires: now.Add(ttl)}
 	s.mu.Unlock()
 	return tok, nil
+}
+
+// cleanupExpiredLocked 顺带清理过期 bootstrap / session，避免未访问条目常驻内存。
+// 调用方需持 s.mu。
+func (s *HostSessionStore) cleanupExpiredLocked(now time.Time) {
+	for k, v := range s.bootstraps {
+		if now.After(v.expires) {
+			delete(s.bootstraps, k)
+		}
+	}
+	for k, v := range s.sessions {
+		if now.After(v.expires) {
+			delete(s.sessions, k)
+		}
+	}
 }
 
 // ExchangeBootstrap 消费一次性 code（无论成功失败都删除），换发会话 token。
@@ -242,27 +261,22 @@ func (s *HostSessionStore) ExchangeBootstrap(code string) (sessionToken, role st
 	if s == nil || code == "" {
 		return "", "", false
 	}
+	now := s.now()
 	s.mu.Lock()
+	s.cleanupExpiredLocked(now)
 	entry, exists := s.bootstraps[code]
 	delete(s.bootstraps, code)
-	now := s.now()
-	if exists && now.After(entry.expires) {
-		exists = false
-	}
-	var session string
-	if exists {
-		var err error
-		session, err = randomToken()
-		if err != nil {
-			s.mu.Unlock()
-			return "", "", false
-		}
-		s.sessions[session] = hostSessionEntry{role: entry.role, expires: now.Add(hostSessionDefaultTTL)}
-	}
-	s.mu.Unlock()
-	if !exists {
+	if !exists || now.After(entry.expires) {
+		s.mu.Unlock()
 		return "", "", false
 	}
+	session, err := randomToken()
+	if err != nil {
+		s.mu.Unlock()
+		return "", "", false
+	}
+	s.sessions[session] = hostSessionEntry{role: entry.role, expires: now.Add(hostSessionDefaultTTL)}
+	s.mu.Unlock()
 	return session, entry.role, true
 }
 
@@ -271,13 +285,12 @@ func (s *HostSessionStore) ValidateSession(tok string) (string, bool) {
 	if s == nil || tok == "" {
 		return "", false
 	}
+	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.cleanupExpiredLocked(now)
 	entry, ok := s.sessions[tok]
-	if !ok {
-		return "", false
-	}
-	if s.now().After(entry.expires) {
+	if !ok || now.After(entry.expires) {
 		delete(s.sessions, tok)
 		return "", false
 	}
@@ -342,11 +355,16 @@ func (s *Service) HostBootstrapHandler(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid or expired bootstrap code"})
 		return
 	}
+	// 本地 HTTP 可不设 Secure；经隧道/HTTPS 回源（TLS 或 X-Forwarded-Proto: https）时必须设。
+	secure := c.Request.TLS != nil ||
+		strings.EqualFold(strings.TrimSpace(c.Request.URL.Scheme), "https") ||
+		strings.EqualFold(strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")), "https")
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name:     HostSessionCookie,
 		Value:    session,
 		Path:     "/",
 		HttpOnly: true,
+		Secure:   secure,
 		SameSite: http.SameSiteStrictMode,
 	})
 	s.audit(c, "host.bootstrap", AuditEvent{TokenOK: true, IdentityOK: true, AuthMethod: "host_bootstrap"})

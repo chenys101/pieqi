@@ -214,6 +214,10 @@
 | hook 回连 | 每 Attempt create-only hook token（env 传给 hook 子进程） | 宿主内存 + 子进程 env；仅 print 路径 |
 | 本地 CLI | 读取宿主私有凭据存储中的 admin 角色凭据，经 Authorization 头调用；无匿名回环 | 宿主私有存储（OS 用户 ACL/DPAPI），沙箱读必须失败 |
 
+- **路径角色口径（与 M0-2b/M0-3 实现一致）**：
+  - `/api/admin/*`、`/api/auth/bind`、`/api/auth/unbind`、`/api/larkreg/*`、`/api/bots` 写接口等管理/绑定类：**仅 `host:admin`（或本机 admin 会话 cookie）**；
+  - `PATCH /api/settings`（`spawn_overrides` 已禁）、`POST /api/tasks/:id/intervene` 及其他业务 `/api/*`：允许 `host:admin`/本机 admin 会话 **或已认证人类远程**（CF Access JWT / 外链 `?token=`）；loopback 匿名、`host:health`、`host:tunnel`、hook token 一律拒；Agent 无任何人类凭据不能调用；
+  - `/ready` 仅 `host:health`；`/internal/hook` 仅 create-only `hook:<attempt>` token；`GET /api/*` 状态端点同样要求上述凭据。
 - **loopback 匿名一律拒**：控制面 API 全部鉴权，`IsInternalRequest` 不再作为鉴权旁路；LAN 直连由 M0-8 监听收口（`127.0.0.1` / `::1`）解决。
 - **凭据存储**：仅宿主可读，不落沙箱可读路径；Windows 下以仅宿主用户 ACL（叠加 sandbox 账户/SID 显式拒绝）或 DPAPI 保护；doctor 反探针：沙箱内读凭据路径必须失败。若 M2-0 spike 证明 srt-win 不支持 denyRead，则宿主秘密只留内存/管道，不落盘。
 - `debug_skip_all_auth` 仅开发显式使用，生产禁用并由 doctor 告警；不得作为回环匿名旁路。

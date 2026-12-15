@@ -189,3 +189,33 @@ func TestAPI_HostBootstrapCookieFlow(t *testing.T) {
 		t.Fatalf("session cookie GET /api/tasks = %d body=%s", w2.Code, w2.Body.String())
 	}
 }
+
+func TestAPI_RemoteTokenCanInterveneButLoopbackAnonymousRejected(t *testing.T) {
+	srv, r := setupHostAuthAPITest(t)
+	tok, err := srv.auth.Tokens.Issue(time.Minute)
+	if err != nil {
+		t.Fatalf("issue remote token: %v", err)
+	}
+	body := `{"kind":"decision","decision_id":"d1","choice":"approve"}`
+	// 远程人类凭据（外链 token）可进入 intervene 链路；无 t1 任务应为 404，不是 401/403。
+	req := httptest.NewRequest("POST", "/api/tasks/t1/intervene?token="+tok, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = "4.4.4.4:1234"
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code == http.StatusUnauthorized || w.Code == http.StatusForbidden {
+		t.Fatalf("remote token intervene = %d, want passed auth (404 expected) body=%s", w.Code, w.Body.String())
+	}
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("remote token intervene = %d, want 404 (task t1 absent) body=%s", w.Code, w.Body.String())
+	}
+	// loopback 匿名仍 401。
+	req2 := httptest.NewRequest("POST", "/api/tasks/t1/intervene", strings.NewReader(body))
+	req2.Header.Set("Content-Type", "application/json")
+	req2.RemoteAddr = "127.0.0.1:1234"
+	w2 := httptest.NewRecorder()
+	r.ServeHTTP(w2, req2)
+	if w2.Code != http.StatusUnauthorized {
+		t.Fatalf("loopback anonymous intervene = %d, want 401", w2.Code)
+	}
+}

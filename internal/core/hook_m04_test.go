@@ -191,3 +191,58 @@ func TestHookService_PendingIsolationByAttempt(t *testing.T) {
 		t.Fatalf("decisions = %v, want one allow and one deny", got)
 	}
 }
+
+func TestHookService_RevokeAndAbandonCleanSeenEntries(t *testing.T) {
+	h := NewHookService(2 * time.Second)
+	tokClean, _ := h.IssueHookToken("task-clean", 1)
+	tokKeep, _ := h.IssueHookToken("task-keep", 1)
+	done := make(chan HookResult, 1)
+	go func() {
+		res, _ := h.RegisterPendingWithToken(tokClean, HookPayload{
+			ToolName: "Bash", ToolUseID: "c-clean", RequestID: "r-clean",
+		})
+		done <- res
+	}()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) && !h.HasPending("task-clean") {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !h.HasPending("task-clean") {
+		t.Fatal("pending not registered")
+	}
+	// 另一任务的 seen 条目作为对照（不相关任务不得被误删）。
+	h.mu.Lock()
+	h.seen[tokKeep+"|r-keep"] = struct{}{}
+	h.mu.Unlock()
+
+	h.RevokeHookTokens("task-clean")
+	h.AbandonTask("task-clean") // 解除阻塞等待（终态回收路径两者都会调用）
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("revoked hook pending did not return")
+	}
+	h.mu.Lock()
+	_, cleanSeen := h.seen[tokClean+"|r-clean"]
+	_, keepSeen := h.seen[tokKeep+"|r-keep"]
+	h.mu.Unlock()
+	if cleanSeen {
+		t.Fatal("RevokeHookTokens must clean seen entries for revoked tokens")
+	}
+	if !keepSeen {
+		t.Fatal("RevokeHookTokens must not clean other tasks' seen entries")
+	}
+
+	// AbandonTask 单独调用也按该任务 token 前缀清理 seen。
+	h.mu.Lock()
+	h.seen[tokKeep+"|r-keep2"] = struct{}{}
+	h.mu.Unlock()
+	h.AbandonTask("task-keep")
+	h.mu.Lock()
+	_, keepSeen2 := h.seen[tokKeep+"|r-keep"]
+	_, keepSeen3 := h.seen[tokKeep+"|r-keep2"]
+	h.mu.Unlock()
+	if keepSeen2 || keepSeen3 {
+		t.Fatal("AbandonTask must clean seen entries for that task's tokens")
+	}
+}
