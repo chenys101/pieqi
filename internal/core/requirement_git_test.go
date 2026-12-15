@@ -16,7 +16,7 @@ func TestInspectAndMergeRequirementBranch(t *testing.T) {
 		t.Skip("git not available")
 	}
 	repo := initRepo(t, testTempDir(t), "main")
-	mustGit(t, repo, "checkout", "-b", "req/x")
+	mustGit(t, repo, "checkout", "-b", "task/x")
 	if err := os.WriteFile(filepath.Join(repo, "feat.txt"), []byte("f"), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -24,7 +24,7 @@ func TestInspectAndMergeRequirementBranch(t *testing.T) {
 	mustGit(t, repo, "-c", "user.email=t@t.com", "-c", "user.name=t", "commit", "-m", "feat")
 	mustGit(t, repo, "checkout", "main")
 
-	st := InspectRequirementGit(context.Background(), repo, "req/x")
+	st := InspectRequirementGit(context.Background(), repo, "task/x")
 	if st.Error != "" || !st.BranchExists || st.Merged || st.Ahead != 1 || st.Base != "main" || !st.OnBase {
 		t.Fatalf("status=%+v", st)
 	}
@@ -32,20 +32,20 @@ func TestInspectAndMergeRequirementBranch(t *testing.T) {
 		t.Fatalf("note=%q", st.Note)
 	}
 
-	res, err := MergeRequirementBranch(context.Background(), repo, "req/x")
+	res, err := MergeRequirementBranch(context.Background(), repo, "task/x")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !res.Merged || res.Commit == "" {
 		t.Fatalf("result=%+v", res)
 	}
-	st = InspectRequirementGit(context.Background(), repo, "req/x")
+	st = InspectRequirementGit(context.Background(), repo, "task/x")
 	if !st.Merged || st.Ahead != 0 || st.Behind != 0 {
 		t.Fatalf("after merge: %+v", st)
 	}
 
 	// 幂等：已合入不是错误，也不重复造 merge 提交。
-	res2, err := MergeRequirementBranch(context.Background(), repo, "req/x")
+	res2, err := MergeRequirementBranch(context.Background(), repo, "task/x")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestMergeRequirementBranch_RefusesDirtyAndWrongBranch(t *testing.T) {
 		t.Skip("git not available")
 	}
 	repo := initRepo(t, testTempDir(t), "main")
-	mustGit(t, repo, "checkout", "-b", "req/y")
+	mustGit(t, repo, "checkout", "-b", "task/y")
 	if err := os.WriteFile(filepath.Join(repo, "y.txt"), []byte("y"), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestMergeRequirementBranch_RefusesDirtyAndWrongBranch(t *testing.T) {
 	mustGit(t, repo, "-c", "user.email=t@t.com", "-c", "user.name=t", "commit", "-m", "y")
 
 	// 不在基线：不替人切分支。
-	res, err := MergeRequirementBranch(context.Background(), repo, "req/y")
+	res, err := MergeRequirementBranch(context.Background(), repo, "task/y")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestMergeRequirementBranch_RefusesDirtyAndWrongBranch(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("dirty"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	res, err = MergeRequirementBranch(context.Background(), repo, "req/y")
+	res, err = MergeRequirementBranch(context.Background(), repo, "task/y")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -80,7 +80,7 @@ func TestHostGitGuard_MaliciousConfigDoesNotExecuteExternalProgram(t *testing.T)
 	marker := filepath.Join(t.TempDir(), "pwned.txt")
 
 	// 先造好待合并分支（之后才配置恶意 hooks/fsmonitor，避免夹具自己触发钩子）。
-	branch := "req/guard-merge"
+	branch := "task/guard-merge"
 	fixtureGit(t, repo, "checkout", "-b", branch)
 	if err := os.WriteFile(filepath.Join(repo, "guard.txt"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
@@ -205,5 +205,42 @@ func TestTaskWorktreeRefValidation(t *testing.T) {
 		if _, _, err := taskWorktreeRef(id); err == nil {
 			t.Errorf("taskWorktreeRef(%q) should fail", id)
 		}
+	}
+}
+
+func TestMergeRequirementBranch_SourceMustBeTaskBranch(t *testing.T) {
+	requireGit(t)
+	setTestHostGitRoot(t)
+	repo := initRepo(t, t.TempDir(), "main")
+	for _, b := range []string{"feature/evil", "req/evil"} {
+		fixtureGit(t, repo, "checkout", "-b", b, "main")
+		if err := os.WriteFile(filepath.Join(repo, strings.ReplaceAll(b, "/", "_")+".txt"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		fixtureGit(t, repo, "add", ".")
+		fixtureGit(t, repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", b)
+		fixtureGit(t, repo, "checkout", "main")
+		res, err := MergeRequirementBranch(context.Background(), repo, b)
+		if err != nil {
+			t.Fatalf("%s unexpected err: %v", b, err)
+		}
+		if res.Merged || !strings.Contains(res.Message, "prefix not allowed") {
+			t.Fatalf("merge source %q must be rejected, got %+v", b, res)
+		}
+	}
+	// task/<taskID> 作为源分支正常合并。
+	fixtureGit(t, repo, "checkout", "-b", "task/t1", "main")
+	if err := os.WriteFile(filepath.Join(repo, "task.txt"), []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fixtureGit(t, repo, "add", "task.txt")
+	fixtureGit(t, repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "task")
+	fixtureGit(t, repo, "checkout", "main")
+	res, err := MergeRequirementBranch(context.Background(), repo, "task/t1")
+	if err != nil || !res.Merged {
+		t.Fatalf("task/t1 merge should succeed: res=%+v err=%v", res, err)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "task.txt")); err != nil {
+		t.Fatalf("task branch content should be merged: %v", err)
 	}
 }

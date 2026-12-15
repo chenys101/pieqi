@@ -335,9 +335,11 @@ CREATE INDEX IF NOT EXISTS idx_sandbox_audit_type ON sandbox_audit_events(event_
   注入，未注入时优先 `PIEQI_HOME`，否则系统临时目录（测试不写真实 `~/.pieqi`）。
 - `git_diff.go`、`worktree.go`、`requirement_git.go`、`repo_preflight.go` 全部改走该封装；
   `git_diff` 的 `cat-file` 直调也收口。
-- 宿主 merge 校验本地 `refs/heads/` 分支 refspec：拒绝选项注入/非 refs/heads 形态，
-  仅允许 `task/<taskID>` 或既有需求集成分支前缀 `feature/` / `req/`（兼容验收与产品命名）；
-  cleanup 只按 `refs/heads/task/<taskID>` 本地分支名（`show-ref --verify` 精确校验）与
+- 宿主 merge 的**源** refspec 严格只允许本地 `refs/heads/task/<taskID>`（任务分支合并进
+  需求分支）：拒绝选项注入/完整 `refs/...` 输入，拒绝 `feature/*`、`req/*`、`evil` 等作为
+  待合并 source。**目标集成分支（`feature/*`、`req/*`）仅作 merge 的 target，不能作为待合并
+  source**；`MergeRequirementBranch` 的 branch 参数即 source，必须是 `task/<taskID>`。
+  cleanup 严格按 `refs/heads/task/<taskID>` 本地分支名（`show-ref --verify` 精确校验）与
   `.worktrees/` 边界删除；worktree branch 统一 `refs/heads/task/<taskID>`。
 - 当前仓库无宿主 `git init` 调用路径；如后续新增，必须把 `maintenance.auto=false`、
   `gc.auto=0` 持久化写进初始化仓库配置（本批已在每条宿主 git 命令上强制生效）。

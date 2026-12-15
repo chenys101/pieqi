@@ -144,21 +144,22 @@ func validLocalBranchName(branch string) bool {
 	return true
 }
 
-// validateMergeBranchRef 校验宿主 merge 的 refspec 前缀：仅接受本地 refs/heads 分支，
-// 且限定在 task/<taskID> 或需求集成分支前缀（feature/、req/，兼容既有测试/产品命名）。
-// 返回完整 refspec "refs/heads/<branch>"。
+// validateMergeBranchRef 校验宿主 merge 的**源** refspec 前缀：仅允许本地
+// refs/heads/task/<taskID>（任务分支合并进需求分支）。
+//
+// 需求集成分支（feature/*、req/*）只能作为 merge 的 target，不能作为待合并 source；
+// 本函数拒绝 feature/req/evil 等任意前缀与完整 refs/... 输入，返回完整 refspec。
 func validateMergeBranchRef(branch string) (string, error) {
 	b := strings.TrimSpace(branch)
 	if !validLocalBranchName(b) {
 		return "", fmt.Errorf("invalid merge branch refspec %q", branch)
 	}
-	if strings.HasPrefix(b, "task/") {
-		id := strings.TrimPrefix(b, "task/")
-		if id == "" || strings.Contains(id, "/") {
-			return "", fmt.Errorf("task merge refspec must be refs/heads/task/<taskID>, got %q", branch)
-		}
-	} else if !strings.HasPrefix(b, "feature/") && !strings.HasPrefix(b, "req/") {
-		return "", fmt.Errorf("merge refspec prefix not allowed: %q (want refs/heads/task/<taskID> or integration feature/req branch)", branch)
+	if !strings.HasPrefix(b, "task/") {
+		return "", fmt.Errorf("merge refspec prefix not allowed: %q (only refs/heads/task/<taskID>; target integration branch cannot be merge source)", branch)
+	}
+	id := strings.TrimPrefix(b, "task/")
+	if id == "" || strings.Contains(id, "/") {
+		return "", fmt.Errorf("task merge refspec must be refs/heads/task/<taskID>, got %q", branch)
 	}
 	return "refs/heads/" + b, nil
 }

@@ -121,7 +121,11 @@ func requirementGitNote(st *model.RequirementGitStatus) string {
 	}
 }
 
-// MergeRequirementBranch 把需求分支合入基线（--no-ff）。
+// MergeRequirementBranch 把源分支合入当前基线（--no-ff）。
+//
+// M0-9：integrationBranch 参数是待合并的 **source** refspec，仅允许
+// refs/heads/task/<taskID>；需求集成分支（feature/*、req/*）只能作为 target，
+// 不能作为待合并 source。
 //
 // 三条硬边界，都是为了不制造更难查的状态：
 //   - 工作区脏：合并在脏工作区里失败会把错误摊在别人的改动上 —— 直接拒绝；
