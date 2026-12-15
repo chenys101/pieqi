@@ -279,6 +279,14 @@ type PermissionRequest struct {
 	ToolKind   string          // 工具类别（可选）
 	Status     string          // 工具当前状态（可选）
 	RawInput   json.RawMessage // 工具原始入参（可选）
+	// CanonicalOp 规范化操作（M1-2 Resolver 填写；如 shell.exec / fs.read / fs.write / mcp.call）。
+	CanonicalOp string
+	// Resources 解析出的资源列表（M1-2；路径/命令/URL 等，均从 RawInput 重新规范化得出）。
+	Resources []string
+	// ParserVersion 命中 parser 的版本（M1-2；未注册/解析失败也有值）。
+	ParserVersion string
+	// Unclassified 分类器无法可靠分类（M1-2）：默认人工审批，不得自动放行。
+	Unclassified bool
 	// ContentText 取自 toolCall.content 里的文本块（ACP switch_mode 常把方案正文放这里）。
 	// 空 = 没有文本 content；审批摘要优先用它（见 core.buildPermSummary）。
 	ContentText string

@@ -251,3 +251,18 @@ func applyToolKindFix(req PermissionRequest, agentType string) PermissionRequest
 	req.ToolKind = fixed
 	return req
 }
+
+// ApplyToolKindFix 是 applyToolKindFix 的导出版本（供 internal/sandbox Resolver 复用同一判据）。
+func ApplyToolKindFix(req PermissionRequest, agentType string) PermissionRequest {
+	return applyToolKindFix(req, agentType)
+}
+
+// ToolKindFor 是 toolKindFor 的导出版本。
+func ToolKindFor(agentType, toolName string) string {
+	return toolKindFor(agentType, toolName)
+}
+
+// NormalizeAgentType 是 normalizeAgentType 的导出版本。
+func NormalizeAgentType(t string) string {
+	return normalizeAgentType(t)
+}

@@ -449,12 +449,21 @@ func (pw *PermissionWire) onPermissionRequest(req agent.PermissionRequest) {
 	pw.enrichToolUseFromPerm(req)
 
 	// M1 两阶段权限链：Classify → ForbiddenPolicy（两模式恒执行）→（沙箱? LeaseCheck）→ autoApprove → 卡片。
-	sb, _ := pw.permissionChainSettings()
+	sb, legacy := pw.permissionChainSettings()
+	if !legacy {
+		agentType := ""
+		if pw.store != nil {
+			if t, ok := pw.store.Get(pw.taskID); ok && t != nil {
+				agentType = t.Agent
+			}
+		}
+		req = sandbox.DefaultResolver().Apply(req, agentType)
+	}
 	if v, reason := (sandbox.ForbiddenPolicy{}).Evaluate(req); v == sandbox.Forbidden {
 		pw.rejectForbidden(req, reason)
 		return
 	}
-	forceManual := false
+	forceManual := req.Unclassified
 	if sb != nil {
 		var task *model.Task
 		if pw.store != nil {
@@ -473,7 +482,7 @@ func (pw *PermissionWire) onPermissionRequest(req agent.PermissionRequest) {
 	}
 	// 免审名单命中（如 edit/delete/move 等文件改动类）：直接自动放行——
 	// 不置 waiting_input、不弹卡、不推 IM、不启动超时，任务全程不中断。
-	// OutOfLease 强制人工（不得自动批准）。
+	// Unclassified / OutOfLease 强制人工（不得自动批准）。
 	if !forceManual && pw.tryAutoApprove(req) {
 		return
 	}
@@ -545,6 +554,10 @@ func (pw *PermissionWire) rejectForbidden(req agent.PermissionRequest, reason st
 //   - adapter.Approve 失败（如请求已被另一路径解决）——回退走人工审批，由 30min 超时兜底，
 //     不会永久卡死。
 func (pw *PermissionWire) tryAutoApprove(req agent.PermissionRequest) bool {
+	// M1-2：Unclassified 默认人工，任何免审路径（kind/配方/可信/本机探活）都不得自动放行。
+	if req.Unclassified {
+		return false
+	}
 	byKind, byTurnKind := pw.autoApproves(req.ToolKind)
 	byRecipe := !byKind && pw.sessionRecipesCover(req)
 	byTurnRecipe := !byKind && !byRecipe && pw.turnRecipesCover(req)
