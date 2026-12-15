@@ -135,6 +135,18 @@ type SandboxConfig struct {
 	Enabled   bool                  `mapstructure:"enabled"`
 	OnFailure string                `mapstructure:"on_failure"` // 已移除/忽略（仅用于加载期告警）
 	G3CAudit  SandboxG3CAuditConfig `mapstructure:"g3c_audit"`
+	// Paths / Overrides 路径发现规格（M2-1）；为空时使用 internal/sandbox 默认探测清单。
+	Paths     map[string]SandboxPathSpec `mapstructure:"paths"`
+	Overrides map[string]string          `mapstructure:"overrides"`
+}
+
+// SandboxPathSpec 单条路径发现规格（M2-1）。
+// from: go_env | npm_config | which | override；key 用于 go_env/npm_config，name 用于 which。
+type SandboxPathSpec struct {
+	From string `mapstructure:"from"`
+	Key  string `mapstructure:"key"`
+	Name string `mapstructure:"name"`
+	Mode string `mapstructure:"mode"`
 }
 
 // SandboxG3CAuditConfig G3-C 诊断审计开关（默认关闭，不阻断、不保证覆盖率）。

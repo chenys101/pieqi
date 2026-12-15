@@ -51,6 +51,10 @@ func main() {
 		runPreToolUse(os.Args[2:])
 		return
 	}
+	// sandbox 子命令（M2-1）：路径发现/计划/校验/解释（只读，不依赖 srt-win）
+	if len(os.Args) > 1 && os.Args[1] == "sandbox" {
+		os.Exit(runSandbox(os.Args[2:]))
+	}
 
 	// --- 加载配置 ---
 	cfgPath := "config.yaml"
