@@ -167,3 +167,65 @@ func TestBuildTaskEnv_RequiredFieldsAndNoHostEnv(t *testing.T) {
 		t.Fatal("HOME must be non-empty even without host HOME")
 	}
 }
+
+func TestBuildTaskEnv_HostDerivedPrivateRootRejectsInjection(t *testing.T) {
+	base := t.TempDir()
+	taskID := `..\..\evil/..:name` + "\twith space"
+	te, err := BuildTaskEnv(TaskEnvOptions{
+		TaskID: taskID, Attempt: 2, WorkDir: base, DataRoot: base,
+		HostEnv: []string{"PATH=C:\tools"},
+	})
+	if err != nil {
+		t.Fatalf("BuildTaskEnv with DataRoot: %v", err)
+	}
+	wantRoot := TaskPrivateRoot(base, taskID, 2)
+	if !sameCleanPath(te.PrivateRoot, wantRoot) {
+		t.Fatalf("PrivateRoot=%q want host-derived %q", te.PrivateRoot, wantRoot)
+	}
+	tasksRoot := filepath.Join(base, "sandbox", "tasks")
+	rel, err := filepath.Rel(tasksRoot, te.PrivateRoot)
+	if err != nil || rel == ".." || filepath.IsAbs(rel) || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		t.Fatalf("PrivateRoot escaped host tasks root: root=%q rel=%q err=%v", te.PrivateRoot, rel, err)
+	}
+	for _, seg := range strings.FieldsFunc(rel, func(r rune) bool { return r == os.PathSeparator || r == '/' }) {
+		if seg == "" || seg == "." || seg == ".." {
+			t.Fatalf("unsafe task path segment %q in %q", seg, rel)
+		}
+	}
+	for _, p := range []string{te.PrivateRoot, te.HomeDir, te.ClaudeConfigDir, te.CodebuddyConfigDir,
+		te.TmpDir, te.GitConfigGlobal, te.GitConfigSystem} {
+		rr, rerr := filepath.Rel(tasksRoot, p)
+		if rerr != nil || rr == ".." || filepath.IsAbs(rr) || strings.HasPrefix(rr, ".."+string(os.PathSeparator)) {
+			t.Fatalf("private path %q escaped %q: rel=%q err=%v", p, tasksRoot, rr, rerr)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(base, "evil")); !os.IsNotExist(err) {
+		t.Fatalf("injected task id created path outside host derivation: %v", err)
+	}
+
+	// 同时传 DataRoot + PrivateRoot（尝试覆盖宿主派生路径）必须拒绝。
+	if _, err := BuildTaskEnv(TaskEnvOptions{
+		TaskID: "t", WorkDir: base, DataRoot: base, PrivateRoot: filepath.Join(base, "override"),
+	}); err == nil {
+		t.Fatal("DataRoot with PrivateRoot override must be rejected")
+	}
+
+	// WorkDir 控制字符会破坏 gitconfig 键值（注入 core.sshCommand 等），必须拒绝。
+	if _, err := BuildTaskEnv(TaskEnvOptions{
+		TaskID: "t", WorkDir: base + "\n[core]\n\tsshCommand = calc",
+		PrivateRoot: filepath.Join(base, "p"),
+	}); err == nil {
+		t.Fatal("workdir control characters must be rejected")
+	}
+
+	// 空 DataRoot 且无 PrivateRoot 拒绝。
+	if _, err := BuildTaskEnv(TaskEnvOptions{TaskID: "t", WorkDir: base}); err == nil {
+		t.Fatal("missing private root must fail")
+	}
+	// 纯点/分隔符 TaskID 清洗后落回安全单段，不产生空/越界路径。
+	root := TaskPrivateRoot(base, `..\..\`, 1)
+	if rr, rerr := filepath.Rel(filepath.Join(base, "sandbox", "tasks"), root); rerr != nil ||
+		rr == ".." || strings.HasPrefix(rr, ".."+string(os.PathSeparator)) {
+		t.Fatalf("sanitized task id escaped: root=%q rel=%q err=%v", root, rr, rerr)
+	}
+}

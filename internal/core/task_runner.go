@@ -1438,10 +1438,10 @@ func (tr *TaskRunner) buildSandboxTaskEnv(task *model.Task) ([]string, error) {
 	dataRoot := config.DefaultDataRoot()
 	attempt := task.EffectiveAttempt()
 	te, err := sandbox.BuildTaskEnv(sandbox.TaskEnvOptions{
-		TaskID:      task.ID,
-		Attempt:     attempt,
-		WorkDir:     task.WorktreePath,
-		PrivateRoot: sandbox.TaskPrivateRoot(dataRoot, task.ID, attempt),
+		TaskID:   task.ID,
+		Attempt:  attempt,
+		WorkDir:  task.WorktreePath,
+		DataRoot: dataRoot, // M2-9g：私有根只由宿主按 DataRoot+TaskID+Attempt 派生
 	})
 	if err != nil {
 		return nil, err

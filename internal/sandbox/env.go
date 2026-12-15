@@ -44,10 +44,17 @@ var sandboxSystemEnvKeys = []string{
 }
 
 // TaskEnvOptions 构造一个任务沙箱 env 的输入。
+//
+// M2-9g 口径：BuildTaskEnv 的私有目录/gitconfig 创建属「宿主启动期初始化」（租约物化前、
+// 租约外），不是 agent 写入口。生产调用方必须传 DataRoot，由宿主按 DataRoot+TaskID+Attempt
+// 自行派生 PrivateRoot；PrivateRoot 仅保留给无 DataRoot 的既有/测试调用。
 type TaskEnvOptions struct {
-	TaskID      string
-	Attempt     int
-	WorkDir     string
+	TaskID  string
+	Attempt int
+	WorkDir string
+	// DataRoot 宿主数据根；设置后 PrivateRoot 必须为空并由宿主派生（拒绝任务输入覆盖路径）。
+	DataRoot string
+	// PrivateRoot 显式宿主私有根（仅 DataRoot 为空时允许；不得由 agent 输入拼接）。
 	PrivateRoot string
 	// HostEnv 宿主环境快照；nil 时取 os.Environ()（测试可注入）。
 	HostEnv []string
@@ -134,6 +141,11 @@ func envLookup(hostEnv []string, key string) (string, bool) {
 }
 
 // BuildTaskEnv 构造零继承、白名单的沙箱任务 env，并创建每任务私有目录与隔离 gitconfig。
+//
+// M2-9g 处置：此处目录/gitconfig 写入是宿主启动期 bootstrap（发生在任务执行前、租约外），
+// 不属 agent 写入口，不接 Filesystem Service。路径只来自宿主派生（DataRoot+清洗后的
+// TaskID+Attempt，或测试显式 PrivateRoot），不接受 agent 提示/工具输入；同时传 DataRoot
+// 与 PrivateRoot 直接拒绝；WorkDir 禁止控制字符以防 gitconfig 键值注入。
 func BuildTaskEnv(opts TaskEnvOptions) (*TaskEnv, error) {
 	taskID := strings.TrimSpace(opts.TaskID)
 	if taskID == "" {
@@ -143,14 +155,29 @@ func BuildTaskEnv(opts TaskEnvOptions) (*TaskEnv, error) {
 	if workDir == "" {
 		return nil, errors.New("sandbox env: work dir is required")
 	}
+	if strings.ContainsAny(workDir, "\x00\r\n") {
+		return nil, errors.New("sandbox env: work dir contains invalid control characters")
+	}
 	if abs, err := filepath.Abs(workDir); err == nil {
 		workDir = abs
 	}
 	workDir = filepath.Clean(workDir)
 
+	dataRoot := strings.TrimSpace(opts.DataRoot)
 	privateRoot := strings.TrimSpace(opts.PrivateRoot)
-	if privateRoot == "" {
+	if dataRoot != "" {
+		if privateRoot != "" {
+			return nil, errors.New("sandbox env: private root must be derived from data root")
+		}
+		if strings.ContainsAny(dataRoot, "\x00") {
+			return nil, errors.New("sandbox env: data root contains invalid control characters")
+		}
+		privateRoot = TaskPrivateRoot(dataRoot, taskID, opts.Attempt)
+	} else if privateRoot == "" {
 		return nil, errors.New("sandbox env: private root is required")
+	}
+	if strings.ContainsAny(privateRoot, "\x00") {
+		return nil, errors.New("sandbox env: private root contains invalid control characters")
 	}
 	if abs, err := filepath.Abs(privateRoot); err == nil {
 		privateRoot = abs

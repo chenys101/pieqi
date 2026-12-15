@@ -50,6 +50,7 @@
 | `internal/core/host_git.go:99` | 清理临时隔离 git config 目录 | 宿主私有-租约外 | 保持原行为 |
 | `internal/core/host_git.go:102` | 写空 global gitconfig | 宿主私有-租约外 | 保持原行为 |
 | `internal/core/host_git.go:106` | 写空 system gitconfig | 宿主私有-租约外 | 保持原行为 |
+| `internal/sandbox/env.go:149` | 沙箱启动期私有目录/gitconfig bootstrap（`BuildTaskEnv`：`os.MkdirAll` 建 private home/config/tmp，`os.WriteFile` 写 gitconfig global/system） | 宿主启动期初始化-租约外（非 agent 写入口） | **已复核（M2-9g）**：任务执行前宿主 bootstrap，不属 agent 写入口，保持原行为；`DataRoot` 模式下私有根仅由宿主按 `DataRoot` + 清洗后的 `TaskID` + `Attempt` 派生，拒绝同时传 `PrivateRoot` 覆盖；`WorkDir` 拒绝控制字符防 gitconfig 注入；测试覆盖宿主派生与注入拒绝 |
 | `internal/core/plan_docs_migrate.go:115` | 分支短名变化迁移 `docs/changes/<slug>` 父目录 MkdirAll | 任务工作区-必须接服务（需求/项目 worktree） | **已接（M2-9f）**：沙箱任务上下文经 `TaskFilesystem.EnsureDir`（Filesystem Service 父目录句柄逐级创建）；缺 provider/越界 fail-closed；非沙箱保留原 `os.MkdirAll` |
 | `internal/core/plan_docs_migrate.go:118` | 分支短名变化 rename `docs/changes/<old>`→`<new>` | 任务工作区-必须接服务（需求/项目 worktree） | **已接（M2-9f）**：沙箱任务上下文经 `TaskFilesystem.Rename`（源/目标父句柄与源句柄同句柄校验）；缺 provider/越界 fail-closed；非沙箱保留原 `os.Rename` |
 | `internal/core/preview.go:242` | 建 preview 日志目录（dataRoot） | 宿主私有-租约外 | 保持原行为 |
@@ -107,7 +108,7 @@
 | 后续票（建议编号） | 范围 | 被盘点项 | 说明 |
 |---|---|---|---|
 | **M2-9f** | 需求/项目 worktree 宿主写入接 Filesystem Service | `internal/core/plan_docs_migrate.go:115`（MkdirAll）、`:118`（Rename）；`internal/core/requirement_git.go:427`（RemoveAll 需求 worktree 目录） | **已完成**：新增 `MigratePlanDocsOnBranchChangeWithFS` 与 `RequirementStore.SetSandboxFilesystemProvider`（需求含沙箱任务时自动走 FS，缺 provider fail-closed）；新增 `ReapRequirementWorktreesWithFS`，沙箱任务回退删除经 `TaskFilesystem.DeleteTree`。非沙箱路径行为不变；测试覆盖 fake/临时目录与 Windows 真实同句柄服务。 |
-| **M2-9g** | 沙箱启动期私有目录/gitconfig bootstrap 复核（超出本次 grep 范围，补充观察） | `internal/sandbox/env.go` 的 `BuildTaskEnv`（`os.MkdirAll` 建 private home/config/tmp、`os.WriteFile` 写 gitconfig/global/system） | 不在 `internal/core/agent/api` 盘点范围；属 M2-2 沙箱启动前置物化（发生在任务执行前）。按 v5「所有宿主写入口统一 Filesystem Service」口径，需在 M3-4 真机门前复核：要么显式声明为启动期宿主私有初始化（租约物化前、无 agent 输入），要么纳入 `TaskFilesystem`/LeasePlan。当前 `sandbox.enabled` 默认 false，不影响非沙箱。 |
+| **M2-9g** | 沙箱启动期私有目录/gitconfig bootstrap 复核（超出本次 grep 范围，补充观察） | `internal/sandbox/env.go` 的 `BuildTaskEnv`（`os.MkdirAll` 建 private home/config/tmp、`os.WriteFile` 写 gitconfig/global/system） | **已完成**：唯一处置＝「宿主启动期初始化、租约外，不属 agent 写入口」，不接 Filesystem Service、保持原行为。生产路径 `TaskRunner.buildSandboxTaskEnv` 改传 `DataRoot`，私有根只由宿主按 `DataRoot`+清洗 `TaskID`+`Attempt` 派生；`BuildTaskEnv` 拒绝 `DataRoot` 与 `PrivateRoot` 同传覆盖、拒绝 `WorkDir` 控制字符（防 gitconfig 注入）；单测证明路径派生/越界拒绝。`sandbox.enabled` 仍默认 false。 |
 
 ## 补充说明
 
