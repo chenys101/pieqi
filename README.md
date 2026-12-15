@@ -77,7 +77,7 @@
 
 * **ACP**：JSON-RPC over stdio，`session/request_permission` / `session/prompt` / `session/resume` / `session/set_config_option` 为协议级能力（`internal/agent/acp.go`）。模型清单有**两条通道**（标准 `configOptions` 优先，`_meta["pieqi/configOptions"]` 为兜底），选哪条由 `internal/agent/model_catalog.go` 的 `catalogSource` 判定。
 
-* 加一个 ACP agent **只改一处**：`internal/agent/manifest.go` 加一条（transport / agent_type / 默认 spawn / 超时都是代码事实，不写进配置）。用户侧在**设置页**勾选启停、上下排序（落盘 `agents.enabled`，出厂全选）；装在哪仍可 `agents.spawn_overrides`。前端目录来自 `GET /api/agents`，不用改。
+* 加一个 ACP agent **只改一处**：`internal/agent/manifest.go` 加一条（transport / agent_type / 默认 spawn / 超时都是代码事实，不写进配置）。用户侧在**设置页**勾选启停、上下排序（落盘 `agents.enabled`，出厂全选）；装在哪由宿主本机配置（`spawn_overrides` 不接受 API 热改；旧 `settings.json` 仅启动读取兼容）。前端目录来自 `GET /api/agents`，不用改。
 
 > 旧配置 `pieqi.acp.*` 与 `agents.qoder/dsh/codebuddy` 各节均已移除（显式配置会触发告警并指出新落点）；详见 [`docs/multi-agent.md`](docs/multi-agent.md)。
 
@@ -255,7 +255,7 @@ agents:
   # 它们的 transport / agent_type / 默认 spawn / 能力声明都是代码事实，
   # 统一在 internal/agent/manifest.go 里声明。
   # 开/关与排序：设置页勾选（落盘 ~/.pieqi/settings.json 的 agents.enabled，出厂全选）；
-  # 覆盖启动命令仍可 spawn_overrides。也可 PATCH /api/settings 的 agents 段。
+  # 覆盖启动命令属宿主本机配置（spawn_overrides 不接受 API 热改）；PATCH /api/settings 的 agents 段只改 enabled/claude_transport。
 
 pieqi:
   max_concurrent_per_project: 4

@@ -1,7 +1,10 @@
 package api
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
@@ -126,6 +129,12 @@ func (s *Server) patchSettings(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "settings store not configured"})
 		return
 	}
+	rawBody, err := io.ReadAll(c.Request.Body)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "read body: " + err.Error()})
+		return
+	}
+	c.Request.Body = io.NopCloser(bytes.NewReader(rawBody))
 	var body struct {
 		AutoApproveL0           *bool   `json:"auto_approve_l0"`
 		AutoApproveL1           *bool   `json:"auto_approve_l1"`
@@ -147,6 +156,15 @@ func (s *Server) patchSettings(c *gin.Context) {
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body: " + err.Error()})
+		return
+	}
+	// M0-1（P3）：spawn_overrides 可把 agent 启动命令换成任意 exe，属能力边界而非
+	// 可申请权限。API 永不接受写入（含 null/空对象）；旧 settings.json 仍启动读取兼容，
+	// 但只能由宿主改本机文件并重启生效。
+	if hasSpawnOverridesField(rawBody) {
+		c.JSON(http.StatusForbidden, gin.H{
+			"error": "agents.spawn_overrides is disabled: spawn overrides are host-only and cannot be changed via API",
+		})
 		return
 	}
 	if body.Agents != nil {
@@ -179,4 +197,25 @@ func (s *Server) patchSettings(c *gin.Context) {
 		}
 	}
 	c.JSON(http.StatusOK, toSettingsDTO(next))
+}
+
+// hasSpawnOverridesField 检测 PATCH body 的 agents 对象里是否出现 spawn_overrides 键。
+// 用原始 JSON 探测而不是看结构体值：null / {} / [] 都会解码成零值，但"请求带了
+// 这个字段"本身就是被禁止的写能力，必须拒绝而不是静默忽略。
+func hasSpawnOverridesField(raw []byte) bool {
+	var top struct {
+		Agents json.RawMessage `json:"agents"`
+	}
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return false
+	}
+	if len(top.Agents) == 0 || string(top.Agents) == "null" {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(top.Agents, &fields); err != nil {
+		return false
+	}
+	_, ok := fields["spawn_overrides"]
+	return ok
 }

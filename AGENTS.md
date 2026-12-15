@@ -64,7 +64,7 @@ cd services/claude-sdk-bridge && npm test
 | 会话 | `internal/agent/manager.go` + `session.go` | 按 taskID、并发槽、传输降级 |
 | 传输 | `internal/agent/claude/`、`internal/agent/acp.go` | sdk-bridge / print / ACP |
 
-- 新 ACP agent：**只改** `internal/agent/manifest.go`；启停排序在设置页（`agents.enabled`）；机器路径用 `spawn_overrides`。不要把常量再写回 `config.yaml`（`TestConfig_ExampleHasNoACPAgentSections`）。
+- 新 ACP agent：**只改** `internal/agent/manifest.go`；启停排序在设置页（`agents.enabled`）；机器路径由宿主本机配置（`spawn_overrides` 不接受 API 热改）。不要把常量再写回 `config.yaml`（`TestConfig_ExampleHasNoACPAgentSections`）。
 - ACP 模型通道：标准 `configOptions` + `session/set_config_option` **优先**；`_meta` 仅兜底。判据与坑见 `internal/agent/model_catalog.go`、ADR-0011。
 - 持久化：SQLite `~/.pieqi/tasks/pieqi.db`（ADR-0022）；术语见 CONTEXT「Store / SQLite」。
 - Feedback / 产物 / Preview：术语与边界见 CONTEXT；设计见 `docs/feedback/` 与 ADR-0001～0007、0017～0019。

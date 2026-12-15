@@ -485,8 +485,8 @@ func Load(configPath string) (*Config, error) {
 	if legacy := cfg.Pieqi.ACP; legacy.AgentType == "qodercli" || len(legacy.SpawnCommand) > 0 {
 		cfg.Deprecations = append(cfg.Deprecations,
 			"pieqi.acp.* 的 qoder 配置已不再生效（agents.qoder 节已移除）；"+
-				"如需保留自定义启动参数，请写到运行期设置 ~/.pieqi/settings.json 的 "+
-				"agents.spawn_overrides.qoder")
+				"如需保留自定义启动参数，请走宿主本机配置（agents.spawn_overrides；"+
+				"不接受 API/运行期设置热改）")
 	}
 
 	return &cfg, nil

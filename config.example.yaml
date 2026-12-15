@@ -107,14 +107,15 @@ agents:
   #
   # 于是：
   #   • 接入一个新 agent → 只改 internal/agent/manifest.go，不需要碰任何配置。
-  #   • 开/关某个 agent、或覆盖它的启动命令（例如 qoder 的 -m Qwen3.8-Flash）
-  #     → 改**运行期设置** ~/.pieqi/settings.json 的 agents 段：
+  #   • 开/关某个 agent 与 claude 传输选择 → 改**运行期设置** ~/.pieqi/settings.json
+  #     的 agents 段（或 PATCH /api/settings）：
   #         { "agents": {
   #             "enabled": ["claude", "qoder", "dsh", "codebuddy"],
-  #             "spawn_overrides": { "qoder": ["qodercli","--acp","-m","Qwen3.8-Flash"] },
   #             "claude_transport": "sdk-bridge"
   #         } }
   #       它可热改、不必重启，也不需要改这个文件。
+  #   • 覆盖 agent 启动命令（spawn_overrides）属**宿主本机配置**：PATCH /api/settings
+  #     一律拒绝该字段；旧 settings.json 中的值仅启动时读取兼容，运行期变更不热应用。
   #   • 默认启用 claude 与 qoder；dsh / codebuddy 属"需额外凭据"的 agent，
   #     默认不进选择器（选了也只会失败），要用需在 enabled 里显式列出。
   #

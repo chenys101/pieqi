@@ -208,6 +208,9 @@ type AgentSelection struct {
 	//
 	// 这是**机器相关**知识（"我的 node / dsh 装在哪"），所以归运行期；manifest 里
 	// 只放跨机器不变的裸名。键是业务名，值是命令分词。
+	//
+	// M0-1（P3）：字段保留只为兼容读取旧 settings.json（启动期兼容），API 与
+	// SettingsStore.Patch 一律拒绝写入；OnChange 热应用路径不再使用它。
 	SpawnOverrides map[string][]string `json:"spawn_overrides,omitempty"`
 
 	// ClaudeTransport claude 的传输选择："sdk-bridge"（默认）| "print"。
@@ -504,6 +507,13 @@ func (s *SettingsStore) Patch(p SettingsPatch) (Settings, error) {
 		next.DefaultWorkflowID = strings.TrimSpace(*p.DefaultWorkflowID)
 	}
 	if p.Agents != nil {
+		// M0-1（P3）：spawn_overrides 是宿主能力边界，不能经任何运行期 Patch 写入。
+		// 旧 settings.json 的读取兼容由 NewSettingsStore 负责（加载时不拒绝），
+		// 但写入/热应用一律关闭。
+		if len(p.Agents.SpawnOverrides) > 0 {
+			s.mu.Unlock()
+			return prev, fmt.Errorf("agents.spawn_overrides is disabled (host-only); cannot change spawn commands via runtime settings")
+		}
 		next.Agents = *p.Agents
 	}
 

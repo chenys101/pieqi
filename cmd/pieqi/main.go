@@ -406,7 +406,8 @@ func main() {
 	// 只更新 /api/agents 目录是不够的 —— 会出现"目录里新开了 dsh，但任务仍按启动时的
 	// 旧名单分发"，而 primaryFor 的静默兜底会把 dsh 任务交给 claude。
 	settingsStore.OnChange(func(s core.Settings) {
-		rt := agentRuntimeFromSettings(s)
+		// M0-1（P3）：热应用只跟随 enabled/transport；spawn_overrides 永不热应用。
+		rt := agentRuntimeForHotApply(s)
 		avail := agent.AvailableAgents(rt)
 		names := make([]string, 0, len(avail))
 		for _, a := range avail {
@@ -884,6 +885,15 @@ func listenWithRetry(addr string, timeout time.Duration, logger *zap.Logger) (ne
 // 为什么放在 main 而不是 agent 或 core 包：agent 包不能 import core（core 用 agent），
 // core 也不该知道 agent 的 manifest 形态。main 是**唯一**同时依赖两者的地方，
 // 转换逻辑放这里既不断开依赖方向，也不制造第三份真相。
+// agentRuntimeForHotApply 是 OnChange 热应用路径的运行时配置投影：
+// 不携带 legacy spawn_overrides（M0-1/P3：启动兼容可以读旧文件，但运行期热应用
+// 不得把 spawn 命令换成任意 exe）。
+func agentRuntimeForHotApply(s core.Settings) agent.AgentRuntimeConfig {
+	rt := agentRuntimeFromSettings(s)
+	rt.Overrides = nil
+	return rt
+}
+
 func agentRuntimeFromSettings(s core.Settings) agent.AgentRuntimeConfig {
 	rt := agent.AgentRuntimeConfig{
 		Enabled:         s.Agents.Enabled,
@@ -1151,7 +1161,7 @@ func buildToolSummary(toolName string, toolInput json.RawMessage) string {
 	}
 
 	switch toolName {
-	case "Bash":
+	case "Bash", "PowerShell":
 		if cmd, ok := input["command"].(string); ok {
 			return toolName + ": " + truncateStr(cmd, 200)
 		}
