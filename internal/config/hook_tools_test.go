@@ -84,3 +84,28 @@ func TestConfig_ExampleHookToolsIncludePS(t *testing.T) {
 	}
 	t.Fatalf("config.example.yaml hook_tools = %v, want include PowerShell", cfg.Pieqi.HookTools)
 }
+
+// TestConfig_HookToolsEnvOverrideWithoutPSWarns M0-6（P5）：环境变量覆盖成旧四项
+// 也要按最终生效值告警（不能只看配置文件显式键）。
+func TestConfig_HookToolsEnvOverrideWithoutPSWarns(t *testing.T) {
+	p := writeTestConfig(t, "server:\n  port: 3000\n")
+	t.Setenv("PIEQI_PIEQI_HOOK_TOOLS", "Bash,Write,Edit,NotebookEdit")
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("load with env override: %v", err)
+	}
+	for _, tool := range cfg.Pieqi.HookTools {
+		if tool == "PowerShell" {
+			t.Fatalf("env override should not include PowerShell: %v", cfg.Pieqi.HookTools)
+		}
+	}
+	found := false
+	for _, d := range cfg.Deprecations {
+		if strings.Contains(d, "hook_tools") && strings.Contains(d, "PowerShell") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("env-overridden hook_tools without PowerShell must warn, got %v", cfg.Deprecations)
+	}
+}

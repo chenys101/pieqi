@@ -491,20 +491,20 @@ func Load(configPath string) (*Config, error) {
 
 	// 4) M0-6（P5）：hook_tools 旧默认四项不含 PowerShell。Windows 上 agent 走
 	//    PowerShell 工具时 PreToolUse hook 不会触发，bypassPermissions 下会直接放行。
-	//    显式配置仍按用户所写生效（不静默覆盖），但必须告警提示补上该工具。
-	if v.InConfig("pieqi.hook_tools") {
-		hasPS := false
-		for _, t := range cfg.Pieqi.HookTools {
-			if t == "PowerShell" {
-				hasPS = true
-				break
-			}
+	//    按**最终生效值**检查（配置文件与环境变量覆盖都覆盖）；显式配置仍按用户
+	//    所写生效（不静默覆盖），但必须告警提示补上该工具。默认值已含该工具，
+	//    不会误报。
+	hasPS := false
+	for _, t := range cfg.Pieqi.HookTools {
+		if t == "PowerShell" {
+			hasPS = true
+			break
 		}
-		if !hasPS {
-			cfg.Deprecations = append(cfg.Deprecations,
-				"pieqi.hook_tools 未包含 PowerShell（旧默认四项在 Windows 上会让 PowerShell 工具调用绕过 PreToolUse hook）；"+
-					"当前显式配置保持不变，请自行加入 PowerShell")
-		}
+	}
+	if !hasPS {
+		cfg.Deprecations = append(cfg.Deprecations,
+			"pieqi.hook_tools 未包含 PowerShell（旧默认四项在 Windows 上会让 PowerShell 工具调用绕过 PreToolUse hook）；"+
+				"当前配置保持不变，请自行加入 PowerShell")
 	}
 
 	return &cfg, nil
