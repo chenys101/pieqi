@@ -74,6 +74,10 @@ type ACPAgent struct {
 	// workDir 各随其任务的项目走（换任务即换工作区）。
 	workDir string
 
+	// fsGuard 是会话 FS 代读/代写的临时路径防线（M0-5）；nil = 默认 realFsPathGuard。
+	// M2 接入 fs-helper 时经 SetFsPathGuard 替换。
+	fsGuard FsPathGuard
+
 	// binPath 是实际 exec 的路径：由 cmdName 经 spawnNameResolver 解析而来
 	// （裸名补查常见安装落点，见 resolveSpawnName）。解析不到时等于 cmdName，
 	// 让 exec 报出标准错误。cmdName 保持"配置里写的原样"，供诊断/测试断言。
@@ -125,14 +129,14 @@ type ACPAgent struct {
 	started   bool
 
 	// 回调（OnXxx 注册；并发读用 mu 保护）
-	cbMu       sync.RWMutex
-	onDelta    ContentDeltaFunc
-	onPerm     PermissionRequestFunc
+	cbMu        sync.RWMutex
+	onDelta     ContentDeltaFunc
+	onPerm      PermissionRequestFunc
 	onPermEnded PermissionEndedFunc
-	onToolCall ToolCallUpdateFunc
-	onUsage    UsageUpdateFunc
-	onPlan     PlanUpdateFunc
-	onMode     ModeUpdateFunc
+	onToolCall  ToolCallUpdateFunc
+	onUsage     UsageUpdateFunc
+	onPlan      PlanUpdateFunc
+	onMode      ModeUpdateFunc
 
 	// modeMu/modeState：最近一次协商或 current_mode_update 后的模式状态。
 	// 供 ModeProvider.Modes / 用户 ModePicker / applyMode 校验。
@@ -2324,22 +2328,15 @@ func (a *ACPAgent) ReadTextFile(ctx context.Context, params acp.ReadTextFileRequ
 // 写侧必须折回去，否则一次 Edit 就把整文件行尾翻成 LF。
 func (a *ACPAgent) WriteTextFile(ctx context.Context, params acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
 	_ = ctx
-	path, err := a.resolveSessionPath(params.Path)
+	// M0-5 临时防线：路径真实目标校验 + 建目录后二次校验，入口抽象为可替换
+	// FsPathGuard（M2 fs-helper 接入预留）。不关闭 G7。
+	path, err := a.fsPathGuard().WriteTextFile(a.workDir, a.fsExtraRoots(), params.Path, params.Content)
 	if err != nil {
 		return acp.WriteTextFileResponse{}, toACPFileError(err)
 	}
-	if dir := filepath.Dir(path); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return acp.WriteTextFileResponse{}, toACPFileError(fmt.Errorf("mkdir %s: %w", dir, err))
-		}
-	}
-	content := restoreLineEndings(path, params.Content)
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		return acp.WriteTextFileResponse{}, toACPFileError(fmt.Errorf("write %s: %w", path, err))
-	}
 	a.logger.Debug("acp writeTextFile",
 		zap.String("path", path),
-		zap.Int("bytes", len(content)),
+		zap.Int("bytes", len(params.Content)),
 	)
 	return acp.WriteTextFileResponse{}, nil
 }
@@ -2388,29 +2385,10 @@ func restoreLineEndings(path, content string) string {
 // 这条锁本来就挡不住它（Bash 工具是它自己 spawn 的，权限完整），拦住 client FS
 // 只让最该用的工具不可用。
 func (a *ACPAgent) resolveSessionPath(p string) (string, error) {
-	p = strings.TrimSpace(p)
-	if p == "" {
-		return "", fmt.Errorf("empty file path")
-	}
-	workDir := strings.TrimSpace(a.workDir)
-	if workDir == "" {
-		return "", fmt.Errorf("no workspace yet for fs path %q", p)
-	}
-	abs := p
-	if !filepath.IsAbs(abs) {
-		abs = filepath.Join(workDir, filepath.FromSlash(p))
-	}
-	abs = filepath.Clean(abs)
-	if cursorPathWithin(workDir, abs) {
-		return abs, nil
-	}
-	roots := a.fsExtraRoots()
-	for _, root := range roots {
-		if cursorPathWithin(root, abs) {
-			return abs, nil
-		}
-	}
-	return "", &fsPathError{path: abs, workDir: workDir, roots: roots}
+	// M0-5：委托 FsPathGuard 做真实路径校验（symlink/junction、..、UNC/设备、
+	// 8.3 短名）；保留 workDir + fsExtraRoots 白名单，不关闭 G7，M2 可替换为
+	// fs-helper 同句柄实现。
+	return a.fsPathGuard().ResolvePath(a.workDir, a.fsExtraRoots(), p)
 }
 
 // fsExtraRoots 返回除 workDir 外允许 agent 读写的自有目录。

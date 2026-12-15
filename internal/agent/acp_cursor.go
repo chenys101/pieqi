@@ -286,17 +286,23 @@ func (a *ACPAgent) promoteCursorGenerateImage(params json.RawMessage) {
 		return
 	}
 
-	abs := rawPath
-	if !filepath.IsAbs(abs) {
-		abs = filepath.Join(workDir, filepath.FromSlash(rawPath))
-	}
-	abs = filepath.Clean(abs)
-	if !cursorPathWithin(workDir, abs) {
+	// M0-5：生图产物路径同样走 FsPathGuard 真实路径校验（拒绝 junction/symlink
+	// 逃出 workDir、../、UNC/设备/8.3 短名），只允许 workDir 内普通文件。
+	abs, err := a.fsPathGuard().ResolvePath(workDir, nil, rawPath)
+	if err != nil {
 		a.logger.Debug("acp generate_image skip promote",
 			zap.String("reason", "outside workDir"),
-			zap.String("filePath", abs),
+			zap.String("filePath", rawPath),
 			zap.String("workDir", workDir),
+			zap.Error(err),
 		)
+		return
+	}
+	realWorkDir, err := resolveRealPathAllowMissing(workDir)
+	if err != nil {
+		a.logger.Debug("acp generate_image skip promote",
+			zap.String("reason", "workDir resolve failed"),
+			zap.String("workDir", workDir), zap.Error(err))
 		return
 	}
 	fi, err := os.Stat(abs)
@@ -308,7 +314,7 @@ func (a *ACPAgent) promoteCursorGenerateImage(params json.RawMessage) {
 		)
 		return
 	}
-	rel, err := filepath.Rel(workDir, abs)
+	rel, err := filepath.Rel(realWorkDir, abs)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 		a.logger.Debug("acp generate_image skip promote",
 			zap.String("reason", "rel path escape"),

@@ -318,3 +318,9 @@ CREATE INDEX IF NOT EXISTS idx_sandbox_audit_type ON sandbox_audit_events(event_
 - **Cookie**：`pieqi_token` 与 bootstrap 会话 cookie 的 `Secure` 按请求是否 TLS / `X-Forwarded-Proto: https` 条件设置（LAN HTTP 为 false 以便浏览器回传，HTTPS 为 true）；HttpOnly/SameSite 等其他属性不降低。
 - **内部地址**：cloudflared `LocalURL`、hook 回连、自重启 `waitServing`、`/ready` 统一使用 `127.0.0.1:<port>`，不再依赖 `localhost` 的 IPv6 解析。
 - **启动告警/状态**：监听非回环且 `TokenDisabled` 且 Access 未启用（LAN 无可用凭据入口）时启动告警；监听地址写入启动日志（并在管理状态接口记录）。
+
+## 12. M0-5 落地记录（临时防线，不关闭 G7）
+
+- `internal/agent/acp.go` 的 `ReadTextFile`/`WriteTextFile`/`resolveSessionPath` 与 `acp_cursor.go` 生图产物路径均接入 `FsPathGuard`（默认 `realFsPathGuard`）：真实路径校验（Windows 走 `GetFinalPathNameByHandle` 解析 junction/symlink，非 Windows `EvalSymlinks`）、拒绝指向 workDir/`fsExtraRoots` 之外的链接、`..` 段、UNC/设备路径、冒号/ADS、8.3 短名与 Windows 保留设备名；写前建目录后二次校验；保留 `fsExtraRoots` 白名单行为。
+- 写入口抽象为可替换接口 `FsPathGuard`（`ACPAgent.SetFsPathGuard`），为 M2 `fs-helper` 同句柄受控写入预留。
+- **明确：M0-5 只是 M0 临时防线，不关闭 G7**（G7 关闭条件唯一是 M2-9e 全仓收口完成）；**M0–M1 期间不得启用沙箱模式**。
