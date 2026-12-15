@@ -1173,6 +1173,13 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 		tr.failTask(task.ID, "sandbox git hygiene: "+err.Error())
 		return
 	}
+	// M2-6b：沙箱每 Attempt 记录 refs/heads/task/** 快照（best_effort 检测守卫）。
+	if task.IsSandbox() {
+		if _, err := StartW2Attempt(parentCtx, task.WorktreePath, task, nil); err != nil {
+			tr.failTask(task.ID, "sandbox w2: "+err.Error())
+			return
+		}
+	}
 
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
@@ -1360,6 +1367,13 @@ func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resume
 	if err := checkSandboxGitHygiene(parentCtx, task); err != nil {
 		tr.failTask(task.ID, "sandbox git hygiene: "+err.Error())
 		return
+	}
+	// M2-6b：沙箱每 Attempt 记录 refs/heads/task/** 快照（best_effort 检测守卫）。
+	if task.IsSandbox() {
+		if _, err := StartW2Attempt(parentCtx, task.WorktreePath, task, nil); err != nil {
+			tr.failTask(task.ID, "sandbox w2: "+err.Error())
+			return
+		}
 	}
 	tr.logger.Debug("runACP: after captureBaseline", zap.String("task", task.ID))
 	tr.logger.Debug("runACP: store.Get done", zap.String("task", task.ID))

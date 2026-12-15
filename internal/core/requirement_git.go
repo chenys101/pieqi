@@ -215,6 +215,13 @@ func MergeTaskBranch(ctx context.Context, repoPath, taskBranch string, target ..
 		res.Message = vErr.Error()
 		return res, nil
 	}
+	// M2-6b：沙箱任务 merge 前 W2 检查（未登记守卫=非沙箱路径 no-op；违规/已冻结则拒绝）。
+	if taskID := strings.TrimPrefix(fullRef, "refs/heads/task/"); taskID != "" {
+		if err := CheckW2BeforeMerge(ctx, taskID); err != nil {
+			res.Message = err.Error()
+			return res, err
+		}
+	}
 	repoPath = strings.TrimSpace(repoPath)
 	if repoPath == "" {
 		res.Message = "需求没有关联仓库路径"
