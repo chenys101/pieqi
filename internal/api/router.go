@@ -339,7 +339,7 @@ func (s *Server) Register(r gin.IRouter) {
 		authGrp := r.Group("/api/auth", corsMiddleware(corsAll, corsOrigins), s.auth.BindOpGateMiddleware())
 		authGrp.POST("/bind", s.bind)
 		authGrp.DELETE("/bind", s.unbind)
-		r.GET("/api/auth/status", corsMiddleware(corsAll, corsOrigins), s.authStatus)
+		r.GET("/api/auth/status", corsMiddleware(corsAll, corsOrigins), s.apiAuthMiddleware(token), s.authStatus)
 	}
 
 	// Tunnel 路由（D3-c 定案：收口匿名 bootstrap，见 IMPLEMENTATION-PLAN §4.2.1）。
@@ -366,8 +366,8 @@ func (s *Server) Register(r gin.IRouter) {
 		tunnelMutate.POST("/reset", s.tunnelReset)
 		tunnelMutate.POST("/renew", s.tunnelRenew)
 
-		r.GET("/api/tunnel/status", corsMiddleware(corsAll, corsOrigins), s.tunnelStatus)
-		r.GET("/api/tunnel/qrcode", corsMiddleware(corsAll, corsOrigins), s.tunnelQRCode)
+		r.GET("/api/tunnel/status", corsMiddleware(corsAll, corsOrigins), s.apiAuthMiddleware(token), s.tunnelStatus)
+		r.GET("/api/tunnel/qrcode", corsMiddleware(corsAll, corsOrigins), s.apiAuthMiddleware(token), s.tunnelQRCode)
 	}
 
 	// Lark Device Flow 路由:扫码一键创建飞书应用。

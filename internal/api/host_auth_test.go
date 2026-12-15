@@ -57,6 +57,7 @@ func TestAPI_LoopbackAnonymousRejectedAndHostAdminAllowed(t *testing.T) {
 		{"POST", "/api/tasks/t1/intervene"},
 		{"GET", "/api/admin/restart"},
 		{"GET", "/api/settings"},
+		{"GET", "/api/auth/status"},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, nil)
 		req.RemoteAddr = "127.0.0.1:1234"
