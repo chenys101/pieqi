@@ -27,6 +27,7 @@ import (
 
 	"pieqi/internal/agent"
 	"pieqi/internal/model"
+	"pieqi/internal/sandbox"
 
 	"go.uber.org/zap"
 )
@@ -95,6 +96,12 @@ type PermissionWire struct {
 	// autoApprove 免审名单：ToolKind 命中即自动放行（选首个 allow 选项调 adapter.Approve），
 	// 不置 waiting_input、不弹卡、不推 IM、不启动超时定时器。空 = 关闭（全部走人工审批）。
 	autoApprove map[string]struct{}
+
+	// sandboxEngine 沙箱判定 backend（M1-1）。默认 NoSandbox：Check 恒 InLease。
+	sandboxEngine sandbox.Sandbox
+	// legacyChain 仅作回退开关（默认 false：走新链路 Classify→ForbiddenPolicy→LeaseCheck→autoApprove）。
+	// 即使为 true，ForbiddenPolicy 仍恒执行（不得默认关闭 Forbidden）。
+	legacyChain bool
 
 	// sessionAlways 是用户在本次会话里点过"同类免审"的 ToolKind 集合。
 	//
@@ -243,6 +250,7 @@ func WirePermission(adapter agent.AgentAdapter, bus *EventBus, store *TaskStore,
 		trustedRecipes:  make(map[string]struct{}),
 		settled:         make(map[string]*settledPerm),
 		timeoutCooldown: make(map[string]time.Time),
+		sandboxEngine:   sandbox.NoSandbox{},
 	}
 	pw.setAutoApprove(autoApprove)
 	adapter.OnPermissionRequest(pw.onPermissionRequest)
@@ -383,6 +391,33 @@ func (pw *PermissionWire) SetLocalExecuteAutoApprove(ok bool) {
 	pw.mu.Unlock()
 }
 
+// SetSandbox 注入沙箱判定 backend（M1-1）。nil 恢复 NoSandbox（Check 恒 InLease）。
+func (pw *PermissionWire) SetSandbox(sb sandbox.Sandbox) {
+	pw.mu.Lock()
+	if sb == nil {
+		sb = sandbox.NoSandbox{}
+	}
+	pw.sandboxEngine = sb
+	pw.mu.Unlock()
+}
+
+// SetLegacyPermissionChain 回退到旧分类链（仅作回退开关；ForbiddenPolicy 仍恒执行）。
+func (pw *PermissionWire) SetLegacyPermissionChain(legacy bool) {
+	pw.mu.Lock()
+	pw.legacyChain = legacy
+	pw.mu.Unlock()
+}
+
+func (pw *PermissionWire) permissionChainSettings() (sandbox.Sandbox, bool) {
+	pw.mu.Lock()
+	defer pw.mu.Unlock()
+	sb := pw.sandboxEngine
+	if sb == nil {
+		sb = sandbox.NoSandbox{}
+	}
+	return sb, pw.legacyChain
+}
+
 // SetOnApproved 登记批准后回调（方向 A：tool result 看门狗起算点）。nil 清除。
 func (pw *PermissionWire) SetOnApproved(fn func(toolCallID string)) {
 	pw.mu.Lock()
@@ -413,9 +448,33 @@ func (pw *PermissionWire) onPermissionRequest(req agent.PermissionRequest) {
 	// 再走免审/弹卡——否则即使用户批了，事件流里也永远看不到命令原文。
 	pw.enrichToolUseFromPerm(req)
 
+	// M1 两阶段权限链：Classify → ForbiddenPolicy（两模式恒执行）→（沙箱? LeaseCheck）→ autoApprove → 卡片。
+	sb, _ := pw.permissionChainSettings()
+	if v, reason := (sandbox.ForbiddenPolicy{}).Evaluate(req); v == sandbox.Forbidden {
+		pw.rejectForbidden(req, reason)
+		return
+	}
+	forceManual := false
+	if sb != nil {
+		var task *model.Task
+		if pw.store != nil {
+			if t, ok := pw.store.Get(pw.taskID); ok {
+				task = t
+			}
+		}
+		verdict := sb.Check(task, req)
+		if verdict == sandbox.Forbidden {
+			pw.rejectForbidden(req, "sandbox_forbidden")
+			return
+		}
+		if verdict == sandbox.OutOfLease {
+			forceManual = true
+		}
+	}
 	// 免审名单命中（如 edit/delete/move 等文件改动类）：直接自动放行——
 	// 不置 waiting_input、不弹卡、不推 IM、不启动超时，任务全程不中断。
-	if pw.tryAutoApprove(req) {
+	// OutOfLease 强制人工（不得自动批准）。
+	if !forceManual && pw.tryAutoApprove(req) {
 		return
 	}
 	// 超时冷却：同指纹在窗口内再来 → 直接 deny + settled，打断连锁弹卡。
@@ -459,6 +518,22 @@ func (pw *PermissionWire) onPermissionRequest(req agent.PermissionRequest) {
 		_ = pw.adapter.Deny(ctx, req.ReqID)
 		cancel()
 	}
+}
+
+// rejectForbidden Forbidden 类请求：两模式都直接拒、不产生卡、不置 waiting_input。
+func (pw *PermissionWire) rejectForbidden(req agent.PermissionRequest, reason string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	err := pw.adapter.Deny(ctx, req.ReqID)
+	cancel()
+	pw.logger.Warn("permission forbidden: denied without card",
+		zap.String("task", pw.taskID),
+		zap.String("req", req.ReqID),
+		zap.String("tool", req.ToolTitle),
+		zap.String("tool_kind", req.ToolKind),
+		zap.String("reason", reason),
+		zap.Error(err),
+	)
+	pw.rememberSettled(req.ReqID, req.ToolTitle, req.ToolKind, recipesFromPermission(req), PermResolveDenied, false)
 }
 
 // tryAutoApprove 免审名单命中判定与放行：ToolKind 在 autoApprove / sessionAlways / turnAlways 中，
@@ -739,7 +814,7 @@ func (pw *PermissionWire) currentTurn() int {
 // recipesFromPermission 从权限请求抽出配方指纹列表。
 //
 // 优先 shell 命令段（复合命令多段）；没有可执行文本时再退到 MCP/工具名
-//（ToolTitle，或 RawInput 里的 toolName）。无任何可记配方 → nil。
+// （ToolTitle，或 RawInput 里的 toolName）。无任何可记配方 → nil。
 func recipesFromPermission(req agent.PermissionRequest) []string {
 	cmd := commandFromPermRawInput(req.RawInput)
 	if cmd != "" {
