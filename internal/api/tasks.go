@@ -39,6 +39,11 @@ type createTaskReq struct {
 	// Mode 可选的 ACP 运行模式（见 GET /api/agents 的 modes；空 = agent 协商默认）。
 	// 取值是 SessionModeId，必须原样回传；Open 时经 SessionConfig.Mode → session/set_mode。
 	Mode string `json:"mode"`
+	// SandboxMode / SandboxEnabled / Sandbox：M1-7 沙箱任务标记（默认关闭，不影响现有任务）。
+	// 接受 sandbox_mode="sandbox"/"on" 或 sandbox_enabled/sandbox=true；显式值覆盖配置默认。
+	SandboxMode    string `json:"sandbox_mode,omitempty"`
+	SandboxEnabled *bool  `json:"sandbox_enabled,omitempty"`
+	Sandbox        *bool  `json:"sandbox,omitempty"`
 	// Images 随首轮 prompt 一起发出的图片（可选）。
 	//
 	// ⚠️ 与 Model 不同，这里的取值**必须校验**，且在**建任务之前**校验：base64 与 mime
@@ -103,6 +108,16 @@ func (s *Server) createTask(c *gin.Context) {
 		return
 	}
 
+	// M1-7：沙箱任务按 agent×transport 能力矩阵准入（sdk-bridge 创建时拒绝，
+	// 不静默回退 print/ACP、不自动改配置）。
+	sandboxOn := s.sandboxRequestedForCreate(req)
+	if sandboxOn {
+		if err := agent.CheckSandboxTransport(agentName, s.effectiveClaudeTransport()); err != nil {
+			writeSandboxTransportError(c, err)
+			return
+		}
+	}
+
 	modeID := strings.TrimSpace(req.Mode)
 	seedModes, err := s.resolveCreateMode(agentName, modeID)
 	if err != nil {
@@ -138,6 +153,7 @@ func (s *Server) createTask(c *gin.Context) {
 		ProjectPath:   projectPath,
 		WorktreePath:  worktreePath,
 		Prompt:        req.Prompt,
+		SandboxMode:   sandboxModeForCreate(sandboxOn),
 		Events: []model.TaskEvent{{
 			Type: model.EventUser, Text: req.Prompt, Seq: 1, At: time.Now(),
 			Images: core.ImageMeta(reqImages),
@@ -157,6 +173,28 @@ func (s *Server) createTask(c *gin.Context) {
 	// 异步生成一句话标题（大模型摘要）：不阻塞创建，生成后经 WS 推送替换前端截断标题
 	s.runner.GenerateTitleAsync(task.ID)
 	c.JSON(http.StatusCreated, task)
+}
+
+// sandboxRequestedForCreate 解析创建请求是否要求沙箱模式（默认关闭）。
+func (s *Server) sandboxRequestedForCreate(req createTaskReq) bool {
+	on := s != nil && s.cfg != nil && s.cfg.Sandbox.Enabled
+	if strings.TrimSpace(req.SandboxMode) != "" {
+		on = model.NormalizeSandboxMode(req.SandboxMode) == model.SandboxModeSandbox
+	}
+	if req.SandboxEnabled != nil {
+		on = *req.SandboxEnabled
+	}
+	if req.Sandbox != nil {
+		on = *req.Sandbox
+	}
+	return on
+}
+
+func sandboxModeForCreate(on bool) model.SandboxMode {
+	if on {
+		return model.SandboxModeSandbox
+	}
+	return ""
 }
 
 // resolveCreateMode 校验建任务时的 mode，并返回可预填的 Modes 清单。
@@ -611,6 +649,14 @@ func (s *Server) startPlannedTask(c *gin.Context) {
 	if agentName == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "agent required before start"})
 		return
+	}
+	// M1-7：已存在的 planned 任务启动时同样 fail-closed（不激活/不改传输）。
+	if t.IsSandbox() {
+		transport := agent.CanonicalTransportFor(agentName, s.effectiveClaudeTransport())
+		if err := agent.CheckSandboxTransport(agentName, transport); err != nil {
+			writeSandboxTransportError(c, err)
+			return
+		}
 	}
 	if agentName != strings.TrimSpace(t.Agent) || modelName != strings.TrimSpace(t.Model) {
 		updated, err := s.store.Update(id, func(x *model.Task) bool {

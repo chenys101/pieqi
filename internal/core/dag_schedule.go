@@ -42,6 +42,8 @@ const (
 	startSkipDepsUnsatisfied  = "dependencies not satisfied"
 	startSkipAlreadyActivated = "already activated"
 	startSkipActivateFailed   = "activate failed"
+	// startSkipSandboxUnsupportedTransport planned 票沙箱模式 + sdk-bridge 等不支持传输时 fail-closed。
+	startSkipSandboxUnsupportedTransport = "sandbox_unsupported_transport"
 )
 
 // DepsSatisfied 报告同需求内 DependsOn 是否均已满足。
@@ -181,6 +183,14 @@ func (tr *TaskRunner) startPlannedTasks(requirementID string, candidates []*mode
 				zap.String("task", ready.ID),
 				zap.String("requirement", requirementID))
 			skips = append(skips, StartSkip{TaskID: ready.ID, Reason: startSkipAgentUnset})
+			continue
+		}
+		if err := tr.sandboxGate(ready); err != nil {
+			tr.logger.Info("start ready planned skipped: sandbox unsupported transport",
+				zap.String("task", ready.ID),
+				zap.String("requirement", requirementID),
+				zap.Error(err))
+			skips = append(skips, StartSkip{TaskID: ready.ID, Reason: startSkipSandboxUnsupportedTransport})
 			continue
 		}
 		impl := false

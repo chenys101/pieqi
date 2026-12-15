@@ -106,9 +106,11 @@ func supportedAgents() []supportedAgentDTO {
 // agents = 当前已启用（选择器用）；supported = 全量对接（设置页勾选源）。
 func (s *Server) listAgents(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
-		"agents":    s.agentCatalog(),
-		"supported": supportedAgents(),
-		"default":   s.effectiveDefaultAgent(),
+		"agents":               s.agentCatalog(),
+		"supported":            supportedAgents(),
+		"default":              s.effectiveDefaultAgent(),
+		"claude_transport":     s.effectiveClaudeTransport(),
+		"sandbox_capabilities": agent.SandboxCapabilities(),
 	})
 }
 

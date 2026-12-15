@@ -81,6 +81,10 @@ type TaskRunner struct {
 	useACP      bool
 	permTimeout time.Duration // ACP 路径 WirePermission 超时；<=0 用默认（2h，源自 pieqi.hook_timeout）
 
+	// transportMu/claudeTransport 当前 claude 传输（sdk-bridge/print；M1-7 沙箱准入门禁）。
+	transportMu     sync.RWMutex
+	claudeTransport string
+
 	// ACP 路径免审名单：ToolKind 命中即自动放行（不中断等人工审批）。
 	// 由全局偏好（core.SettingsStore）推导，**运行期可改** —— 所以必须加锁：
 	// 设置页 PATCH 与"某个任务刚好在建会话"是并发事件。
@@ -639,6 +643,17 @@ func (tr *TaskRunner) projectSem(projectID string) *semaphore {
 // ctx 仅用于派生，实际运行用 context.Background()（见 run 注释）。
 // 经 submitTurn 入队（串行化，见 turn_queue.go）：同一 task 同时只会有一轮在跑。
 func (tr *TaskRunner) Start(ctx context.Context, task *model.Task) {
+	if err := tr.sandboxGate(task); err != nil {
+		if task != nil && task.Status == model.TaskPlanned {
+			tr.logger.Warn("start planned blocked: sandbox unsupported transport",
+				zap.String("task", task.ID), zap.Error(err))
+			return
+		}
+		if task != nil {
+			tr.failTask(task.ID, err.Error())
+		}
+		return
+	}
 	if task != nil && task.Status == model.TaskPlanned {
 		activated, err := tr.store.ActivatePlanned(task.ID)
 		if err != nil {
@@ -670,6 +685,17 @@ func (tr *TaskRunner) Start(ctx context.Context, task *model.Task) {
 // 但 StartRich 是个公开入口，谁调用它都该得到完整的记录 —— 让"带了图的 user
 // 事件"只依赖一个调用点的自觉，就是等着漏。
 func (tr *TaskRunner) StartRich(ctx context.Context, task *model.Task, images []agent.ImageInput) {
+	if err := tr.sandboxGate(task); err != nil {
+		if task != nil && task.Status == model.TaskPlanned {
+			tr.logger.Warn("start planned blocked: sandbox unsupported transport",
+				zap.String("task", task.ID), zap.Error(err))
+			return
+		}
+		if task != nil {
+			tr.failTask(task.ID, err.Error())
+		}
+		return
+	}
 	if task != nil && task.Status == model.TaskPlanned {
 		activated, err := tr.store.ActivatePlanned(task.ID)
 		if err != nil {
@@ -1094,6 +1120,10 @@ func initiatorResumePrompt(version string) string {
 //
 // 每项目并发上限：阻塞等槽位（任务仍是 pending 状态，直到获得槽位才往下走）
 func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePrompt string) {
+	if err := tr.sandboxGate(task); err != nil {
+		tr.failTask(task.ID, err.Error())
+		return
+	}
 	// 项目级执行锁（UC-6）：整轮持有，进入 waiting_input / 终态时由 transition 释放。
 	// 放在最前面（早于 worktree / 并发槽）：bot 任务的 cwd 就是 ProjectPath，
 	// 必须从"建 worktree / 起 agent"之前就独占，否则两个 turn 仍会短暂并写同一目录。

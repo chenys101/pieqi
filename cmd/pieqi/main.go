@@ -263,6 +263,7 @@ func main() {
 			zap.Int("trusted_recipes", len(s.TrustedRecipes)),
 			zap.Bool("dnd", s.DNDEnabled),
 			zap.Int("event_retention", s.EventRetention))
+		runner.SetClaudeTransport(agent.AgentRuntimeConfig{ClaudeTransport: s.Agents.ClaudeTransport}.ClaudeTransportOrDefault())
 	})
 
 	// Feedback P0（p0-design.md）：Checkpoint 存储 + Preview 管理器。
@@ -346,6 +347,9 @@ func main() {
 		// tick 取 idle_timeout 的 1/3，保证回收延迟上限；idle_timeout<=0 时 StartReaper 为 no-op。
 		mgr.StartReaper(cfg.Pieqi.ACP.IdleTimeout / 3)
 	}
+
+	// M1-7：注入当前 claude 传输（沙箱任务启动门禁用）；运行期设置变更时随 OnChange 更新。
+	runner.SetClaudeTransport(claudeTransportRT)
 
 	// --- Bridge（IM 渠道编排） ---
 	bridge := core.NewBridge(logger)

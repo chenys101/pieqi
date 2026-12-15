@@ -38,3 +38,16 @@
 - `internal/model`：`Task.SandboxMode`（JSON `sandbox_mode_at_start`，omitempty；默认空/off，旧任务兼容）与 `Task.FailureClass`（omitempty）；`Requirement.SandboxEnabled`（JSON `sandbox_enabled`，默认 false）；`NormalizeSandboxMode`/`IsSandbox` 等 helper。
 - `internal/api` 需求创建/PATCH 支持 `sandbox_enabled`；`internal/core/plan_materialize.go` 物化时按需求快照 `SandboxMode`（false 留空，保持旧任务 JSON 不变）。
 - 能力矩阵骨架见 M1-7（`internal/agent/capability.go`）。
+
+## M1-7 能力矩阵与 sdk-bridge 传输禁用
+
+- 新增 `internal/agent/capability.go`：agent×transport 能力矩阵 `SandboxCapabilities()`（claude 依次 sdk-bridge/print，ACP 系 qoder/dsh/codebuddy/cursor 为 acp）。
+  - `claude/sdk-bridge` 标记不支持沙箱，`reason_code=sandbox_unsupported_transport`；hint 明确要求用户显式切 `print` 或改用 ACP agent，并提示切换传输的会话连续性影响；配置不会被自动修改。
+  - `CheckSandboxTransport(agentName, transport)` 返回结构化 `*SandboxTransportError`（code/agent/transport/supported_transports/hint）。
+- 任务创建门禁：`POST /api/tasks` 支持可选 `sandbox_mode` / `sandbox_enabled` / `sandbox` 标记沙箱任务（默认关闭）；沙箱任务若 agent×transport 为 sdk-bridge 在落库前拒绝，返回 HTTP 400 + `code=sandbox_unsupported_transport`（结构化字段含 hint/supported_transports），不静默回退 print/ACP、不自动换传输。
+- planned 启动门禁：
+  - `POST /api/tasks/:id/start` 对已存在沙箱 planned 票 fail-closed（返回结构化错误、状态保持 planned、不改配置/传输）；
+  - `internal/core/dag_schedule.go` `startPlannedTasks` 在激活前按同一能力矩阵跳过（skip reason `sandbox_unsupported_transport`）；
+  - `internal/core/task_runner.go` `Start`/`StartRich`/`run` 启动前同一门禁（planned 保持 planned；pending 置 failed 带结构化错误文案）。
+- 传输来源：`Server.effectiveClaudeTransport()`（运行期设置 `agents.claude_transport` > 配置 `agents.claude.transport` > 默认 sdk-bridge）；`TaskRunner.SetClaudeTransport` 由 main 启动与设置热应用注入（默认 sdk-bridge）。
+- 能力矩阵查询：`GET /api/agents` 新增 `claude_transport` 与 `sandbox_capabilities` 字段（内部可查 `agent.SandboxCapabilities()` / `agent.SandboxCapabilityFor`）。
