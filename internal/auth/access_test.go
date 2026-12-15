@@ -368,11 +368,11 @@ func TestMW_Access_ReplacesToken(t *testing.T) {
 		}
 	})
 
-	t.Run("Access 启用时内网仍放行", func(t *testing.T) {
+	t.Run("Access 启用时内网匿名拒绝（M0-2b loopback/内网不再是认证边界）", func(t *testing.T) {
 		svc := newAccessMW(t, v, true, nil)
 		req := tunnelReq("/api/tasks", "192.168.1.50:5555", nil)
-		if got := runAt(svc.ExternalAuthMiddleware(), req); got != 200 {
-			t.Fatalf("status = %d, want 200", got)
+		if got := runAt(svc.ExternalAuthMiddleware(), req); got != 401 {
+			t.Fatalf("status = %d, want 401（无凭据即使内网也拒）", got)
 		}
 	})
 }

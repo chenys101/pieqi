@@ -156,3 +156,26 @@ func portOf(t *testing.T, raw string) int {
 	}
 	return p
 }
+
+// TestWaitServing_SendsHealthCredential M0-2b：自重启探活必须携带 host:health 凭据；
+// /ready 在无凭据时 401，带正确凭据才 200。
+func TestWaitServing_SendsHealthCredential(t *testing.T) {
+	const want = "host:health:test-token"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/ready" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.Header.Get("X-Pieqi-Host-Credential") != want {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	port := portOf(t, srv.URL)
+	if waitServing(port, 10_000_000_000, want) != true {
+		t.Fatal("waitServing 带 health 凭据时应确认就绪")
+	}
+}

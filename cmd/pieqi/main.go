@@ -443,7 +443,11 @@ func main() {
 
 	// --- Gin ---
 	gin.SetMode(cfg.Server.Mode)
-	r := gin.Default()
+	// M0-2b：URL ?token= 访问日志脱敏必须在 gin.Logger 之前生效。
+	r := gin.New()
+	r.Use(gin.Recovery())
+	r.Use(auth.RedactTokenQueryMiddleware())
+	r.Use(gin.Logger())
 
 	// 渠道：lark 走控制器（多机器人 + 配置热应用）；wechat 保持原样
 	var larkController *larkChannelController
@@ -487,6 +491,14 @@ func main() {
 	}
 	authTokens := auth.NewTokenStore()
 
+	// M0-2b：宿主凭据（主秘密仅宿主可读；按角色派生 admin/tunnel/health）。
+	// dataRoot 支持 PIEQI_HOME 注入（测试用临时目录，不写真实 ~/.pieqi）。
+	hostCreds, err := auth.NewHostCredentials(dataRoot)
+	if err != nil {
+		logger.Fatal("init host credentials", zap.Error(err))
+	}
+	hostSessions := auth.NewHostSessionStore()
+
 	// Cloudflare Access（可选）：外网主鉴权。源站必须自行验签
 	// Cf-Access-Jwt-Assertion，否则伪造同名头即可绕过（见 internal/auth/access.go）。
 	// 配置不全时**不静默降级**：警告并保持未启用，让 token 兜底继续生效。
@@ -515,13 +527,15 @@ func main() {
 	}
 
 	authSvc := &auth.Service{
-		Debug:         auth.NewDebugSwitch(cfg.Auth.DebugSkipAllAuth),
-		Bindings:      authBindings,
-		Tokens:        authTokens,
-		Limiter:       auth.NewIPLimiter(cfg.Auth.RateLimit.MaxFailuresPerMin, cfg.Auth.RateLimit.BlacklistDuration),
-		Audit:         auth.NewAuditLogger(logger),
-		Access:        accessVerifier,
-		TokenDisabled: tokenDisabled,
+		Debug:           auth.NewDebugSwitch(cfg.Auth.DebugSkipAllAuth),
+		Bindings:        authBindings,
+		Tokens:          authTokens,
+		Limiter:         auth.NewIPLimiter(cfg.Auth.RateLimit.MaxFailuresPerMin, cfg.Auth.RateLimit.BlacklistDuration),
+		Audit:           auth.NewAuditLogger(logger),
+		Access:          accessVerifier,
+		TokenDisabled:   tokenDisabled,
+		HostCredentials: hostCreds,
+		HostSessions:    hostSessions,
 	}
 	// 隧道凭据解析：优先配置值（含 PIEQI_AUTH_CLOUDFLARED_TUNNEL_TOKEN 覆盖），
 	// 其次仓外 token 文件（默认 ~/.pieqi/cloudflared_token）。
@@ -542,11 +556,13 @@ func main() {
 	} else {
 		logger.Info("quick tunnel mode (trycloudflare 临时域名)")
 	}
+	tunnelCredential, _ := hostCreds.RoleToken(auth.HostRoleTunnel)
 	tunnelMgr := auth.NewTunnelManager(auth.TunnelConfig{
-		BinaryPath: cfg.Auth.Cloudflared.BinaryPath,
-		LocalURL:   fmt.Sprintf("http://localhost:%d", cfg.Server.Port),
-		Tokens:     authTokens,
-		Logger:     logger,
+		BinaryPath:       cfg.Auth.Cloudflared.BinaryPath,
+		LocalURL:         fmt.Sprintf("http://localhost:%d", cfg.Server.Port),
+		Tokens:           authTokens,
+		Logger:           logger,
+		OriginCredential: tunnelCredential,
 		// 隧道模式：quick = trycloudflare 随机域名（默认）；named = 固定域名
 		// （Zero Trust named tunnel，域名永不回收）。named 需 tunnel_token +
 		// public_hostname，见 config.yaml cloudflared 段注释。

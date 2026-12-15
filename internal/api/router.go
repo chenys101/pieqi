@@ -193,6 +193,13 @@ func (s *Server) Register(r gin.IRouter) {
 	// "某条路径忘了加"；不该压的路径（/api/ws、preview、file）在 shouldGzip 里集中排除。
 	r.Use(GzipMiddleware())
 
+	// M0-2b：健康探活只接受 host:health；本机 UI/PWA 用一次性 bootstrap 换会话 cookie。
+	r.GET("/ready", s.readyAuthMiddleware(), func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+	r.GET("/__host_bootstrap", corsMiddleware(corsAll, corsOrigins), s.hostBootstrap)
+	r.GET("/api/auth/host-bootstrap", corsMiddleware(corsAll, corsOrigins), s.hostBootstrap)
+
 	// 业务 API：wired 了 auth 走 ExternalAuthMiddleware（外网身份+token；内网放行），
 	// 否则回退 legacy Bearer token（旧测试与本地 dev 兼容）。
 	api := r.Group("/api")
@@ -449,4 +456,21 @@ func (s *Server) listCommands(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"commands": s.commands.Scan()})
+}
+
+// readyAuthMiddleware 给 /ready 套 host:health 鉴权（未接线 auth 时保持旧行为 200）。
+func (s *Server) readyAuthMiddleware() gin.HandlerFunc {
+	if s.auth != nil {
+		return s.auth.ReadyAuthMiddleware()
+	}
+	return func(c *gin.Context) { c.Next() }
+}
+
+// hostBootstrap 把一次性 bootstrap code 换成 HttpOnly 会话 cookie。
+func (s *Server) hostBootstrap(c *gin.Context) {
+	if s.auth == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "auth not configured"})
+		return
+	}
+	s.auth.HostBootstrapHandler(c)
 }

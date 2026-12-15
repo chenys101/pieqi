@@ -42,7 +42,7 @@ func TestPermissionMatrix(t *testing.T) {
 
 		// --- Debug OFF, business API (token single-factor) ---
 		{"biz/internal/no-creds", "192.168.1.1", "", "",
-			func(ts *TokenStore) string { return "" }, 200},
+			func(ts *TokenStore) string { return "" }, 401},
 		{"biz/external/lark-mobile/valid", "4.4.4.4", "Lark/12 (iPhone)", "ou_admin",
 			func(ts *TokenStore) string { tok, _ := ts.Issue(time.Minute); return tok }, 200},
 		{"biz/external/pc-feishu/valid", "4.4.4.4", "Mozilla Chrome", "ou_admin",
@@ -65,10 +65,10 @@ func TestPermissionMatrix(t *testing.T) {
 			func(ts *TokenStore) string { return "" }, 200},
 
 		// --- Bind ops: internal only ---
-		{"bind/internal-allowed", "192.168.1.1", "", "",
-			func(ts *TokenStore) string { return "" }, 200},
-		{"bind/external-blocked", "4.4.4.4", "Lark", "ou_admin",
-			func(ts *TokenStore) string { return "" }, 403},
+		{"bind/internal-no-creds", "192.168.1.1", "", "",
+			func(ts *TokenStore) string { return "" }, 401},
+		{"bind/external-no-creds", "4.4.4.4", "Lark", "ou_admin",
+			func(ts *TokenStore) string { return "" }, 401},
 	}
 
 	for _, tc := range cases {

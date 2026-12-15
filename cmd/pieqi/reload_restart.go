@@ -50,7 +50,7 @@ const portProbeTimeout = 30 * time.Second
 // 返回的两个 bool：
 //   - swapped：这次是否真的替换了二进制；
 //   - served：探活是否确认端口重新可用（false 表示"已触发但没探到"）。
-func reloadRestart(port int, restartWith func(stagedPath string) error, hasStaged func() bool, logf func(string, ...any)) (swapped, served bool) {
+func reloadRestart(port int, restartWith func(stagedPath string) error, hasStaged func() bool, logf func(string, ...any), healthToken ...string) (swapped, served bool) {
 	staged := ""
 	if hasStaged != nil && hasStaged() {
 		// 空串表示"用约定落点"（core.SelfRestart.stagingPath）—— 服务自己知道它在哪。
@@ -76,7 +76,7 @@ func reloadRestart(port int, restartWith func(stagedPath string) error, hasStage
 	// 换进程已经触发：旧进程即将让出端口。这里只能等"端口重新可用"作为
 	// 可观测证据 —— 但注意它**不是**重启成功的判据（真正判据见 core 的
 	// restart-handoff 摘要比对），只是给调用方一个能看见的收敛信号。
-	served = waitServing(port, portProbeTimeout)
+	served = waitServing(port, portProbeTimeout, healthToken...)
 	if !served {
 		logf("reload: port :%d did not come back within %s; check ~/.pieqi/logs", port, portProbeTimeout)
 	}
@@ -88,14 +88,30 @@ func reloadRestart(port int, restartWith func(stagedPath string) error, hasStage
 // 为什么不只探 TCP：端口握手成功不等于服务能处理请求（gin 起来但存储没就绪
 // 时也能 accept）。而 /ready 是服务自己产的 200，至少证明路由栈在跑。
 // 失败不 panic、不重试永动机 —— 超时就返回 false。
-func waitServing(port int, timeout time.Duration) bool {
+func waitServing(port int, timeout time.Duration, healthToken ...string) bool {
 	deadline := time.Now().Add(timeout)
 	client := &http.Client{Timeout: 2 * time.Second}
 	u := fmt.Sprintf("http://127.0.0.1:%d/ready", port)
+	cred := ""
+	if len(healthToken) > 0 {
+		cred = strings.TrimSpace(healthToken[0])
+	}
 	// 先等旧进程把端口放出来（它会在 500ms 后开始 swap/让位），再开始探。
 	time.Sleep(1500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		resp, err := client.Get(u)
+		var resp *http.Response
+		var err error
+		if cred != "" {
+			req, rerr := http.NewRequest(http.MethodGet, u, nil)
+			if rerr == nil {
+				req.Header.Set("X-Pieqi-Host-Credential", cred)
+				resp, err = client.Do(req)
+			} else {
+				err = rerr
+			}
+		} else {
+			resp, err = client.Get(u)
+		}
 		if err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
