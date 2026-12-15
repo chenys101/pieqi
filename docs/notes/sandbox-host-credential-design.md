@@ -9,7 +9,7 @@
 | # | 现状 | 位置 | 风险 |
 |---|---|---|---|
 | 1 | `ExternalAuthMiddleware` 对 `IsInternalRequest` 直接放行 | `internal/auth/middleware.go` | 沙箱与宿主同机共享 loopback，agent 可匿名调业务 API |
-| 2 | `IsInternalIP` 含 RFC1918，服务监听 `0.0.0.0` | `internal/auth/auth.go`、`cmd/pieqi/main.go` | LAN 任意设备无凭据访问（M0-8 收口监听） |
+| 2 | `IsInternalIP` 含 RFC1918，服务监听 `0.0.0.0` | `internal/auth/auth.go`、`cmd/pieqi/main.go` | LAN 任意设备无凭据访问（M0-8：LAN 保留但须凭据，匿名 401；`listen_addr` 可选收口回环） |
 | 3 | `/internal/hook` 完全不鉴权，按 taskID 单槽 | `internal/api/router.go`、`internal/core/hook.go` | 跨任务占坑/注入假卡/重放 |
 | 4 | `PATCH /api/settings`、`/api/admin/*` 仅靠网络位置/隧道 token | `internal/api/settings.go`、`internal/api/admin.go` | 沙箱内可换 spawn/重启服务（P3 已先由 M0-1 收口） |
 | 5 | `intervene` 可被沙箱内 agent 调用（ExternalAuth 内网放行） | `internal/api/tasks.go` | 自批自己的 L2/L3 卡（P2，M0-3） |
@@ -95,7 +95,7 @@
   - cloudflared 携带的 `host:tunnel` 凭据**只证明回源来自本机隧道进程**，不得绕过远程 CF Access/外链 token 校验；两者是 AND 关系（隧道路径需要 tunnel 凭据 + 远程用户凭据）。
   - 外链 `?token=` 同样做访问日志/事件/错误信息脱敏，不得记录 token 值。
   - `token_fallback=false` 且 Access 未启用/验签失败 ⇒ 外网请求一律 401（deny-by-default 保留）。
-  - 内网/LAN 不再因 `IsInternalRequest` 放行；M0-8 将监听收口到 `127.0.0.1`/`::1` 并验证 IPv4/IPv6 与 `LocalURL`。
+  - 内网/LAN 不再因 `IsInternalRequest` 放行；M0-8 保留 LAN 直连（默认全接口）但必须外链 token / CF Access，匿名 401；`pieqi.server.listen_addr` 可显式设为 `127.0.0.1` 收口回环；内部 `LocalURL`/hook/health 统一 `127.0.0.1`。
 - **凭据位置**：Access 的 team_domain/audience/JWKS URL 在宿主配置（视为宿主私有配置，进 deny-read/write）；外链 token 仅进程内存；CF Access JWT 由浏览器持有、源站验签。
 
 ### 4.4 cloudflared

@@ -525,7 +525,14 @@ func main() {
 	if accessVerifier == nil && tokenDisabled {
 		// 两道凭据通道都关掉 = 外网全拒。宁可响亮地警告，也不静默裸奔或静默锁死。
 		logger.Warn("外网无任何可用凭据通道：cloudflare_access 未生效且 token_fallback=false，" +
-			"所有外网请求将返回 401（内网/本机不受影响）")
+			"所有外网请求将返回 401（内网/本机不再匿名放行，需宿主凭据）")
+	}
+	// M0-8：LAN 直连保留但不再匿名放行。监听非回环且外链 token 关闭、Access 未启用 ⇒
+	// LAN 无可用凭据入口，启动时显式告警（不阻断启动，但不要让人以为 LAN 还能匿名进）。
+	if !config.IsLoopbackListenAddr(cfg.Server.ListenAddr) && tokenDisabled && !accessVerifier.Enabled() {
+		logger.Warn("LAN 直连无可用凭据入口：监听非回环但外链 token 已关闭且 Cloudflare Access 未启用；"+
+			"LAN 请求将全部 401（可开启 token_fallback 或配置 Access，或设置 pieqi.server.listen_addr=127.0.0.1）",
+			zap.String("listen_addr", cfg.Server.ListenAddress()))
 	}
 
 	authSvc := &auth.Service{
@@ -561,7 +568,7 @@ func main() {
 	tunnelCredential, _ := hostCreds.RoleToken(auth.HostRoleTunnel)
 	tunnelMgr := auth.NewTunnelManager(auth.TunnelConfig{
 		BinaryPath:       cfg.Auth.Cloudflared.BinaryPath,
-		LocalURL:         fmt.Sprintf("http://localhost:%d", cfg.Server.Port),
+		LocalURL:         internalBaseURL(cfg.Server.Port),
 		Tokens:           authTokens,
 		Logger:           logger,
 		OriginCredential: tunnelCredential,
@@ -695,7 +702,7 @@ func main() {
 			selfRestart.SetInitiator(initiator)
 			// 端口在这里自己算，而不是捕获后面的 addr —— 那个变量在本次闭包之后
 			// 才声明，闭包里读它虽然能编译，但依赖声明顺序会让这段很脆。
-			selfRestart.RestartAndExit(fmt.Sprintf(":%d", cfg.Server.Port), os.Exit)
+			selfRestart.RestartAndExit(cfg.Server.ListenAddress(), os.Exit)
 		}, selfRestart.StagingHint)
 		// 只重启（不换二进制）：见 internal/api/admin.go 的 postRestartOnly。
 		//
@@ -705,7 +712,7 @@ func main() {
 		// 因此新进程校验通过 ⇒ 在途会话照常被接回，行为与换版重启一致。
 		apiServer.SetRestartOnly(func(initiator string) {
 			selfRestart.SetInitiator(initiator)
-			selfRestart.RestartAndExitNoSwap(fmt.Sprintf(":%d", cfg.Server.Port), os.Exit)
+			selfRestart.RestartAndExitNoSwap(cfg.Server.ListenAddress(), os.Exit)
 		})
 		// 机器人记录增删后重建运行中的实例（删除一台必须真的让它停止收发）。
 		// 钩子是 func()（HTTP 处理流程不宜携带渠道内部错误）；重建失败只记日志，
@@ -751,8 +758,12 @@ func main() {
 		os.Exit(0)
 	}()
 
-	addr := fmt.Sprintf(":%d", cfg.Server.Port)
-	logger.Info("pieqi starting", zap.String("addr", addr), zap.String("mode", cfg.Server.Mode))
+	addr := cfg.Server.ListenAddress()
+	logger.Info("pieqi starting",
+		zap.String("addr", addr),
+		zap.String("listen_addr", cfg.Server.ListenAddr),
+		zap.Bool("loopback_only", config.IsLoopbackListenAddr(cfg.Server.ListenAddr)),
+		zap.String("mode", cfg.Server.Mode))
 
 	// 自重启接续：判定成功时才动手（见上面 restartOutcome 的取值逻辑）。
 	//
@@ -1152,7 +1163,7 @@ func runPreToolUse(args []string) {
 	}
 	payloadBytes, _ := json.Marshal(payload)
 
-	url := fmt.Sprintf("http://localhost:%d/internal/hook", *port)
+	url := internalBaseURL(*port) + "/internal/hook"
 	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(payloadBytes))
 	if err != nil {
 		outputHookResult("deny", "build hook request: "+err.Error())
@@ -1237,4 +1248,10 @@ func truncateStr(s string, max int) string {
 		return s
 	}
 	return s[:max] + "..."
+}
+
+// internalBaseURL 是宿主内部回环地址（M0-8）：统一 127.0.0.1，避免 localhost 在
+// Windows 上解析到 ::1 而后端只绑 IPv4 的不一致；LocalURL / hook 回连 / health 共用。
+func internalBaseURL(port int) string {
+	return fmt.Sprintf("http://127.0.0.1:%d", port)
 }

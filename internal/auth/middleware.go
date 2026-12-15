@@ -130,7 +130,16 @@ func (s *Service) ExternalAuthMiddleware() gin.HandlerFunc {
 		if !s.TokenDisabled {
 			tok := extractToken(c)
 			if s.Tokens != nil && s.Tokens.Validate(tok) {
-				c.SetCookie(tunnelTokenCookie, tok, 0, "/", "", true, true)
+				// M0-8：Secure 按 TLS/X-Forwarded-Proto 条件设置（LAN HTTP 需回传 cookie）；
+				// HttpOnly/SameSite 不降低（Lax 与现有 preview 子资源同源语义兼容）。
+				http.SetCookie(c.Writer, &http.Cookie{
+					Name:     tunnelTokenCookie,
+					Value:    tok,
+					Path:     "/",
+					HttpOnly: true,
+					Secure:   isSecureRequest(c.Request),
+					SameSite: http.SameSiteLaxMode,
+				})
 				method := "token"
 				if role == HostRoleTunnel {
 					method = "tunnel+token"

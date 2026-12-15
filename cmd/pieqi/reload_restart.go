@@ -91,7 +91,7 @@ func reloadRestart(port int, restartWith func(stagedPath string) error, hasStage
 func waitServing(port int, timeout time.Duration, healthToken ...string) bool {
 	deadline := time.Now().Add(timeout)
 	client := &http.Client{Timeout: 2 * time.Second}
-	u := fmt.Sprintf("http://127.0.0.1:%d/ready", port)
+	u := internalBaseURL(port) + "/ready"
 	cred := ""
 	if len(healthToken) > 0 {
 		cred = strings.TrimSpace(healthToken[0])

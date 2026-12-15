@@ -297,6 +297,22 @@ func (s *HostSessionStore) ValidateSession(tok string) (string, bool) {
 	return entry.role, true
 }
 
+// isSecureRequest 判断请求是否经 HTTPS（直接 TLS、URL scheme 或可信转发头
+// X-Forwarded-Proto: https）。用于条件设置 cookie Secure：LAN HTTP 为 false，
+// 经隧道 HTTPS 回源为 true（M0-8）。
+func isSecureRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if r.TLS != nil {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(r.URL.Scheme), "https") {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
+}
+
 func hostCredentialFromRequest(r *http.Request) (string, bool) {
 	if r == nil {
 		return "", false
@@ -355,16 +371,12 @@ func (s *Service) HostBootstrapHandler(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid or expired bootstrap code"})
 		return
 	}
-	// 本地 HTTP 可不设 Secure；经隧道/HTTPS 回源（TLS 或 X-Forwarded-Proto: https）时必须设。
-	secure := c.Request.TLS != nil ||
-		strings.EqualFold(strings.TrimSpace(c.Request.URL.Scheme), "https") ||
-		strings.EqualFold(strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")), "https")
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name:     HostSessionCookie,
 		Value:    session,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   secure,
+		Secure:   isSecureRequest(c.Request),
 		SameSite: http.SameSiteStrictMode,
 	})
 	s.audit(c, "host.bootstrap", AuditEvent{TokenOK: true, IdentityOK: true, AuthMethod: "host_bootstrap"})

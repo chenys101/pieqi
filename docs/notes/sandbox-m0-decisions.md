@@ -218,7 +218,7 @@
   - `/api/admin/*`、`/api/auth/bind`、`/api/auth/unbind`、`/api/larkreg/*`、`/api/bots` 写接口等管理/绑定类：**仅 `host:admin`（或本机 admin 会话 cookie）**；
   - `PATCH /api/settings`（`spawn_overrides` 已禁）、`POST /api/tasks/:id/intervene` 及其他业务 `/api/*`：允许 `host:admin`/本机 admin 会话 **或已认证人类远程**（CF Access JWT / 外链 `?token=`）；loopback 匿名、`host:health`、`host:tunnel`、hook token 一律拒；Agent 无任何人类凭据不能调用；
   - `/ready` 仅 `host:health`；`/internal/hook` 仅 create-only `hook:<attempt>` token；`GET /api/*` 状态端点同样要求上述凭据。
-- **loopback 匿名一律拒**：控制面 API 全部鉴权，`IsInternalRequest` 不再作为鉴权旁路；LAN 直连由 M0-8 监听收口（`127.0.0.1` / `::1`）解决。
+- **loopback 匿名一律拒**：控制面 API 全部鉴权，`IsInternalRequest` 不再作为鉴权旁路；LAN 直连保留策略见 §11（默认全接口但匿名仍拒，必须携带外链 token / CF Access；`pieqi.server.listen_addr=127.0.0.1` 可显式收口到回环）。
 - **凭据存储**：仅宿主可读，不落沙箱可读路径；Windows 下以仅宿主用户 ACL（叠加 sandbox 账户/SID 显式拒绝）或 DPAPI 保护；doctor 反探针：沙箱内读凭据路径必须失败。若 M2-0 spike 证明 srt-win 不支持 denyRead，则宿主秘密只留内存/管道，不落盘。
 - `debug_skip_all_auth` 仅开发显式使用，生产禁用并由 doctor 告警；不得作为回环匿名旁路。
 - **URL `?token=` 脱敏**：所有出现在 URL 查询串里的 token（本机 bootstrap code、外链 `?token=`）必须做访问日志/事件/错误信息脱敏：不得进入访问日志、审计事件、错误响应、日志/堆栈或诊断包；服务端只记录认证方式/结果/角色，不记录 token 值。
@@ -307,3 +307,14 @@ CREATE INDEX IF NOT EXISTS idx_sandbox_audit_type ON sandbox_audit_events(event_
 - M0-4：`/internal/hook` 鉴权 + hook token create-only + pending 隔离。
 - M0-5/M0-6/M0-7/M0-8/M0-9 按实施计划 v2 并行。
 - **M0–M1 期间不得启用沙箱模式**（M0-5 验收、M1-6 配置门、M3-4 门禁共同约束）。
+
+## 11. M0-8 LAN 直连保留策略（已拍板）
+
+- **监听**：默认保留全接口（`listen_addr` 为空 ⇔ `:<port>`，平台通配）；新增可选 `pieqi.server.listen_addr`：
+  - 空 / 默认：全接口，LAN 可直连；
+  - `0.0.0.0`：仅 IPv4 全接口（生成 `0.0.0.0:<port>`）；
+  - `127.0.0.1` / `::1`：只绑回环（供以后收口；不要求真机 netstat 验收，仅配置/绑定单测）。
+- **LAN 使用方式**：浏览器访问 `http://<本机LAN-IP>:<port>/?token=<外链token>`（或经 CF Access 的隧道域名）；token 为现有 `TokenStore` 签发的外链 `?token=`，仍做访问日志/事件/错误信息脱敏。**HTTP 明文风险明示**：同网段可窃听 token 与内容，仅推荐可信网络；后续可加 HTTPS/设备配对。LAN 匿名与 loopback 匿名一律 401/403，不恢复 `IsInternalIP` 免鉴权。
+- **Cookie**：`pieqi_token` 与 bootstrap 会话 cookie 的 `Secure` 按请求是否 TLS / `X-Forwarded-Proto: https` 条件设置（LAN HTTP 为 false 以便浏览器回传，HTTPS 为 true）；HttpOnly/SameSite 等其他属性不降低。
+- **内部地址**：cloudflared `LocalURL`、hook 回连、自重启 `waitServing`、`/ready` 统一使用 `127.0.0.1:<port>`，不再依赖 `localhost` 的 IPv6 解析。
+- **启动告警/状态**：监听非回环且 `TokenDisabled` 且 Access 未启用（LAN 无可用凭据入口）时启动告警；监听地址写入启动日志（并在管理状态接口记录）。
