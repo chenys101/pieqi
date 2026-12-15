@@ -1,0 +1,364 @@
+package sandbox
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+)
+
+// M1-5：LeasePlan / LeaseGrant 契约与 revision 语义。
+//
+// 冻结口径（v5 / M0-0 §9.1）：
+//   - LeaseGrant 绑定 TaskID + Attempt + Principal + Resource + Operation + TTL/MaxUses/PolicyVersion；
+//   - Grant/Revoke 同步返回 applied revision；仅 applied == current 放行；
+//   - apply 失败 fail-closed；TTL/MaxUses 到期拒绝；重复 Grant/Revoke 幂等；
+//   - 本批为内存实现（契约/状态机/单测）；sandbox_leases SQLite 持久化与重启对账留 M2-4/M5-6。
+
+// Operation 租约操作类型。
+type Operation string
+
+const (
+	OperationRead    Operation = "read"
+	OperationWrite   Operation = "write"
+	OperationDelete  Operation = "delete"
+	OperationMove    Operation = "move"
+	OperationExec    Operation = "exec"
+	OperationNetwork Operation = "network"
+	OperationConnect Operation = "connect"
+)
+
+// Resource 租约资源（路径/命令/网络/工具等）。
+type Resource struct {
+	Kind  string `json:"kind"`
+	Value string `json:"value"`
+}
+
+func (r Resource) String() string {
+	if r.Kind == "" {
+		return r.Value
+	}
+	return r.Kind + ":" + r.Value
+}
+
+// LeaseGrant 一条租约授权（绑定逻辑身份与资源操作）。
+type LeaseGrant struct {
+	LeaseID       string        `json:"lease_id"`
+	LogicalTaskID string        `json:"logical_task_id,omitempty"`
+	TaskID        string        `json:"task_id"`
+	Attempt       int           `json:"attempt"`
+	Principal     string        `json:"principal"`
+	Resource      Resource      `json:"resource"`
+	Operation     Operation     `json:"operation"`
+	TTL           time.Duration `json:"ttl"`
+	MaxUses       int           `json:"max_uses"`
+	PolicyVersion string        `json:"policy_version"`
+}
+
+// LeasePlan pieqi 持有的带 revision 的租约计划（单一真相）。
+type LeasePlan struct {
+	Revision uint64       `json:"revision"`
+	Grants   []LeaseGrant `json:"grants,omitempty"`
+}
+
+// LeaseState 租约状态（对齐 M0-0 sandbox_leases.state 枚举）。
+type LeaseState string
+
+const (
+	LeasePending LeaseState = "pending"
+	LeaseActive  LeaseState = "active"
+	LeaseRevoked LeaseState = "revoked"
+	LeaseExpired LeaseState = "expired"
+	LeaseOrphan  LeaseState = "orphan"
+)
+
+// LeaseStatus 单条租约的当前状态（只读查询/诊断）。
+type LeaseStatus struct {
+	LeaseID         string     `json:"lease_id"`
+	State           LeaseState `json:"state"`
+	Used            int        `json:"used"`
+	MaxUses         int        `json:"max_uses"`
+	AppliedRevision uint64     `json:"applied_revision"`
+	CurrentRevision uint64     `json:"current_revision"`
+	ExpiresAt       time.Time  `json:"expires_at,omitempty"`
+}
+
+// LeaseCheckRequest 一次租约校验输入。
+type LeaseCheckRequest struct {
+	TaskID        string
+	LogicalTaskID string
+	Attempt       int
+	Principal     string
+	Resource      Resource
+	Operation     Operation
+	Now           time.Time
+	// Consume 为 true 时本次放行计入 MaxUses（到期后下次拒绝）。
+	Consume bool
+}
+
+// LeaseCheckResult 一次租约校验结果。
+type LeaseCheckResult struct {
+	Allowed         bool
+	Verdict         Verdict
+	LeaseID         string
+	Reason          string
+	AppliedRevision uint64
+	CurrentRevision uint64
+}
+
+// 哨兵错误。
+var (
+	ErrStaleRevision = errors.New("sandbox: stale applied revision")
+	ErrLeaseInvalid  = errors.New("sandbox: invalid lease grant")
+	ErrLeaseConflict = errors.New("sandbox: lease conflict")
+)
+
+// LeaseManager 租约计划管理器（内存实现 + 后续持久化/对账替换点）。
+type LeaseManager interface {
+	Plan() LeasePlan
+	CurrentRevision() uint64
+	// Grant 申请租约：成功/幂等返回 applied revision；apply 失败返回 error 且不改计划（fail-closed）。
+	Grant(g LeaseGrant) (applied uint64, err error)
+	// Revoke 撤销租约：成功/幂等（不存在/已撤销）返回 applied revision。
+	Revoke(leaseID string) (applied uint64, err error)
+	// RevokeTask 按 (TaskID, Attempt) 撤销（Attempt<=0 表示该任务全部 Attempt）。
+	RevokeTask(taskID string, attempt int) (applied uint64, err error)
+	// ValidateApplied 仅 applied == current 放行；否则返回 ErrStaleRevision。
+	ValidateApplied(applied uint64) error
+	// CheckLease 按 revision/身份/资源/操作/TTL/MaxUses 判定是否在租约内。
+	CheckLease(req LeaseCheckRequest) LeaseCheckResult
+}
+
+type leaseEntry struct {
+	grant           LeaseGrant
+	state           LeaseState
+	appliedRevision uint64
+	used            int
+	expiresAt       time.Time
+	createdAt       time.Time
+	updatedAt       time.Time
+}
+
+// MemoryLeaseManager 内存租约实现（单进程）；now 可注入用于 TTL 单测。
+type MemoryLeaseManager struct {
+	mu       sync.Mutex
+	now      func() time.Time
+	revision uint64
+	leases   map[string]*leaseEntry
+	order    []string
+}
+
+// NewMemoryLeaseManager 构造内存租约管理器；nowFn 为 nil 时用 time.Now。
+func NewMemoryLeaseManager(nowFn func() time.Time) *MemoryLeaseManager {
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	return &MemoryLeaseManager{
+		now:    nowFn,
+		leases: make(map[string]*leaseEntry),
+	}
+}
+
+func (m *MemoryLeaseManager) clock() time.Time {
+	if m == nil || m.now == nil {
+		return time.Now()
+	}
+	return m.now()
+}
+
+// Plan 返回当前计划快照（revision + 活跃租约副本）。
+func (m *MemoryLeaseManager) Plan() LeasePlan {
+	if m == nil {
+		return LeasePlan{}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	plan := LeasePlan{Revision: m.revision}
+	for _, id := range m.order {
+		e, ok := m.leases[id]
+		if !ok || e.state != LeaseActive {
+			continue
+		}
+		plan.Grants = append(plan.Grants, e.grant)
+	}
+	return plan
+}
+
+// CurrentRevision 返回当前计划 revision。
+func (m *MemoryLeaseManager) CurrentRevision() uint64 {
+	if m == nil {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.revision
+}
+
+func leaseIDFor(g LeaseGrant) string {
+	if strings.TrimSpace(g.LeaseID) != "" {
+		return strings.TrimSpace(g.LeaseID)
+	}
+	return fmt.Sprintf("lease:%s:%d:%s:%s:%s", g.TaskID, g.Attempt, g.Principal, g.Resource.String(), g.Operation)
+}
+
+func validateGrant(g *LeaseGrant) error {
+	if g == nil {
+		return ErrLeaseInvalid
+	}
+	g.TaskID = strings.TrimSpace(g.TaskID)
+	g.Principal = strings.TrimSpace(g.Principal)
+	g.Resource.Value = strings.TrimSpace(g.Resource.Value)
+	g.Operation = Operation(strings.TrimSpace(string(g.Operation)))
+	g.PolicyVersion = strings.TrimSpace(g.PolicyVersion)
+	if g.Attempt <= 0 {
+		g.Attempt = 1
+	}
+	if g.TaskID == "" || g.Principal == "" || g.Resource.Value == "" || g.Operation == "" {
+		return fmt.Errorf("%w: task_id/principal/resource/operation required", ErrLeaseInvalid)
+	}
+	if g.MaxUses < 0 {
+		return fmt.Errorf("%w: max_uses must be >= 0", ErrLeaseInvalid)
+	}
+	if g.TTL < 0 {
+		return fmt.Errorf("%w: ttl must be >= 0", ErrLeaseInvalid)
+	}
+	if g.LeaseID == "" {
+		g.LeaseID = leaseIDFor(*g)
+	}
+	return nil
+}
+
+func sameGrant(a, b LeaseGrant) bool {
+	return a.LeaseID == b.LeaseID &&
+		a.LogicalTaskID == b.LogicalTaskID &&
+		a.TaskID == b.TaskID &&
+		a.Attempt == b.Attempt &&
+		a.Principal == b.Principal &&
+		a.Resource == b.Resource &&
+		a.Operation == b.Operation &&
+		a.TTL == b.TTL &&
+		a.MaxUses == b.MaxUses &&
+		a.PolicyVersion == b.PolicyVersion
+}
+
+// bumpLocked 递增 revision 并把全部活跃租约的 appliedRevision 对齐到新 revision
+// （模拟 sandboxd 成功物化整份 LeasePlan）。调用方持 m.mu。
+func (m *MemoryLeaseManager) bumpLocked(now time.Time) uint64 {
+	m.revision++
+	for _, e := range m.leases {
+		if e.state == LeaseActive {
+			e.appliedRevision = m.revision
+			e.updatedAt = now
+		}
+	}
+	return m.revision
+}
+
+// Grant 申请/确认一条租约。重复相同 Grant 幂等（不递增 revision）。
+func (m *MemoryLeaseManager) Grant(g LeaseGrant) (uint64, error) {
+	if m == nil {
+		return 0, ErrLeaseInvalid
+	}
+	if err := validateGrant(&g); err != nil {
+		return m.CurrentRevision(), err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.clock()
+	if e, ok := m.leases[g.LeaseID]; ok {
+		if !sameGrant(e.grant, g) {
+			return m.revision, fmt.Errorf("%w: lease %s already exists with different binding", ErrLeaseConflict, g.LeaseID)
+		}
+		// 幂等：相同 Grant 不递增 revision、不复活已撤销租约（fail-closed）。
+		return m.revision, nil
+	}
+	rev := m.revision + 1
+	expiresAt := time.Time{}
+	if g.TTL > 0 {
+		expiresAt = now.Add(g.TTL)
+	}
+	e := &leaseEntry{
+		grant:           g,
+		state:           LeaseActive,
+		appliedRevision: rev,
+		expiresAt:       expiresAt,
+		createdAt:       now,
+		updatedAt:       now,
+	}
+	m.revision = rev
+	// 新 revision 物化整份 plan：活跃租约 appliedRevision 对齐。
+	for _, other := range m.leases {
+		if other.state == LeaseActive {
+			other.appliedRevision = rev
+			other.updatedAt = now
+		}
+	}
+	m.leases[g.LeaseID] = e
+	m.order = append(m.order, g.LeaseID)
+	return rev, nil
+}
+
+// Revoke 撤销租约；不存在/已撤销幂等返回当前 revision。
+func (m *MemoryLeaseManager) Revoke(leaseID string) (uint64, error) {
+	if m == nil {
+		return 0, nil
+	}
+	leaseID = strings.TrimSpace(leaseID)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if leaseID == "" {
+		return m.revision, nil
+	}
+	e, ok := m.leases[leaseID]
+	if !ok || e.state != LeaseActive {
+		return m.revision, nil
+	}
+	now := m.clock()
+	e.state = LeaseRevoked
+	e.updatedAt = now
+	return m.bumpLocked(now), nil
+}
+
+// RevokeTask 按 TaskID(+Attempt) 撤销活跃租约；无匹配时幂等返回当前 revision。
+func (m *MemoryLeaseManager) RevokeTask(taskID string, attempt int) (uint64, error) {
+	if m == nil {
+		return 0, nil
+	}
+	taskID = strings.TrimSpace(taskID)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if taskID == "" {
+		return m.revision, nil
+	}
+	now := m.clock()
+	changed := false
+	for _, e := range m.leases {
+		if e.state != LeaseActive || e.grant.TaskID != taskID {
+			continue
+		}
+		if attempt > 0 && e.grant.Attempt != attempt {
+			continue
+		}
+		e.state = LeaseRevoked
+		e.updatedAt = now
+		changed = true
+	}
+	if !changed {
+		return m.revision, nil
+	}
+	return m.bumpLocked(now), nil
+}
+
+// ValidateApplied 仅 applied == current 放行；stale 一律拒绝（fail-closed）。
+func (m *MemoryLeaseManager) ValidateApplied(applied uint64) error {
+	if m == nil {
+		return ErrStaleRevision
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if applied != m.revision {
+		return fmt.Errorf("%w: applied=%d current=%d", ErrStaleRevision, applied, m.revision)
+	}
+	return nil
+}

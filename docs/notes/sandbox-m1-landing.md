@@ -19,3 +19,12 @@
 - **eventRetention 裁剪**：这些事件存在 `Task.Events` 中，受设置页 `event_retention` 上限裁剪（丢弃最旧事件）。它们不是不可变审计记录；权威审计须落独立 append-only 表 `sandbox_audit_events`（M2-12b），不受 `eventRetention` 裁剪，并带 cursor/ack/丢失检测。
 - M2-12 之前不得把任务事件流当作合规审计证据。
 - M1-5 持久化：LeaseManager 本批为内存实现；`sandbox_leases` SQLite 表/迁移/重启对账按 M0-0 §9.1 设计，留 M2-4/M5-6（本批仅类型/接口 + 内存状态，契约测试覆盖 revision/TTL/MaxUses/幂等）。
+
+## M1-5 LeasePlan / LeaseGrant 契约与 revision 语义
+
+- 新增 `internal/sandbox/lease.go`、`internal/sandbox/lease_sandbox.go`：`Resource` / `Operation` / `LeaseGrant`（TaskID+Attempt+Principal+Resource+Operation+TTL/MaxUses/PolicyVersion）/ `LeasePlan` / `LeaseManager` 接口与 `MemoryLeaseManager` 内存实现。
+- revision 语义：`Grant`/`Revoke`/`RevokeTask` 同步返回 applied revision；`ValidateApplied` 仅 `applied == current` 放行（stale 返回 `ErrStaleRevision`）；apply 失败（非法 grant/冲突绑定）不改 revision 且 fail-closed。
+- 幂等：相同 Grant 重复调用不递增 revision、不复活已撤销租约；Revoke 不存在/已撤销返回当前 revision。
+- TTL/MaxUses：`CheckLease` 到期拒绝（`lease_expired` / `max_uses_exhausted`），`Consume` 计入使用次数；租约绑定 Attempt，不跨 Attempt 继承。
+- `Sandbox.Check` 占位接入：`NoSandbox` / 默认关（`LeaseSandbox{Enabled:false}` 或 Manager=nil）恒 `InLease`；启用后按 revision/身份/资源/操作/TTL/MaxUses 判定，未命中返回 `OutOfLease`（强制人工，不直接 Forbidden）。
+- 持久化：本批仅内存状态；`sandbox_leases` SQLite 表/迁移/重启对账按 M0-0 §9.1 留 M2-4/M5-6（本批不建表，已在 M1-4 风险节记录）。
