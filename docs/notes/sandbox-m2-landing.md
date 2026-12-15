@@ -75,3 +75,59 @@
   - 本批不执行真实外部 MCP 服务、不接真实 HTTP/SSE 白名单（按 v5 沙箱模式直接禁用 http/sse）；
   - `SessionConfig.MCP` 的实际来源（agent 侧配置读取）仍由既有调用方决定，本批只落模型/过滤/策略出口；
   - stdio MCP 在真实 srt-win 沙箱内的行为（自配置目录/缓存/npx）留 M2-11/M5 验证。
+
+## M2-9a～e 宿主写入口统一接入 Filesystem Service
+
+- 基线：`c08190b`（M2-10 后）；范围：M2-9a ACP 代写、M2-9b `hook_settings`、M2-9c checkpoint/rewind
+  目标工作区、M2-9d agent 私有配置状态子目录、M2-9e 全仓写入口盘点。`sandbox.enabled` 默认仍 `false`；
+  非沙箱路径与既有测试保持原行为；沙箱模式写入口缺服务/缺 provider/租约外一律 fail-closed。
+- `internal/sandbox` 扩展：
+  - `FilesystemService` 新增 `PutFile`（已存在→`ValidateWrite`+同句柄 Write；不存在→父句柄 `CreateFile`+
+    同句柄 Write）与 `EnsureDir`（父目录句柄逐级创建/校验子目录，`MkdirAll` 同句柄语义，
+    `platformCreateDirChild` Windows NtCreateFile `FILE_CREATE|FILE_DIRECTORY_FILE`；非 Windows unsupported）。
+  - 新增 `TaskFilesystem`（`internal/sandbox/task_fs.go`）：绑定 `LeasePlan+TaskID+Attempt+Service`，
+    按 operation+路径包含选择最具体租约；`WriteFile`（先 `EnsureDir` 父目录再 `PutFile`）、`EnsureDir`、
+    `Delete`、`Rename`；无服务/无 taskID/无匹配租约/attempt 不匹配均结构化拒绝；`FsRejection` 实现
+    `ReasonCode`，新增 `FsRejectionCode/IsFsRejectionCode`。
+- M2-9a ACP 代写接入：
+  - `internal/agent` 新增 `SandboxFileSystem` 注入接口（避免 sandbox↔agent 循环依赖），
+    `SessionConfig.SandboxFS` / `ACPAgent.SetSandboxFileSystem` 注入；`NewSession` 沙箱落定、非沙箱清空。
+  - 沙箱 `WriteTextFile` 以 `FsPathGuard.ResolvePath` 作路径形态兜底后，经 `SandboxFileSystem.WriteTextFile`
+    完成同句柄写入（`sandbox.TaskFilesystem.WriteFile`）；服务为 nil/拒绝即 fail-closed；非沙箱仍走原
+    `FsPathGuard.WriteTextFile`。保留行尾风格还原（CRLF）且发生在写入前。
+  - `internal/core` 新增 `sandboxFSProvider` / `sandboxFileSystemAdapter`，`TaskRunner.SetSandboxFilesystemProvider`
+    在建 ACP 会话时注入 `SessionConfig.SandboxFS`（缺 provider 保持 nil，由 ACP 写入口 fail-closed）。
+- M2-9b `hook_settings`：
+  - 新增 `WriteHookSettingsViaFS(ctx, *sandbox.TaskFilesystem, ...)`：`.claude` 父目录经 `EnsureDir`
+    （`MkdirAll` 同句柄语义）、`settings.json` 经 `PutFile`；`TaskRunner.injectHookSettings` 对沙箱任务
+    使用 provider，写入失败或 provider 缺失时 `failTask` fail-closed；非沙箱仍走原 `WriteHookSettings`。
+- M2-9c checkpoint / rewind：
+  - `FeedbackStore.SetSandboxFilesystemProvider`；`RewindToTurn` / `RewindFileToTurn` 对沙箱任务把目标工作区
+    写/建目录/删除改经 `TaskFilesystem.WriteFile`/`Delete`（缺 provider fail-closed，租约外拒绝）；
+    宿主私有 `<root>/checkpoints` 快照（`pre/`、`turnN/`、deleted manifest、Cleanup、copyFileInto）明确
+    不属任务租约、保持原 `os.*` 行为；非沙箱 Rewind 分支保持不变。
+- M2-9d agent 私有配置（状态子目录策略）：
+  - 沙箱 `fsExtraRoots()` 改从 `SandboxEnv` 取任务私有 HOME/agent 配置目录（不再 `os.UserHomeDir()`）；
+  - 按 ADR-0026 D9 / spike 2.3 实行「读开放、写仅状态子目录」：`WriteTextFile` 沙箱写路径在
+    Filesystem Service 前再校验 `sandboxWriteAllowed`，仅允许 workDir、agent 配置目录下
+    `projects/sessions/jobs/todos/shell-snapshots/backups/statsig` 与精确状态文件 `.claude.json(.backup)`；
+    拒绝 `CLAUDE.md`/`agents/`/`commands/` 等指令文件写入（持久化后门）。
+  - 宿主私有凭据/绑定（如 `bots_store.go`）不属任务租约，不纳入服务。
+- M2-9e 盘点：
+  - 新增 `docs/notes/sandbox-host-write-inventory.md`（逐条 文件:行/用途/归类/处理结果；`internal/api`
+    非测试代码无宿主写）。未接项：**M2-9f** 需求/项目 worktree 文档迁移与清理目录写入
+    （`plan_docs_migrate.go:115/118`、`requirement_git.go:427`）；补充观察 **M2-9g** 沙箱启动期
+    `internal/sandbox/env.go` 私有目录/gitconfig bootstrap 复核。
+- 测试：`internal/sandbox`（`EnsureDir/PutFile/TaskFilesystem` fake + Windows 真实同句柄/父句柄建目录）；
+  `internal/agent`（沙箱走注入服务/fake 断言、nil fail-closed、拒绝透传、CRLF、私有状态子目录允许/指令文件拒绝、
+  宿主家目录拒绝）；`internal/core`（`WriteHookSettingsViaFS` fake 断言/拒绝、TaskRunner provider 缺失 fail-closed、
+  Rewind fake + Windows 真实临时目录、TaskRunner 沙箱会话注入 `SandboxFS` 及租约外拒绝）。未跑 e2e/未执行真实
+  srt-win/MCP/机器级命令。
+- 未决/风险：
+  - 生产 `sandboxFSProvider`（LeasePlan 物化/`sandbox_leases` 持久化与任务生命周期绑定）仍由后续
+    M2-4/M5-6 接线；当前沙箱任务无 provider 一律 fail-closed，`sandbox.enabled` 保持 false。
+  - `internal/sandbox/env.go` 启动期私有目录/gitconfig bootstrap（M2-9g）与需求 worktree 管理面写
+    （M2-9f）未在本批接入；M3-4 G7 真机门前需复核收口。
+  - 本批 Filesystem Service 直接调用同进程 `FilesystemService`（经注入 `TaskFilesystem`/fake 验证），
+    尚未把业务写入口切到独立 `fs-helper` 子进程 IPC；`fs-helper` 协议/进程已在 M2-8 就绪，后续按
+    M3-4/M5 接线以最终关闭 G7（M0-5 临时防线不计入关闭）。

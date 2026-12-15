@@ -1,0 +1,119 @@
+# 沙箱宿主写入口盘点（M2-9e）
+
+- 范围：`internal/core`、`internal/agent`、`internal/api` 非测试 Go 文件中的宿主文件写操作
+  （`os.WriteFile` / `os.Create` / `os.CreateTemp` / `os.OpenFile` / `os.Rename` / `os.Remove` /
+  `os.RemoveAll` / `os.MkdirAll` / `os.MkdirTemp`，含经由 `writeFileSynced` / `renameWithRetry` 的间接写）。
+- 基线：`D:\code\go\pieqi-v5` 分支 `sandbox-v5`，M2-9a～d 完成后（HEAD 见交付 commit）。
+- 口径：`sandbox.enabled` 默认仍 `false`；非沙箱路径必须保持原写入行为不变；沙箱任务
+  「任务工作区 / agent 私有配置」写入口必须经 Filesystem Service（`ValidateWrite/PutFile/
+  EnsureDir/CreateFile/Delete/Rename` 同句柄校验）或明确 fail-closed。
+- 分类：
+  - **任务工作区-必须接服务**：任务 worktree/工作文件及需求 worktree 的宿主写入。
+  - **agent 私有配置-必须接**：agent 自有目录/私有 HOME 下状态与会话数据的宿主写入。
+  - **宿主私有-租约外**：`~/.pieqi`（dataRoot）下的配置/凭据/索引/快照/锁/日志/自重启文件、
+    OS 设备等，明确不属任务租约，不纳入 Filesystem Service。
+  - **测试-忽略**：本表已排除 `*_test.go`；测试夹具随各票单测构造。
+- 测试漏报防护：`internal/api` 非测试代码**无**宿主文件写操作（只有 `os.Stat/os.ReadFile/os.Open` 读）。
+
+## 逐条盘点
+
+| 文件:行 | 用途 | 归类 | 处理结果 |
+|---|---|---|---|
+| `internal/core/attachments.go:78` | 建 `<dataRoot>/attachments` 目录 | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/attachments.go:85` | 创建附件原子写临时文件（`CreateTemp`） | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/attachments.go:94` | 失败清理临时附件 | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/attachments.go:103` | 临时附件 rename 到内容寻址目标 | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/bots_store.go:56` | 建 bots 目录（dataRoot） | 宿主私有-租约外（凭据/绑定） | 保持原行为；宿主凭据/绑定不属任务租约 |
+| `internal/core/bots_store.go:302` | 删除 bot 凭据文件 | 宿主私有-租约外（凭据/绑定） | 保持原行为 |
+| `internal/core/bots_store.go:330` | 写 bots 索引 tmp | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/bots_store.go:333` | rename bots 索引 | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/checkpoint.go:116` | 建 checkpoint `pre/` 快照目录 | 宿主私有-租约外 | 保持原行为（M2-9c 明确快照存储不属租约） |
+| `internal/core/checkpoint.go:214` | 建 `turnN/` 快照目录 | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/checkpoint.go:227` | 写 deleted manifest（快照元数据） | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/checkpoint.go:339` | RewindToTurn：目标工作区父目录 MkdirAll（非沙箱分支） | 任务工作区-必须接服务 | **本批已接（M2-9c）**：沙箱分支经 `TaskFilesystem.WriteFile`（EnsureDir+PutFile 同句柄）；本行为非沙箱保留分支 |
+| `internal/core/checkpoint.go:342` | RewindToTurn：写目标工作区文件（非沙箱分支） | 任务工作区-必须接服务 | **本批已接（M2-9c）** |
+| `internal/core/checkpoint.go:353` | RewindToTurn：删除目标工作区文件（非沙箱分支） | 任务工作区-必须接服务 | **本批已接（M2-9c）**：沙箱经 `TaskFilesystem.Delete` |
+| `internal/core/checkpoint.go:411` | RewindFileToTurn：目标工作区父目录 MkdirAll（非沙箱分支） | 任务工作区-必须接服务 | **本批已接（M2-9c）** |
+| `internal/core/checkpoint.go:414` | RewindFileToTurn：写目标工作区文件（非沙箱分支） | 任务工作区-必须接服务 | **本批已接（M2-9c）** |
+| `internal/core/checkpoint.go:424` | RewindFileToTurn：删除目标工作区文件（非沙箱分支） | 任务工作区-必须接服务 | **本批已接（M2-9c）** |
+| `internal/core/checkpoint.go:487` | Cleanup 删除任务 checkpoint 快照根 | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/checkpoint.go:504` | 快照拷贝建父目录 | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/checkpoint.go:507` | 快照拷贝写文件 | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/checks.go:248` | 建重跑 checks 审计目录 | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/checks.go:256` | 写 `checks.json` 审计 | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/checks.go:292` | Cleanup 删除任务 checks 目录 | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/hook_settings.go:54` | worktree 下 `.claude` 目录 MkdirAll（非沙箱分支） | 任务工作区-必须接服务 | **本批已接（M2-9b）**：沙箱经 `WriteHookSettingsViaFS`→`TaskFilesystem.WriteFile`（EnsureDir 同句柄） |
+| `internal/core/hook_settings.go:57` | 写 `.claude/settings.json`（非沙箱分支） | 任务工作区-必须接服务 | **本批已接（M2-9b）**：沙箱经 Filesystem Service；缺 provider/拒绝即 fail-closed |
+| `internal/core/host_git.go:57` | 建宿主 git 空 hooks 目录 | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/host_git.go:92` | 建宿主 git 隔离 config 根 | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/host_git.go:95` | 建临时隔离 git config 目录 | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/host_git.go:99` | 清理临时隔离 git config 目录 | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/host_git.go:102` | 写空 global gitconfig | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/host_git.go:106` | 写空 system gitconfig | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/plan_docs_migrate.go:115` | 分支短名变化迁移 `docs/changes/<slug>` 父目录 MkdirAll | 任务工作区-必须接服务（需求/项目 worktree） | **未接，后续票 M2-9f**：需在沙箱/需求工作区租约上下文内经 Filesystem Service |
+| `internal/core/plan_docs_migrate.go:118` | 分支短名变化 rename `docs/changes/<old>`→`<new>` | 任务工作区-必须接服务（需求/项目 worktree） | **未接，后续票 M2-9f** |
+| `internal/core/preview.go:242` | 建 preview 日志目录（dataRoot） | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/preview.go:243` | 打开/追加 preview 日志（`OpenFile`） | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/project_lock.go:117` | 建 `<dataRoot>/locks` | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/project_lock.go:122` | 打开/创建项目锁文件 | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/requirement_git.go:427` | 需求 worktree 清理时 `RemoveAll(wt)` | 任务工作区-必须接服务（需求 worktree 目录） | **未接，后续票 M2-9f**：删除需经 Filesystem Service Delete/同句柄父目录校验 |
+| `internal/core/restart_journal.go:115` | rename 自重启交接单 tmp→正式 | 宿主私有-租约外 | 保持原行为（`writeFileSynced`/`renameWithRetry` 见 helper） |
+| `internal/core/restart_journal.go:116` | 失败清理交接单 tmp | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/restart_journal.go:145` | 清理交接单 | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/restart_journal.go:317` | rename 自重启 ready 文件 tmp→正式 | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/restart_journal.go:318` | 失败清理 ready tmp | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/restart_journal.go:326` | 清理 ready 文件 | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/restart_journal.go:112,313` | 经 `writeFileSynced` 写交接单/ready tmp | 宿主私有-租约外 | 保持原行为（helper 落点 `task_store.go:536`） |
+| `internal/core/selfrestart.go:213` | 清理上一轮 exe 备份 | 宿主私有-租约外（服务二进制/自重启） | 保持原行为 |
+| `internal/core/selfrestart.go:214` | 当前 exe rename 成备份 | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/selfrestart.go:225` | 回滚备份 rename 回 exe | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/selfrestart.go:324` | 清理 staged 二进制 | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/selfrestart.go:343` | 写 staged tmp 二进制（`OpenFile`） | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/selfrestart.go:349,353,357` | 失败清理 staged tmp | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/selfrestart.go:356` | rename staged tmp→最终 | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/selfrestart.go:584-590` | 失败路径 exe/备份/failed 互换 | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/selfrestart_unix.go:22` | 打开 `os.DevNull` | 宿主私有-租约外（OS 设备） | 保持原行为 |
+| `internal/core/selfrestart_windows.go:30` | 打开 `os.DevNull` | 宿主私有-租约外（OS 设备） | 保持原行为 |
+| `internal/core/session_map.go:120` | 建 session mapping 目录 | 宿主私有-租约外 | 保持原行为（当前未被调用，仍按宿主私有归类） |
+| `internal/core/session_map.go:121` | 写 session mapping JSON | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/settings_store.go:357` | 建 settings 目录 | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/settings_store.go:626` | 写 settings tmp | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/settings_store.go:629` | rename settings tmp→正式 | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/task_store.go:100` | 建 tasks 数据目录 | 宿主私有-租约外 | 保持原行为 |
+| `internal/core/task_store.go:536` | `writeFileSynced` 通用同步写 helper（当前调用方：`restart_journal.go` 宿主私有文件） | 宿主私有-租约外 | 保持原行为；未用于任务工作区写 |
+| `internal/agent/acp_fs_guard.go:92` | ACP `WriteTextFile` 默认 guard 建父目录 | 任务工作区-必须接服务 / agent 私有配置-必须接 | **本批已接（M2-9a/9d）**：沙箱模式不再调用 guard.WriteTextFile，改走 `SandboxFileSystem`→`sandbox.TaskFilesystem`（EnsureDir/PutFile 同句柄）；本行仅非沙箱分支执行 |
+| `internal/agent/acp_fs_guard.go:104` | ACP `WriteTextFile` 默认 guard 写文件 | 任务工作区-必须接服务 / agent 私有配置-必须接 | **本批已接（M2-9a/9d）**：沙箱走 Filesystem Service；非沙箱保持原行为 |
+| `internal/agent/claude/proc.go:105` | 建 claude-sdk-bridge 日志目录 | 宿主私有-租约外 | 保持原行为 |
+| `internal/agent/claude/proc.go:108` | 打开/追加 bridge 日志（`OpenFile`） | 宿主私有-租约外 | 保持原行为 |
+| `internal/agent/model_catalog.go:351` | 删除模型清单磁盘缓存 | 宿主私有-租约外 | 保持原行为（pieqi 缓存） |
+| `internal/agent/model_catalog.go:438` | 建模型缓存目录 | 宿主私有-租约外 | 保持原行为 |
+| `internal/agent/model_catalog.go:442` | 写模型缓存 tmp | 宿主私有-租约外 | 保持原行为 |
+| `internal/agent/model_catalog.go:445` | rename 模型缓存 | 宿主私有-租约外 | 保持原行为 |
+| `internal/agent/model_catalog.go:446` | 失败清理模型缓存 tmp | 宿主私有-租约外 | 保持原行为 |
+| `internal/agent/model_catalog.go:473` | 建模型探测临时工作目录（`os.TempDir()/pieqi-model-probe`） | 宿主私有-租约外（非任务上下文探测） | 保持原行为；非任务沙箱租约 |
+
+## grep 命中但非写操作（注释）
+
+| 文件:行 | 说明 |
+|---|---|
+| `internal/core/rename_windows.go:18` | 注释描述 `os.Rename` 瞬时错误，非写调用 |
+| `internal/core/task_store.go:293-294` | 注释说明并发写/rename 风险，非写调用 |
+| `internal/core/selfrestart.go:181` | 冻结纪律注释，非写调用 |
+| `internal/core/sandbox_task_fs.go:14` | 注释说明 fail-closed，非写调用 |
+| `internal/agent/acp_fs_sandbox.go:14` | 注释说明不回落裸 `os.WriteFile`，非写调用 |
+
+## 后续票（未接项，不得漏报）
+
+| 后续票（建议编号） | 范围 | 被盘点项 | 说明 |
+|---|---|---|---|
+| **M2-9f** | 需求/项目 worktree 宿主写入接 Filesystem Service | `internal/core/plan_docs_migrate.go:115`（MkdirAll）、`:118`（Rename）；`internal/core/requirement_git.go:427`（RemoveAll 需求 worktree 目录） | 这些是宿主写需求/项目工作区（非 `~/.pieqi` 宿主私有）。当前未在普通任务执行路径接线，但属 G7「全仓宿主代写入口统一授权」口子；M3-4 真机门前需纳入 Filesystem Service（或明确这些操作只发生在非任务宿主管理面且不持 agent 输入路径，写 ADR/清单说明）。本批未改行为。 |
+| **M2-9g** | 沙箱启动期私有目录/gitconfig bootstrap 复核（超出本次 grep 范围，补充观察） | `internal/sandbox/env.go` 的 `BuildTaskEnv`（`os.MkdirAll` 建 private home/config/tmp、`os.WriteFile` 写 gitconfig/global/system） | 不在 `internal/core/agent/api` 盘点范围；属 M2-2 沙箱启动前置物化（发生在任务执行前）。按 v5「所有宿主写入口统一 Filesystem Service」口径，需在 M3-4 真机门前复核：要么显式声明为启动期宿主私有初始化（租约物化前、无 agent 输入），要么纳入 `TaskFilesystem`/LeasePlan。当前 `sandbox.enabled` 默认 false，不影响非沙箱。 |
+
+## 补充说明
+
+- `internal/core/worktree.go`、`requirement_git.go` 等处经 `exec git` 子进程创建/合并/清理 worktree、refs；
+  它们不是 `os.*` 直接写，未在本表 grep 行内展开，分别由 M2-6a Git 卫生/宿主 git 隔离与 M2-6b W2 检测覆盖；
+  G7 真机门（M3-4）仍需按其设计清单复核。
+- `internal/core/hook_settings.go` 与 `checkpoint.go` 的非沙箱分支保留原 `os.*` 代码（红线条 3：非沙箱行为与
+  既有测试不变）；沙箱任务分支在进入前读取 `task.IsSandbox()` 并强制 Filesystem Service / fail-closed。
+- 宿主私有凭据/绑定（`bots_store.go` 等）明确不属任务租约，不进入 Filesystem Service。
