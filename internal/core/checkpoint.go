@@ -12,6 +12,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 	"time"
 
 	"pieqi/internal/model"
+	"pieqi/internal/sandbox"
 
 	"go.uber.org/zap"
 )
@@ -38,6 +40,10 @@ const deletedManifestName = ".pieqi-deleted.json"
 type FeedbackStore struct {
 	logger *zap.Logger
 	root   string // <dataRoot>/checkpoints
+
+	// sandboxFS 沙箱任务目标工作区写入口（M2-9c）；nil = 沙箱 Rewind fail-closed。
+	// 宿主私有快照存储 <root>/checkpoints 不属任务租约，不经过本服务。
+	sandboxFS sandboxFSProvider
 }
 
 // NewFeedbackStore 创建 checkpoint 存储。root 为快照根目录（空则 ~/.pieqi/checkpoints）。
@@ -298,6 +304,11 @@ func (fs *FeedbackStore) RewindToTurn(task *model.Task, toTurn int) (*RewindResu
 	if task == nil || task.WorktreePath == "" {
 		return nil, errInvalidTask
 	}
+	taskFS, err := fs.rewindFilesystem(task)
+	if err != nil {
+		return nil, err
+	}
+	ctx := context.Background()
 	changes := DeriveFileChanges(task.Events, task.WorktreePath, nil)
 
 	// 收集 Turn >= toTurn 的触碰路径（有序，保证结果稳定）
@@ -319,16 +330,27 @@ func (fs *FeedbackStore) RewindToTurn(task *model.Task, toTurn int) (*RewindResu
 		target := safeJoin(task.WorktreePath, p)
 		switch {
 		case exists:
-			if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
-				return nil, err
-			}
-			if err := os.WriteFile(target, content, 0644); err != nil {
-				return nil, err
+			if taskFS != nil {
+				// M2-9c：沙箱任务目标工作区写入经 Filesystem Service（同句柄校验/建目录）。
+				if _, err := taskFS.WriteFile(ctx, target, content); err != nil {
+					return nil, err
+				}
+			} else {
+				if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+					return nil, err
+				}
+				if err := os.WriteFile(target, content, 0644); err != nil {
+					return nil, err
+				}
 			}
 			restored = append(restored, p)
 		default:
 			// Turn 开始前不存在 → 删除当前文件（若在）
-			if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
+			if taskFS != nil {
+				if err := taskFS.Delete(ctx, target); err != nil && !sandbox.IsFsRejectionCode(err, sandbox.FsCodeNotFound) {
+					return nil, err
+				}
+			} else if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
 				return nil, err
 			}
 			restored = append(restored, p)
@@ -350,6 +372,11 @@ func (fs *FeedbackStore) RewindFileToTurn(task *model.Task, toTurn int, path str
 	if task == nil || task.WorktreePath == "" {
 		return nil, errInvalidTask
 	}
+	taskFS, err := fs.rewindFilesystem(task)
+	if err != nil {
+		return nil, err
+	}
+	ctx := context.Background()
 	if toTurn < 1 {
 		return nil, fmt.Errorf("invalid to_turn: %d", toTurn)
 	}
@@ -375,15 +402,26 @@ func (fs *FeedbackStore) RewindFileToTurn(task *model.Task, toTurn int, path str
 	target := safeJoin(task.WorktreePath, path)
 	switch {
 	case exists:
-		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
-			return nil, err
-		}
-		if err := os.WriteFile(target, content, 0644); err != nil {
-			return nil, err
+		if taskFS != nil {
+			// M2-9c：沙箱任务目标工作区写入经 Filesystem Service（同句柄校验/建目录）。
+			if _, err := taskFS.WriteFile(ctx, target, content); err != nil {
+				return nil, err
+			}
+		} else {
+			if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+				return nil, err
+			}
+			if err := os.WriteFile(target, content, 0644); err != nil {
+				return nil, err
+			}
 		}
 	default:
 		// Turn 开始前不存在 → 删除当前文件（若在）
-		if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
+		if taskFS != nil {
+			if err := taskFS.Delete(ctx, target); err != nil && !sandbox.IsFsRejectionCode(err, sandbox.FsCodeNotFound) {
+				return nil, err
+			}
+		} else if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
 			return nil, err
 		}
 	}
@@ -429,6 +467,32 @@ func (fs *FeedbackStore) Checkpoints(taskID string) []int {
 	}
 	sort.Ints(turns)
 	return turns
+}
+
+// SetSandboxFilesystemProvider 注入 FeedbackStore 的沙箱任务 Filesystem Service 提供者。
+// nil = 沙箱任务 Rewind 写目标工作区时 fail-closed；非沙箱保持原 os 写入行为。
+func (fs *FeedbackStore) SetSandboxFilesystemProvider(fn func(task *model.Task) *sandbox.TaskFilesystem) {
+	if fs == nil {
+		return
+	}
+	if fn == nil {
+		fs.sandboxFS = nil
+		return
+	}
+	fs.sandboxFS = sandboxFSProvider(fn)
+}
+
+// rewindFilesystem 返回沙箱任务 Rewind 目标工作区写入的 Filesystem Service 绑定。
+// 非沙箱任务返回 (nil, nil) 保持原 os 写行为；沙箱任务缺 provider fail-closed。
+func (fs *FeedbackStore) rewindFilesystem(task *model.Task) (*sandbox.TaskFilesystem, error) {
+	if task == nil || !task.IsSandbox() {
+		return nil, nil
+	}
+	tfs := sandboxTaskFilesystem(fs.sandboxFS, task)
+	if tfs == nil {
+		return nil, errors.New("sandbox rewind: filesystem service provider is not configured")
+	}
+	return tfs, nil
 }
 
 // Cleanup 删除该 Task 的全部 checkpoint（Task 删除时调用）。幂等。
