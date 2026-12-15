@@ -21,7 +21,7 @@
 | [`testing/ui-e2e.md`](testing/ui-e2e.md) | 真机验收三层（layout 数值 / visual 基线 / interaction） | 任何 UI 改动 |
 | [`security-hardening.md`](security-hardening.md) | 外网安全整改（named / quick 两种形态） | 碰 `internal/auth`、隧道、鉴权 |
 | [`multi-agent.md`](multi-agent.md) | 传输层契约（sdk-bridge / print / ACP），代码注释按 §号引用 | 碰 `internal/agent` |
-| [`adr/`](adr) | 架构决策记录 0001–0024，**按域取，不要全读** | 改对应域 |
+| [`adr/`](adr) | 架构决策记录 0001–0025，**按域取，不要全读** | 改对应域 |
 
 ## 二、按需查（只在碰该域时读）
 
@@ -74,6 +74,7 @@
 | [`notes/cursor-acp-p0.md`](notes/cursor-acp-p0.md) | Cursor ACP 探针六项结论（改 cursor 接入必读） |
 | [`notes/cursor-acp-p1-smoke.md`](notes/cursor-acp-p1-smoke.md) | Cursor ACP 冒烟清单 |
 | [`notes/worktree-in-project-sandbox.md`](notes/worktree-in-project-sandbox.md) | agent cwd 必须在项目沙箱内（代码注释引用） |
+| [`notes/sandbox-boundary-and-permission-contract.md`](notes/sandbox-boundary-and-permission-contract.md) | **草稿**：沙箱是 backend 不是分支；`InLease/OutOfLease/Forbidden` 三值契约 + 三类资源 + 双模式验收。改审批面 / 引沙箱 backend 前先读 |
 
 **防止重做已否掉的方案**
 
@@ -122,6 +123,7 @@
 | [0022](adr/0022-store-sqlite-task-migration.md) | Store 接口 + SQLite 默认，禁止双真相 | 现行 |
 | [0023](adr/0023-plan-engineering-runtime.md) | Plan Engineering：不可变 `PlanRevision` + 门禁 + Pin | 现行（状态行待更新） |
 | [0024](adr/0024-readonly-command-skeleton.md) | 只读放行从「命令名白名单」扩到「命令骨架」 | 提案（部分实现） |
+| [0026](adr/0026-task-sandbox-and-workspace-isolation.md) | Task 沙箱授权模型：Principal + W1–W3 不变式 + Git 写入分账 + 权限契约 | **提案（Proposed）** |
 
 > 约定：新决策与既有 ADR 冲突时**新增** `adr/00NN-*.md`，不改写旧 ADR。
 
