@@ -111,6 +111,7 @@ func (s *Server) listAgents(c *gin.Context) {
 		"default":              s.effectiveDefaultAgent(),
 		"claude_transport":     s.effectiveClaudeTransport(),
 		"sandbox_capabilities": agent.SandboxCapabilities(),
+		"mcp_policy":           agent.SandboxMCPPolicyCapability(),
 	})
 }
 

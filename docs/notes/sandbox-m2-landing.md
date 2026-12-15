@@ -57,3 +57,21 @@
   - helper 自身可执行文件/依赖必须位于沙箱可读的安装路径（沙箱只读清单/安装期预置），不得放在宿主私有目录或任何任务租约可写位置；helper 不读取宿主凭据/config，仅经 stdin/stdout 接收只读 plan/lease 上下文。
   - 真实部署时 per-Attempt 受限令牌需与 M2-4/M2-9 的 capability SID/ACL 物化配合并验证；当前仅 `DISABLE_MAX_PRIVILEGE` 的令牌抽象，不构成完整 per-Attempt OS 主体隔离证明。
   - `sandbox.enabled` 默认仍为 `false`；M2-9a～e、M2-11、M2-12b 完成前不得启用。
+
+## M2-10 MCP 策略（仅 stdio、http/sse 禁用、MCP 工具默认非只读）
+
+- 模型与过滤：`internal/agent/adapter.go` 的 `MCPServer` 增加 `Transport`（`stdio`/`http`/`sse`，空时按 `URL` 推断）；新增 `internal/agent/mcp_policy.go`：
+  - `FilterMCPServersForSandbox(servers, sandboxMode)`：沙箱模式仅放行 stdio，http/sse/非 stdio 进入 `Rejected` 并带原因码（`sandbox_mcp_http_disabled` / `sandbox_mcp_sse_disabled` / `sandbox_mcp_nonstdio_disabled`）；非沙箱模式全部放行、保持现状；
+  - `ACPAgent.NewSession` 按会话模式过滤 MCP，过滤结果存入 `LastMCPFilter()`（allowed/rejected+原因），沙箱拒绝写结构化 warn 日志；`toACPMcpServers` 只消费 allowed 列表（非沙箱逐字节保持既有出口形状）；
+  - 能力声明 `SandboxMCPPolicyCapability()` 并在 `GET /api/agents` 暴露 `mcp_policy`：allowed=`[stdio]`、disabled=`[http,sse,non-stdio]`、默认工具访问=`manual_l2`、只读白名单默认空且必须显式声明。
+- 路径发现预留：`internal/sandbox/mcp_paths.go` 提供 `MCPStdioPathSpecs` / `DefaultPathSpecsWithMCP`，把 stdio MCP 启动命令/可执行文件以 `Mode=r` 纳入读清单（`From=path` 绝对路径或 `From=which` 命令名）；http/sse 不进入。`DiscoverPaths` 新增 `from: path` 读路径源（本批仅探测/计划，不做任何真实授权）。
+- Resolver / 权限：
+  - MCP 工具不得进入只读白名单：`NonCommandToolKind` 拒绝 MCP 工具名、`applyToolKindFix` 将 MCP 工具强制落 `other`（L2 人工）；`Resolver.Resolve` 对 `mcp` parser 默认输出 `other`，只有显式配置在 `SetMCPReadonlyToolAllowlist` 白名单（条目必须含 server+tool，如 `mcp__server__tool`）才赋予 `read`，裸工具名不会被当成只读声明；
+  - `sandbox.mcp_readonly_tools` 配置项默认空（模板显式 `[]`），主进程加载后注入 `DefaultResolver()`；
+  - `tool_recipe.go` 新增结构化 `ToolIdentity`（`ParseToolIdentity` / `ParseToolIdentityFromRawInput` / `ResolveMCPToolIdentity`），保留 `mcp__server__tool` 的 server/tool 段；`ToolRecipe` 既有末段口径保持兼容；
+  - `parseMCP` 的 Resources 保留原始工具名、server、tool、目标路径；`internal/core/agent_perm.go` 的 `buildPermSummary` 对 MCP 工具输出 `MCP server=<server> tool=<tool> target=<path>`（target 从 `file_path`/`path`/嵌套 `arguments` 等解析，解析不到则省略 target）。
+- 测试：沙箱 http/sse 过滤/原因/stdio 放行与非沙箱回归、ACP NewSession 过滤结果、工具身份保留 server/tool、MCP 默认非只读（即使 agent 报 read 也落 other/L2 且不被 `auto_approve_l0` read 免审）、显式白名单仅生效于声明的 server+tool、卡片摘要含 server+tool+target、MCP 路径发现读清单、配置默认空与显式加载、API `mcp_policy` 声明。
+- 未决/风险：
+  - 本批不执行真实外部 MCP 服务、不接真实 HTTP/SSE 白名单（按 v5 沙箱模式直接禁用 http/sse）；
+  - `SessionConfig.MCP` 的实际来源（agent 侧配置读取）仍由既有调用方决定，本批只落模型/过滤/策略出口；
+  - stdio MCP 在真实 srt-win 沙箱内的行为（自配置目录/缓存/npx）留 M2-11/M5 验证。

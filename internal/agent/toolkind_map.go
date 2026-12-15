@@ -226,6 +226,11 @@ func normalizeAgentType(t string) string {
 // 两步判据互相独立：前者认名字、后者认命令。顺序不能反 —— 若先降级，
 // dsh 的 other 根本不等于 execute，降级那步直接 return，名字修正就永远没机会生效。
 func applyToolKindFix(req PermissionRequest, agentType string) PermissionRequest {
+	// M2-10：MCP 工具默认非只读（L2 人工）；显式只读白名单只由 sandbox Resolver 按配置赋予。
+	if id, ok := ResolveMCPToolIdentity(req.ToolTitle, req.RawInput); ok && id.IsMCP {
+		req.ToolKind = "other"
+		return req
+	}
 	fixed := toolKindFor(agentType, req.ToolTitle)
 	if fixed == "" {
 		// 名字表里没有 → 再试「非 shell 工具按参数证明只读」（ADR-0015）。

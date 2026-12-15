@@ -138,6 +138,9 @@ type SandboxConfig struct {
 	// Paths / Overrides 路径发现规格（M2-1）；为空时使用 internal/sandbox 默认探测清单。
 	Paths     map[string]SandboxPathSpec `mapstructure:"paths"`
 	Overrides map[string]string          `mapstructure:"overrides"`
+	// MCPReadonlyTools 显式只读 MCP 工具白名单（M2-10；默认空 = 无只读 MCP 工具，
+	// 未知 MCP 工具一律 L2 人工）。条目必须显式含 server+tool（如 mcp__server__tool）。
+	MCPReadonlyTools []string `mapstructure:"mcp_readonly_tools"`
 }
 
 // SandboxPathSpec 单条路径发现规格（M2-1）。

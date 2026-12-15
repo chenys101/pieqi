@@ -147,6 +147,9 @@ sandbox:
   enabled: false
   g3c_audit:
     enabled: false                   # G3-C Advanced Audit/SACL opt-in 诊断，默认关、不阻断
+  # M2-10：显式只读 MCP 工具白名单（默认空 = 无；必须含 server+tool，如 mcp__server__tool；
+  # 未知 MCP 工具一律 L2 人工审批；沙箱模式 http/sse MCP 一律禁用，仅允许 stdio）
+  mcp_readonly_tools: []
 
 # ── 周期补拉（R3 调度自愈）──────────────────────────────────────────────────
 # 依赖已齐、却长期停在 planned 的“饥饿票”由它自动拉起：

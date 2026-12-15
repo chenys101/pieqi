@@ -20,6 +20,9 @@ func TestConfig_SandboxDefaultsOff(t *testing.T) {
 	if cfg.Sandbox.OnFailure != "" {
 		t.Fatalf("sandbox.on_failure default = %q, want empty", cfg.Sandbox.OnFailure)
 	}
+	if len(cfg.Sandbox.MCPReadonlyTools) != 0 {
+		t.Fatalf("sandbox.mcp_readonly_tools default = %v, want empty", cfg.Sandbox.MCPReadonlyTools)
+	}
 	for _, d := range cfg.Deprecations {
 		if strings.Contains(d, "sandbox") {
 			t.Fatalf("default config should not warn about sandbox: %s", d)
@@ -95,7 +98,29 @@ func TestConfig_ExampleSandboxSection(t *testing.T) {
 	if cfg.Sandbox.Enabled || cfg.Sandbox.G3CAudit.Enabled {
 		t.Fatalf("example sandbox defaults wrong: %+v", cfg.Sandbox)
 	}
+	if len(cfg.Sandbox.MCPReadonlyTools) != 0 {
+		t.Fatalf("example sandbox.mcp_readonly_tools = %v, want empty", cfg.Sandbox.MCPReadonlyTools)
+	}
 	if len(cfg.Deprecations) != 0 {
 		t.Fatalf("example should have no deprecations, got %v", cfg.Deprecations)
+	}
+}
+
+func TestConfig_SandboxMCPReadonlyToolsExplicit(t *testing.T) {
+	p := writeTestConfig(t, `server:
+  port: 3000
+sandbox:
+  mcp_readonly_tools:
+    - mcp__srv__read_only
+`)
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if len(cfg.Sandbox.MCPReadonlyTools) != 1 || cfg.Sandbox.MCPReadonlyTools[0] != "mcp__srv__read_only" {
+		t.Fatalf("mcp_readonly_tools = %v, want explicit entry", cfg.Sandbox.MCPReadonlyTools)
+	}
+	if cfg.Sandbox.Enabled {
+		t.Fatal("sandbox.enabled must stay false")
 	}
 }

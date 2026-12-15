@@ -33,6 +33,7 @@ import (
 	"pieqi/internal/core"
 	"pieqi/internal/larkreg"
 	"pieqi/internal/logging"
+	"pieqi/internal/sandbox"
 	"pieqi/internal/workflow"
 
 	"github.com/gin-gonic/gin"
@@ -82,6 +83,8 @@ func main() {
 	if err != nil {
 		log.Fatalf("load config: %v", err)
 	}
+	// M2-10：只读 MCP 工具白名单必须显式声明（默认空 = MCP 工具一律 L2 人工）。
+	sandbox.DefaultResolver().SetMCPReadonlyToolAllowlist(cfg.Sandbox.MCPReadonlyTools)
 
 	// 加载运行时渠道配置（扫码/手工落盘的凭据文件，若存在则覆盖 config 默认值）
 	loadLarkChannelConfig(cfg)

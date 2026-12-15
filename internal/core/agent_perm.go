@@ -1691,6 +1691,11 @@ func (pw *PermissionWire) callAdapterDeny(reqID string) error {
 // 转义后的乱码（转义符、字段名、英文说明混在一起，看不到"要执行什么"）。
 // dsh 的 ACP 实现恰好不发 title 也不发 kind，一旦走到兜底分支，卡片上就只剩这串 JSON。
 func buildPermSummary(req agent.PermissionRequest) string {
+	// M2-10：MCP 工具审批卡必须显示 server + tool + 目标路径（如可解析），
+	// 不能再只显示被剥成末段的工具名（用户无法判断是哪个 MCP 在操作）。
+	if summary, ok := buildMCPSummary(req); ok {
+		return summary
+	}
 	// switch_mode 请示：方案正文在 toolCall.content 文本块里（ACP 协议示例），
 	// 不在 RawInput。优先用 ContentText，否则用户只能看到"Ready for implementation"
 	// 这种标题，看不到要批准的计划。
@@ -1728,6 +1733,20 @@ func buildPermSummary(req agent.PermissionRequest) string {
 		return s
 	}
 	return req.ToolCallID
+}
+
+// buildMCPSummary 组装 MCP 审批摘要：server + tool + target（目标路径可解析时）。
+// 非 MCP 请求返回 ok=false，走原摘要逻辑（非沙箱/非 MCP 行为不变）。
+func buildMCPSummary(req agent.PermissionRequest) (string, bool) {
+	id, ok := agent.ResolveMCPToolIdentity(req.ToolTitle, req.RawInput)
+	if !ok || id.Server == "" || id.Tool == "" {
+		return "", false
+	}
+	parts := []string{"MCP", "server=" + id.Server, "tool=" + id.Tool}
+	if target := agent.MCPToolTargetFromRawInput(req.RawInput); target != "" {
+		parts = append(parts, "target="+target)
+	}
+	return strings.Join(parts, " "), true
 }
 
 // summaryFromRawInput 从工具入参里挑出**给人看**的内容，而不是把 JSON 原样倒出来。

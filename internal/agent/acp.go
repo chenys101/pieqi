@@ -63,6 +63,11 @@ type ACPAgent struct {
 	sandbox    bool
 	sandboxEnv []string
 
+	// mcpMu/lastMCPFilter 最近一次 NewSession 的 MCP 过滤结果（allowed/rejected+原因）。
+	// 沙箱模式仅 stdio 放行；非沙箱保持现状全部放行。供能力/诊断读取。
+	mcpMu         sync.Mutex
+	lastMCPFilter MCPFilterResult
+
 	// workDir 是子进程的工作目录（= 任务的项目/worktree 目录），
 	// 在 NewSession 里于 spawn 之前落定，Start 时作为 cmd.Dir。
 	//
@@ -722,6 +727,20 @@ func (a *ACPAgent) NewSession(ctx context.Context, cfg SessionConfig) (string, e
 	} else {
 		a.sandboxEnv = nil
 	}
+	// M2-10：沙箱模式仅允许 stdio MCP；http/sse 过滤并记录原因（非沙箱保持现状）。
+	mcpFilter := FilterMCPServersForSandbox(cfg.MCP, cfg.Sandbox)
+	a.mcpMu.Lock()
+	a.lastMCPFilter = mcpFilter
+	a.mcpMu.Unlock()
+	if cfg.Sandbox && len(mcpFilter.Rejected) > 0 && a.logger != nil {
+		fields := make([]zap.Field, 0, len(mcpFilter.Rejected)+1)
+		fields = append(fields, zap.Bool("sandbox", true))
+		for _, rj := range mcpFilter.Rejected {
+			fields = append(fields, zap.String("rejected_"+rj.Name, rj.Transport+":"+rj.Reason))
+		}
+		a.logger.Warn("sandbox mcp servers filtered (stdio only)", fields...)
+	}
+	mcpServers := toACPMcpServers(mcpFilter.Allowed)
 	// 工作目录同样必须在 spawn 前落定：它决定子进程的 cwd，
 	// 也就是 dsh 沙箱眼里的 workspaceRoot（见 acpWorkDir 的完整说明）。
 	a.workDir = cfg.Cwd
@@ -734,7 +753,6 @@ func (a *ACPAgent) NewSession(ctx context.Context, cfg SessionConfig) (string, e
 	// 续问路径：ResumeFrom 非空时复用已有会话
 	if cfg.ResumeFrom != "" {
 		sid := acp.SessionId(cfg.ResumeFrom)
-		mcpServers := toACPMcpServers(cfg.MCP)
 		// 优先 session/load（agent 声明 LoadSession 能力时），否则 session/resume。
 		// 两者都要求 Cwd；load 还要求 McpServers 非 nil（已由 toACPMcpServers 保证）。
 		//
@@ -791,7 +809,7 @@ func (a *ACPAgent) NewSession(ctx context.Context, cfg SessionConfig) (string, e
 	// 所以原生 agent 的模型由下面的 applyModel 经 session/set_config_option 落定。
 	resp, err := a.conn.NewSession(sessCtx, acp.NewSessionRequest{
 		Cwd:        cfg.Cwd,
-		McpServers: toACPMcpServers(cfg.MCP),
+		McpServers: mcpServers,
 		Meta:       modelMeta(cfg.Model),
 	})
 	if err != nil {
@@ -2529,6 +2547,16 @@ func (a *ACPAgent) WaitForTerminalExit(ctx context.Context, params acp.WaitForTe
 }
 
 // --- 辅助 ---
+
+// LastMCPFilter 返回最近一次 NewSession 应用的 MCP 过滤结果（副本）。
+func (a *ACPAgent) LastMCPFilter() MCPFilterResult {
+	a.mcpMu.Lock()
+	defer a.mcpMu.Unlock()
+	res := a.lastMCPFilter
+	res.Allowed = append([]MCPServer{}, res.Allowed...)
+	res.Rejected = append([]MCPRejectedServer{}, res.Rejected...)
+	return res
+}
 
 // toACPMcpServers 把我们的 MCPServer DTO 转为 acp.McpServer（仅 stdio 形态）。
 // 非 stdio 传输（http/sse/acp）M1 不需要，留给后续按需扩展。

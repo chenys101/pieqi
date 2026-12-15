@@ -210,6 +210,13 @@ func DiscoverPaths(ctx context.Context, specs []PathSpec, overrides map[string]s
 			case "override":
 				source = "override"
 				skipReason = "override missing"
+			case "path":
+				source = "path:" + spec.KeyName
+				if strings.TrimSpace(spec.KeyName) == "" {
+					skipReason = "path missing"
+				} else {
+					raw = strings.TrimSpace(spec.KeyName)
+				}
 			default:
 				source = from
 				skipReason = "unknown source"

@@ -89,8 +89,9 @@ const (
 // ACPAgent.NewSession 内部转换为 acp.McpServer（Stdio/HTTP/SSE 传输），
 // 这里只暴露最常用的 stdio 形态字段，避免接口层泄漏 SDK 类型。
 type MCPServer struct {
-	Name string `json:"name"` // server 标识
-	URL  string `json:"url"`  // stdio 时为启动命令；http/sse 时为端点 URL
+	Name      string `json:"name"`                // server 标识
+	URL       string `json:"url"`                 // stdio 时为启动命令；http/sse 时为端点 URL
+	Transport string `json:"transport,omitempty"` // 可选显式传输：stdio | http | sse（空按 URL 推断）
 }
 
 // SessionConfig NewSession 的参数。

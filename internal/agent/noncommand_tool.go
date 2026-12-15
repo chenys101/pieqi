@@ -81,6 +81,10 @@ func NonCommandToolKind(toolName string, rawInput []byte) (string, bool) {
 	if name == "" {
 		return "", false
 	}
+	// M2-10：MCP 工具不得进入只读白名单（即使名字末段命中 definition 等也只按 L2 人工）。
+	if id := ParseToolIdentity(toolName); id.IsMCP {
+		return "", false
+	}
 	// 名字可能带参数（`lsp grep`）：取首词。
 	if i := strings.IndexAny(name, " \t"); i >= 0 {
 		name = name[:i]

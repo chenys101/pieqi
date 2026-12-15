@@ -3,6 +3,7 @@ package sandbox
 import (
 	"encoding/json"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 
@@ -80,6 +81,11 @@ type Resolver struct {
 	byName map[string]Parser
 	prefix []prefixParser
 	kinds  map[string]struct{}
+
+	// mcpMu/mcpReadonly 显式声明的只读 MCP 工具白名单（mcp__server__tool）。
+	// 默认空（M2-10：MCP 工具不进只读白名单，未知工具默认 L2 人工）。
+	mcpMu       sync.RWMutex
+	mcpReadonly map[string]struct{}
 }
 
 var (
@@ -98,8 +104,9 @@ func DefaultResolver() *Resolver {
 // NewResolver 构造带全部内置 parser 的 Resolver。
 func NewResolver() *Resolver {
 	r := &Resolver{
-		byName: make(map[string]Parser),
-		kinds:  make(map[string]struct{}),
+		byName:      make(map[string]Parser),
+		kinds:       make(map[string]struct{}),
+		mcpReadonly: make(map[string]struct{}),
 	}
 	shell := Parser{Name: "shell", Version: ResolverVersion, Kinds: []string{"execute"}, Parse: parseShell}
 	git := Parser{Name: "git", Version: ResolverVersion, Kinds: []string{"execute"}, Parse: parseGit}
@@ -209,6 +216,80 @@ func (r *Resolver) Lookup(toolName string) (Parser, bool) {
 	return Parser{}, false
 }
 
+// normalizeMCPReadonlyKey 规范化显式只读 MCP 工具声明（必须含 server+tool，不接受裸工具名）。
+func normalizeMCPReadonlyKey(raw string) (string, bool) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return "", false
+	}
+	if id := agent.ParseToolIdentity(s); id.IsMCP {
+		return agent.MCPToolKey(id.Server, id.Tool), true
+	}
+	for _, sep := range []string{"__", ":", "/"} {
+		if i := strings.Index(s, sep); i > 0 && i+len(sep) < len(s) {
+			server := strings.TrimSpace(s[:i])
+			tool := strings.TrimSpace(s[i+len(sep):])
+			if server == "" || tool == "" {
+				continue
+			}
+			if id := agent.ParseToolIdentity(agent.MCPToolKey(server, tool)); id.IsMCP {
+				return agent.MCPToolKey(id.Server, id.Tool), true
+			}
+		}
+	}
+	return "", false
+}
+
+// SetMCPReadonlyToolAllowlist 显式设置沙箱只读 MCP 工具白名单（默认空；清空即关闭）。
+// 条目必须显式含 server+tool（mcp__server__tool / server__tool / server:tool）；
+// 裸工具名（如 memory_recall）不会被当成只读声明。
+func (r *Resolver) SetMCPReadonlyToolAllowlist(tools []string) {
+	if r == nil {
+		return
+	}
+	next := make(map[string]struct{}, len(tools))
+	for _, raw := range tools {
+		if key, ok := normalizeMCPReadonlyKey(raw); ok {
+			next[key] = struct{}{}
+		}
+	}
+	r.mcpMu.Lock()
+	r.mcpReadonly = next
+	r.mcpMu.Unlock()
+}
+
+// MCPReadonlyToolAllowlist 返回规范化后的只读 MCP 工具白名单（排序后供声明/诊断）。
+func (r *Resolver) MCPReadonlyToolAllowlist() []string {
+	if r == nil {
+		return []string{}
+	}
+	r.mcpMu.RLock()
+	defer r.mcpMu.RUnlock()
+	out := make([]string, 0, len(r.mcpReadonly))
+	for k := range r.mcpReadonly {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (r *Resolver) mcpToolReadonly(req agent.PermissionRequest) bool {
+	if r == nil {
+		return false
+	}
+	r.mcpMu.RLock()
+	defer r.mcpMu.RUnlock()
+	if len(r.mcpReadonly) == 0 {
+		return false
+	}
+	id, ok := agent.ResolveMCPToolIdentity(req.ToolTitle, req.RawInput)
+	if !ok || !id.IsMCP || id.Server == "" || id.Tool == "" {
+		return false
+	}
+	_, allowed := r.mcpReadonly[agent.MCPToolKey(id.Server, id.Tool)]
+	return allowed
+}
+
 // Resolve 对请求做 canonical 分类。先复用既有 applyToolKindFix / DowngradeReadonlyPermission 语义，
 // 再按工具名找注册 parser；未注册或解析失败返回 Unclassified（并收紧可免审 kind）。
 func (r *Resolver) Resolve(req agent.PermissionRequest, agentType string) ResolvedRequest {
@@ -241,6 +322,14 @@ func (r *Resolver) Resolve(req agent.PermissionRequest, agentType string) Resolv
 	res.State = Classified
 	res.CanonicalOp = out.CanonicalOp
 	res.Resources = append([]string(nil), out.Resources...)
+	if p.Name == "mcp" {
+		// M2-10：MCP 工具默认非只读（other/L2 人工）；只有显式声明在白名单里的才赋予 read。
+		if r.mcpToolReadonly(fixed) {
+			res.ToolKind = "read"
+		} else {
+			res.ToolKind = "other"
+		}
+	}
 	return res
 }
 
@@ -510,13 +599,40 @@ func parseMCP(req agent.PermissionRequest, _ string) ParseResult {
 			return ParseResult{OK: false, Reason: "mcp raw input invalid JSON"}
 		}
 	}
-	name := strings.TrimSpace(req.ToolTitle)
-	if name == "" {
-		name = agent.ToolRecipeFromRawInput(req.RawInput)
-	}
+	// M2-10：保留 server/tool 身份（不再只取末段工具名），并附目标路径供审批卡/策略使用。
 	var resources []string
+	seen := map[string]struct{}{}
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return
+		}
+		if _, dup := seen[s]; dup {
+			return
+		}
+		seen[s] = struct{}{}
+		resources = append(resources, s)
+	}
+	name := strings.TrimSpace(req.ToolTitle)
 	if name != "" {
-		resources = []string{name}
+		add(name)
+	}
+	if id, ok := agent.ResolveMCPToolIdentity(req.ToolTitle, req.RawInput); ok {
+		add(id.Raw)
+		add(id.Server)
+		add(id.Tool)
+	} else {
+		id := agent.ParseToolIdentity(req.ToolTitle)
+		add(id.Server)
+		add(id.Tool)
+	}
+	if name == "" {
+		if r := agent.ToolRecipeFromRawInput(req.RawInput); r != "" {
+			add(r)
+		}
+	}
+	if target := agent.MCPToolTargetFromRawInput(req.RawInput); target != "" {
+		add(target)
 	}
 	return ParseResult{CanonicalOp: OpMCPCall, Resources: resources, OK: true}
 }
