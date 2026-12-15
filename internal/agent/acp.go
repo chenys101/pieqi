@@ -650,8 +650,8 @@ func (a *ACPAgent) startInternal(ctx context.Context) error {
 		// 用户报"发图没反应"时，第一件事就是分清"agent 说它不收图"与"我们没发出去"。
 		zap.Bool("prompt_image", agentSupportsImagePrompt(a.agentCaps)))
 
-	// Cursor：authMethods 非空时调 Authenticate；失败用固定文案，任务应 failed 而非挂起。
-	// 独立预算（InitTimeout），不与 initialize 共用 —— 见上面 cancelInit 处的说明。
+	// M2-3：按 initialize.authMethods 通用 authenticate（Cursor 保持原行为）；
+	// 失败应 failed 任务而非挂起。独立预算（InitTimeout），不与 initialize 共用 —— 见上面 cancelInit 处的说明。
 	authCtx, cancelAuth := context.WithTimeout(ctx, a.cfg.InitTimeout)
 	defer cancelAuth()
 	if err := a.authenticateAfterInit(authCtx, initResp); err != nil {
