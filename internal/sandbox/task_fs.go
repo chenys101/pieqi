@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -234,6 +235,73 @@ func (tf *TaskFilesystem) Rename(ctx context.Context, src, dst string) error {
 		return rej
 	}
 	return nil
+}
+
+// DeleteTree 递归删除目录树：逐项经 TaskFilesystem.Delete 走 Filesystem Service 同句柄校验，
+// 不跟随 reparse/symlink（遇 reparse 直接 fail-closed）；最后删除根目录。
+// 用于沙箱任务上下文清理 worktree（M2-9f），替代裸 os.RemoveAll。
+func (tf *TaskFilesystem) DeleteTree(ctx context.Context, target string) error {
+	if _, rej := tf.requestFor(target, OperationDelete); rej != nil {
+		return rej
+	}
+	res, rej := tf.resolve(target, OperationDelete)
+	if rej != nil {
+		return rej
+	}
+	root := res.AbsolutePath
+	info, err := os.Lstat(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return rejectionForTaskFS(FsCodeNotFound, target, OperationDelete, "target does not exist")
+		}
+		code := ReasonCode(err)
+		if code == "" {
+			code = FsCodeIOError
+		}
+		return rejectionForTaskFS(code, target, OperationDelete, "lstat target failed: "+err.Error())
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return rejectionForTaskFS(FsCodeReparseNotFollowed, target, OperationDelete, "refusing to delete reparse point tree")
+	}
+	if !info.IsDir() {
+		return tf.Delete(ctx, target)
+	}
+	return tf.deleteTreeDir(ctx, root)
+}
+
+func (tf *TaskFilesystem) deleteTreeDir(ctx context.Context, dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		code := ReasonCode(err)
+		if code == "" {
+			code = FsCodeIOError
+		}
+		return rejectionForTaskFS(code, dir, OperationDelete, "read directory failed: "+err.Error())
+	}
+	for _, entry := range entries {
+		child := filepath.Join(dir, entry.Name())
+		info, lerr := os.Lstat(child)
+		if lerr != nil {
+			code := ReasonCode(lerr)
+			if code == "" {
+				code = FsCodeIOError
+			}
+			return rejectionForTaskFS(code, child, OperationDelete, "lstat child failed: "+lerr.Error())
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return rejectionForTaskFS(FsCodeReparseNotFollowed, child, OperationDelete, "refusing to follow reparse point during tree delete")
+		}
+		if info.IsDir() {
+			if err := tf.deleteTreeDir(ctx, child); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := tf.Delete(ctx, child); err != nil {
+			return err
+		}
+	}
+	return tf.Delete(ctx, dir)
 }
 
 // FsRejectionCode 提取错误中的结构化拒绝码（兼容 ReasonError）。

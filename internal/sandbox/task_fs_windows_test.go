@@ -72,6 +72,46 @@ func TestTaskFilesystem_WindowsRealServiceWriteEnsureDirDelete(t *testing.T) {
 	}
 }
 
+func TestTaskFilesystem_WindowsRealServiceDeleteTree(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	work := filepath.Join(base, "work")
+	outside := filepath.Join(base, "outside")
+	tree := filepath.Join(work, "tree")
+	if err := os.MkdirAll(filepath.Join(tree, "sub", "deep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tree, "a.txt"), []byte("a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tree, "sub", "deep", "b.txt"), []byte("b"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(outside, "keep.txt")
+	if err := os.WriteFile(outsideFile, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// taskFSPlan only grants work; outside must remain untouched.
+	tf := NewTaskFilesystem(TaskFilesystemOptions{
+		Service: NewFilesystemService(), Plan: taskFSPlan(work), TaskID: "t1", Attempt: 1,
+	})
+	if err := tf.DeleteTree(ctx, tree); err != nil {
+		t.Fatalf("DeleteTree: %v", err)
+	}
+	if _, err := os.Stat(tree); !os.IsNotExist(err) {
+		t.Fatalf("tree still exists after DeleteTree: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(work, "sub")); !os.IsNotExist(err) {
+		t.Fatalf("sub still exists: %v", err)
+	}
+	if _, err := os.Stat(outsideFile); err != nil {
+		t.Fatalf("outside file removed: %v", err)
+	}
+}
+
 func TestFilesystemService_PutFileAndEnsureDirRequestValidation(t *testing.T) {
 	base, work, _, plan, svc := setupFSWindows(t)
 	ctx := context.Background()

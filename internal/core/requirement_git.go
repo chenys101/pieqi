@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"pieqi/internal/model"
+	"pieqi/internal/sandbox"
 )
 
 const gitProbeTimeout = 10 * time.Second
@@ -315,6 +316,21 @@ func firstNonEmptyLine(s string) string {
 // 任一不成立就跳过并写原因 —— 回收是清理，不是清理「看不顺眼的东西」。
 // dryRun=true 只出清单，不动物理文件（界面默认走这一档）。
 func ReapRequirementWorktrees(ctx context.Context, repoPath string, tasks []*model.Task, integrationBranch string, dryRun bool) *model.RequirementCleanupResult {
+	return reapRequirementWorktrees(ctx, repoPath, tasks, integrationBranch, dryRun, nil)
+}
+
+// ReapRequirementWorktreesWithFS 带沙箱任务 Filesystem Service provider 的回收入口（M2-9f）。
+// 非沙箱任务仍走原 git worktree remove / os.RemoveAll 行为；沙箱任务删除 worktree 必须
+// 经 TaskFilesystem.DeleteTree（Filesystem Service 同句柄校验），缺 provider/越界 fail-closed。
+func ReapRequirementWorktreesWithFS(ctx context.Context, repoPath string, tasks []*model.Task, integrationBranch string, dryRun bool, provider func(task *model.Task) *sandbox.TaskFilesystem) *model.RequirementCleanupResult {
+	var p sandboxFSProvider
+	if provider != nil {
+		p = sandboxFSProvider(provider)
+	}
+	return reapRequirementWorktrees(ctx, repoPath, tasks, integrationBranch, dryRun, p)
+}
+
+func reapRequirementWorktrees(ctx context.Context, repoPath string, tasks []*model.Task, integrationBranch string, dryRun bool, provider sandboxFSProvider) *model.RequirementCleanupResult {
 	repoPath = strings.TrimSpace(repoPath)
 	branch := strings.TrimSpace(integrationBranch)
 	res := &model.RequirementCleanupResult{DryRun: dryRun, Integration: branch}
@@ -418,13 +434,31 @@ func ReapRequirementWorktrees(ctx context.Context, repoPath string, tasks []*mod
 		freed := int64(0)
 		if wt != "" && dirExists(wt) {
 			freed = dirSize(wt)
+			var sandboxFS *sandbox.TaskFilesystem
+			if t.IsSandbox() {
+				sandboxFS = sandboxTaskFilesystem(provider, t)
+				if sandboxFS == nil {
+					item.Action, item.Reason = "skipped", "沙箱任务缺少 Filesystem Service（fail-closed）"
+					res.Items = append(res.Items, item)
+					res.Skipped++
+					continue
+				}
+			}
 			out, err := runGit(ctx, root, "worktree", "remove", "--force", wt)
 			if err != nil {
 				// 内含 .gocache/.gotmp 时 git 会拒绝；登记可以先 prune，
 				// 目录由我们删（已确认干净且限定在 .worktrees/）。
 				_ = out
 				_, _ = runGit(ctx, root, "worktree", "prune")
-				if rerr := os.RemoveAll(wt); rerr != nil {
+				var rerr error
+				if sandboxFS != nil {
+					// M2-9f：沙箱任务上下文经 TaskFilesystem.DeleteTree / Filesystem Service 删除，
+					// 不回退裸 os.RemoveAll；缺服务/越界/被拒即 fail-closed。
+					rerr = sandboxFS.DeleteTree(ctx, wt)
+				} else {
+					rerr = os.RemoveAll(wt)
+				}
+				if rerr != nil {
 					item.Action, item.Reason = "skipped", "删除目录失败："+rerr.Error()
 					res.Items = append(res.Items, item)
 					res.Skipped++

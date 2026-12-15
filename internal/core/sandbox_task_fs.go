@@ -52,3 +52,18 @@ func (tr *TaskRunner) SetSandboxFilesystemProvider(fn func(task *model.Task) *sa
 	}
 	tr.sandboxFS = sandboxFSProvider(fn)
 }
+
+// SetSandboxFilesystemProvider 为 RequirementStore 注入沙箱任务 Filesystem Service 提供者（M2-9f）。
+// nil = 含沙箱任务的需求 worktree 管理面写 fail-closed；非沙箱需求不受影响。
+func (s *RequirementStore) SetSandboxFilesystemProvider(fn func(task *model.Task) *sandbox.TaskFilesystem) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if fn == nil {
+		s.sandboxFS = nil
+		return
+	}
+	s.sandboxFS = sandboxFSProvider(fn)
+}
