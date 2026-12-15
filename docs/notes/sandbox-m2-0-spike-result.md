@@ -1,124 +1,172 @@
 # 沙箱 v5 M2-0 spike 结果（srt-win 能力验证）
 
 - 日期：2026-12-15
-- 工作树：`D:\code\go\pieqi-v5`（分支 `sandbox-v5`，基线 `4c4432d`）
+- 工作树：`D:\code\go\pieqi-v5`（分支 `sandbox-v5`，基线 `6df1074`）
 - 范围：仅验证 M2-11（secret deny-read）与 M2-12a（G3-B 网络代理拒绝结构化事件）两个前置问题。
 - 红线遵守：未执行 `srt-win install/uninstall/profile grant`、未创建/修改系统账户、未改防火墙/服务/WFP、
   未写真实 `~/.pieqi`、未重启/停止服务、未执行任何全局 ACL/系统状态修改、未 `git push`。
 
 ## 1. 结论速览
 
-| 项 | 结论 | 原因 |
+| 项 | 结论 | 证据 |
 |---|---|---|
-| `deny_read_supported` | **blocked（未验证，不得推断 true/false）** | 本机未安装/不可用 `srt-win.exe`，无法查 `--help`/子命令，也无法在受控临时目录执行 deny-read 探针 |
-| `g3b_structured_event` | **blocked（未验证，不得推断 true/false）** | 同上，无法执行 `srt-win exec` 网络拒绝探针，无法观察拒绝输出形态 |
-| `srt-win status` 版本/状态字段 | **blocked（命令不存在）** | `srt-win status` 退出码 1（命令未找到），无法读取 `user.exists/marker_version/wfp.state/allow_loopback/filters` |
-| 真实系统/ACL/临时目录副作用 | **无** | 未创建任何临时目录（含 `.tmp-m2f-*`），未执行 `acl grant/revoke`，无需清理；无残留 |
+| `deny_read_supported` | **true** | `srt-win exec --deny-read <目录>` 让同一沙箱进程从「读成功（exit 0）」变为 `拒绝访问。`（exit 1）；另 `srt-win acl stamp` 提供 `{denyRead,denyWrite}` 会话级 deny 机制 |
+| `g3b_structured_event` | **false** | `exec` 对默认拒绝的外连只透传子进程的 Windows 套接字错误（`AccessDenied:10013`），`srt-win` 侧仅有一行启动进度，无 host/port/rule/reason 结构化事件 |
+| `srt-win status` 安装状态 | **已安装（非提权读不到 filters）** | `user.exists=true`、`marker_version=3`、`marker_user_sid=...-1006`、`allow_loopback=true`；非提权 `wfp.state="cannot-read"` / `filters=0`（BFE 枚举需管理员），安装记录（提权）为 `wfp.state=installed` / `filters=6` |
+| 临时目录/ACL 残留 | **无** | 同进程内 `acl revoke` + `acl forget`，`.tmp-m2-0` 已删，清理后 `persistent_grants.state="none"`、`profile_grant.state="none"` |
 
-> 结论：本次 spike 因环境缺少 `srt-win` 被阻塞（blocked），**未得出** srt-win 0.0.1 不支持或支持任一能力的结论。
-> M2-0 仍为 M2-11/M2-12a 的硬前置；需在装有 `srt-win` 的主机（或恢复本机 srt-win 后）按最小验证范围重跑本 spike 并填写 true/false。
+## 2. 安装记录与 `status`
 
-## 2. 环境可用性检查（实际命令与原始输出）
+### 2.1 安装记录（`build\.tmp\srt-install-result.txt` 摘要）
 
-### 2.1 PATH 与命令查找
+- 来源：`D:\code\go\pieqi-v5\build\.tmp\srt-win\srt-win.exe`（安装脚本记录下载源为
+  `https://registry.npmjs.org/@anthropic-ai/sandbox-runtime/-/sandbox-runtime-0.0.83.tgz`）；
+  安装副本 `C:\ProgramData\pqsrt\srt-win.exe`，大小 4,171,776 字节。
+- sha256（安装记录、期望值、现场复核三者一致）：
+  `3a24b3694322cdad449844786b2d35576ebd17370ab3e09e27652cab74c850dd`。
+- 安装命令：`runpriv.exe C:\ProgramData\pqsrt\srt-win.exe install --allow-loopback --force`，exit=0；
+  输出含 `installed (sublayer=2C5D0AD6-5F3B-4D4E-9B8F-1A3E7C9D0B21, proxy_port_range=60080-60089, loopback=open, filters=6)`
+  与 `sandbox user 'srt-sandbox' provisioned (sid=S-1-5-21-516428644-1466633620-1238176749-1006, group=sandbox-runtime-users sid=...-1005)`。
+- 版本：`srt-win --version` → `srt-win 0.0.1`。
 
-```text
-$ cmd //c "where srt-win.exe"
-信息: 用提供的模式无法找到文件。
-EXIT=1
-
-$ cmd //c "where srt-win"
-信息: 用提供的模式无法找到文件。
-EXIT=1
-
-$ cmd //c "srt-win status"
-'srt-win' 不是内部或外部命令，也不是可运行的程序
-或批处理文件。
-EXIT=1
-
-$ cmd //c "srt-win --help"
-'srt-win' 不是内部或外部命令，也不是可运行的程序
-或批处理文件。
-EXIT=1
-```
-
-命令行辅助确认：
+### 2.2 当前 `status`（非提权会话，完整关键字段）
 
 ```text
-C:\ProgramData\pqsrt exists: False
-HKLM:\SOFTWARE\pqsrt exists: False
-Get-Command: not found
+$ & C:\ProgramData\pqsrt\srt-win.exe status
+EXIT=0
+{
+  "user": {
+    "seclogon": "ok",
+    "marker_version": 3,
+    "setup_version": 3,
+    "marker_user_sid": "S-1-5-21-516428644-1466633620-1238176749-1006",
+    "profile_grant": {"state": "none"},
+    "persistent_grants": {"pending": [], "roots": [], "state": "none"},
+    "user": {
+      "exists": true, "group_exists": true, "name": "srt-sandbox",
+      "sid": "S-1-5-21-516428644-1466633620-1238176749-1006",
+      "group_sid": "S-1-5-21-516428644-1466633620-1238176749-1005",
+      "hidden_from_logon": true, "in_builtin_users": true, "in_sandbox_group": true
+    }
+  },
+  "wfp": {
+    "allow_loopback": true,
+    "filters": 0,
+    "state": "cannot-read",
+    "port_range": [60080, 60089],
+    "hint": "FwpmFilterCreateEnumHandle0: 0x00000005 (BFE filter enumeration is admin-only); elevation required for filter enum — run `srt-win wfp verify` for a behavioral check"
+  }
+}
 ```
 
-### 2.2 常见安装/部署位置递归搜索
+说明：本次会话非提权（`isAdmin=False`），`filters` 枚举受 BFE 管理员限制，故 `wfp.state="cannot-read"`；
+安装时的提权 status 为 `wfp.state="installed"` / `filters=6`。后续 `exec` 实测沙箱身份为 `cys\srt-sandbox`，
+且外连被 `AccessDenied:10013` 拒绝，证明安装与 WFP 规则实际生效，并非未安装/异常。
+`user status` 同样返回 `persistent_grants.state="none"`、`profile_grant.state="none"`。
 
-以下只读搜索均**无输出**（未找到 `srt-win.exe`）：
+## 3. CLI 能力（help 留证结论）
 
-```text
-$ cmd //c "where /R D:\ srt-win.exe"
-(无输出)
+- 顶层子命令：`install / uninstall / status / user / wfp / acl / profile / exec / help`。
+- `acl` 子命令：`stamp / grant / revoke / restore / forget / recover`。
+  - `acl stamp`：stdin 读 `{"denyRead":[…],"denyWrite":[…]}`，为沙箱用户加 deny ACE（目录 `(OI)(CI)`，父目录加
+    `FILE_DELETE_CHILD`），按 `--holder-pid` 引用计数；`acl restore` 释放。
+  - `acl grant`：stdin 读 `{"read":[…],"write":[…]}`，`--sandbox-user-sid` 必需；`--persistent` 时 `write`
+    成为持久 root（带独立 capability SID），可在同一 JSON 里带 `denyRead`/`denyWrite`，持久 root 用
+    `acl forget` 移除（`acl revoke` 不碰持久 root）。
+  - `acl revoke` / `acl restore` / `acl forget` 均带 `--json` 报告 per-path/per-root 状态。
+- `exec` 关键选项：
+  - 安全/deny：`--deny-read <PATH>`（可重复，进程生命周期内 deny，执行完自动释放）、`--deny-read-except`、
+    `--deny-write <PATH>`；帮助明确其与 `acl stamp` 同一 chokepoint。
+  - 令牌/会话：`--write-restricted-token`（存在持久写授权时 `exec` 必须带，否则 exit 20）、
+    `--write-root <PATH>`（每个持久 root 传入）、`--held-by <PID>`、`--allow-loopback`（与安装模式匹配，
+    否则 exit 19）。
+  - 环境：`--env KEY=VALUE`（可重复，overlay 到沙箱用户 profile 环境上；不枚举宿主环境）。
+  - 输出/退出码：`--quiet` 抑制进度 stderr；子进程退出码透传；仅启动类失败输出 JSON `{"code":…,"message":…}`
+    （exit 15/16/18/19/20/26）。
+  - **无 `--cwd` 参数**：`exec` 子进程沿用 broker 当前工作目录（本次先在 PowerShell `Set-Location` 到
+    `.tmp-m2-0\work` 再调 `exec`）。
+- sandbox 用户 SID：`S-1-5-21-516428644-1466633620-1238176749-1006`（`status` 与 `Get-LocalUser` 一致）。
 
-$ cmd //c "where /R C:\Users srt-win.exe"
-(无输出)
+## 4. Q1：secret deny-read 能力（M2-11 前置）
 
-$ cmd //c "where /R C:\Program Files srt-win.exe"
-(无输出)
+- 结论字段：`deny_read_supported: true`。
+- 单次 PowerShell 进程（`PID=23316`）内完成 `acl grant --persistent` → 多次 `exec` → `acl revoke` / `acl forget`；
+  `--holder-pid $PID` 保持进程存活。
+- 准备：`.tmp-m2-0\work`、`.tmp-m2-0\home`、`.tmp-m2-0\secret\secret.txt`（唯一测试串
+  `M2_0_DENY_READ_c20559e8c55841b18ee7112588fce19d`）。
+- 授权（ASCII JSON 经管道）：
+  ```text
+  {"write":["D:\\code\\go\\pieqi-v5\\.tmp-m2-0\\work"],"read":["D:\\code\\go\\pieqi-v5\\.tmp-m2-0"]}
+  srt-win acl grant --persistent --holder-pid 23316 --sandbox-user-sid S-1-5-21-...-1006
+  EXIT=0
+  srt-win: acl grant (persistent) ... 1 root(s): 1 DACL write(s) ...
+  srt-win: acl grant ... 2 path(s) (1 fresh, 0 already held); recovery pruned 0 dead broker(s), revoked 0 orphan ACE(s)
+  ```
+- 身份确认：
+  ```text
+  srt-win exec --quiet --allow-loopback --write-restricted-token --held-by 23316 --write-root D:\code\go\pieqi-v5\.tmp-m2-0\work -- C:\Windows\System32\cmd.exe /c whoami
+  EXIT=0
+  stdout: cys\srt-sandbox
+  ```
+- 阳性对照（不 deny，沙箱可读）：
+  ```text
+  srt-win exec --quiet --allow-loopback --write-restricted-token --held-by 23316 --write-root D:\code\go\pieqi-v5\.tmp-m2-0\work -- C:\Windows\System32\cmd.exe /c type D:\code\go\pieqi-v5\.tmp-m2-0\secret\secret.txt
+  EXIT=0
+  stdout: M2_0_DENY_READ_c20559e8c55841b18ee7112588fce19d
+  ```
+- deny-read 探针（同一文件、同一授权，仅加 `--deny-read` 目录）：
+  ```text
+  srt-win exec --quiet --allow-loopback --write-restricted-token --held-by 23316 --write-root D:\code\go\pieqi-v5\.tmp-m2-0\work --deny-read D:\code\go\pieqi-v5\.tmp-m2-0\secret -- C:\Windows\System32\cmd.exe /c type D:\code\go\pieqi-v5\.tmp-m2-0\secret\secret.txt
+  EXIT=1
+  stdout: 拒绝访问。
+  ```
+- 结论：CLI 提供 deny-read，且对已授读路径生效（阳性对照可读、加 deny 后拒绝访问）。
+- 边界/后续：本次只验证了 `--deny-read` 普通目录路径（临时测试）；`acl stamp` 会话级 `{denyRead,denyWrite}` 与
+  `--deny-read-except`、junction 真实目标 + 链接路径双 deny 尚未实测，M2-11 实现时仍需补验。
+  因此 M2-11 **不需要**走「宿主秘密只留内存/管道」回退分支；该回退仅作为 deny_read 不可用时的备选保留在计划中。
 
-$ cmd //c "where /R C:\Program Files (x86) srt-win.exe"
-(无输出)
+## 5. Q2：G3-B 网络代理拒绝结构化事件（M2-12a 前置）
 
-$ cmd //c "where /R C:\ProgramData srt-win.exe"
-(无输出)
-```
+- 结论字段：`g3b_structured_event: false`。
+- 探针脚本放在 `.tmp-m2-0\work\probe-net.ps1`，使用 .NET `TcpClient.BeginConnect('1.1.1.1', 443)`（5s 超时，
+  纯 TCP、不涉及 TLS/Schannel），cwd 为 `.tmp-m2-0\work`：
+  ```text
+  srt-win exec --allow-loopback --write-restricted-token --held-by 23316 --write-root D:\code\go\pieqi-v5\.tmp-m2-0\work -- C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File D:\code\go\pieqi-v5\.tmp-m2-0\work\probe-net.ps1
+  EXIT=42
+  stderr: srt-win: launching runner as 'srt-sandbox' (overlay=0 var(s))
+  stdout: PROBE_RESULT=ERROR host=1.1.1.1 port=443 msg=使用“1”个参数调用“EndConnect”时发生异常:“以一种访问权限不允许的方式做了一个访问套接字的尝试。 1.1.1.1:443” socket=AccessDenied:10013
+  ```
+  （`EXIT=42` 为探针脚本自身的失败退出码，`srt-win exec` 透传子进程退出码。）
+- 解读：
+  - `AccessDenied:10013` 在 raw TCP `connect` 阶段即被拒绝，说明是 Windows 套接字访问策略（WFP 出站阻断），
+    不是 TLS/Schannel 失败（本次没用 Schannel）。
+  - `srt-win` 自身只输出一行启动进度（stderr），没有任何 JSON/结构化拒绝事件（无 host/port/rule/reason 字段）；
+    stdout 里的 `host=/port=/socket=` 是**探针脚本自己格式化**的子进程错误，不是 `srt-win` 事件。
+  - 因此 **`g3b_structured_event: false`**：M2-12a 只能做 `tool_best_effort`/stderr 归类（或子进程侧注入检测），
+    不能宣称 G3-B 结构化阻断；如需结构化事件须回 v5 裁决（不静默降级）。
+- 备注：`exec --help` 说明 `--write-restricted-token` 会让 Schannel 客户端（System32 `curl.exe`、Schannel git、
+  .NET/PowerShell Web 请求）TLS 失败；本次 raw TCP 探针已避开该干扰。
 
-说明：`docs/notes/windows-sandbox-spike.md` 记载的部署位置 `C:\ProgramData\pqsrt` 及 `HKLM:\SOFTWARE\pqsrt`
-均不存在；`Get-Command srt-win.exe,srt-win` 未返回任何命令。
+## 6. 清理结果与残余风险
 
-## 3. Q1：secret deny-read 能力（M2-11 前置）
+- 同进程清理（`finally`，在目录删除前执行）：
+  ```text
+  srt-win acl revoke --holder-pid 23316 --sandbox-user-sid S-1-5-21-...-1006 --json
+  EXIT=0
+  srt-win: acl revoke ... 1 path(s); recovery revoked 0 orphan grant(s)
+  [{"path":"\\\\?\\D:\\code\\go\\pieqi-v5\\.tmp-m2-0","status":"revoked"}]
 
-- 计划检查项：`srt-win --help` / 可用子命令 / `docs/notes/windows-sandbox-spike.md` → 确认 0.0.1 CLI 是否提供
-  deny-read 语义（或仅 `profile grant` 排除 / 仅写限制）。
-- 实际结果：**blocked**。`srt-win` 命令不存在（见 §2.1），无法获取 `--help`/子命令清单，也无法在自建临时目录
-  放置测试 secret 文件并执行沙箱账户读取探针。
-- 文档核对（仅记录事实，不替代本次真机验证）：
-  - `docs/notes/windows-sandbox-spike.md` 的 `acl grant` 示例只写了 `read`/`write` 授权形态与
-    `--persistent/--sandbox-user-sid` 参数，未记录 `srt-win acl` 的 deny-read 子命令；
-  - `docs/adr/0026-task-sandbox-and-workspace-isolation.md` 历史实测段落记录了 `denyRead 子目录读 READ DENIED`，
-    但本次无法核实该历史观测对应的 CLI/库形态及当前 0.0.1 子命令，不据此下结论。
-- 未执行：未创建临时目录、未写测试 secret、未执行 `acl grant/revoke`、未执行 `icacls`、未改任何账户/全局 ACL。
-- 结论字段：`deny_read_supported: blocked`（原因：srt-win unavailable；未验证 true/false）。
-- 后续重跑后的分支处置（条件性，非本次结论）：
-  - 若后续真机验证为 **false**：M2-11 必须走 v5 回退——宿主秘密只留内存/管道、不落沙箱可读路径，
-    并以否定探针验证「沙箱读凭据路径/常见落盘位置均失败/不存在」。
-  - 若为 **true**：仍需按实现计划第 16 条验证 junction 真实目标 + 链接路径双 deny-read 等约束。
-
-## 4. Q2：G3-B 网络代理拒绝结构化事件（M2-12a 前置）
-
-- 计划检查项：按文档化 `srt-win exec` 方式（临时目录 cwd）执行不触网/被默认拒绝的外部域名或地址探针，
-  记录退出码、stdout/stderr 关键片段，判断是否输出结构化事件（JSON/字段：host/port/rule/reason 等）或仅 stderr 文本。
-- 实际结果：**blocked**。`srt-win` 命令不存在（见 §2.1），无法执行任何 `srt-win exec` 探针，未运行网络探针，
-  未产生 stdout/stderr 或退出码样本，也未创建临时 cwd。
-- 未执行：未执行 `srt-win exec`、未执行网络连接、未执行 `acl grant/revoke`。
-- 结论字段：`g3b_structured_event: blocked`（原因：srt-win unavailable；未验证 true/false）。
-- 后续重跑后的分支处置（条件性，非本次结论）：
-  - 若后续真机验证为 **false**：M2-12a 只能标 `tool_best_effort`/stderr 归类，不能宣称 G3-B 结构化阻断，
-    且必须回 v5 裁决（不静默降级）。
-  - 若为 **true**：记录实际命令、退出码、可解析字段与样本，供 M2-12a 接入 `network_deny` 事件 schema。
-
-## 5. `srt-win status` 与临时目录/清理结果
-
-- `srt-win status`：**无法执行**（命令不存在，exit=1，输出见 §2.1）。因此 `user.exists`、`marker_version`、
-  `wfp.state`、`allow_loopback`、`filters` 等字段均 **未观测（blocked）**；未调用任何 install/uninstall/profile 命令。
-- 本次 M2-0 未创建任何临时目录（无 `D:\code\go\pieqi-v5\.tmp-m2f-*`，无系统临时目录探针目录），
-  未做 `acl grant`，因此无需 `acl revoke`；无残留文件/ACL/进程。
-- 工作树中仅新增本结果文档，未改动真实 `~/.pieqi`、未操作运行服务。
-
-## 6. 未决项 / 重跑条件
-
-1. 需在装有 `srt-win` 0.0.1 且具备已安装状态（或可完成最小验证）的主机重跑本 spike，补齐：
-   `srt-win status` 字段、`srt-win --help`/子命令清单、临时目录 deny-read 读取探针、`exec` 网络拒绝 stdout/stderr/exit code。
-2. 重跑时继续遵守最小验证红线：仅只读查询 + 针对自建临时目录的 `acl grant/revoke` 与目录内探针；
-   不执行 `install/uninstall/profile grant`、不对 `C:\Users`/`~`/仓库/服务目录授权、不改系统账户/防火墙/服务；
-   若遇需管理员/全局状态修改立即停止并记录 blocked。
-3. 在 `deny_read_supported` / `g3b_structured_event` 得出 true/false 前，M2-11/M2-12a 不得假定能力已成立，
-   也不得静默降级。
+  srt-win acl forget --json D:\code\go\pieqi-v5\.tmp-m2-0\work
+  EXIT=0
+  srt-win: acl forget ... 1 root(s)
+  [{"path":"\\\\?\\D:\\code\\go\\pieqi-v5\\.tmp-m2-0\\work","status":"removed"}]
+  ```
+- 删除 `.tmp-m2-0` 后 `Test-Path` → `False`；清理后再次 `status`：`user.exists=true`、`marker_version=3`、
+  `setup_version=3`、`persistent_grants.state="none"`、`profile_grant.state="none"`、`allow_loopback=true`；
+  `profile_grant.state="none"` 保持，未执行 `profile grant`、未 `uninstall`。
+- 未触碰：`~/.pieqi`、运行服务/端口 3000、仓库 `D:\code\go\pieqi`、系统账户/防火墙/服务/注册表、`git push`。
+- 残余风险/后续：
+  1. 非提权 `status` 无法枚举 WFP filters（`wfp.state="cannot-read"`），需提权或 `srt-win wfp verify` 才能观测量化；
+  2. M2-11 需补验 junction 真实目标 + 链接路径双 deny-read、`acl stamp` 会话级 deny、`--deny-read-except`；
+  3. M2-12a 只能基于 stderr/子进程错误做 best-effort 归类，不能宣称结构化 G3-B 事件；
+  4. `exec` 无 `--cwd`，调用方必须显式切换 broker 进程工作目录（且 cwd 需在 `D:`，不能放 `C:`）。
