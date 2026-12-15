@@ -195,6 +195,7 @@ type settledPerm struct {
 // permPending 一个待审批请求的本地状态。
 type permPending struct {
 	reqID     string
+	req       agent.PermissionRequest  // 原始/已分类请求快照（M1-4 decision 事件发射用）
 	toolTitle string                   // 工具名（展示卡标题），排队提升时复用
 	toolKind  string                   // ACP ToolKind，排队提升时复用（决定 risk，见 RiskOfKind）
 	recipes   []string                 // 从 RawInput 抽出的 shell 配方（可空）
@@ -328,10 +329,12 @@ func (pw *PermissionWire) Abandon(reqID string) {
 		}
 	}
 	wasDisplayed := pw.displayed == reqID
+	entryReq := entry.req
 	if wasDisplayed {
 		// 假装仍是 displayed，让 advance 提升队列或回 running（与 timeout/Resolve 同路径）。
 		pw.rememberSettledLocked(reqID, entry.toolTitle, entry.toolKind, entry.recipes, PermResolveDenied, false)
 		pw.mu.Unlock()
+		pw.emitDecisionForReq(entryReq, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "abandoned")
 		pw.logger.Info("approval abandoned (permission RPC ended without settle)",
 			zap.String("task", pw.taskID),
 			zap.String("req", reqID),
@@ -344,6 +347,7 @@ func (pw *PermissionWire) Abandon(reqID string) {
 	}
 	pw.rememberSettledLocked(reqID, entry.toolTitle, entry.toolKind, entry.recipes, PermResolveDenied, false)
 	pw.mu.Unlock()
+	pw.emitDecisionForReq(entryReq, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "abandoned")
 
 	pw.logger.Info("approval abandoned (permission RPC ended without settle)",
 		zap.String("task", pw.taskID),
@@ -459,35 +463,47 @@ func (pw *PermissionWire) onPermissionRequest(req agent.PermissionRequest) {
 		}
 		req = sandbox.DefaultResolver().Apply(req, agentType)
 	}
-	if v, reason := (sandbox.ForbiddenPolicy{}).Evaluate(req); v == sandbox.Forbidden {
+	// M1-4：每次工具调用必产 ToolInvocation（permission 路径兜底，toolcall wire 已有则补全）。
+	pw.emitInvocationForReq(req)
+	policyVerdict, policyReason := (sandbox.ForbiddenPolicy{}).Evaluate(req)
+	verdict := policyVerdict
+	reason := policyReason
+	forceManual := req.Unclassified
+	if policyVerdict != sandbox.Forbidden {
+		if sb != nil {
+			var task *model.Task
+			if pw.store != nil {
+				if t, ok := pw.store.Get(pw.taskID); ok {
+					task = t
+				}
+			}
+			verdict = sb.Check(task, req)
+			if verdict == sandbox.Forbidden {
+				reason = "sandbox_forbidden"
+			}
+		}
+	}
+	// M1-4：evaluation 与 decision 分离；forbidden 也先产 evaluation 再产 policy_deny decision。
+	pw.emitEvaluationForReq(req, verdict, reason)
+	if verdict == sandbox.Forbidden {
+		pw.emitDecisionForReq(req, model.PermissionDecisionPolicyDeny, model.DenialSourcePolicy, reason)
 		pw.rejectForbidden(req, reason)
 		return
 	}
-	forceManual := req.Unclassified
-	if sb != nil {
-		var task *model.Task
-		if pw.store != nil {
-			if t, ok := pw.store.Get(pw.taskID); ok {
-				task = t
-			}
-		}
-		verdict := sb.Check(task, req)
-		if verdict == sandbox.Forbidden {
-			pw.rejectForbidden(req, "sandbox_forbidden")
-			return
-		}
-		if verdict == sandbox.OutOfLease {
-			forceManual = true
-		}
+	if verdict == sandbox.OutOfLease {
+		forceManual = true
 	}
 	// 免审名单命中（如 edit/delete/move 等文件改动类）：直接自动放行——
 	// 不置 waiting_input、不弹卡、不推 IM、不启动超时，任务全程不中断。
 	// Unclassified / OutOfLease 强制人工（不得自动批准）。
 	if !forceManual && pw.tryAutoApprove(req) {
+		// 免审也产 decision，标 decision=auto。
+		pw.emitDecisionForReq(req, model.PermissionDecisionAuto, model.DenialSourcePolicy, "auto_approve")
 		return
 	}
 	// 超时冷却：同指纹在窗口内再来 → 直接 deny + settled，打断连锁弹卡。
 	if pw.denyIfTimeoutCooldown(req) {
+		pw.emitDecisionForReq(req, model.PermissionDecisionTimeoutDeny, model.DenialSourcePolicy, "timeout_cooldown")
 		return
 	}
 	pw.mu.Lock()
@@ -498,6 +514,7 @@ func (pw *PermissionWire) onPermissionRequest(req agent.PermissionRequest) {
 	}
 	entry := &permPending{
 		reqID:     req.ReqID,
+		req:       req,
 		toolTitle: req.ToolTitle,
 		toolKind:  req.ToolKind,
 		recipes:   recipesFromPermission(req),
@@ -526,6 +543,7 @@ func (pw *PermissionWire) onPermissionRequest(req agent.PermissionRequest) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = pw.adapter.Deny(ctx, req.ReqID)
 		cancel()
+		pw.emitDecisionForReq(req, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "task unavailable")
 	}
 }
 
@@ -1141,6 +1159,7 @@ func (pw *PermissionWire) resolveLocked(decisionID, choice string) (resolveResul
 	options := entry.options
 	toolKind := entry.toolKind
 	recipes := append([]string(nil), entry.recipes...)
+	reqSnap := entry.req
 	pw.mu.Unlock()
 
 	var adapterErr error
@@ -1156,6 +1175,7 @@ func (pw *PermissionWire) resolveLocked(decisionID, choice string) (resolveResul
 		optionID, ok := pickAllowOption(options)
 		if !ok {
 			pw.rememberSettled(decisionID, entry.toolTitle, entry.toolKind, recipes, PermResolveDenied, false)
+			pw.emitDecisionForReq(reqSnap, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "no allow option")
 			return resolveResult{reqID: decisionID, status: PermResolveDenied},
 				fmt.Errorf("no allow option to approve for decision %q", decisionID)
 		}
@@ -1198,11 +1218,17 @@ func (pw *PermissionWire) resolveLocked(decisionID, choice string) (resolveResul
 		// adapter 拒绝（请求已被另一路解决 / 会话已关）：按已结算处理，让重复点击
 		// 不再落到 no pending 上；结论取"未批准"，因为它确实没被放行。
 		pw.rememberSettled(decisionID, entry.toolTitle, entry.toolKind, recipes, PermResolveDenied, false)
+		pw.emitDecisionForReq(reqSnap, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "adapter error")
 		return resolveResult{reqID: decisionID, status: PermResolveDenied},
 			fmt.Errorf("adapter: %w", adapterErr)
 	}
 
 	pw.rememberSettled(decisionID, entry.toolTitle, entry.toolKind, recipes, status, false)
+	if status == PermResolveApproved {
+		pw.emitDecisionForReq(reqSnap, model.PermissionDecisionManualAllow, model.DenialSourcePolicy, "human approved")
+	} else {
+		pw.emitDecisionForReq(reqSnap, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "human denied")
+	}
 
 	pw.logger.Info("approval settled",
 		zap.String("task", pw.taskID),
@@ -1349,7 +1375,9 @@ func (pw *PermissionWire) handleTimeout(reqID string) {
 	shownAt := entry.shownAt
 	fpRecipes := append([]string(nil), entry.recipes...)
 	toolKind, summary := entry.toolKind, entry.summary
+	reqSnap := entry.req
 	pw.mu.Unlock()
+	pw.emitDecisionForReq(reqSnap, model.PermissionDecisionTimeoutDeny, model.DenialSourcePolicy, "decision timeout")
 
 	// ── 审批生命周期日志③（失败）：超时 ─────────────────────────────────────
 	// 这条是"卡片还在、点下去却没反应"的**直接前因**：超时把 pending 摘掉了，

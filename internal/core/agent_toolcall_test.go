@@ -68,8 +68,11 @@ func TestWireToolCall_NewAppendsToolUse(t *testing.T) {
 	}
 
 	tt, _ := store.Get(taskID)
-	if len(tt.Events) != 1 {
-		t.Fatalf("events len=%d, want 1: %+v", len(tt.Events), tt.Events)
+	if len(tt.Events) != 2 {
+		t.Fatalf("events len=%d, want 2 (tool_use + tool_invocation): %+v", len(tt.Events), tt.Events)
+	}
+	if tt.Events[1].Type != model.EventToolInvocation {
+		t.Fatalf("event[1] type=%q, want tool_invocation", tt.Events[1].Type)
 	}
 	ev := tt.Events[0]
 	if ev.Type != model.EventToolUse {
@@ -106,10 +109,10 @@ func TestWireToolCall_UpdateCompleted(t *testing.T) {
 	h.Flush() // 合并窗口（见 FlushToolCallWindow）
 
 	tt, _ := store.Get(taskID)
-	if len(tt.Events) != 2 {
-		t.Fatalf("events len=%d, want 2: %+v", len(tt.Events), tt.Events)
+	if len(tt.Events) != 3 {
+		t.Fatalf("events len=%d, want 3 (tool_use + tool_invocation + tool_result): %+v", len(tt.Events), tt.Events)
 	}
-	ev := tt.Events[1]
+	ev := tt.Events[2]
 	if ev.Type != model.EventToolResult {
 		t.Errorf("event type=%q, want tool_result", ev.Type)
 	}
@@ -123,8 +126,8 @@ func TestWireToolCall_UpdateCompleted(t *testing.T) {
 	if ev.ToolName != "Read" {
 		t.Errorf("ToolName=%q, want Read (looked up from tool_use)", ev.ToolName)
 	}
-	if ev.Seq != 2 {
-		t.Errorf("Seq=%d, want 2", ev.Seq)
+	if ev.Seq != 3 {
+		t.Errorf("Seq=%d, want 3", ev.Seq)
 	}
 	// Result 由 RawOutput 填充（转 string，行为与 Phase 1 一致）。
 	if ev.Result != `{"content":"hello"}` {
@@ -177,8 +180,8 @@ func TestWireToolCall_IntermediateStatusIgnored(t *testing.T) {
 	h.Flush() // 合并窗口（见 FlushToolCallWindow）
 
 	tt, _ := store.Get(taskID)
-	if len(tt.Events) != 1 {
-		t.Fatalf("events len=%d, want 1 (in_progress ignored): %+v", len(tt.Events), tt.Events)
+	if len(tt.Events) != 2 {
+		t.Fatalf("events len=%d, want 2 (tool_use + tool_invocation; in_progress ignored): %+v", len(tt.Events), tt.Events)
 	}
 	if tt.Events[0].Type != model.EventToolUse {
 		t.Errorf("event[0] type=%q, want tool_use", tt.Events[0].Type)
@@ -203,7 +206,7 @@ func TestWireToolCall_UnwireStopsCallback(t *testing.T) {
 	})
 
 	tt, _ := store.Get(taskID)
-	if len(tt.Events) != 1 || tt.Events[0].ToolUseID != "tc-5" {
+	if len(tt.Events) != 2 || tt.Events[0].ToolUseID != "tc-5" || tt.Events[1].ToolUseID != "tc-5" {
 		t.Fatalf("store changed after Unwire: %+v", tt.Events)
 	}
 }
@@ -345,23 +348,26 @@ func TestWireToolCall_BatchesIntoOnePersist(t *testing.T) {
 	h.Flush()
 
 	tt, _ := store.Get(taskID)
-	if len(tt.Events) != N*2 {
-		t.Fatalf("events=%d，want %d（每条工具调用 tool_use+tool_result 各一条，一条都不能丢）",
-			len(tt.Events), N*2)
+	if len(tt.Events) != N*3 {
+		t.Fatalf("events=%d，want %d（每条工具调用 tool_use+tool_invocation+tool_result 各一条，一条都不能丢）",
+			len(tt.Events), N*3)
 	}
-	// 顺序必须保持：tool_use 先于对应的 tool_result（lookupToolName 依赖这个顺序）。
+	// 顺序必须保持：tool_use → tool_invocation → tool_result（lookupToolName 依赖这个顺序）。
 	for i := 0; i < N; i++ {
-		use, res := tt.Events[i*2], tt.Events[i*2+1]
+		use, inv, res := tt.Events[i*3], tt.Events[i*3+1], tt.Events[i*3+2]
 		wantID := fmt.Sprintf("tc-batch-%d", i)
 		if use.Type != model.EventToolUse || use.ToolUseID != wantID {
-			t.Fatalf("events[%d]=%s/%s，want tool_use/%s", i*2, use.Type, use.ToolUseID, wantID)
+			t.Fatalf("events[%d]=%s/%s，want tool_use/%s", i*3, use.Type, use.ToolUseID, wantID)
+		}
+		if inv.Type != model.EventToolInvocation || inv.ToolUseID != wantID {
+			t.Fatalf("events[%d]=%s/%s，want tool_invocation/%s", i*3+1, inv.Type, inv.ToolUseID, wantID)
 		}
 		if res.Type != model.EventToolResult || res.ToolUseID != wantID {
-			t.Fatalf("events[%d]=%s/%s，want tool_result/%s", i*2+1, res.Type, res.ToolUseID, wantID)
+			t.Fatalf("events[%d]=%s/%s，want tool_result/%s", i*3+2, res.Type, res.ToolUseID, wantID)
 		}
 		// 批处理不能破坏"回查补全工具名"这条既有行为。
 		if res.ToolName != "Bash" {
-			t.Errorf("events[%d].ToolName=%q，want Bash", i*2+1, res.ToolName)
+			t.Errorf("events[%d].ToolName=%q，want Bash", i*3+2, res.ToolName)
 		}
 	}
 	// Seq 必须连续单调（前端按 Seq 增量渲染）。

@@ -15,13 +15,14 @@ import (
 // HookService 管理 PreToolUse hook 的待决策注册与阻塞等待。
 // M0-4：hook token create-only + pending 按 (taskID, decisionID) 隔离。
 type HookService struct {
-	mu        sync.Mutex
-	pending   map[pendingKey]*pendingDecision
-	tokens    map[string]hookTokenBinding
-	attempts  map[string]string
-	seen      map[string]struct{}
-	timeout   time.Duration
-	onPending func(taskID, toolUseID, toolName, summary string)
+	mu         sync.Mutex
+	pending    map[pendingKey]*pendingDecision
+	tokens     map[string]hookTokenBinding
+	attempts   map[string]string
+	seen       map[string]struct{}
+	timeout    time.Duration
+	onPending  func(taskID, toolUseID, toolName, summary string)
+	onDecision func(taskID, decisionID, toolName, decision, reason string)
 }
 
 type pendingKey struct {
@@ -68,6 +69,17 @@ func NewHookService(timeout time.Duration) *HookService {
 
 func (h *HookService) SetOnPending(fn func(taskID, toolUseID, toolName, summary string)) {
 	h.onPending = fn
+}
+
+// SetOnDecision 注册决策回调（M1-4 事件发射：allow/deny/timeout 都记 PermissionDecision）。
+func (h *HookService) SetOnDecision(fn func(taskID, decisionID, toolName, decision, reason string)) {
+	h.onDecision = fn
+}
+
+func (h *HookService) notifyDecision(taskID, decisionID, toolName, decision, reason string) {
+	if h.onDecision != nil {
+		h.onDecision(taskID, decisionID, toolName, decision, reason)
+	}
 }
 
 type HookPayload struct {
@@ -221,6 +233,7 @@ func (h *HookService) RegisterPending(p HookPayload) HookResult {
 	h.mu.Lock()
 	if _, exists := h.pending[key]; exists {
 		h.mu.Unlock()
+		h.notifyDecision(p.TaskID, decisionID, p.ToolName, "deny", "task already has a pending decision")
 		return HookResult{PermissionDecision: "deny", Reason: "task already has a pending decision"}
 	}
 	h.pending[key] = pd
@@ -236,8 +249,10 @@ func (h *HookService) RegisterPending(p HookPayload) HookResult {
 	select {
 	case choice := <-pd.choiceCh:
 		if choice == "approve" {
+			h.notifyDecision(p.TaskID, decisionID, p.ToolName, "allow", "user approved")
 			return HookResult{PermissionDecision: "allow", Reason: "user approved"}
 		}
+		h.notifyDecision(p.TaskID, decisionID, p.ToolName, "deny", "user denied")
 		return HookResult{PermissionDecision: "deny", Reason: "user denied"}
 	case <-timer.C:
 		h.mu.Lock()
@@ -245,6 +260,7 @@ func (h *HookService) RegisterPending(p HookPayload) HookResult {
 			delete(h.pending, key)
 		}
 		h.mu.Unlock()
+		h.notifyDecision(p.TaskID, decisionID, p.ToolName, "deny", "decision timeout")
 		return HookResult{PermissionDecision: "deny", Reason: "decision timeout"}
 	}
 }

@@ -21,6 +21,7 @@ import (
 	"pieqi/internal/agent"
 	"pieqi/internal/exechide"
 	"pieqi/internal/model"
+	"pieqi/internal/sandbox"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -227,6 +228,10 @@ func NewTaskRunner(logger *zap.Logger, store *TaskStore, wm *WorktreeManager, bu
 	if hooks != nil {
 		hooks.SetOnPending(func(taskID, toolUseID, toolName, summary string) {
 			tr.setWaitingInput(taskID, toolUseID, toolName, summary)
+			tr.emitHookPermissionPending(taskID, toolUseID, toolName)
+		})
+		hooks.SetOnDecision(func(taskID, decisionID, toolName, decision, reason string) {
+			tr.emitHookPermissionDecision(taskID, decisionID, toolName, decision, reason)
 		})
 	}
 	return tr
@@ -1949,6 +1954,12 @@ func (tr *TaskRunner) handleLine(taskID, line string, pending map[string]string)
 					tr.store.AppendEvent(t, model.TaskEvent{
 						Type: model.EventToolUse, ToolName: b.Name, ToolUseID: b.ID, Input: b.Input, At: time.Now(),
 					})
+					// M1-4：每次工具调用必产 ToolInvocation（print 路径）。
+					kind, readOnly := inferToolKindAndReadOnly("claude", b.Name, b.Input)
+					appendToolInvocationEvent(t, tr.store, model.ToolInvocationPayload{
+						ToolUseID: b.ID, ToolName: b.Name, ToolKind: kind, ReadOnly: readOnly,
+						DenialSource: model.DenialSourcePolicy,
+					})
 					_ = ApplyTodoToolAsPlan(t, b.Name, b.Input)
 				})
 			case "thinking":
@@ -2284,6 +2295,46 @@ func (tr *TaskRunner) notifyWaitingInput(t *model.Task) {
 func (tr *TaskRunner) appendOutput(taskID, text string) {
 	tr.transition(taskID, "", func(t *model.Task) {
 		t.Output = t.Output + text
+	})
+}
+
+// emitHookPermissionPending M1-4：print/hook 路径权限请求到达时产 ToolInvocation + Evaluation。
+func (tr *TaskRunner) emitHookPermissionPending(taskID, toolUseID, toolName string) {
+	if tr == nil || tr.store == nil || taskID == "" || toolUseID == "" {
+		return
+	}
+	kind, readOnly := inferToolKindAndReadOnly("claude", toolName, nil)
+	payload := model.ToolInvocationPayload{
+		ToolUseID: toolUseID, ReqID: toolUseID, ToolName: toolName, ToolKind: kind,
+		ReadOnly: readOnly, DenialSource: model.DenialSourcePolicy,
+	}
+	_, _ = tr.store.Update(taskID, func(t *model.Task) bool {
+		appendToolInvocationEvent(t, tr.store, payload)
+		appendPermissionEvaluationEvent(tr.store, t, model.PermissionEvaluationPayload{
+			ReqID: toolUseID, ToolUseID: toolUseID, ToolName: toolName, ToolKind: kind,
+			Verdict: sandbox.InLease.String(), Reason: "hook_request",
+			ReadOnly: readOnly, DenialSource: model.DenialSourcePolicy,
+		})
+		return true
+	})
+}
+
+// emitHookPermissionDecision M1-4：print/hook 路径最终决策（allow/deny/timeout）落 PermissionDecision。
+func (tr *TaskRunner) emitHookPermissionDecision(taskID, decisionID, toolName, decision, reason string) {
+	if tr == nil || tr.store == nil || taskID == "" || decisionID == "" {
+		return
+	}
+	kind, readOnly := inferToolKindAndReadOnly("claude", toolName, nil)
+	dec := model.PermissionDecisionManualAllow
+	if decision != "allow" {
+		dec = model.PermissionDecisionManualDeny
+	}
+	_, _ = tr.store.Update(taskID, func(t *model.Task) bool {
+		appendPermissionDecisionEvent(tr.store, t, model.PermissionDecisionPayload{
+			ReqID: decisionID, ToolUseID: decisionID, ToolName: toolName, ToolKind: kind,
+			Decision: dec, Source: model.DenialSourcePolicy, Reason: reason, ReadOnly: readOnly,
+		})
+		return true
 	})
 }
 

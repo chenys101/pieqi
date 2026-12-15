@@ -131,12 +131,12 @@ func (h *ToolCallHandle) SetResultTimeout(d time.Duration) {
 // 返回 *ToolCallHandle，调用方在任务结束/取消时 Unwire 拆卸（会先 Flush）。
 func WireToolCall(adapter agent.AgentAdapter, bus *EventBus, store *TaskStore, taskID string) *ToolCallHandle {
 	w := &toolCallWire{
-		bus:           bus,
-		store:         store,
-		taskID:        taskID,
-		flushWindow:   FlushToolCallWindow,
-		resultTimeout: DefaultToolResultTimeoutAfterApproval,
-		inFlight:      make(map[string]*inFlightTool),
+		bus:            bus,
+		store:          store,
+		taskID:         taskID,
+		flushWindow:    FlushToolCallWindow,
+		resultTimeout:  DefaultToolResultTimeoutAfterApproval,
+		inFlight:       make(map[string]*inFlightTool),
 		pendingApprove: make(map[string]struct{}),
 	}
 	adapter.OnToolCallUpdate(w.onUpdate)
@@ -322,6 +322,13 @@ func applyToolCallUpdate(store *TaskStore, sink imageSink, t *model.Task, info a
 		if len(info.Images) > 0 {
 			sink.warnDropped(t.ID, info, "merged into existing tool_use")
 		}
+		// M1-4：补全已有 tool_use 时也补全 ToolInvocation 的缺失字段（如 Kind/ReadOnly）。
+		raw := info.RawInput
+		name := info.Title
+		if name == "" {
+			name = lookupToolName(t.Events, info.ToolCallID)
+		}
+		appendToolInvocationEvent(t, store, toolInvocationFromToolCall("", info, name, raw))
 		return true
 	}
 	// 结果里的图片：落在 tool_result 事件上（见 attachToolImages 的说明）。
@@ -334,6 +341,12 @@ func applyToolCallUpdate(store *TaskStore, sink imageSink, t *model.Task, info a
 	}
 	store.AppendEvent(t, ev)
 	if ev.Type == model.EventToolUse {
+		// M1-4：每次工具调用必产 ToolInvocation（只读调用标 read_only，供前端不渲染审批卡）。
+		raw := info.RawInput
+		if len(raw) == 0 {
+			raw = ev.Input
+		}
+		appendToolInvocationEvent(t, store, toolInvocationFromToolCall("", info, ev.ToolName, raw))
 		_ = ApplyTodoToolAsPlan(t, ev.ToolName, ev.Input)
 	}
 	return true

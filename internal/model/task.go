@@ -123,7 +123,98 @@ const (
 	EventModelSwitch TaskEventType = "model_switch" // 会话内切换模型：Input 载 {from,to}，Text 放人读摘要
 	EventModeSwitch  TaskEventType = "mode_switch"  // 会话内切换模式：Input 载 {from,to}，Text 放人读摘要
 	EventPlan        TaskEventType = "plan"         // ACP Agent Plan：Input 载 PlanPayload（完整 entries 替换）
+
+	// ---- 沙箱 v5 M1-4 事件模型（追加，不改旧事件类型；旧前端忽略未知类型）----
+	// ToolInvocation 每次工具调用必产（含只读调用，ReadOnly 标记供前端不渲染成审批卡）。
+	EventToolInvocation TaskEventType = "tool_invocation"
+	// PermissionEvaluation 权限判定（Classify/Forbidden/LeaseCheck）结果，与 decision 分离。
+	EventPermissionEvaluation TaskEventType = "permission_evaluation"
+	// PermissionDecision 最终决策（auto/manual/policy/timeout），免审也产并标 decision=auto。
+	EventPermissionDecision TaskEventType = "permission_decision"
 )
+
+// DenialSource 拒绝/判定来源（沙箱 v5 冻结枚举）。
+//
+// tool_best_effort 是工具侧尽力而为的观测（例如 OS ACL 拒绝没有结构化事件时由工具推断），
+// 永不升级为权威 OS 事件；权威 OS 事件仅 windows_audit / network_proxy 等 OS 来源。
+type DenialSource string
+
+const (
+	DenialSourcePolicy         DenialSource = "policy"
+	DenialSourceNetworkProxy   DenialSource = "network_proxy"
+	DenialSourceWindowsAudit   DenialSource = "windows_audit"
+	DenialSourceToolBestEffort DenialSource = "tool_best_effort"
+)
+
+// IsAuthoritativeOS 报告该来源是否为权威 OS 事件；tool_best_effort 永不升级。
+func (d DenialSource) IsAuthoritativeOS() bool {
+	return d == DenialSourceWindowsAudit || d == DenialSourceNetworkProxy
+}
+
+// NormalizeDenialSource 空值按 policy；未知值按 tool_best_effort（保守：不当作权威 OS）。
+func NormalizeDenialSource(d DenialSource) DenialSource {
+	switch d {
+	case DenialSourcePolicy, DenialSourceNetworkProxy, DenialSourceWindowsAudit, DenialSourceToolBestEffort:
+		return d
+	case "":
+		return DenialSourcePolicy
+	default:
+		return DenialSourceToolBestEffort
+	}
+}
+
+// PermissionDecision 决策取值（写入 PermissionDecisionPayload.Decision）。
+const (
+	PermissionDecisionAuto        = "auto"
+	PermissionDecisionManualAllow = "manual_allow"
+	PermissionDecisionManualDeny  = "manual_deny"
+	PermissionDecisionPolicyDeny  = "policy_deny"
+	PermissionDecisionTimeoutDeny = "timeout_deny"
+)
+
+// ToolInvocationPayload 是 EventToolInvocation 的 Input 结构化载荷。
+type ToolInvocationPayload struct {
+	ToolUseID     string   `json:"tool_use_id,omitempty"`
+	ReqID         string   `json:"req_id,omitempty"`
+	ToolName      string   `json:"tool_name,omitempty"`
+	ToolKind      string   `json:"tool_kind,omitempty"`
+	CanonicalOp   string   `json:"canonical_op,omitempty"`
+	Resources     []string `json:"resources,omitempty"`
+	ParserVersion string   `json:"parser_version,omitempty"`
+	Unclassified  bool     `json:"unclassified,omitempty"`
+	// ReadOnly 只读调用标记（前端据此不渲染成审批卡；本批后端保证数据/标记）。
+	ReadOnly     bool         `json:"read_only,omitempty"`
+	DenialSource DenialSource `json:"denial_source,omitempty"`
+}
+
+// PermissionEvaluationPayload 是 EventPermissionEvaluation 的 Input 结构化载荷。
+type PermissionEvaluationPayload struct {
+	ReqID         string       `json:"req_id,omitempty"`
+	ToolUseID     string       `json:"tool_use_id,omitempty"`
+	ToolName      string       `json:"tool_name,omitempty"`
+	ToolKind      string       `json:"tool_kind,omitempty"`
+	CanonicalOp   string       `json:"canonical_op,omitempty"`
+	Resources     []string     `json:"resources,omitempty"`
+	ParserVersion string       `json:"parser_version,omitempty"`
+	Unclassified  bool         `json:"unclassified,omitempty"`
+	Verdict       string       `json:"verdict"` // in_lease | out_of_lease | forbidden
+	Reason        string       `json:"reason,omitempty"`
+	ReadOnly      bool         `json:"read_only,omitempty"`
+	DenialSource  DenialSource `json:"denial_source,omitempty"`
+}
+
+// PermissionDecisionPayload 是 EventPermissionDecision 的 Input 结构化载荷。
+type PermissionDecisionPayload struct {
+	ReqID       string       `json:"req_id,omitempty"`
+	ToolUseID   string       `json:"tool_use_id,omitempty"`
+	ToolName    string       `json:"tool_name,omitempty"`
+	ToolKind    string       `json:"tool_kind,omitempty"`
+	CanonicalOp string       `json:"canonical_op,omitempty"`
+	Decision    string       `json:"decision"` // auto | manual_allow | manual_deny | policy_deny | timeout_deny
+	Source      DenialSource `json:"source,omitempty"`
+	Reason      string       `json:"reason,omitempty"`
+	ReadOnly    bool         `json:"read_only,omitempty"`
+}
 
 // ModelSwitchPayload 是 EventModelSwitch 的 Input 结构化载荷。
 //
