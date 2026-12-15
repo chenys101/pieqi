@@ -198,6 +198,11 @@ func main() {
 	if err != nil {
 		logger.Fatal("init settings store", zap.Error(err))
 	}
+	for _, d := range settingsStore.Deprecations() {
+		if config.WarnDeprecationOnce(d) {
+			logger.Warn("settings deprecated field", zap.String("hint", d))
+		}
+	}
 
 	// 新建任务的**出厂缺省工作目录**：<dataRoot>/workspace。
 	//
@@ -885,30 +890,21 @@ func listenWithRetry(addr string, timeout time.Duration, logger *zap.Logger) (ne
 // 为什么放在 main 而不是 agent 或 core 包：agent 包不能 import core（core 用 agent），
 // core 也不该知道 agent 的 manifest 形态。main 是**唯一**同时依赖两者的地方，
 // 转换逻辑放这里既不断开依赖方向，也不制造第三份真相。
-// agentRuntimeForHotApply 是 OnChange 热应用路径的运行时配置投影：
-// 不携带 legacy spawn_overrides（M0-1/P3：启动兼容可以读旧文件，但运行期热应用
-// 不得把 spawn 命令换成任意 exe）。
-func agentRuntimeForHotApply(s core.Settings) agent.AgentRuntimeConfig {
-	rt := agentRuntimeFromSettings(s)
-	rt.Overrides = nil
-	return rt
-}
-
+//
+// M0-1（P3）：不携带 settings.json 的 SpawnOverrides（启动期与热应用一律不生效）；
+// 旧字段加载时由 SettingsStore.Deprecations 告警说明已忽略。本批后无 spawn 命令
+// 配置入口，后续 host-only config.yaml 入口需显式接线后再从这里读取。
 func agentRuntimeFromSettings(s core.Settings) agent.AgentRuntimeConfig {
-	rt := agent.AgentRuntimeConfig{
+	return agent.AgentRuntimeConfig{
 		Enabled:         s.Agents.Enabled,
 		ClaudeTransport: s.Agents.ClaudeTransport,
 	}
-	if len(s.Agents.SpawnOverrides) > 0 {
-		rt.Overrides = make(map[string]config.ACPConfig, len(s.Agents.SpawnOverrides))
-		for name, cmd := range s.Agents.SpawnOverrides {
-			if len(cmd) == 0 {
-				continue // 空数组 = 不覆盖，用 manifest 默认（与"显式清空"同义）
-			}
-			rt.Overrides[name] = config.ACPConfig{SpawnCommand: cmd}
-		}
-	}
-	return rt
+}
+
+// agentRuntimeForHotApply 是 OnChange 热应用路径的运行时配置投影；
+// 与启动投影一致，均不携带 legacy spawn_overrides。
+func agentRuntimeForHotApply(s core.Settings) agent.AgentRuntimeConfig {
+	return agentRuntimeFromSettings(s)
 }
 
 // absolutizeConfigPath 把相对路径的 config.yaml 钉成绝对路径；已是绝对路径时原样返回。

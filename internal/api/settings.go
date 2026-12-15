@@ -203,19 +203,28 @@ func (s *Server) patchSettings(c *gin.Context) {
 // 用原始 JSON 探测而不是看结构体值：null / {} / [] 都会解码成零值，但"请求带了
 // 这个字段"本身就是被禁止的写能力，必须拒绝而不是静默忽略。
 func hasSpawnOverridesField(raw []byte) bool {
-	var top struct {
-		Agents json.RawMessage `json:"agents"`
-	}
+	// 必须按 JSON 解码语义（大小写不敏感）扫描键：encoding/json 会把
+	// `Spawn_Overrides` 解进 SpawnOverrides 字段，精确查小写键会漏掉。
+	var top map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &top); err != nil {
 		return false
 	}
-	if len(top.Agents) == 0 || string(top.Agents) == "null" {
-		return false
+	for k, agentsRaw := range top {
+		if !strings.EqualFold(k, "agents") {
+			continue
+		}
+		if len(agentsRaw) == 0 || string(agentsRaw) == "null" {
+			continue
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(agentsRaw, &fields); err != nil {
+			continue
+		}
+		for fk := range fields {
+			if strings.EqualFold(fk, "spawn_overrides") {
+				return true
+			}
+		}
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(top.Agents, &fields); err != nil {
-		return false
-	}
-	_, ok := fields["spawn_overrides"]
-	return ok
+	return false
 }

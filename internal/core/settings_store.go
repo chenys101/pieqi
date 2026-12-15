@@ -342,6 +342,9 @@ type SettingsStore struct {
 	// projectPathSet 用户是否**显式**配置过 default_project_path（落盘 JSON 里有这个键）。
 	// 只由加载/落盘路径维护，不参与对外语义。
 	projectPathSet bool
+	// deprecations 加载旧 settings.json 时产生的迁移告警（如 spawn_overrides 已忽略）。
+	// 由 main 在启动时逐条打 WARN；不参与对外 DTO。
+	deprecations []string
 }
 
 // NewSettingsStore 打开（或首次创建）设置文件。path 为空时退化为纯内存存储
@@ -371,6 +374,10 @@ func NewSettingsStore(path string) (*SettingsStore, error) {
 		return nil, fmt.Errorf("parse settings %s: %w", path, err)
 	}
 	s.cur = loaded
+	if loaded.Agents.SpawnOverrides != nil {
+		s.deprecations = append(s.deprecations,
+			"settings.json 中的 agents.spawn_overrides 已忽略：spawn 命令配置不再从运行期设置读取（M0-1）")
+	}
 	// 「显式配过」的判据只有一个：落盘 JSON 里**有没有这个键**。
 	// 用"值是否为空串"来判断是错的 —— 空串正是用户清空后的正常取值。
 	var probe map[string]json.RawMessage
@@ -423,6 +430,13 @@ func (s *SettingsStore) applyFallbackLocked() {
 		return
 	}
 	s.cur.DefaultProjectPath = s.fallbackProjectPath
+}
+
+// Deprecations 返回加载旧 settings.json 时产生的迁移告警（只读副本）。
+func (s *SettingsStore) Deprecations() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]string(nil), s.deprecations...)
 }
 
 // Get 返回当前设置的副本。
@@ -514,7 +528,13 @@ func (s *SettingsStore) Patch(p SettingsPatch) (Settings, error) {
 			s.mu.Unlock()
 			return prev, fmt.Errorf("agents.spawn_overrides is disabled (host-only); cannot change spawn commands via runtime settings")
 		}
-		next.Agents = *p.Agents
+		agents := *p.Agents
+		// 空 map / 省略该字段都不得隐式清空旧兼容数据：保留加载到的 legacy 值
+		// （它仍被忽略、不生效），避免普通 agents 补丁产生副作用。
+		if len(agents.SpawnOverrides) == 0 {
+			agents.SpawnOverrides = prev.Agents.SpawnOverrides
+		}
+		next.Agents = agents
 	}
 
 	// 免打扰开着但起止相同 = 一个永远不生效的时段。它不会报错、只会安安静静

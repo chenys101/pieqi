@@ -115,7 +115,7 @@ agents:
   #         } }
   #       它可热改、不必重启，也不需要改这个文件。
   #   • 覆盖 agent 启动命令（spawn_overrides）属**宿主本机配置**：PATCH /api/settings
-  #     一律拒绝该字段；旧 settings.json 中的值仅启动时读取兼容，运行期变更不热应用。
+  #     一律拒绝该字段；旧 settings.json 中的值仅加载兼容但已忽略（启动期也不生效，加载期告警），运行期变更不热应用。
   #   • 默认启用 claude 与 qoder；dsh / codebuddy 属"需额外凭据"的 agent，
   #     默认不进选择器（选了也只会失败），要用需在 enabled 里显式列出。
   #
