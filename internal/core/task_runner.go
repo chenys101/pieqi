@@ -1168,6 +1168,12 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 	// Feedback P0：Agent 动工前捕获 baseline（幂等；失败不影响主流程）
 	tr.captureBaseline(task.ID)
 
+	// M2-6a：沙箱任务进入前检查 Git 卫生（三层 config + .gitattributes）；非沙箱 no-op。
+	if err := checkSandboxGitHygiene(parentCtx, task); err != nil {
+		tr.failTask(task.ID, "sandbox git hygiene: "+err.Error())
+		return
+	}
+
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
@@ -1350,6 +1356,11 @@ func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resume
 	// Feedback P0：Agent 动工前捕获 baseline（幂等；失败不影响主流程）
 	tr.logger.Debug("runACP: before captureBaseline", zap.String("task", task.ID))
 	tr.captureBaseline(task.ID)
+	// M2-6a：沙箱任务进入前检查 Git 卫生（三层 config + .gitattributes）；非沙箱 no-op。
+	if err := checkSandboxGitHygiene(parentCtx, task); err != nil {
+		tr.failTask(task.ID, "sandbox git hygiene: "+err.Error())
+		return
+	}
 	tr.logger.Debug("runACP: after captureBaseline", zap.String("task", task.ID))
 	tr.logger.Debug("runACP: store.Get done", zap.String("task", task.ID))
 
@@ -1431,6 +1442,13 @@ func (tr *TaskRunner) buildSandboxTaskEnv(task *model.Task) ([]string, error) {
 func (tr *TaskRunner) ensureACPSession(ctx context.Context, task *model.Task, resumeFrom string) (fellBack bool, historyOK bool) {
 	if tr.agentMgr.Adapter(task.ID) != nil {
 		return false, true // 复用活会话（wires 已注册），历史仍在
+	}
+	// M2-6a：沙箱任务进入前检查 Git 卫生；非沙箱 no-op。
+	if err := checkSandboxGitHygiene(ctx, task); err != nil {
+		tr.appendEvent(task.ID, model.TaskEvent{Type: model.EventStatus,
+			Text: "沙箱 Git 卫生检查拒绝：" + err.Error()})
+		tr.forceFailTask(task.ID, "sandbox git hygiene: "+err.Error())
+		return false, false
 	}
 	// M2-2：沙箱模式构造零继承白名单 env；非沙箱返回 nil（保持 os.Environ 原行为）。
 	sandboxEnv, sandboxEnvErr := tr.buildSandboxTaskEnv(task)
