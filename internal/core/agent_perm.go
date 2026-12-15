@@ -228,19 +228,19 @@ func WirePermission(adapter agent.AgentAdapter, bus *EventBus, store *TaskStore,
 		logger = zap.NewNop()
 	}
 	pw := &PermissionWire{
-		adapter:        adapter,
-		bus:            bus,
-		store:          store,
-		taskID:         taskID,
-		notify:         notify,
-		timeout:        timeout,
-		logger:         logger,
-		pending:        make(map[string]*permPending),
-		sessionAlways:  make(map[string]struct{}),
-		sessionRecipes: make(map[string]struct{}),
-		turnAlways:     make(map[string]struct{}),
-		turnRecipes:    make(map[string]struct{}),
-		trustedRecipes: make(map[string]struct{}),
+		adapter:         adapter,
+		bus:             bus,
+		store:           store,
+		taskID:          taskID,
+		notify:          notify,
+		timeout:         timeout,
+		logger:          logger,
+		pending:         make(map[string]*permPending),
+		sessionAlways:   make(map[string]struct{}),
+		sessionRecipes:  make(map[string]struct{}),
+		turnAlways:      make(map[string]struct{}),
+		turnRecipes:     make(map[string]struct{}),
+		trustedRecipes:  make(map[string]struct{}),
 		settled:         make(map[string]*settledPerm),
 		timeoutCooldown: make(map[string]time.Time),
 	}
@@ -930,6 +930,9 @@ func (pw *PermissionWire) setWaitingApproval(reqID, toolTitle, toolKind, summary
 // 已拒绝/超时 ⇒ 同理再投一次拒绝；agent 早已收到"拒绝"，不会执行。
 // 只有**从来不存在**的 id 才返回 missing 错误 —— 那才是调用方的问题（串任务/伪造 id）。
 func (pw *PermissionWire) Resolve(decisionID, choice string) error {
+	if strings.TrimSpace(decisionID) == "" {
+		return fmt.Errorf("decision_id is required")
+	}
 	r, err := pw.resolveLocked(decisionID, choice)
 	if err != nil {
 		return err
@@ -947,6 +950,9 @@ func (pw *PermissionWire) Resolve(decisionID, choice string) error {
 // 语义与 Resolve 相同，只是把"这在 ACP 里是一次重放"这件事写进日志，并显式返回结果状态，
 // 让调用方决定是否算作一次成功的干预。返回 PermResolveMissing 时错误非 nil。
 func (pw *PermissionWire) ResolveRepeated(decisionID, choice string) (string, error) {
+	if strings.TrimSpace(decisionID) == "" {
+		return PermResolveMissing, fmt.Errorf("decision_id is required")
+	}
 	startedAt := time.Now()
 	pw.logger.Info("approval resolve repeated (decision already settled)",
 		zap.String("task", pw.taskID),

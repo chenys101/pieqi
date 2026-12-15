@@ -2008,7 +2008,11 @@ func (tr *TaskRunner) Intervene(taskID string, in model.Intervention) error {
 		return fmt.Errorf("append_prompt not supported on ACP path; use resume")
 	}
 	if in.Kind == "decision" {
-		if err := tr.hooks.Resolve(taskID, in.DecisionID, in.Choice); err != nil {
+		attempt := 1
+		if cur, ok := tr.store.Get(taskID); ok && cur != nil && cur.Attempt > 0 {
+			attempt = cur.Attempt
+		}
+		if err := tr.hooks.ResolveAttempt(taskID, attempt, in.DecisionID, in.Choice); err != nil {
 			return err
 		}
 		// hook 已放行/拒绝，claude 会继续执行；task 从 waiting_input 切回 running。

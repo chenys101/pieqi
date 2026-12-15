@@ -418,6 +418,11 @@ func (s *Server) intervene(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	// M0-3：decision 请求必须带 decision_id（严格归属校验由 HookService/PermissionWire 做）。
+	if req.Kind == "decision" && strings.TrimSpace(req.DecisionID) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "decision_id is required for decision requests"})
+		return
+	}
 	// 图片入参同样在**任何副作用之前**校验（续问会 append 事件 / RecordIntervention）。
 	// 与 createTask 同一口径、同一份规则（agent.ValidateImages）：不合法就 400，
 	// 别等到 Resume→PromptRich 才报错，那时事件已经写进任务了。
