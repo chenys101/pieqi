@@ -443,6 +443,12 @@ func reapRequirementWorktrees(ctx context.Context, repoPath string, tasks []*mod
 					res.Skipped++
 					continue
 				}
+				if verr := sandboxFS.ValidateDelete(ctx, wt); verr != nil {
+					item.Action, item.Reason = "skipped", "经 Filesystem Service 删除校验失败："+verr.Error()
+					res.Items = append(res.Items, item)
+					res.Skipped++
+					continue
+				}
 			}
 			out, err := runGit(ctx, root, "worktree", "remove", "--force", wt)
 			if err != nil {

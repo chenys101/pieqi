@@ -209,6 +209,23 @@ func (tf *TaskFilesystem) WriteFile(ctx context.Context, target string, content 
 	return canonical, nil
 }
 
+// ValidateDelete 仅做删除授权/路径同句柄预检（不执行删除）；供宿主 git 路径删除前
+// 确认沙箱任务租约覆盖目标（M2-9f 越界 fail-closed）。
+func (tf *TaskFilesystem) ValidateDelete(ctx context.Context, target string) error {
+	req, rej := tf.requestFor(target, OperationDelete)
+	if rej != nil {
+		return rej
+	}
+	v, rej := tf.service.ValidateWrite(ctx, req)
+	if rej != nil {
+		return rej
+	}
+	if v != nil {
+		return v.Close()
+	}
+	return nil
+}
+
 // Delete 通过 Filesystem Service 删除文件（同句柄校验父目录与目标句柄）。
 func (tf *TaskFilesystem) Delete(ctx context.Context, target string) error {
 	req, rej := tf.requestFor(target, OperationDelete)

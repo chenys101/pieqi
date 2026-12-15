@@ -193,9 +193,6 @@ func TestReapRequirementWorktreesWithFS_SandboxTaskUsesFilesystemService(t *test
 		t.Fatal("branch must survive fail-closed skip")
 	}
 
-	// 锁定 worktree 使 git worktree remove --force 失败，强制走 Filesystem Service 回退删除路径。
-	mustGit(t, repo, "worktree", "lock", "--reason", "force-fs-fallback", wt)
-
 	outside := t.TempDir()
 	outFake := &coreFakeFS{}
 	outRes := ReapRequirementWorktreesWithFS(ctx, repo, tasks, "req/z", false,
@@ -213,6 +210,12 @@ func TestReapRequirementWorktreesWithFS_SandboxTaskUsesFilesystemService(t *test
 	if len(outFake.deletes) != 0 {
 		t.Fatalf("service called for out-of-lease delete: %+v", outFake.deletes)
 	}
+	if !gitRefExists(ctx, repo, "task/t-sb") {
+		t.Fatal("branch must survive out-of-lease precheck")
+	}
+
+	// 锁定 worktree 使 git worktree remove --force 失败，强制走 Filesystem Service 回退删除路径。
+	mustGit(t, repo, "worktree", "lock", "--reason", "force-fs-fallback", wt)
 
 	fake := &coreFakeFS{}
 	res = ReapRequirementWorktreesWithFS(ctx, repo, tasks, "req/z", false,
