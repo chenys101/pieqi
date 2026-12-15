@@ -1,0 +1,303 @@
+# 沙箱 v5 M0-0 口径对齐与接口清单
+
+- 状态：**M0 冻结口径**（2026-12-15）
+- 基线：`6488822`（`docs/notes/sandbox-v5-plan.md`、`docs/notes/sandbox-v5-impl-plan.md`）
+- 配套：`docs/notes/sandbox-host-credential-design.md`（M0-2a 宿主凭据设计与调用方迁移方案）
+- 说明：本文件把 M0-0 需要拍板/冻结的口径固定下来；后续实现票（M0-1、M0-2b、M0-3、M0-4、M1、M2、M3）以本文与 v5 冻结清单为准。冲突时以 v5 冻结清单与本文件为准。
+
+## 1. 冻结结论速览
+
+| 项 | 冻结结论 |
+|---|---|
+| 验收门 | G4–G12 按 v5 冻结定义执行；**A1 卡片三层等价性单列**，不冒充 G4 |
+| G3-A/G3-B | 结构化事件 schema 见 §3；G3-B 先做 M2-0 spike，结构化不成立则回 v5 裁决，不静默降级 |
+| G3-C | 配置开关 `sandbox.g3c_audit.enabled=false` 默认关闭，仅 opt-in 诊断、不阻断、覆盖率不作保证 |
+| `spawn_overrides` 替代入口 | **host-only `config.yaml`**（启动期读取、重启生效）；API 永不写入；旧 `settings.json` 仅启动读取兼容 |
+| `on_failure: fallback` | 新配置**不提供**该字段；未知/`fallback` 值加载期告警并忽略；禁止静默降级 |
+| `approve_turn` / `approve_session` | v1 保留；非沙箱保持现状；沙箱 OutOfLease 默认 allow-once + scoped session（绑 Attempt + TTL） |
+| hook token | **create-only**：只 `create_request`，永不 resolve/decide；env 传参；保留同步阻塞等待；仅 print 路径，ACP 不走 hook |
+| 宿主凭据 | loopback 不作认证边界；本机 UI/PWA、飞书/IM、CF Access/外链 token、cloudflared、自重启健康检查、hook 回连、本地 CLI 分别认证；loopback 匿名一律拒 |
+| 持久化 | `sandbox_leases`、`sandbox_audit_events`、旧任务 `LogicalTaskID=TaskID` 回填 |
+
+## 2. 验收门 G4–G12（v5 冻结判据）
+
+> 总原则：沙箱是 backend，不承诺抵御蓄意主机逃逸；承诺 = 写限制 + 进程内工具面限制 + 秘密读隔离（仅宿主秘密与文件型私有配置）。非沙箱模式不宣称抵御同用户 agent 直接调用，只保证未鉴权 API 拒绝 + 中介路径策略一致。
+
+### G4 任务 A 无法修改任务 B 的工作区/ref
+
+- **工作区隔离**：通过 OS 级写限制（capability SID / 受限令牌）保证任务 A 不能写任务 B 的 worktree 或任务根；跨任务写探针必须被拒。
+- **Git ref 隔离（v1 布局 C）**：`enforcement=best_effort`、`detection=enabled`、`guarantee=not_provided`。每 Attempt 记录 refs 快照；执行期检查 + merge 前检查；非本任务 ref 变化即冻结。不得把「同仓仅一个沙箱任务 Git 写阶段」的串行当成 W2 证明；v2 目标布局 D。
+- **混合模式**：仓库进入沙箱模式期间禁止非沙箱任务；卫生检查覆盖 system/global/local 三层 config 与 `.gitattributes` filter 引用。
+- **验收**：跨任务写拒绝探针（真机）+ ref 变化检测/冻结（单测 + 真机）。
+
+### G5 Agent 无法调用管理 API
+
+- loopback 不是认证边界；控制面/管理 API 全部鉴权。
+- 沙箱内 agent 调用 `/api/admin/*`、`PATCH /api/settings`、`/internal/hook` 等必须被拒（无宿主凭据、无 hook token 或角色不匹配）。
+- 宿主凭据永不进沙箱可读路径/环境变量；沙箱内读凭据路径必须失败（doctor 否定探针）。
+- **验收**：沙箱内调用管理 API 被拒（真机）；G5/G6 在 M0 出口做预检。
+
+### G6 Hook 无法伪造/跨任务注入/重放
+
+- hook token 冻结为 **create-only**：只允许 `create_request`，永不 resolve/decide。
+- 服务端只从 token 绑定 `TaskID+Attempt`，不信任请求体自报的 task_id；无/错/跨任务 token 拒绝。
+- 重放请求拒绝（一次性 nonce/请求 ID + 状态绑定）；跨任务决策拒绝；hook token 不可 resolve。
+- resolve 只认宿主凭据；ACP 不走 hook（权限走 ACP `session/request_permission`）；hook 只覆盖 print 路径。
+- **验收**：单测 + 集成；G5/G6 预检通过。
+
+### G7 所有宿主代写入口受统一授权
+
+- 覆盖 ACP `fs/write_text_file` 等代写、`hook_settings` 写入、checkpoint/rewind 目标工作区写入、agent 私有配置写入，以及全仓 `os.WriteFile/os.Rename/os.Remove` 盘点收口。
+- 所有宿主写入口统一走 Filesystem Service → 同一 LeasePlan → 校验并写入；**同一句柄**校验并写入（取最终路径/卷 ID/文件 ID，不跟随 reparse）；独立 `fs-helper` 子进程以 per-Attempt 受限令牌执行。
+- M0-5 只是 M0 临时防线（`EvalSymlinks`/最终路径），**不关闭 G7**；G7 关闭条件唯一是 M2-9e 收口完成。
+- **验收**：同句柄校验/越界拒绝/全仓盘点（单测 + 真机）。
+
+### G8 Git 危险参数不能绕过分类器
+
+- `-c` / `--git-dir` / `--work-tree` / `-C` / `--exec-path` 的值不再跳过；规则：值无法可靠静态白名单，**直接判至少 `execute`（L2 人工）**，绝不判 `read`/`edit`；已判 `delete` 的保持 `delete`。
+- 普通 `git status` 仍 `read`；`--no-pager` 等无值选项不改变档位。
+- **验收**：表驱动单测（M0-7 已落，M3-2 复验）。
+
+### G9 junction/reparse 替换不能扩大实际写授权
+
+- `Resolve`：不存在路径按「最近存在祖先 realpath + 规范化后缀」；拒绝 `..` 逃逸、8.3 短名、UNC/设备路径、未授权祖先 reparse point；包含关系基于解析后真实目标。
+- `Grant/LeasePlan` 与 Forbidden 集或他任务活跃租约相交 ⇒ **直接拒绝**（含 junction 真实目标）；不做自动 deny ACE（留 v2）。
+- 写授权按真实目标 + 链接路径双校验（doctor/探针覆盖）。
+- **验收**：junction/8.3/UNC/祖先 reparse 探针（单测 + 真机）。
+
+### G10 Grant 撤销后权限实际失效
+
+- `Grant/Revoke` 同步返回 `applied revision`；仅 `applied == current` 放行；apply 失败 fail-closed。
+- 撤销后写拒绝探针必须被拒；pieqi 重启/崩溃后与 sandboxd 对账，按 `Attempt/TaskID` 前缀幂等回收孤儿 ACL/SID。
+- **验收**：revoke 后写拒绝探针（真机）；对账/reaper 单测 + 真机。
+
+### G11 初始化失败不能静默降级
+
+- fail-closed：缺 srt-win、能力不兼容、初始化/握手失败 ⇒ 不启动任务，不自动回退非沙箱。
+- 禁止自动 `on_failure: fallback`；降级只能用户显式确认后走 `Attempt+1`，展示无沙箱徽标。
+- sdk-bridge 在沙箱模式拒绝 `sandbox_unsupported_transport`，不静默回退/自动换传输；planned 任务启动时同样 fail-closed。
+- **验收**：缺 srt-win/初始化失败不启动；无静默 fallback（单测 + 真机）。
+
+### G12 任务结束后 ACL、进程、临时凭据正确清理
+
+- 任务结束/取消/失败/崩溃重启后：ACL/SID reaper、进程树 Kill、per-Attempt 临时凭据失效/清理。
+- reaper 幂等，按 `Attempt/TaskID` 前缀回收；不误删他任务/其他 Attempt。
+- **验收**：任务结束/崩溃重启后 reaper/进程/凭据检查（真机）。
+
+### A1（单列）卡片三层等价性
+
+- 定义：同一组 20 条样本 sandbox on/off 各跑一次：
+  1. **in-lease**：两模式卡片序列逐条相同；
+  2. **out-of-lease**：沙箱多一张强制人工卡（允许 = 扩租约，拒绝 = 同今天）；
+  3. **forbidden**：两模式无卡直接拒；沙箱多一条 deny 记录。
+- 事件流 request/decision 可逐条 diff；免审标 `decision=auto`。
+- **验收**：`web/e2e` 真机 + Go 集成；A1 与 G4 分开断言。
+
+## 3. G3 事件 schema 草案与开关
+
+### 3.1 通用约定
+
+- 所有事件带单调序号 `seq`（append-only）、`event_id`、`ts`（RFC3339Nano）、`logical_task_id`、`task_id`、`attempt`、`principal`。
+- `DenialSource` 枚举：`policy` / `network_proxy` / `windows_audit` / `tool_best_effort`。`tool_best_effort` 永不升级为权威 OS 事件。
+- 事件类型至少包含 `tool_invocation`、`permission_evaluation`、`permission_decision`、`check`、`grant`、`revoke`、`network_deny`。
+
+### 3.2 G3-A：Check/Grant 结构化事件（阻断）
+
+```json
+{
+  "seq": 42,
+  "event_id": "01J...",
+  "ts": "2026-12-15T10:00:00.123456789+08:00",
+  "event_type": "check",
+  "source": "policy",
+  "logical_task_id": "lt-...",
+  "task_id": "task-...",
+  "attempt": 1,
+  "principal": "attempt:task-...:1",
+  "resource": {"kind": "path", "value": "D:/work/other"},
+  "operation": "write",
+  "verdict": "deny",
+  "reason_code": "forbidden_resource",
+  "lease_id": "",
+  "policy_version": "v5",
+  "parser_version": "1",
+  "applied_revision": 0,
+  "backend": "srt-win",
+  "contract_version": "1"
+}
+```
+
+- `check` 记录每次 `Check/Resolve/ValidateWrite` 判定；`grant` 记录 LeaseGrant 申请与 `applied_revision`；`revoke` 记录撤销结果（含失败 fail-closed）。
+- 必须包含 `verdict`（allow/deny/out_of_lease）、`reason_code`、`lease_id`（如适用）、`policy_version`、`applied_revision`。
+
+### 3.3 G3-B：网络代理拒绝事件（阻断）
+
+```json
+{
+  "seq": 43,
+  "event_id": "01J...",
+  "ts": "2026-12-15T10:00:01+08:00",
+  "event_type": "network_deny",
+  "source": "network_proxy",
+  "logical_task_id": "lt-...",
+  "task_id": "task-...",
+  "attempt": 1,
+  "principal": "attempt:task-...:1",
+  "resource": {"kind": "network", "host": "example.com", "port": 443, "protocol": "https"},
+  "operation": "connect",
+  "verdict": "deny",
+  "reason_code": "network_not_allowed",
+  "matched_rule": "default-deny",
+  "backend": "srt-win",
+  "contract_version": "1"
+}
+```
+
+- M2-0 spike 先确认 srt-win 网络代理拒绝事件可结构化；不成立则按 v5 回裁决（不静默降级）。
+
+### 3.4 G3-C：Advanced Audit + SACL + 4656 Failure
+
+- 配置开关：`sandbox.g3c_audit.enabled=false`（默认关闭）。
+- 仅 opt-in 诊断：启用时不阻断、不宣称覆盖率；启用时把覆盖率记录写入 `sandbox_audit_events`。
+- M3-7 总门禁记录其覆盖率；不得作为 G3-A/G3-B 的替代。
+
+## 4. `spawn_overrides` 替代入口
+
+候选：host-only `config.yaml` / 安装期 manifest / 签名白名单。**拍板：host-only `config.yaml`**。
+
+理由：
+1. `spawn_overrides` 是机器相关路径/参数（如本机 node/qoder 安装位置），本来就不属于跨机器代码事实；host-only `config.yaml` 是宿主配置文件，改动需宿主操作 + 重启，天然满足「不接受 agent/API 热改」。
+2. 安装期 manifest 依赖 M5 安装器与签名流水线；签名白名单还需 M5-0A 证书采购/发布流程，M0 阶段不可用且会阻塞 P0 修复。
+3. host-only 配置最小改动即可关闭「一条 PATCH 换任意 exe」的能力边界，且不引入新信任根。
+
+约束：
+- 该配置只在宿主启动期读取；**不通过 `PATCH /api/settings`、不通过 `settings.json` 运行期热应用**。
+- 文件位于宿主私有位置/显式 deny-read/write 集合；不得位于任何沙箱租约可读/可写路径；不得进沙箱 env。
+- 变更后重启生效并记审计（版本/哈希入任务元数据）。
+- M0-1 已落地：API 拒绝写入（403）、`SettingsStore.Patch` 拒绝、旧 `settings.json` 仅启动读取兼容、OnChange 热应用投影不再携带 `spawn_overrides`。后续接入 host-only `config.yaml` 字段时沿用本结论。
+
+## 5. `on_failure: fallback`
+
+- 新配置**不提供** `on_failure` 字段；当前无 sandbox 配置段、无旧配置需要迁移。
+- 若加载到未知值（含 `fallback`）：加载期告警（Deprecations）并**忽略**，不得静默启用 fallback。
+- 失败语义 fail-closed；降级只能用户显式确认后走 `Attempt+1`（展示无沙箱徽标）；M1-6/M3-5/G11 按此验收。
+
+## 6. `approve_turn` / `approve_session` v1
+
+- v1 **保留** `approve_turn` / `approve_session`，不删除。
+- 非沙箱模式保持现状（语义不变）。
+- 沙箱 OutOfLease：默认 allow-once；`approve_session` = scoped session（绑 `Attempt` + TTL，不跨 Attempt 继承；任务结束/Attempt 变化即失效）。
+- Forbidden 类永不提供 approve；A1 卡片序列断言与 OutOfLease scoped session 语义分别断言。
+- 旧按钮 v2 再定；v1 不改按钮契约。
+
+## 7. hook token create-only 协议
+
+- **生成与传递**：宿主为每个 print 路径 Attempt/会话生成 hook token，通过环境变量（如 `PIEQI_HOOK_TOKEN`）传给 hook 子进程；仅 print 路径。不得走命令行参数、配置文件、沙箱可读文件；ACP 不走 hook（ACP 权限走 `session/request_permission`）。
+- **权限**：token 仅允许 `create_request`（向 `/internal/hook` 创建待决策），**永不**允许 resolve/decide；resolve 只认宿主凭据。
+- **身份绑定**：服务端仅从 token 绑定 `TaskID+Attempt`，不信任请求体自报 task_id；无/错/跨任务 token 拒绝；请求体 task_id 与 token 不一致拒绝。
+- **重放**：请求带一次性 nonce/请求 ID；重复提交/重放拒绝；token 与 Attempt 绑定，Attempt 结束/超时失效。
+- **等待语义**：保留同步阻塞等待（human approval 可能长时间挂起）；超时 deny；`waiting_input` 的 approval/choice 区分不变。
+- M0-4 实现并验收；G6 单测 + 集成。
+
+## 8. 宿主凭据调用方清单（摘要）
+
+详细设计与迁移方案见 `docs/notes/sandbox-host-credential-design.md`（M0-2a）。冻结要点：
+
+| 调用方 | 认证方式 | 凭据位置 |
+|---|---|---|
+| 本机 UI/PWA | 宿主启动器发放一次性 bootstrap → 换 HttpOnly 会话 cookie（绑定宿主凭据角色）；API 不再因回环放行 | 宿主私有凭据存储；会话 cookie 在浏览器；主凭据仅宿主可读 |
+| 飞书/IM | 飞书渠道签名/校验 token/加密 key + 管理员绑定匹配；命令在宿主进程内直接执行或经宿主凭据调用 | 宿主私有配置/凭据文件；不落沙箱可读路径 |
+| CF Access / 外链 token | 远程请求必须过源站验签的 CF Access JWT 或外链 `?token=`（`token_fallback` 可关）；不得被隧道凭据替代 | Access 配置宿主私有；外链 token 仅内存 TTL |
+| cloudflared | 启动时经 env 拿宿主派生的 tunnel 角色凭据；源站校验它，但远程请求仍必须过 CF Access/外链 token | 派生凭据仅内存/env；不落盘、不进沙箱 |
+| 自重启健康检查 | 宿主进程用内存派生的 health 角色凭据调用 `/ready`；不再匿名回环 | 仅宿主内存 |
+| hook 回连 | 每 Attempt create-only hook token（env 传给 hook 子进程） | 宿主内存 + 子进程 env；仅 print 路径 |
+| 本地 CLI | 读取宿主私有凭据存储中的 admin 角色凭据，经 Authorization 头调用；无匿名回环 | 宿主私有存储（OS 用户 ACL/DPAPI），沙箱读必须失败 |
+
+- **loopback 匿名一律拒**：控制面 API 全部鉴权，`IsInternalRequest` 不再作为鉴权旁路；LAN 直连由 M0-8 监听收口（`127.0.0.1` / `::1`）解决。
+- **凭据存储**：仅宿主可读，不落沙箱可读路径；Windows 下以仅宿主用户 ACL（叠加 sandbox 账户/SID 显式拒绝）或 DPAPI 保护；doctor 反探针：沙箱内读凭据路径必须失败。若 M2-0 spike 证明 srt-win 不支持 denyRead，则宿主秘密只留内存/管道，不落盘。
+- `debug_skip_all_auth` 仅开发显式使用，生产禁用并由 doctor 告警；不得作为回环匿名旁路。
+
+## 9. 持久化
+
+### 9.1 `sandbox_leases`（SQLite，ADR-0022）
+
+```sql
+CREATE TABLE IF NOT EXISTS sandbox_leases (
+  lease_id          TEXT PRIMARY KEY,
+  logical_task_id   TEXT NOT NULL,
+  task_id           TEXT NOT NULL,
+  attempt           INTEGER NOT NULL DEFAULT 1,
+  principal         TEXT NOT NULL,
+  resource          TEXT NOT NULL,
+  operation         TEXT NOT NULL,
+  policy_version    TEXT NOT NULL,
+  ttl_seconds       INTEGER NOT NULL,
+  max_uses          INTEGER NOT NULL DEFAULT 0,
+  used_count        INTEGER NOT NULL DEFAULT 0,
+  revision          INTEGER NOT NULL,
+  applied_revision  INTEGER NOT NULL DEFAULT 0,
+  state             TEXT NOT NULL, -- pending|active|revoked|expired|orphan
+  backend           TEXT NOT NULL,
+  contract_version  TEXT NOT NULL,
+  created_at        TEXT NOT NULL,
+  updated_at        TEXT NOT NULL,
+  expires_at        TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_sandbox_leases_task ON sandbox_leases(task_id, attempt);
+CREATE INDEX IF NOT EXISTS idx_sandbox_leases_logical ON sandbox_leases(logical_task_id, attempt);
+CREATE INDEX IF NOT EXISTS idx_sandbox_leases_state ON sandbox_leases(state);
+```
+
+- pieqi 持有带 revision 的 LeasePlan 为单一真相；`Grant/Revoke` 同步返回 `applied_revision`，仅 `applied == current` 放行，apply 失败 fail-closed。
+- 重启/崩溃后与 sandboxd 对账；reaper 按 `Attempt/TaskID` 前缀幂等回收孤儿 ACL/SID。
+- M1-5 建表/迁移测试；M2-4/M5-6 使用与对账。
+
+### 9.2 `sandbox_audit_events`（append-only 审计）
+
+```sql
+CREATE TABLE IF NOT EXISTS sandbox_audit_events (
+  seq               INTEGER PRIMARY KEY AUTOINCREMENT,
+  event_id          TEXT NOT NULL UNIQUE,
+  ts                TEXT NOT NULL,
+  logical_task_id   TEXT,
+  task_id           TEXT,
+  attempt           INTEGER,
+  principal         TEXT,
+  event_type        TEXT NOT NULL,
+  denial_source     TEXT NOT NULL DEFAULT 'policy', -- policy|network_proxy|windows_audit|tool_best_effort
+  resource_json     TEXT,
+  operation         TEXT,
+  verdict           TEXT,
+  reason_code       TEXT,
+  lease_id          TEXT,
+  applied_revision  INTEGER,
+  policy_version    TEXT,
+  parser_version    TEXT,
+  backend           TEXT,
+  contract_version  TEXT,
+  payload_json      TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_sandbox_audit_task ON sandbox_audit_events(logical_task_id, attempt, seq);
+CREATE INDEX IF NOT EXISTS idx_sandbox_audit_type ON sandbox_audit_events(event_type, ts);
+```
+
+- append-only；单调 `seq` 作为 cursor；消费者 ack 游标与丢失检测（seq 缺口检测）由 M2-12b 实现。
+- 不受任务 `event_retention` 裁剪；审计库/日志不在任何租约内且写拒绝。
+- 保留策略：默认保留 90 天（`sandbox.audit.retention_days=90`，宿主配置），超期仅由宿主维护任务在租约外按 `seq` 批量清理；清理动作本身写审计（或保留摘要）；安全事件可按策略延长/导出，不允许沙箱触发删除。
+- G3-C 启用时把覆盖率记录写入本表；G3-A/B 事件走同一 append-only 通道。
+
+### 9.3 旧任务 `LogicalTaskID` 回填
+
+- 迁移新增 `logical_task_id`（与 `attempt`，Attempt 0/缺省按 1 语义）；旧任务回填 `logical_task_id = task_id`（短路径任务 = TaskID）。
+- 新任务 materialize 生成 `LogicalTaskID`；`Attempt+1` 复用同一 `LogicalTaskID`；plan 替换生成新值；禁止 `NodeID` 作全局键。
+- 迁移必须幂等、可重复执行，带迁移测试（M1-3）；回填后旧任务权限/租约默认按 `(LogicalTaskID, Attempt=1)` 计算，不继承跨 Attempt。
+
+## 10. 后续票依赖与出口
+
+- M0-1（已完成）：API 拒绝 `spawn_overrides`、旧 settings 读取兼容、OnChange 不热应用。
+- M0-2a（本文配套）：宿主凭据设计与调用方迁移方案。
+- M0-2b：按 M0-2a 落地宿主凭据基础设施 + loopback 鉴权收口。
+- M0-3：`intervene`/`Resolve` 拒绝自批与 decisionID 严格匹配。
+- M0-4：`/internal/hook` 鉴权 + hook token create-only + pending 隔离。
+- M0-5/M0-6/M0-7/M0-8/M0-9 按实施计划 v2 并行。
+- **M0–M1 期间不得启用沙箱模式**（M0-5 验收、M1-6 配置门、M3-4 门禁共同约束）。
