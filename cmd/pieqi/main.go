@@ -55,6 +55,10 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "sandbox" {
 		os.Exit(runSandbox(os.Args[2:]))
 	}
+	// fs-helper 子命令（M2-8）：独立写服务子进程，只走 stdin/stdout 窄帧协议，不加载配置/env
+	if len(os.Args) > 1 && os.Args[1] == "fs-helper" {
+		os.Exit(runFsHelper(os.Args[2:]))
+	}
 
 	// --- 加载配置 ---
 	cfgPath := "config.yaml"

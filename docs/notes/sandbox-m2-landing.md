@@ -44,3 +44,16 @@
   - 独立审计持久化到 `sandbox_audit_events` 留 M2-12b；本批为接口 + 内存表。
   - 守卫注册表生命周期（任务删除/进程重启后的清理与对账）留后续接线；`ResetW2Guards` 仅测试用。
   - 真实 srt-win ACL deny-read/网络拒绝事件（G3-B）与 M2-0 spike 仍未在本批范围。
+
+## M2-8 `fs-helper` 独立子进程 + per-Attempt 受限令牌 + 窄 IPC
+
+- 新增 `internal/sandbox/fshelper_protocol.go`、`fshelper_server.go`、`fshelper_process.go`、`fshelper_token*.go` 与 `cmd/pieqi/fshelper_cli.go`（`pieqi fs-helper` 子命令；在 `main.go` 配置加载前分发，不加载 config、不读 `PIEQI_*`）。
+- 窄 IPC：stdin/stdout 长度前缀（4 字节大端）+ JSON 帧（上限 64 MiB，协议版本 1）；只接受 `validate_write` / `write_file` / `create_file` / `delete` / `rename` 五种操作，每个请求必须携带 `LeasePlan + LeaseID + Operation + RequestedPath`（rename 另带 `DestinationPath`）。严格 JSON 解码拒绝未知字段（`principal`、`acl`、`path` 等一律协议拒绝），服务端不从请求读取任何 ACL/Principal/Forbidden 参数，直接复用 M2-7 `FilesystemService` 同句柄校验语义并在请求结束前关闭句柄。
+- 失败/协议异常/越权/未知操作全部返回结构化 `FsHelperResponse{OK:false, Rejection:&FsRejection{...}}`；协议帧/JSON 解码异常写回 `protocol_error` 后退出（fail-closed，避免失步）。
+- 子进程隔离：`StartFsHelperProcess` 使用显式最小 env（仅 `SystemRoot/WINDIR/ComSpec/PATHEXT/OS/SystemDrive/NUMBER_OF_PROCESSORS/PROCESSOR_ARCHITECTURE`，经 `FsHelperEnv` 过滤，无 `PIEQI_*`/代理/密钥/PATH/HOME）、不注入宿主句柄，`Close` 关闭管道、回收进程（超时 Kill）并闭环令牌。
+- per-Attempt 受限令牌：`RestrictedAttemptToken` 绑定 `(TaskID, Attempt)`（`attempt:<task>:<attempt>`）；Windows 通过 `advapi32!CreateRestrictedToken` + `DISABLE_MAX_PRIVILEGE` 创建，子进程挂 `SysProcAttr.Token`；非 Windows 返回 `ErrRestrictedTokenUnsupported`（不伪造）。本批未接入真实业务写入口、未部署 helper、未执行任何真实 srt-win/系统账户/权限命令。
+- 测试：IPC 帧 round-trip/坏帧/未知字段拒绝、未知 op/相对路径/缺少租约拒绝、租约外路径写拒绝（文件字节不变）、子进程 env dump 仅白名单、进程 Close 回收与句柄关闭、Windows `CreateRestrictedToken` 最小单测（权限不足时 skip 并写明）。
+- 部署设计约束（本批不部署，供 M2-9/M5 落地）：
+  - helper 自身可执行文件/依赖必须位于沙箱可读的安装路径（沙箱只读清单/安装期预置），不得放在宿主私有目录或任何任务租约可写位置；helper 不读取宿主凭据/config，仅经 stdin/stdout 接收只读 plan/lease 上下文。
+  - 真实部署时 per-Attempt 受限令牌需与 M2-4/M2-9 的 capability SID/ACL 物化配合并验证；当前仅 `DISABLE_MAX_PRIVILEGE` 的令牌抽象，不构成完整 per-Attempt OS 主体隔离证明。
+  - `sandbox.enabled` 默认仍为 `false`；M2-9a～e、M2-11、M2-12b 完成前不得启用。
