@@ -663,6 +663,17 @@ func (tr *TaskRunner) Start(ctx context.Context, task *model.Task) {
 		}
 		return
 	}
+	if err := tr.sandboxMixedModeGate(task); err != nil {
+		if task != nil && task.Status == model.TaskPlanned {
+			tr.logger.Warn("start planned blocked: sandbox mixed mode conflict",
+				zap.String("task", task.ID), zap.Error(err))
+			return
+		}
+		if task != nil {
+			tr.failTask(task.ID, err.Error())
+		}
+		return
+	}
 	if task != nil && task.Status == model.TaskPlanned {
 		activated, err := tr.store.ActivatePlanned(task.ID)
 		if err != nil {
@@ -697,6 +708,17 @@ func (tr *TaskRunner) StartRich(ctx context.Context, task *model.Task, images []
 	if err := tr.sandboxGate(task); err != nil {
 		if task != nil && task.Status == model.TaskPlanned {
 			tr.logger.Warn("start planned blocked: sandbox unsupported transport",
+				zap.String("task", task.ID), zap.Error(err))
+			return
+		}
+		if task != nil {
+			tr.failTask(task.ID, err.Error())
+		}
+		return
+	}
+	if err := tr.sandboxMixedModeGate(task); err != nil {
+		if task != nil && task.Status == model.TaskPlanned {
+			tr.logger.Warn("start planned blocked: sandbox mixed mode conflict",
 				zap.String("task", task.ID), zap.Error(err))
 			return
 		}
@@ -1133,6 +1155,10 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 		tr.failTask(task.ID, err.Error())
 		return
 	}
+	if err := tr.sandboxMixedModeGate(task); err != nil {
+		tr.failTask(task.ID, err.Error())
+		return
+	}
 	if err := tr.sandboxInitGate(task); err != nil {
 		tr.failTask(task.ID, err.Error())
 		return
@@ -1168,6 +1194,12 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 	// 长路径：需求票以 IntegrationBranch 为 worktree base。
 	project := tr.projectForTask(task)
 	task = tr.ensureRequirementContext(task)
+	// M3-6：新建 worktree 之前先对项目仓库做卫生检查（避免 host git worktree add 在
+	// 拒绝前触发 repo 本地 filter.*）；已有 worktree 时由下方进入前检查覆盖。
+	if err := checkSandboxGitHygienePreWorktree(parentCtx, task); err != nil {
+		tr.failTask(task.ID, "sandbox git hygiene: "+err.Error())
+		return
+	}
 	{
 		updated, err := tr.ensureTaskWorktree(parentCtx, task, project)
 		if err != nil {
@@ -1368,12 +1400,22 @@ func keepsRequirementWorktree(t *model.Task) bool {
 func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resumePrompt, turnModel string, images []agent.ImageInput) {
 	tr.logger.Debug("runACP: enter", zap.String("task", task.ID), zap.String("agent", task.Agent),
 		zap.String("worktree", task.WorktreePath), zap.Bool("use_acp", tr.useACP), zap.Bool("has_mgr", tr.agentMgr != nil))
+	if err := tr.sandboxMixedModeGate(task); err != nil {
+		tr.failTask(task.ID, err.Error())
+		return
+	}
 	if err := tr.sandboxInitGate(task); err != nil {
 		tr.failTask(task.ID, err.Error())
 		return
 	}
 	project := tr.projectForTask(task)
 	task = tr.ensureRequirementContext(task)
+	// M3-6：新建 worktree 之前先对项目仓库做卫生检查（避免 host git worktree add 在
+	// 拒绝前触发 repo 本地 filter.*）；已有 worktree 时由下方进入前检查覆盖。
+	if err := checkSandboxGitHygienePreWorktree(parentCtx, task); err != nil {
+		tr.failTask(task.ID, "sandbox git hygiene: "+err.Error())
+		return
+	}
 	{
 		updated, err := tr.ensureTaskWorktree(parentCtx, task, project)
 		if err != nil {

@@ -155,7 +155,7 @@ func validateMergeBranchRef(branch string) (string, error) {
 		return "", fmt.Errorf("merge refspec prefix not allowed: %q (only refs/heads/task/<taskID>; integration branch cannot be task source)", branch)
 	}
 	id := strings.TrimPrefix(b, "task/")
-	if id == "" || strings.Contains(id, "/") {
+	if id == "" || id == "." || id == ".." || strings.HasPrefix(id, "-") || strings.Contains(id, "/") {
 		return "", fmt.Errorf("task merge refspec must be refs/heads/task/<taskID>, got %q", branch)
 	}
 	return "refs/heads/" + b, nil

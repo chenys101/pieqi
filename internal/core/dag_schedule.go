@@ -44,6 +44,8 @@ const (
 	startSkipActivateFailed   = "activate failed"
 	// startSkipSandboxUnsupportedTransport planned 票沙箱模式 + sdk-bridge 等不支持传输时 fail-closed。
 	startSkipSandboxUnsupportedTransport = "sandbox_unsupported_transport"
+	// startSkipSandboxMixedMode planned 票与同仓另一模式活跃任务互斥（M3-6）。
+	startSkipSandboxMixedMode = "sandbox_mixed_mode_conflict"
 )
 
 // DepsSatisfied 报告同需求内 DependsOn 是否均已满足。
@@ -191,6 +193,14 @@ func (tr *TaskRunner) startPlannedTasks(requirementID string, candidates []*mode
 				zap.String("requirement", requirementID),
 				zap.Error(err))
 			skips = append(skips, StartSkip{TaskID: ready.ID, Reason: startSkipSandboxUnsupportedTransport})
+			continue
+		}
+		if err := tr.sandboxMixedModeGate(ready); err != nil {
+			tr.logger.Info("start ready planned skipped: sandbox mixed mode conflict",
+				zap.String("task", ready.ID),
+				zap.String("requirement", requirementID),
+				zap.Error(err))
+			skips = append(skips, StartSkip{TaskID: ready.ID, Reason: startSkipSandboxMixedMode})
 			continue
 		}
 		impl := false

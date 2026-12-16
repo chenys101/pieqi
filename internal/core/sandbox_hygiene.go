@@ -31,3 +31,21 @@ func checkSandboxGitHygiene(ctx context.Context, task *model.Task) error {
 	}
 	return sandbox.RequireGitHygiene(ctx, dir)
 }
+
+// checkSandboxGitHygienePreWorktree 在宿主创建 worktree 之前对项目仓库做卫生检查：
+// 新建 worktree 时 WorktreePath 尚不存在/为空，需先拒掉 repo 本地 filter.* 等，避免
+// host git worktree add 在卫生检查拒绝前触发 filter。已有 worktree 时跳过（由进入前
+// 检查覆盖工作树属性）。
+func checkSandboxGitHygienePreWorktree(ctx context.Context, task *model.Task) error {
+	if task == nil || !task.IsSandbox() {
+		return nil
+	}
+	if wt := strings.TrimSpace(task.WorktreePath); wt != "" && worktreeDirPresent(wt) {
+		return nil
+	}
+	dir := strings.TrimSpace(task.ProjectPath)
+	if dir == "" {
+		return nil
+	}
+	return sandbox.RequireGitHygiene(ctx, dir)
+}

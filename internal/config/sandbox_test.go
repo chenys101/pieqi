@@ -164,3 +164,23 @@ func TestConfig_ExampleHasNoSandboxOnFailure(t *testing.T) {
 		}
 	}
 }
+
+// TestConfig_SandboxExplicitDisabledNoWarn 非沙箱显式关闭：保持关闭、不产生 sandbox 告警（非沙箱行为不变）。
+func TestConfig_SandboxExplicitDisabledNoWarn(t *testing.T) {
+	p := writeTestConfig(t, "server:\n  port: 3000\nsandbox:\n  enabled: false\n")
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.Sandbox.Enabled {
+		t.Fatal("explicit sandbox.enabled=false must stay false")
+	}
+	if cfg.Sandbox.OnFailure != "" || cfg.Sandbox.G3CAudit.Enabled {
+		t.Fatalf("sandbox defaults wrong: %+v", cfg.Sandbox)
+	}
+	for _, d := range cfg.Deprecations {
+		if strings.Contains(d, "sandbox") {
+			t.Fatalf("explicit disabled config should not warn about sandbox: %s", d)
+		}
+	}
+}
