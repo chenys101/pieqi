@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -122,5 +123,44 @@ sandbox:
 	}
 	if cfg.Sandbox.Enabled {
 		t.Fatal("sandbox.enabled must stay false")
+	}
+}
+
+func TestConfig_SandboxEnableGateAndOnFailureBothWarnNeverFallback(t *testing.T) {
+	p := writeTestConfig(t, "server:\n  port: 3000\nsandbox:\n  enabled: true\n  on_failure: fallback\n")
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.Sandbox.Enabled {
+		t.Fatal("sandbox.enabled=true must stay gated off (no silent enable)")
+	}
+	if cfg.Sandbox.OnFailure != "" {
+		t.Fatalf("sandbox.on_failure=fallback must be ignored, got %q", cfg.Sandbox.OnFailure)
+	}
+	hasEnable, hasFailure := false, false
+	for _, d := range cfg.Deprecations {
+		if strings.Contains(d, "sandbox.enabled") {
+			hasEnable = true
+		}
+		if strings.Contains(d, "sandbox.on_failure") && strings.Contains(d, "fallback") {
+			hasFailure = true
+		}
+	}
+	if !hasEnable || !hasFailure {
+		t.Fatalf("expected both enable gate and on_failure warnings, got %v", cfg.Deprecations)
+	}
+}
+
+func TestConfig_ExampleHasNoSandboxOnFailure(t *testing.T) {
+	b, err := os.ReadFile(exampleConfigPath)
+	if err != nil {
+		t.Fatalf("read example config: %v", err)
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "on_failure:") {
+			t.Fatal("example config must not expose sandbox.on_failure")
+		}
 	}
 }

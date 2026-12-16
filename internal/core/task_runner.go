@@ -1133,6 +1133,10 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 		tr.failTask(task.ID, err.Error())
 		return
 	}
+	if err := tr.sandboxInitGate(task); err != nil {
+		tr.failTask(task.ID, err.Error())
+		return
+	}
 	// 项目级执行锁（UC-6）：整轮持有，进入 waiting_input / 终态时由 transition 释放。
 	// 放在最前面（早于 worktree / 并发槽）：bot 任务的 cwd 就是 ProjectPath，
 	// 必须从"建 worktree / 起 agent"之前就独占，否则两个 turn 仍会短暂并写同一目录。
@@ -1364,6 +1368,10 @@ func keepsRequirementWorktree(t *model.Task) bool {
 func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resumePrompt, turnModel string, images []agent.ImageInput) {
 	tr.logger.Debug("runACP: enter", zap.String("task", task.ID), zap.String("agent", task.Agent),
 		zap.String("worktree", task.WorktreePath), zap.Bool("use_acp", tr.useACP), zap.Bool("has_mgr", tr.agentMgr != nil))
+	if err := tr.sandboxInitGate(task); err != nil {
+		tr.failTask(task.ID, err.Error())
+		return
+	}
 	project := tr.projectForTask(task)
 	task = tr.ensureRequirementContext(task)
 	{

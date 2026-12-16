@@ -22,6 +22,40 @@ import (
 
 type sandboxFSProvider func(task *model.Task) *sandbox.TaskFilesystem
 
+// SandboxInitCodeProviderUnavailable 沙箱任务启动初始化门：缺 provider 或 provider 不可用。
+const SandboxInitCodeProviderUnavailable = "sandbox_provider_unavailable"
+
+// SandboxInitError 沙箱初始化失败的结构化错误（G11：fail-closed，不静默退化）。
+type SandboxInitError struct {
+	Code   string
+	Detail string
+}
+
+func (e *SandboxInitError) Error() string {
+	if e == nil {
+		return "sandbox initialization failed"
+	}
+	if e.Detail == "" {
+		return "sandbox initialization failed [" + e.Code + "]"
+	}
+	return "sandbox initialization failed [" + e.Code + "]: " + e.Detail
+}
+
+// sandboxInitGate 沙箱任务启动前要求已初始化的 fs-helper-backed provider（G11）。
+// 缺 provider / provider 返回 nil 或非 helper-backed 时 fail-closed；非沙箱任务 no-op。
+func (tr *TaskRunner) sandboxInitGate(task *model.Task) error {
+	if task == nil || !task.IsSandbox() {
+		return nil
+	}
+	if tr.sandboxFilesystem(task) == nil {
+		return &SandboxInitError{
+			Code:   SandboxInitCodeProviderUnavailable,
+			Detail: "filesystem service provider is not configured or unavailable (fs-helper required)",
+		}
+	}
+	return nil
+}
+
 type sandboxFileSystemAdapter struct {
 	fs *sandbox.TaskFilesystem
 }
