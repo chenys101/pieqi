@@ -1,8 +1,13 @@
 package contract
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
+	"time"
 )
 
 // VersionRange 契约版本区间 {min,max}（闭区间）。
@@ -84,6 +89,9 @@ func NegotiateHello(req HelloRequest, srv ServerProfile) HelloResponse {
 		resp.OK = false
 		resp.Error = NewError(code, msg)
 		return resp
+	}
+	if strings.TrimSpace(req.RequestID) == "" {
+		return fail(CodeInvalidRequest, "hello request_id is required")
 	}
 	if !req.Versions.valid() {
 		return fail(CodeInvalidRequest, fmt.Sprintf("invalid client version range %d..%d", req.Versions.Min, req.Versions.Max))
@@ -183,8 +191,9 @@ func (r Resource) isPathResource() bool {
 
 // LeaseGrant 一条租约授权（绑定 LogicalTaskID/TaskID/Attempt/Principal/Resource/Operation/TTL/MaxUses/PolicyVersion）。
 //
-// 注意：现有 internal/sandbox.LeaseGrant 的 TTL 是 Go time.Duration（JSON 整数纳秒），
-// 本 spike 冻结 wire 单位用 ttl_seconds。M5-1 迁移必须统一编码并在文档记录（见契约文档冲突节）。
+// M5-1 冻结 wire 时间单位：JSON 字段 ttl_seconds，值为**整秒**，不是 Go time.Duration 纳秒。
+// 与现有 internal/sandbox.LeaseGrant（TTL time.Duration，JSON 整数纳秒）的适配必须显式经过
+// TTLSecondsFromDuration/TTL，禁止把纳秒整数直接写入 ttl_seconds。
 type LeaseGrant struct {
 	LeaseID       string    `json:"lease_id"`
 	LogicalTaskID string    `json:"logical_task_id,omitempty"`
@@ -196,6 +205,23 @@ type LeaseGrant struct {
 	TTLSeconds    int64     `json:"ttl_seconds"`
 	MaxUses       int       `json:"max_uses"`
 	PolicyVersion string    `json:"policy_version"`
+}
+
+// TTL 返回 wire ttl_seconds 对应的 Go duration。
+func (g LeaseGrant) TTL() time.Duration {
+	return time.Duration(g.TTLSeconds) * time.Second
+}
+
+// TTLSecondsFromDuration 将 Go duration 适配为 wire 整秒。
+// 负数或含亚秒余量一律 invalid_request（避免纳秒/秒混用与静默取整）。
+func TTLSecondsFromDuration(d time.Duration) (int64, *WireError) {
+	if d < 0 {
+		return 0, NewError(CodeInvalidRequest, "ttl must be >= 0")
+	}
+	if d%time.Second != 0 {
+		return 0, NewError(CodeInvalidRequest, fmt.Sprintf("ttl %s must be a whole number of seconds", d))
+	}
+	return int64(d / time.Second), nil
 }
 
 // LeasePlan pieqi 持有的带 revision 的租约计划（单一真相；sandboxd 物化并回报 applied revision）。
@@ -234,6 +260,9 @@ func ValidateLeasePlan(plan LeasePlan) *WireError {
 }
 
 // ApplyLeasePlanRequest LeasePlan 物化请求（LeasePlan revision 握手；无 Snapshot）。
+//
+// 注意：Forbidden/SecretDenies/AuthorizedReparsePaths 等服务端约束不随本消息下发，
+// 由 sandboxd 可信侧持有；M5-1 按最小化原则不扩展这些 wire 字段（见 docs/notes/sandbox-m5-1-module.md）。
 type ApplyLeasePlanRequest struct {
 	RequestID               string    `json:"request_id"`
 	Plan                    LeasePlan `json:"plan"`
@@ -245,32 +274,81 @@ type ApplyLeasePlanResponse struct {
 	RequestID       string     `json:"request_id"`
 	OK              bool       `json:"ok"`
 	AppliedRevision uint64     `json:"applied_revision,omitempty"`
+	PlanDigest      string     `json:"plan_digest,omitempty"`
 	Error           *WireError `json:"error,omitempty"`
 }
 
-// ApplyLeasePlan 纯状态迁移：校验 revision 握手并返回新的 applied revision。
+// PlanDigest 计算 LeasePlan 内容的确定性摘要（SHA-256 hex）。
+// 先按 lease_id 排序 grants 再序列化，因此 grants 顺序不同但内容相同视为同一计划。
+func PlanDigest(plan LeasePlan) (string, error) {
+	grants := append([]LeaseGrant(nil), plan.Grants...)
+	sort.SliceStable(grants, func(i, j int) bool {
+		if grants[i].LeaseID != grants[j].LeaseID {
+			return grants[i].LeaseID < grants[j].LeaseID
+		}
+		bi, _ := json.Marshal(grants[i])
+		bj, _ := json.Marshal(grants[j])
+		return string(bi) < string(bj)
+	})
+	canonical, err := json.Marshal(LeasePlan{Revision: plan.Revision, Grants: grants})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(canonical)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// AppliedLeasePlanState 记录已应用计划的 revision 与内容摘要（同 revision 冲突检测用）。
+type AppliedLeasePlanState struct {
+	Revision uint64
+	Digest   string
+}
+
+// ApplyLeasePlanState 在带摘要的已应用状态上执行 revision 握手。
 //
 // 规则（fail-closed）：
 //   - plan.Revision == 0 或计划结构非法 → invalid_request；
-//   - ExpectedAppliedRevision != 0 且 != currentApplied → stale_revision（调用方先对账）；
-//   - plan.Revision < currentApplied → stale_revision（绝不回退单一真相）；
-//   - plan.Revision == currentApplied → 幂等成功返回 currentApplied；
-//   - plan.Revision > currentApplied → 成功返回 plan.Revision。
-func ApplyLeasePlan(currentApplied uint64, req ApplyLeasePlanRequest) (uint64, *WireError) {
+//   - ExpectedAppliedRevision != 0 且 != current.Revision → stale_revision（调用方先对账）；
+//   - plan.Revision < current.Revision → stale_revision（绝不回退单一真相）；
+//   - plan.Revision == current.Revision：
+//       - 摘要一致（或旧状态无摘要）→ 幂等成功；
+//       - 摘要不一致（同 revision 不同 grants）→ stale_revision（不得静默覆盖）；
+//   - plan.Revision > current.Revision → 成功并记录新 revision/摘要。
+func ApplyLeasePlanState(current AppliedLeasePlanState, req ApplyLeasePlanRequest) (AppliedLeasePlanState, *WireError) {
 	if err := ValidateLeasePlan(req.Plan); err != nil {
-		return currentApplied, err
+		return current, err
 	}
-	if req.ExpectedAppliedRevision != 0 && req.ExpectedAppliedRevision != currentApplied {
-		return currentApplied, &WireError{
+	digest, err := PlanDigest(req.Plan)
+	if err != nil {
+		return current, NewError(CodeInternalError, "compute plan digest: "+err.Error())
+	}
+	if req.ExpectedAppliedRevision != 0 && req.ExpectedAppliedRevision != current.Revision {
+		return current, &WireError{
 			Code:    CodeStaleRevision,
-			Message: fmt.Sprintf("expected applied revision %d != current %d", req.ExpectedAppliedRevision, currentApplied),
+			Message: fmt.Sprintf("expected applied revision %d != current %d", req.ExpectedAppliedRevision, current.Revision),
 		}
 	}
-	if req.Plan.Revision < currentApplied {
-		return currentApplied, &WireError{
+	if req.Plan.Revision < current.Revision {
+		return current, &WireError{
 			Code:    CodeStaleRevision,
-			Message: fmt.Sprintf("plan revision %d < current applied revision %d", req.Plan.Revision, currentApplied),
+			Message: fmt.Sprintf("plan revision %d < current applied revision %d", req.Plan.Revision, current.Revision),
 		}
 	}
-	return req.Plan.Revision, nil
+	if req.Plan.Revision == current.Revision {
+		if current.Digest != "" && current.Digest != digest {
+			return current, &WireError{
+				Code:    CodeStaleRevision,
+				Message: fmt.Sprintf("plan revision %d content digest mismatch (same revision with different grants)", req.Plan.Revision),
+			}
+		}
+		return AppliedLeasePlanState{Revision: current.Revision, Digest: digest}, nil
+	}
+	return AppliedLeasePlanState{Revision: req.Plan.Revision, Digest: digest}, nil
+}
+
+// ApplyLeasePlan 纯状态迁移（无摘要状态）：校验 revision 握手并返回新的 applied revision。
+// 需要同 revision 内容冲突检测时使用 ApplyLeasePlanState。
+func ApplyLeasePlan(currentApplied uint64, req ApplyLeasePlanRequest) (uint64, *WireError) {
+	state, err := ApplyLeasePlanState(AppliedLeasePlanState{Revision: currentApplied}, req)
+	return state.Revision, err
 }

@@ -2,6 +2,12 @@ module pieqi
 
 go 1.25.0
 
+// M5-1：sandboxd 为同仓独立 module（独立 tag sandboxd/vX.Y.Z）；
+// 主仓通过本地 replace 消费，避免与主仓版本/发布周期耦合。
+require github.com/chenys101/pieqi/sandboxd v0.0.0
+
+replace github.com/chenys101/pieqi/sandboxd => ./sandboxd
+
 require (
 	github.com/coder/acp-go-sdk v0.13.5
 	github.com/coder/websocket v1.8.15

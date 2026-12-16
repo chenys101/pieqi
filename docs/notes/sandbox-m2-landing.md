@@ -229,3 +229,8 @@
 - 顺带修复 OutOfLease scoped session 真实不一致：`internal/core/agent_perm.go` 增加精确 `(CanonicalOp, Resources)` scope + Attempt + TTL（30m）的 scoped session（仅 OutOfLease 的 `approve_session`/`approve_turn` 生效；默认 `approve` 仍 allow-once；非沙箱语义不变），回归 `TestM31_OutOfLeaseScopedSessionSemantics`。
 - 定向：`go test ./internal/core -run 'TestM31_' -count=1 -v` → PASS（2.953s）；全量 `internal/core`（142.864s）与 `internal/sandbox`（14.701s）通过；仅本地隔离，无真实 srt-win/MCP/3000/`~/.pieqi`。
 - **web/e2e**：A1 真机未运行，标记「web/e2e 真机待串行门（需要隔离启动方案）」；现有 `:3100/:3101` 夹具为只读 mock，不能验证真实权限链/20 样本 on/off，online project 指向 3000 禁止使用。`sandbox.enabled` 默认仍 false，M3-7 总门禁未宣称通过。
+
+## M5-1 sandboxd 独立 module 骨架补充（2026-12-16）
+
+- 详见 `docs/notes/sandbox-m5-1-module.md`：新增同仓独立 module `sandboxd/`（`github.com/chenys101/pieqi/sandboxd`，`replace ./sandboxd`，独立 tag `sandboxd/vX.Y.Z` 规则）；`sandboxd/contract` 保持零 `pieqi/internal` 依赖并冻结 TTL wire 单位 `ttl_seconds`（整秒）、能力协商、LeasePlan revision 握手与同 revision digest 冲突检测（无 Snapshot）；仅最小 `cmd/sandboxd` 查询占位，不含 daemon/管道/安装器。
+- 未改任何 `internal/` 生产代码与行为，`sandbox.enabled` 仍默认 `false`；M5-2a/2b、同句柄写归属与 Forbidden/SecretDenies/Reparse 下发仍为未决。

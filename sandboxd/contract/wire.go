@@ -1,12 +1,12 @@
-// Package contract 是 sandboxd 契约 spike（M5-0B）的可编译原型。
+// Package contract 是 sandboxd 的版本化契约包（M5-0B 原型，M5-1 起归属独立 module
+// github.com/chenys101/pieqi/sandboxd）。
 //
-// 范围：只包含版本/能力协商、LeasePlan revision 握手（无 Snapshot）、
-// ValidateWrite/Resolve 语义、流式 Exec 帧与状态校验、Events/DenialSource 对齐、
-// SelfTest 请求/响应与窄帧编码；不包含真实控制面传输（命名管道/DACL/对端令牌）、
-// 不包含 ACL/srt-win 适配，也不修改任何生产代码。
+// 范围：版本/能力协商、TTL wire 单位（ttl_seconds 整秒）、LeasePlan revision 握手与
+// 同 revision 摘要冲突检测（无 Snapshot）、ValidateWrite/Resolve 语义、流式 Exec 帧与
+// 状态校验、Events/DenialSource 对齐、SelfTest 请求/响应与窄帧编码；不包含真实控制面
+// 传输（命名管道/DACL/对端令牌）、不包含 ACL/srt-win 适配。
 //
-// M5-1 会新增 sandboxd/go.mod（module github.com/chenys101/pieqi/sandboxd），
-// 本包只依赖标准库，避免依赖 pieqi/internal 导致独立 module 无法编译。
+// 本包只依赖标准库，不 import pieqi/internal，确保独立 module 可单独编译测试。
 package contract
 
 import (
