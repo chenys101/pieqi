@@ -266,3 +266,8 @@
 - `internal/sandbox/reaper.go` 的 `Reconcile` 在原有 ACL principal / secret holder 回收基础上补齐：按解析出的 `(TaskID, Attempt)` 同步撤销孤儿 manager 租约（含只有 manager 租约、后端 ACL principal 已不存在的崩溃残留），并在配置 `Attempts` 注册表时退休孤儿 Attempt 身份；活跃集合内 Attempt 与非 `attempt:*` 主体一律保留；重复对账幂等。
 - 回归测试：`internal/sandbox/m5_6_drill_test.go`（`TestReaper_ReconcileReclaimsOrphanLeasesAndRetiresAttempts`、`TestM56Drill_FullFlowWithRealReaperAndMetaVersion`）；演练矩阵与 dry-run 脚本见 `docs/notes/sandbox-m5-6-drill-runbook.md`。
 - 仍保留未决：真实提权演练待 M5-0A/M5-3（`sandbox_leases` SQLite 持久化与 main 启动对账接线已由 prod-wiring 补充落地）。
+
+## M5-3 安装器前置补充（2026-12-16）
+
+- 详见 `docs/notes/sandbox-m5-3-installer.md`：新增 `sandboxd/installer`（离线 bundle manifest/SHA-256 + `AuthenticodeVerifier` fake/真实占位、发布者 pin/证书链/过期/撤销/降级 fail-closed、安装/升级 drain 超时 abort/显式回滚/repair/卸载幂等、per-user 布局/ACL 计划、ACL-SID/secret-holder reaper、脱敏审计）与只读 dry-run 脚本 `scripts/windows/m5-3-installer.ps1`（纯 ASCII、无 apply/install/commit 开关）。
+- 全部 OS 特权操作走 `OSAdapter`/`ElevationChecker` fake/禁用占位；真实 Authenticode/WinVerifyTrust 待 M5-0A 证书，真实提权演练待 M5-0A+M5-2a/2b+M5-6 用户 UAC 在场；未改 `internal/` 与 `sandbox.enabled=false` 默认。
