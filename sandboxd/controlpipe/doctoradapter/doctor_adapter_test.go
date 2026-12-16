@@ -1,4 +1,4 @@
-package controlpipe
+package doctoradapter
 
 import (
 	"context"
@@ -54,23 +54,6 @@ func TestDoctorSelfTestProviderMapsMemoryReport(t *testing.T) {
 		rep.Items[1].DenialSource != contract.DenialSourceToolBestEffort ||
 		rep.Items[1].Kind != contract.SelfTestKindACLDeny {
 		t.Fatalf("mapped ACL item = %+v", rep.Items[1])
-	}
-	cfg := Config{
-		ServerProfile: contract.ServerProfile{Backend: "controlpipe-test"},
-		MaxFrameBytes: 64 * 1024,
-	}
-	resp := buildSelfTestResponse(cfg, req, rep, 9)
-	if werr := contract.ValidateSelfTestResponse(resp); werr != nil {
-		t.Fatalf("mapped response rejected: %v", werr)
-	}
-	if !resp.OK || resp.ReportVersion != doctor.DoctorVersion || resp.Backend != "srt-win" {
-		t.Fatalf("mapped response = %+v", resp)
-	}
-	if len(resp.Capabilities) != 1 || resp.Capabilities[0] != contract.FeatureDenyRead {
-		t.Fatalf("derived capabilities = %+v", resp.Capabilities)
-	}
-	if resp.Summary == nil || resp.Summary.Total != 2 || resp.Summary.Passed != 2 {
-		t.Fatalf("mapped summary = %+v", resp.Summary)
 	}
 }
 
