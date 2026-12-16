@@ -391,3 +391,15 @@ CREATE INDEX IF NOT EXISTS idx_sandbox_audit_type ON sandbox_audit_events(event_
 `G13 已实测关闭依据（升级/重装复跑，脚本验收） → 私有 HOME / 显式 deny-read + junction/硬链接/ACE/ACL 生命周期 → G3-A（Check/Grant/Revoke 结构化事件） → G3-B1/B2 探针与工具层归类 → 审计存储（M2-12b） → G4–G13 验收`
 
 M2-11（deny-read 纵深 + 否定探针 + hook/凭据边界）保持在 M2-12 之前；M2-12a 按修订后范围实施 G3-A 事件 + G3-B1 真机探针 + G3-B2 `tool_best_effort` 归类，M2-12b 审计存储随后；**B2 后移不等于 G3-B2 可跳过**。
+
+### 14.5 M2-11 真机探针补充约束（2026-12-16）
+
+> 依据：`docs/notes/sandbox-m2-11-deny-read-probe.md`（仅操作 `.tmp-m2-11` 后清理）；与 §14.3 同口径，补充实测约束。
+
+- **junction 双路径**：srt-win `acl stamp` 会跟随 junction 把 ACE 落到真实目标（restore 报 target 路径）；只 deny link / 只 deny target / 同时 deny 时 link 与 target 读均被拒。宿主策略仍同时登记给定路径与解析后真实目标（双路径登记）；不得只登记单边。
+- **硬链接残余风险（新约束/后续票）**：已有多个硬链接的文件路径被 srt-win `acl stamp` 直接拒绝（`has N hardlink(s); ace_holders rows are path-keyed...`，整批回滚）；对目录 stamp 不阻止目录外既有硬链接读取（实测经外部硬链接读 exit 0）；先对单链接文件 stamp 后新建硬链接则被拒（exit 1）。当前兜底：策略按 `FileIdentity` 识别同身份、真实后端 apply 失败使 `LeaseApplyService` fail-closed；**后续票**须在登记秘密路径时检测/枚举硬链接并 fail-closed（或保证秘密树无外部硬链接），不得声称 deny 列表自动闭合硬链接。
+- **ACE 顺序与显式 allow**：deny 后显式 `acl grant` allow read 时沙箱读仍 exit 1（deny 优先，无 allow 覆盖缺口）；代码仍以 `CheckGrant`/`ContainmentPolicy.Secrets` 拒绝与活动 deny 相交的 allow 授权。
+- **继承语义**：目录 stamp 自动落 `(OI)(CI)(N)` 并在父目录加 `FILE_DELETE_CHILD` deny；既有/新建子文件均继承 deny，无需手工继承标志（与 `DenyInheritance="(OI)(CI)"` 对齐）。
+- **ACL 生命周期约束**：srt-win 在 holder 仍有 session grant 记录时拒绝 `acl restore`（exit 1，deny 保留）；清理/回收必须**先 `acl revoke`/撤 allow 再 `acl restore` 释放 deny**。生产接线应为 deny 配置独立长存活 `DenyHolderPID`（adapter 已预留）。两 holder 引用计数、部分释放不撤销、最后释放撤销、重复释放幂等均已实测；最终 `persistent_grants.state=none` / `profile_grant.state=none`。
+- **任务间同 SID**：Task A deny 后 Task B（同一 `srt-sandbox` SID，即使 B 持有 allowRead grant）读仍失败；A 释放且无其他 holder 后 B 可读——再次确认**非任务级隔离**。
+- **管理面回归**：`scripts/windows/g13-negative-probe.ps1` 以自建临时根复跑 `G13_OK` exit 0；未授权 `secret2` 可读基线仍为 warning（未授权 ≠ 不可读）。

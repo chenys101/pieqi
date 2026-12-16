@@ -874,6 +874,10 @@ merge/cleanup 只按 `refs/heads` 分支名判。
 - **未授权 ≠ 不可读**：仓库继承 `Authenticated Users:(I)(M)` / `BUILTIN\Users:(I)(RX)` 时，未 grant 的临时 `secret2\secret.txt` 仍可读（exit 0，写 exit 1）；读隔离必须显式 `--deny-read` / `acl stamp`，不能依赖未授权。
 - 必须验证：junction 真实目标 + 链接路径双 deny-read、硬链接、继承与 ACE 顺序、ACL 生命周期（写根/会话/撤销/reaper）、任务间负探针。
 - 管理凭据只留宿主内存/IPC；Secret Broker 仅管凭据路径，不扩展为通用/跨任务秘密隔离承诺。
+### V4.3 实测补充（2026-12-16，M2-11）
+
+- 详见 `docs/notes/sandbox-m2-11-deny-read-probe.md` 与 `docs/notes/sandbox-m0-decisions.md` §14.5：junction 双路径均被拒（srt-win 跟随落 target）；目录自动 `(OI)(CI)` 继承；显式 allow 不能覆盖 deny；两 holder 引用计数/幂等释放；同 SID 共享确认非任务级隔离。
+- **残余风险（必须保留）**：多硬链接文件被 srt-win `acl stamp` 拒绝（fail-closed），目录 deny 不覆盖目录外既有硬链接（实测仍可读）；后续票须检测/枚举硬链接并 fail-closed，不得声称自动闭合。`acl restore` 要求 holder 无 grant 记录，清理须先撤 allow 再 restore deny；生产应为 deny 配独立长存活 holder。
 
 ### V4.4 优先级与 A1/G3 验收口径修订
 

@@ -156,3 +156,26 @@
 - 未授权 ≠ 不可读：仓库继承 `Authenticated Users:(I)(M)` / `BUILTIN\Users:(I)(RX)` 下未 grant 的 `secret2\secret.txt` 仍可读（exit 0）、写被拒（exit 1）；读隔离必须显式 `--deny-read` / `acl stamp`。
 - 必须覆盖：junction 真实目标 + 链接路径双 deny-read、硬链接、继承/ACE 顺序、ACL 生命周期、任务间负探针；管理凭据只留宿主内存/IPC；Secret Broker 仅管凭据路径。
 - 优先级：G13 实测关闭依据 → 私有 HOME/显式 deny-read + junction/硬链接/ACE/ACL 生命周期 → G3-A → G3-B1/B2 探针与归类 → 审计存储（M2-12b）→ G4–G13 验收；M2-11 保持在 M2-12 之前，B2 后移不等于 G3-B2 可跳过。
+
+## M2-11 显式 deny-read/deny-write + ACL 生命周期 + 任务间负探针
+
+- 基线：`f6227b8`；本批新增 `internal/sandbox/secret.go`、`secret_deny_test.go`，扩展 `acl.go` / `lease_apply.go` / `reaper.go` / `forbidden.go` / `fs_service.go`。
+- 代码口径：
+  - 显式拒绝只来自 `DenySpec` 列表（不依赖未授权/未 grant）；`DenySpec` 分别表达 `DenyRead`/`DenyWrite`；`SecretPolicy.ResolveTargets()` 同时登记**给定路径**与**解析后真实目标**（junction/symlink 双条目），记录 `FileIdentity`、`HardLinkCount`、`Subtree=true`、`Inheritance=(OI)(CI)`。
+  - `ACLBackend` 扩展 deny-write apply/revoke + `RestoreDenies`；`FakeACLBackend` 单测、`SrtWinACLBackend` 映射真实 CLI：`acl stamp` stdin `{"denyRead":[...], ...}` / `{"denyWrite":[...]}`、`acl restore --json`；单路径撤销在适配器内做 restore→重 stamp 剩余路径（失败 fail-closed），生产接线应使用独立 `DenyHolderPID`。
+  - `SecretDenyManager`：路径(+FileIdentity) → holders(`task:<taskID>:<attempt>`) / effective denyRead|denyWrite / revision；backend deny 仅 0→1 物化、1→0 撤销；apply/revoke 失败回滚且状态不变（fail-closed）；`CheckResolved/CheckPath/CheckGrant` 拒绝被 deny 覆盖的目标/allow 冲突；`VerifySecretDeny`/`Doctor` 输出结构化自检（simulated / 注入 Probe 的 real）。
+  - `LeaseApplyService`：`Secrets` 可选；`GrantWithSecrets`/`ApplyPlanWithSecrets`/`ApplyPlanForCheckout(Secrets)` 严格先应用秘密 deny，再 `Manager.Grant`/allow ACL/checkout；deny 失败不推进 revision、不物化 allow、无活跃租约；`Revoke/RevokeTask` 先撤 allow 再释放 holder deny；`Reaper.Reap/Reconcile` 精确按 Attempt 释放（重复幂等，不误删其他任务仍持有的 deny）；`FilesystemService` 经 `ValidateWriteRequest.SecretDenies` 在宿主代写路径同样拒绝。
+  - 非沙箱/`sandbox.enabled=false` 默认路径不变（`Secrets=nil` 时 `LeaseApplyService` 行为与旧版一致）。
+- 真机探针结论（完整命令/exit/输出见 `docs/notes/sandbox-m2-11-deny-read-probe.md`，仅操作 `.tmp-m2-11`，已清理）：
+  - 显式 deny-read 生效（未 deny 可读 exit 0；`--deny-read`/`acl stamp` 后 exit 1；宿主可读）；`denyWrite` 只拦沙箱写，宿主可写，读仍可。
+  - junction：只 deny link / 只 deny target / 同时 deny 时 link 与真实目标路径读均 exit 1；srt-win 跟随 junction 落到真实目标（restore 报告 target），策略层仍登记双路径。
+  - 继承：目录 stamp 自动落 `(OI)(CI)(N)`（父目录加 `FILE_DELETE_CHILD` deny），既有/新建子文件继承 deny，无需手工继承参数。
+  - ACE 顺序：deny 后显式 `acl grant` allow read 仍 exit 1（deny 优先）；代码仍以 `CheckGrant` 拒绝相交 allow，不依赖 OS 顺序。
+  - 同 SID：Task B 持 allowRead 仍被 Task A deny 压过；A 释放后 B 可读（确认非任务级隔离）。
+  - 生命周期：两个 holder 部分释放报 `stillHeld` 且读仍失败；最后 holder 释放报 `revoked` 恢复可读；重复 restore 幂等；最终 `persistent_grants.state=none` / `profile_grant.state=none`。
+  - G13 脚本以 `-TempRoot .tmp-m2-11\g13` 复跑 `G13_OK` exit 0；未授权 secret2 可读基线仍为 warning。
+- 新约束 / 残余风险（已同步写入口径 §14.5）：
+  - **硬链接缺口**：对已有多个硬链接的文件做 `acl stamp` 被 srt-win 拒绝（exit 1，整批回滚，reason: path-keyed holder 会提前撤销共享 ACE）；对目录 stamp 不阻止目录外已存在硬链接读取（实测 exit 0）；先对单链接文件 stamp 再建硬链接则新硬链接也被拒（exit 1）。代码层按 `FileIdentity` 识别同身份、真实后端 apply 失败 fail-closed；后续票需在登记秘密路径时检测/枚举硬链接并 fail-closed（或清单保证无外部硬链接），不得宣称硬链接自动闭合。
+  - **`acl restore` 与 grant 的 holder 约束**：srt-win 在 holder 仍有 grant 记录时拒绝 restore（exit 1，deny 保留）。调用顺序必须先撤 allow 再 restore deny；生产接线给 deny 独立 `DenyHolderPID`。
+  - **SrtWin adapter 单路径 revoke 窗口**：srt-win 无按路径 restore，只能 holder 级 restore 后重 stamp 剩余路径；同步执行且失败返回错误 fail-closed，真实接线前在 M5 sandboxd 复核并发/性能。
+  - **口径不变**：deny-read 是 SID 级共享 + 显式 deny ACE 的纵深必需项，不是任务级秘密隔离；未授权≠不可读；管理凭据只留宿主内存/IPC；Secret Broker 仅管凭据路径；不伪造 OS 事件来源。
