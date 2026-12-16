@@ -24,10 +24,7 @@ func TestMigratePlanDocsOnBranchChangeWithFS_WindowsRealService(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(oldDir, "intent.md"), []byte("old"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	tf := sandbox.NewTaskFilesystem(sandbox.TaskFilesystemOptions{
-		Service: sandbox.NewFilesystemService(), Plan: coreFSPlan("t-mig", 1, repo),
-		TaskID: "t-mig", Attempt: 1,
-	})
+	tf := newRealHelperTaskFS(t, coreFSPlan("t-mig", 1, repo), "t-mig", 1)
 	if err := MigratePlanDocsOnBranchChangeWithFS(ctx, repo, "feature/x/old-slug", "feature/y/new-slug", tf); err != nil {
 		t.Fatalf("MigratePlanDocsOnBranchChangeWithFS real service: %v", err)
 	}
@@ -68,10 +65,7 @@ func TestReapRequirementWorktreesWithFS_WindowsRealService(t *testing.T) {
 	}}
 	res := ReapRequirementWorktreesWithFS(ctx, repo, tasks, "req/real-sb", false,
 		func(tk *model.Task) *sandbox.TaskFilesystem {
-			return sandbox.NewTaskFilesystem(sandbox.TaskFilesystemOptions{
-				Service: sandbox.NewFilesystemService(), Plan: coreFSPlan(tk.ID, 1, wt),
-				TaskID: tk.ID, Attempt: 1,
-			})
+			return newRealHelperTaskFS(t, coreFSPlan(tk.ID, 1, wt), tk.ID, 1)
 		})
 	if len(res.Items) != 1 || res.Items[0].Action != "removed" || res.Removed != 1 {
 		t.Fatalf("real sandbox reap: %+v", res)

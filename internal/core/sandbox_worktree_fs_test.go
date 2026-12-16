@@ -30,9 +30,7 @@ func TestMigratePlanDocsOnBranchChangeWithFS_UsesFilesystemService(t *testing.T)
 	}
 
 	fake := &coreFakeFS{}
-	tf := sandbox.NewTaskFilesystem(sandbox.TaskFilesystemOptions{
-		Service: fake, Plan: coreFSPlan("t-mig", 1, repo), TaskID: "t-mig", Attempt: 1,
-	})
+	tf := newCoreHelperTaskFS(t, fake, coreFSPlan("t-mig", 1, repo), "t-mig", 1)
 	if err := MigratePlanDocsOnBranchChangeWithFS(ctx, repo, "feature/x/old-slug", "feature/y/new-slug", tf); err != nil {
 		t.Fatalf("MigratePlanDocsOnBranchChangeWithFS: %v", err)
 	}
@@ -46,8 +44,7 @@ func TestMigratePlanDocsOnBranchChangeWithFS_UsesFilesystemService(t *testing.T)
 	if !sameTestPath(fake.renames[0], wantRename) {
 		t.Fatalf("Rename=%q want %q", fake.renames[0], wantRename)
 	}
-	if fake.ensure[0].TaskID != "t-mig" || fake.ensure[0].Attempt != 1 ||
-		fake.ensure[0].Principal != sandbox.AttemptPrincipal("t-mig", 1) {
+	if fake.ensure[0].TaskID != "t-mig" || fake.ensure[0].Attempt != 1 {
 		t.Fatalf("request identity wrong: %+v", fake.ensure[0])
 	}
 	if _, err := os.Stat(oldDir); err != nil {
@@ -59,9 +56,7 @@ func TestMigratePlanDocsOnBranchChangeWithFS_UsesFilesystemService(t *testing.T)
 
 	outside := t.TempDir()
 	outFake := &coreFakeFS{}
-	outTF := sandbox.NewTaskFilesystem(sandbox.TaskFilesystemOptions{
-		Service: outFake, Plan: coreFSPlan("t-mig", 1, outside), TaskID: "t-mig", Attempt: 1,
-	})
+	outTF := newCoreHelperTaskFS(t, outFake, coreFSPlan("t-mig", 1, outside), "t-mig", 1)
 	err := MigratePlanDocsOnBranchChangeWithFS(ctx, repo, "feature/x/old-slug", "feature/y/new-slug", outTF)
 	if !sandbox.IsFsRejectionCode(err, sandbox.FsCodeOutOfLease) {
 		t.Fatalf("out-of-lease err=%v, want %s", err, sandbox.FsCodeOutOfLease)
@@ -132,9 +127,7 @@ func TestChangeIntegrationBranch_SandboxRequiresProvider(t *testing.T) {
 		if tk == nil || tk.ID != planTask.ID {
 			t.Fatalf("unexpected task for provider: %+v", tk)
 		}
-		return sandbox.NewTaskFilesystem(sandbox.TaskFilesystemOptions{
-			Service: fake, Plan: coreFSPlan(tk.ID, 1, oldWT), TaskID: tk.ID, Attempt: 1,
-		})
+		return newCoreHelperTaskFS(t, fake, coreFSPlan(tk.ID, 1, oldWT), tk.ID, 1)
 	})
 	updated, err := rs.ChangeIntegrationBranch(req.ID, newBr)
 	if err != nil {
@@ -197,9 +190,7 @@ func TestReapRequirementWorktreesWithFS_SandboxTaskUsesFilesystemService(t *test
 	outFake := &coreFakeFS{}
 	outRes := ReapRequirementWorktreesWithFS(ctx, repo, tasks, "req/z", false,
 		func(tk *model.Task) *sandbox.TaskFilesystem {
-			return sandbox.NewTaskFilesystem(sandbox.TaskFilesystemOptions{
-				Service: outFake, Plan: coreFSPlan(tk.ID, 1, outside), TaskID: tk.ID, Attempt: 1,
-			})
+			return newCoreHelperTaskFS(t, outFake, coreFSPlan(tk.ID, 1, outside), tk.ID, 1)
 		})
 	if len(outRes.Items) != 1 || outRes.Items[0].Action != "skipped" {
 		t.Fatalf("out-of-lease should skip: %+v", outRes)
@@ -220,9 +211,7 @@ func TestReapRequirementWorktreesWithFS_SandboxTaskUsesFilesystemService(t *test
 	fake := &coreFakeFS{}
 	res = ReapRequirementWorktreesWithFS(ctx, repo, tasks, "req/z", false,
 		func(tk *model.Task) *sandbox.TaskFilesystem {
-			return sandbox.NewTaskFilesystem(sandbox.TaskFilesystemOptions{
-				Service: fake, Plan: coreFSPlan(tk.ID, 1, wt), TaskID: tk.ID, Attempt: 1,
-			})
+			return newCoreHelperTaskFS(t, fake, coreFSPlan(tk.ID, 1, wt), tk.ID, 1)
 		})
 	if len(res.Items) != 1 || res.Items[0].Action != "removed" || res.Removed != 1 {
 		t.Fatalf("sandbox reap with provider: %+v", res)

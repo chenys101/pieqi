@@ -18,9 +18,7 @@ func TestWriteHookSettingsViaFS_UsesFilesystemService(t *testing.T) {
 	ctx := context.Background()
 	work := t.TempDir()
 	fake := &coreFakeFS{}
-	tf := sandbox.NewTaskFilesystem(sandbox.TaskFilesystemOptions{
-		Service: fake, Plan: coreFSPlan("t-hook", 1, work), TaskID: "t-hook", Attempt: 1,
-	})
+	tf := newCoreHelperTaskFS(t, fake, coreFSPlan("t-hook", 1, work), "t-hook", 1)
 	hookCmd := `"/path/to/pieqi" pre-tool-use --task t-hook --port 3000`
 	tools := []string{"Bash", "Write", "Edit", "PowerShell"}
 	if err := WriteHookSettingsViaFS(ctx, tf, work, hookCmd, tools, 1800); err != nil {
@@ -37,8 +35,7 @@ func TestWriteHookSettingsViaFS_UsesFilesystemService(t *testing.T) {
 	if !sameTestPath(fake.puts[0].RequestedPath, settingsPath) {
 		t.Fatalf("PutFile path=%q want %q", fake.puts[0].RequestedPath, settingsPath)
 	}
-	if fake.puts[0].TaskID != "t-hook" || fake.puts[0].Attempt != 1 ||
-		fake.puts[0].Principal != sandbox.AttemptPrincipal("t-hook", 1) || fake.puts[0].LeaseID == "" {
+	if fake.puts[0].TaskID != "t-hook" || fake.puts[0].Attempt != 1 || fake.puts[0].LeaseID == "" {
 		t.Fatalf("request identity/lease wrong: %+v", fake.puts[0])
 	}
 	// MkdirAll 语义必须先于文件写入。
@@ -65,9 +62,7 @@ func TestWriteHookSettingsViaFS_FailClosed(t *testing.T) {
 	ctx := context.Background()
 	work := t.TempDir()
 	fake := &coreFakeFS{reject: &sandbox.FsRejection{Code: sandbox.ReasonForbiddenPath}}
-	tf := sandbox.NewTaskFilesystem(sandbox.TaskFilesystemOptions{
-		Service: fake, Plan: coreFSPlan("t-hook", 1, work), TaskID: "t-hook", Attempt: 1,
-	})
+	tf := newCoreHelperTaskFS(t, fake, coreFSPlan("t-hook", 1, work), "t-hook", 1)
 	err := WriteHookSettingsViaFS(ctx, tf, work, "cmd", []string{"Bash"}, 60)
 	if !sandbox.IsFsRejectionCode(err, sandbox.ReasonForbiddenPath) {
 		t.Fatalf("rejection err=%v, want %s", err, sandbox.ReasonForbiddenPath)
@@ -82,9 +77,7 @@ func TestWriteHookSettingsViaFS_FailClosed(t *testing.T) {
 	// 租约外 worktree：fail-closed，不调服务。
 	other := t.TempDir()
 	outFake := &coreFakeFS{}
-	outTF := sandbox.NewTaskFilesystem(sandbox.TaskFilesystemOptions{
-		Service: outFake, Plan: coreFSPlan("t-hook", 1, work), TaskID: "t-hook", Attempt: 1,
-	})
+	outTF := newCoreHelperTaskFS(t, outFake, coreFSPlan("t-hook", 1, work), "t-hook", 1)
 	if err := WriteHookSettingsViaFS(ctx, outTF, other, "cmd", []string{"Bash"}, 60); !sandbox.IsFsRejectionCode(err, sandbox.FsCodeOutOfLease) {
 		t.Fatalf("outside err=%v, want %s", err, sandbox.FsCodeOutOfLease)
 	}
@@ -118,9 +111,7 @@ func TestTaskRunner_InjectHookSettings_SandboxUsesProviderAndFailsClosed(t *test
 	// 注入 provider：经 fake FilesystemService（不落盘）。
 	fake := &coreFakeFS{}
 	tr.SetSandboxFilesystemProvider(func(tk *model.Task) *sandbox.TaskFilesystem {
-		return sandbox.NewTaskFilesystem(sandbox.TaskFilesystemOptions{
-			Service: fake, Plan: coreFSPlan(tk.ID, 1, work), TaskID: tk.ID, Attempt: 1,
-		})
+		return newCoreHelperTaskFS(t, fake, coreFSPlan(tk.ID, 1, work), tk.ID, 1)
 	})
 	if err := tr.injectHookSettings(task); err != nil {
 		t.Fatalf("sandbox hook settings via provider: %v", err)

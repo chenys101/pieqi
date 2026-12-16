@@ -28,9 +28,7 @@ func TestEnsureACPSession_SandboxPassesFilesystemService(t *testing.T) {
 	tr.SetSandboxFilesystemProvider(func(tk *model.Task) *sandbox.TaskFilesystem {
 		privateRoot := sandbox.TaskPrivateRoot(dataRoot, tk.ID, tk.EffectiveAttempt())
 		homeDir := filepath.Join(privateRoot, "home")
-		return sandbox.NewTaskFilesystem(sandbox.TaskFilesystemOptions{
-			Service: fakeFS, Plan: coreFSPlan(tk.ID, 1, work, homeDir), TaskID: tk.ID, Attempt: 1,
-		})
+		return newCoreHelperTaskFS(t, fakeFS, coreFSPlan(tk.ID, 1, work, homeDir), tk.ID, 1)
 	})
 	if _, _ = tr.ensureACPSession(context.Background(), task, ""); fake.openCount() == 0 {
 		t.Fatal("ensureACPSession did not call Open")

@@ -49,9 +49,7 @@ func TestFeedbackStore_RewindSandboxUsesFilesystemService(t *testing.T) {
 	fs, task, work := setupSandboxRewindTask(t)
 	fake := &coreFakeFS{}
 	fs.SetSandboxFilesystemProvider(func(tk *model.Task) *sandbox.TaskFilesystem {
-		return sandbox.NewTaskFilesystem(sandbox.TaskFilesystemOptions{
-			Service: fake, Plan: coreFSPlan(tk.ID, 1, work), TaskID: tk.ID, Attempt: 1,
-		})
+		return newCoreHelperTaskFS(t, fake, coreFSPlan(tk.ID, 1, work), tk.ID, 1)
 	})
 	res, err := fs.RewindToTurn(task, 1)
 	if err != nil {
@@ -82,9 +80,7 @@ func TestFeedbackStore_RewindSandboxFileScopeUsesFilesystemService(t *testing.T)
 	fs, task, work := setupSandboxRewindTask(t)
 	fake := &coreFakeFS{}
 	fs.SetSandboxFilesystemProvider(func(tk *model.Task) *sandbox.TaskFilesystem {
-		return sandbox.NewTaskFilesystem(sandbox.TaskFilesystemOptions{
-			Service: fake, Plan: coreFSPlan(tk.ID, 1, work), TaskID: tk.ID, Attempt: 1,
-		})
+		return newCoreHelperTaskFS(t, fake, coreFSPlan(tk.ID, 1, work), tk.ID, 1)
 	})
 	res, err := fs.RewindFileToTurn(task, 1, "a.txt")
 	if err != nil {
@@ -120,9 +116,7 @@ func TestFeedbackStore_RewindSandboxOutOfLeaseRejected(t *testing.T) {
 	other := t.TempDir()
 	fake := &coreFakeFS{}
 	fs.SetSandboxFilesystemProvider(func(tk *model.Task) *sandbox.TaskFilesystem {
-		return sandbox.NewTaskFilesystem(sandbox.TaskFilesystemOptions{
-			Service: fake, Plan: coreFSPlan(tk.ID, 1, other), TaskID: tk.ID, Attempt: 1,
-		})
+		return newCoreHelperTaskFS(t, fake, coreFSPlan(tk.ID, 1, other), tk.ID, 1)
 	})
 	if _, err := fs.RewindToTurn(task, 1); !sandbox.IsFsRejectionCode(err, sandbox.FsCodeOutOfLease) {
 		t.Fatalf("out-of-lease err=%v, want %s", err, sandbox.FsCodeOutOfLease)

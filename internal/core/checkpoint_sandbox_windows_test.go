@@ -16,10 +16,7 @@ import (
 func TestFeedbackStore_RewindSandboxRealFilesystemService(t *testing.T) {
 	fs, task, work := setupSandboxRewindTask(t)
 	fs.SetSandboxFilesystemProvider(func(tk *model.Task) *sandbox.TaskFilesystem {
-		return sandbox.NewTaskFilesystem(sandbox.TaskFilesystemOptions{
-			Service: sandbox.NewFilesystemService(),
-			Plan:    coreFSPlan(tk.ID, 1, work), TaskID: tk.ID, Attempt: 1,
-		})
+		return newRealHelperTaskFS(t, coreFSPlan(tk.ID, 1, work), tk.ID, 1)
 	})
 	res, err := fs.RewindToTurn(task, 1)
 	if err != nil {
