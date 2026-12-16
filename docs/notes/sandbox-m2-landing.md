@@ -283,4 +283,10 @@
 - **M3-7 结论：NOT PASSED / 不得签通过**；已验收（含隔离真机/临时真机）不等于上线通过。`sandbox.enabled` 与 `sandbox.g3c_audit.enabled` 默认仍为 `false`。
 - 主要未闭环阻断：M5-0A 签名与发布流程、M5-3 提权安装器与真实提权演练、G7 最终真机门、G11/G12 完整生产初始化/Reaper/崩溃对账、G3-B1 正式真机外连拒绝门（M2-0 仅历史 spike 行为观察，**不得写成结构化关闭**）、G3-C 真实 opt-in 运行（blocked/待用户授权，覆盖率未记录）；M3-6 W2 仍为 best_effort（布局 C 残余、M6 布局 D 未决）。
 - 本补充只新增/更新文档，不改测试/生产代码，不 push；不代签总门禁。
->>>>>>> 98e151e (docs(sandbox): M3-7 总门禁状态汇总与阻塞项清单)
+
+## G3-B1 正式真机外连拒绝探针补充（2026-12-16）
+
+- 详见 `docs/notes/sandbox-g3b1-network-deny-probe.md`：新增 `scripts/windows/g3b1-network-deny-probe.ps1`（纯 ASCII、PARSE 0 error、仅 worktree `.tmp-g3b1`、同一 PowerShell 进程 holder `grant`→`exec`→`revoke`/`restore`/`forget`、try/finally 清理）并单独实跑，结果 `G3B1_OK` exit 0。
+- 沙箱身份 `cys\srt-sandbox`（whoami exit 0）；Host control `host_baseline=True`（`8.8.8.8:53` / `223.5.5.5:53` raw TCP OK；https/http `example.com` curl exit 0/HTTP 200；`1.1.1.1:443` 宿主超时）；沙箱临时 loopback 正向对照成功（`127.0.0.1:60880` 非 3000，`G3B1_LOOPBACK_OK`）；沙箱内 3 个 raw TCP 均 `AccessDenied:10013`、2 个 curl 均 exit 7，外连 5/5 失败。
+- 清理后 `persistent_grants.state=none`、`profile_grant.state=none`、临时目录删除；`sandbox.enabled` 默认仍 `false`，未 push。
+- 边界：仅外连拒绝行为探针，不提供 5157/结构化 OS 事件；G3-B1 记 `closed`（行为门），G3-B3 opt-in 不变；M3-7 总体仍 NOT PASSED。

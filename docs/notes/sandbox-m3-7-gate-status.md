@@ -5,13 +5,14 @@
 - 文档性质：**只汇总，不签通过**；不改测试/生产代码/配置默认；不替代各票验收记录。
 - 口径依据：`docs/notes/sandbox-v5-impl-plan.md`（M3-7、M3-1～M3-6、A1/G3-B/G3-C/G4–G12 门表）、`docs/notes/sandbox-v5-plan.md`、`docs/notes/sandbox-m0-decisions.md` §14、`docs/notes/sandbox-m2-landing.md`、各已落地验收文档。
 - 默认状态：`sandbox.enabled=false`、`sandbox.g3c_audit.enabled=false`（`internal/config/config.go` 默认值；`config.example.yaml` 同）；本文档不改变默认。
+- 2026-12-16 更新（G3-B1 正式真机外连拒绝探针）：新增 `docs/notes/sandbox-g3b1-network-deny-probe.md` 与 `scripts/windows/g3b1-network-deny-probe.ps1`，实测 `G3B1_OK`（exit 0）；G3-B1 从 `open` → `closed`（仅行为探针口径，不提供 5157/结构化 OS 事件；G3-B3 opt-in 不变）。**M3-7 总体仍 NOT PASSED**（M5-0A/M5-3/真实安装演练/G3-C 等未闭）。
 
 ## 0. 结论摘要（不得代签）
 
 **M3-7 总门禁结论：NOT PASSED / 不得签通过。**
 
 - 已落地的自动化/隔离/临时真机证据只能说明「对应票已验收或部分验收」，**不等于上线通过**；沙箱功能不得据此启用。
-- **G3-B 不得写成「已关闭为结构化事件」**：当前口径是 G3-B1 真机外连拒绝探针（阻断）+ G3-B2 工具层 `tool_best_effort` 归类（必须实现、不要求 OS 级证据）+ G3-B3 WFP 5157 仅 opt-in（默认不采集）；B2 结构化网络拒绝事件后移。M2-0 历史探针给出 `g3b_structured_event: false`，且 G3-B1 尚未形成正式门验收证据（见 §1）。
+- **G3-B 不得写成「已关闭为结构化事件」**：当前口径是 G3-B1 真机外连拒绝探针（阻断）+ G3-B2 工具层 `tool_best_effort` 归类（必须实现、不要求 OS 级证据）+ G3-B3 WFP 5157 仅 opt-in（默认不采集）；B2 结构化网络拒绝事件后移。M2-0 历史探针给出 `g3b_structured_event: false`；**G3-B1 已由正式真机外连拒绝探针 `G3B1_OK`（exit 0，host baseline 成立 + loopback 正向对照成功 + 沙箱 3 个 raw TCP `AccessDenied:10013` / 2 个 curl exit 7）关闭为行为门 `closed`**（见 §1、`docs/notes/sandbox-g3b1-network-deny-probe.md`），仍不提供 5157/结构化 OS 事件。
 - **G3-C 为 blocked/待用户授权**：配置校验、覆盖率审计记录语义、runbook 与只读 dry-run 脚本已准备，但真实 opt-in 运行（Advanced Audit/auditpol + SACL + 4656 Failure 采集/覆盖率记录）未执行，覆盖率未记录。
 - **M3-7 不得代签**：本文档仅汇总状态与阻塞项，不签署任何上线批准；最终门禁与上线决定须由用户在全部阻断项关闭并复核证据后另行确认。
 
@@ -26,9 +27,9 @@
 
 ### 0.2 总览计数（按 §1 明细）
 
-- `closed`：G8、G10、G13、G3-B2（均为对应门/子项口径下的自动化或真机通过，残余风险见明细）。
+- `closed`：G8、G10、G13、G3-B1（正式真机外连拒绝行为探针 `G3B1_OK`；不提供 5157/结构化事件）、G3-B2（均为对应门/子项口径下的自动化或真机通过，残余风险见明细）。
 - `partial`：A1（M3-1）、G4、G9、G5、G6、G7、G11、G12、M3-6、G3-A。
-- `open`：G3-B1、G3-B3（opt-in 未采集，不阻断但未执行）、M5-0A、M5-3（见 §2/§4）。
+- `open`：G3-B3（opt-in 未采集，不阻断但未执行）、M5-0A、M5-3（见 §2/§4）。
 - `blocked`：G3-C（待用户授权 + 提权串行真机）。
 - **M3-7 总体：NOT PASSED / 不得签通过。**
 
@@ -50,7 +51,7 @@
 | **G12（M3-5 + M5-6 接线）** | 任务结束后 ACL、进程、临时凭据正确清理（含崩溃重启后 reaper/对账） | `docs/notes/sandbox-m3-5-g10-g11-g12.md` §4、`docs/notes/sandbox-m5-6-prod-wiring.md`、`docs/notes/sandbox-m5-6-drill-runbook.md`；`internal/sandbox/reaper.go`、`lease_persist.go`、`lease_reconcile.go`、`m5_6_drill_test.go`（`c88d1c9`、`5e9d1c8`） | **partial** | 真机显式序列通过：`revoke`→`restore`→`forget` 后写拒绝、icacls 无 sandbox ACE、状态 none、临时目录删除；exec 子进程树随 job 回收（子进程已启动写 started，4s 后 late marker 未生成、PID 不存活）；沙箱 env 无 `PIEQI_*`/宿主秘密；代码层受限令牌为内核句柄、helper Close/`releaseSandboxFS` 终态回收测试通过。M5-6 已落 `sandbox_leases` SQLite 持久化/启动对账、`Reaper.Reconcile` 孤儿租约/Attempt 回收与终态回收钩子（可注入测试）。**未闭环**：生产 Reaper/Reconcile/崩溃重启清理未真实接线/真机演练；真实 srt-win/daemon/安装器未验；真实 ACL-SID reaper/跨进程协调未验；崩溃场景不能宣称已关闭。 |
 | **M3-6（混合模式/git 隔离/W2）** | 同仓混合模式互斥；宿主 git 最小硬化/隔离配置；Git 卫生检查；W2 best_effort 检测与冻结 | `docs/notes/sandbox-m3-6-mixed-git-w2.md`；`internal/core/sandbox_mixed.go`、`host_git.go`、`sandbox_hygiene.go` 等（`65b70bf`）；定向 `go test ./internal/core ./internal/sandbox ./internal/config -run 'Sandbox|GitHygiene|HostGit|W2|Mixed|...'` 通过 | **partial** | 混合模式互斥（结构化 `sandbox_mixed_mode_conflict`，对称拒绝/planned skip/同模式异仓放行）、宿主 git 隔离（`-c`/空 hooksPath/关闭 maintenance/gc/merge-checkout 临时空 global/system 配置/refspec 收紧）、卫生检查新建 worktree 前预检、W2 快照/执行期检查/merge 前冻结/审计测试通过。**残余**：W2 仅 `enforcement=best_effort`、`guarantee=not_provided`，布局 C 共享 `.git/objects` 篡改/检查到 merge TOCTOU 未消；TaskRunner 未启动常驻周期 ticker；工作区改动不在 W2 检测范围；Git 卫生检查不含未跟踪文件/合并冲突；**宿主 `git worktree add` 未隔离 global/system config**（跨分支残留，仅靠新建前卫生预检）；M6 布局 D 未决/未开始；不宣称 W2 强隔离关闭。 |
 | **G3-A（支撑项）** | Check/Grant/结构化事件 + 独立审计存储 | `docs/notes/sandbox-m2-12-audit.md`、`docs/notes/sandbox-m5-6-prod-wiring.md`；`internal/sandbox/audit*.go`、`internal/core/sandbox_events.go`（`e9f75dd`、`c88d1c9`） | **partial** | G3-A `tool_invocation`/`permission_evaluation`/`permission_decision` 同步落库，写失败 fail-closed（不 Approve、立即 Deny、结构化 `audit_write_failed`）；SQLite WAL `synchronous=FULL`、单写者锁、迁移/查询/ack/清理/导出/脱敏测试通过。**未闭环/边界**：轻量单写者 SQLite，**非不可篡改/合规不可抵赖审计**（宿主可改库）；生产 `AuditStore` 仅在 `sandbox.enabled=true` 启动装配代码路径（默认 false；真实启用未验）；保留期定时维护/健康 API/消费者 seq 缺口检测未接线；`dataRoot` symlink/同步盘风险靠部署约束；异步队列崩溃可能丢失（计数/健康可见）；G3-A 事件不等于权威 OS 拒绝证据。 |
-| **G3-B1（网络外连拒绝阻断门）** | 真机外连拒绝探针：沙箱内默认外连必须被拒绝（行为探针即可，不要求 OS 结构化事件） | 历史证据：`docs/notes/sandbox-m2-0-spike-result.md` §5（`964ea68`，2026-12-15）：`srt-win exec` 内 .NET raw TCP `1.1.1.1:443` 被 `AccessDenied:10013` 拒绝，`g3b_structured_event: false`；`docs/notes/sandbox-g13-negative-probe.md` §6 指网络拒绝行为以真机外连探针（G3-B1）为准；`docs/notes/sandbox-m5-4-doctor.md`：`network.outbound_denied` 真实适配器未合成 | **open** | **尚无正式 G3-B1 门验收证据**：M2-0 仅有一次能力 spike 行为观察（非可重复 G3-B1 门探针/验收记录，且 `scripts/windows/` 无对应固化脚本）；B1 裁决（`docs/notes/sandbox-m0-decisions.md` §14.1）后的正式真机外连拒绝门未执行/未固化；doctor 必需探针 `network.outbound_denied` 真实适配器缺失（不能以假数据填充）。**不得写成结构化关闭**；不得宣称 `windows_wfp_audit`/`network_proxy`/`windows_audit` 权威事件。 |
+| **G3-B1（网络外连拒绝阻断门）** | 真机外连拒绝探针：沙箱内默认外连必须被拒绝（行为探针即可，不要求 OS 结构化事件） | `docs/notes/sandbox-g3b1-network-deny-probe.md`、`scripts/windows/g3b1-network-deny-probe.ps1`（2026-12-16，`G3B1_OK` exit 0）；历史证据：`docs/notes/sandbox-m2-0-spike-result.md` §5（`964ea68`，`AccessDenied:10013`、`g3b_structured_event: false`）；`docs/notes/sandbox-g13-negative-probe.md` §6 | **closed**（真机行为门；不宣称结构化事件） | 正式真机探针结果：host control `host_baseline=True`（`8.8.8.8:53`、`223.5.5.5:53` raw TCP OK，https/http `example.com` curl exit 0/HTTP 200；`1.1.1.1:443` 宿主超时）；沙箱身份 `cys\srt-sandbox`（whoami exit 0）；临时 loopback 正向对照成功（`127.0.0.1:60880` 非 3000，沙箱 curl exit 0 返回 `G3B1_LOOPBACK_OK`）；沙箱对外 5/5 尝试失败（3 个 raw TCP `AccessDenied:10013`，2 个 curl exit 7 `http_code=000`）；清理后 `persistent_grants.state=none`/`profile_grant.state=none`、临时目录删除。残余/边界：仅外连拒绝行为探针，**不提供 5157/结构化 OS 事件**，不得宣称 `windows_wfp_audit`/`network_proxy`/`windows_audit` 权威事件；拒绝形态可为 AccessDenied/超时/DNS/curl 连接失败，仅作 `tool_best_effort`；依赖本机外网基线（宿主无基线记 INCONCLUSIVE）；G3-B3 opt-in 不变；doctor 必需探针 `network.outbound_denied` 真实适配器仍未合成（G3-B1 行为门通过不等于该适配器已实现）。 |
 | **G3-B2（工具层归类）** | `tool_best_effort` 归类必须实现（不要求 OS 级证据）；永不伪装为权威 OS 事件 | `docs/notes/sandbox-m2-12-audit.md` §8；`internal/sandbox/audit_classify.go`、`internal/core/sandbox_events.go`（`e9f75dd`）；`internal/sandbox/audit_classify_test.go`、`internal/core/sandbox_events_m2_12_test.go` | **closed**（自动化） | 识别 `AccessDenied:10013`、curl/WinHTTP/access denied、srt-win stderr 等，统一 `denial_source=tool_best_effort`、`event_type=tool_denial`，`authoritative_os=false`；永不产出 `windows_audit`/`network_proxy`/`windows_wfp_audit`；payload 脱敏（命令/stderr 仅摘要）。残余：工具层 best_effort 可能误报/漏报、无 OS 证据、无跨任务归属证明；不替代 G3-B1；`TaskRunner` 归类仅在沙箱任务且注入 sink 时调用，真实沙箱启用未真机。 |
 | **G3-B3（WFP 5157 opt-in）** | WFP 事件 5157 仅 opt-in 诊断/补充，不阻断、不作覆盖率保证，不得作为 G3-B1/B2 前置 | `docs/notes/sandbox-m2-12-audit.md` §8；`WFP5157EventID=5157`/`AuditEventTypeWFP5157OptIn` 仅预留枚举，默认路径不采集/不发射 | **open（opt-in 未执行，不阻断）** | 默认不采集；未执行任何 5157 opt-in 采集/诊断；无 5157 不代表网络未被拒绝，有 5157 也不代表能归属 `TaskID`/`Attempt`。 |
 | **G3-C（opt-in 覆盖率）** | Advanced Audit + SACL + 4656 Failure；`sandbox.g3c_audit.enabled=false` 默认；启用写覆盖率审计（不阻断） | `docs/notes/sandbox-g3c-optin-runbook.md`、`scripts/windows/g3c-optin-audit.ps1`、`internal/config/config.go` 配置校验、`internal/sandbox/g3c_audit.go` 等（`3ecf067`） | **blocked（待用户授权）** | 准备完成：配置校验（默认 false、未知字段/类型错误告警忽略/强制 false）、`g3c_coverage` 审计记录语义/脱敏/统计/非阻断健康告警、runbook、纯 ASCII 只读 dry-run 脚本（无 apply/commit 开关）。**真实 opt-in 运行未执行**：未改 auditpol/Advanced Audit、未写 SACL、未采集 4656 Failure、未启用隔离配置运行诊断、覆盖率未记录；且生产 `AuditStore`/G3-C 覆盖率采集接线与真实启用需确认（默认 `sandbox.enabled=false`，不得在运行中服务热改）；需用户明确授权 + 提权串行真机执行（见 §3）。 |
@@ -104,9 +105,8 @@
 | **P0** | 真实提权演练（M5-6） | 仅 fake harness + dry-run；真实演练未执行 | 需 M5-0A + M5-3 + 用户授权且在场确认 UAC；需完成真实 CLI/入口接线；真实 doctor 必需探针缺 `fshelper.reachable`/`controlplane.reachable`/`network.outbound_denied` |
 | **P0** | G7 最终门 | M3-4 仅代码/测试面完成；未整体关闭 | 真实 srt-win 真机 G7 门、生产 provider/sandboxd/安装器、`DenyHolderPID`/显式 deny 组合、受限令牌真实服务/提权环境复验未完成 |
 | **P0** | G11/G12 最终门 | 仅部分自动化/显式真机序列 + M5-6 可注入装配 | 完整生产初始化（真实 srt-win/ACL backend/`sandbox_leases` 物化）、生产 Reaper/Reconcile/崩溃对账未真机闭环；G10 仍有进程内引用计数/崩溃孤儿残余 |
-| **P0** | G3-B1 正式真机外连拒绝门 | 仅 M2-0 历史 spike 行为观察（`AccessDenied:10013`）；无正式门探针/脚本/验收记录；doctor `network.outbound_denied` 真实适配器缺失 | 阻断门；**不得写成结构化关闭**；需固化可重复 G3-B1 真机外连拒绝探针并留存证据（含无 OS 结构化事件的边界声明） |
 | **P0（待授权）** | G3-C 真实 opt-in 运行与覆盖率记录 | 准备完成；真实运行未执行、覆盖率未记录 | 需用户明确授权 + 提权串行真机；按 §3/runbook 执行并回滚 |
-| **P1** | 生产 `main` 沙箱启用/装配真实验证 | M5-6 装配代码 + 单测；`sandbox.enabled=false` 默认；真实启用会被缺失必需 doctor 探针 fail-closed | 需在 M5-3 安装/服务/控制面/fs-helper 端点与 G3-B1 证据策略完成后复跑；确认 `SetAuth`/监听收口/真实凭据/生产配置门 |
+| **P1** | 生产 `main` 沙箱启用/装配真实验证 | M5-6 装配代码 + 单测；`sandbox.enabled=false` 默认；真实启用会被缺失必需 doctor 探针 fail-closed | 需在 M5-3 安装/服务/控制面/fs-helper 端点完成后复跑（G3-B1 行为门证据已于 2026-12-16 关闭；`network.outbound_denied` 真实适配器仍未实现）；确认 `SetAuth`/监听收口/真实凭据/生产配置门 |
 | **P1** | G5/G6 真机补边界 | G5 临时真实 API 路由/鉴权中间件通过但非生产 main；G6 自动化通过但未真机沙箱内 hook 往返 | 真实沙箱内 print 路径 hook token 往返、token 生命周期 TTL/限流/重启丢失等残余需最终门确认 |
 | **P1** | A1 边界补强 | Go 20 + e2e 22/22 通过；测试替身、按钮点击/并发/超时未覆盖 | 如需更完整验收：补 `approve_session`/`approve_turn` 浏览器点击 + scoped session、并发/超时/过期卡；明确其仍非真实 srt-win 证明 |
 | **P1** | M3-6/W2 残余 | 混合模式/git 隔离/卫生/W2 best_effort 测试通过 | 布局 C 共享 objects/TOCTOU、W2 仅检测、无周期 ticker、宿主 `git worktree add` 未隔离 global/system config；M6 布局 D 设计/实现未开始 |
@@ -114,13 +114,15 @@
 | **P2** | M2-11 硬链接/deny-read 残余 | 硬链接登记 fail-closed + Doctor findings 已落（`8deb9ea`）；真机探针通过 | TOCTOU（登记后新建硬链接/替换子树）与目录 deny 下新建硬链接覆盖性未证明；deny-read 是 SID 级共享 + 显式 deny 的纵深项，**非任务级秘密隔离**；未授权≠不可读 |
 | **P2** | 审计边界 | G3-A/审计存储测试通过（`e9f75dd`）；M5-6 接线代码 | 非不可篡改/不可抵赖；生产保留维护/健康 API/消费者 seq 缺口检测未接线；异步队列崩溃可能丢事件；`dataRoot` symlink/同步盘风险靠部署约束 |
 
+> 已关闭不再作为阻断项：G3-B1 正式真机外连拒绝门（2026-12-16 正式探针 `G3B1_OK` exit 0；仅外连拒绝行为证据，不提供 5157/结构化事件；残余与边界见 §1 与 `docs/notes/sandbox-g3b1-network-deny-probe.md`；G3-B3 opt-in 不变）。
+
 ### 4.2 建议下一步（串行顺序）
 
 1. **决策/落实 M5-0A**：明确签名证书与发布流程（发布者/哈希 pin、离线 bundle 签名），否则 M5-3 无法开工。
 2. **实现 M5-3**：一次性提权 installer（UAC 确认、安装/升级/回滚/repair/卸载、真实自启/进程控制、ACL-SID reaper、状态文件 ACL 收紧）与 `sandboxd` 真实 CLI/服务入口接线。
 3. **补齐生产缺口**：真实 doctor 适配器 `fshelper.reachable`/`controlplane.reachable`/`network.outbound_denied`（与 G3-B1 探针证据策略配套，不伪造）；生产 `SandboxFSProvider`/`LeasePlan` 物化/ACL SID 身份解析/真实 `DenyHolderPID` 组合；G7/G11/G12 生产路径接线与真实任务启动验证。
 4. **串行真机门复跑**（用户授权、临时目录、try/finally 清理、结束确认 `persistent_grants.state=none`/`profile_grant.state=none`）：
-   - G3-B1 正式真机外连拒绝探针（固化脚本/证据，明确不宣称结构化 OS 事件）；
+   - G3-B1 正式真机外连拒绝探针：**已完成（2026-12-16 `G3B1_OK`，固化脚本 `scripts/windows/g3b1-network-deny-probe.ps1` + 证据 `docs/notes/sandbox-g3b1-network-deny-probe.md`；明确不宣称结构化 OS 事件）**；
    - G7 真机（fs-helper 同句柄/越界/跨任务/禁止路径正反探针）；
    - G11/G12 生产初始化失败 fail-closed、Reaper/Reconcile/崩溃对账、ACL/进程/临时凭据清理；
    - G4/G9/G5/G6/G10/G13 回归（安装/升级后必须复跑 G13）；
@@ -134,7 +136,7 @@
 
 - 计划/口径：`docs/notes/sandbox-v5-impl-plan.md`、`docs/notes/sandbox-v5-plan.md`、`docs/notes/sandbox-m0-decisions.md`（§14）、`docs/notes/sandbox-m2-landing.md`
 - 契约/模块：`docs/notes/sandbox-m5-0b-contract-spike.md`、`docs/notes/sandbox-m5-1-module.md`、`docs/notes/sandbox-m5-2a-lifecycle.md`、`docs/notes/sandbox-m5-2b-control-pipe.md`、`docs/notes/sandbox-m5-2b-real-probe.md`、`docs/notes/sandbox-m5-4-doctor.md`、`docs/notes/sandbox-m5-5-meta-version.md`、`docs/notes/sandbox-m5-6-prod-wiring.md`、`docs/notes/sandbox-m5-6-drill-runbook.md`
-- 安全/秘密/审计：`docs/notes/sandbox-g13-negative-probe.md`、`docs/notes/sandbox-m2-0-spike-result.md`、`docs/notes/sandbox-m2-11-deny-read-probe.md`、`docs/notes/sandbox-m2-11-hardlink-fix.md`、`docs/notes/sandbox-m2-12-audit.md`、`docs/notes/sandbox-host-write-inventory.md`
+- 安全/秘密/审计：`docs/notes/sandbox-g13-negative-probe.md`、`docs/notes/sandbox-m2-0-spike-result.md`、`docs/notes/sandbox-g3b1-network-deny-probe.md`、`docs/notes/sandbox-m2-11-deny-read-probe.md`、`docs/notes/sandbox-m2-11-hardlink-fix.md`、`docs/notes/sandbox-m2-12-audit.md`、`docs/notes/sandbox-host-write-inventory.md`
 - M3 验收：`docs/notes/sandbox-m3-1-a1-card-equivalence.md`、`docs/notes/sandbox-m3-1-e2e.md`、`docs/notes/sandbox-m3-2-g4-g8-g9.md`、`docs/notes/sandbox-m3-3-g5-g6.md`、`docs/notes/sandbox-m3-4-g7.md`、`docs/notes/sandbox-m3-5-g10-g11-g12.md`、`docs/notes/sandbox-m3-5-g10-fix.md`、`docs/notes/sandbox-m3-serial-gates.md`、`docs/notes/sandbox-m3-6-mixed-git-w2.md`
 - M4：`docs/notes/sandbox-m4-1-attempt.md`、`docs/notes/sandbox-m4-2-cross-attempt.md`、`docs/notes/sandbox-m4-3-downgrade-ui.md`
 - G3-C：`docs/notes/sandbox-g3c-optin-runbook.md`（本文档：`docs/notes/sandbox-m3-7-gate-status.md`）
@@ -148,7 +150,7 @@
 - `scripts/windows/g4-cross-task-probe.ps1`、`g9-junction-probe.ps1`、`g5-loopback-probe.ps1`、`g5-loopback-server.go`（串行真机探针，`93d62d3`）
 - `scripts/windows/m5-6-drill.ps1`（M5-6 dry-run，`5e9d1c8`）
 - `scripts/windows/m3-7-gate-status.ps1`（本票可选只读状态/证据文件检查脚本；纯 ASCII，不访问 3000/真实 `~/.pieqi`/系统审计策略/服务）
-- 未发现 G3-B1 外连拒绝固化脚本。
+- `scripts/windows/g3b1-network-deny-probe.ps1`（G3-B1 正式真机外连拒绝探针，纯 ASCII、仅 `.tmp-g3b1`、try/finally 清理；2026-12-16 `G3B1_OK` exit 0）。
 
 ### 5.3 关键 commit（`sandbox-v5` 祖先，本地未 push）
 
@@ -188,3 +190,4 @@
 - 未重启/停止/杀死 pieqi；未调用 `/api/admin/restart`；未访问运行中 pieqi/3000；未写真实 `~/.pieqi`；未绑定 3000；未跑 e2e。
 - 未执行真实 srt-win/MCP/机器级命令/真实审计策略变更/提权安装；`sandbox.enabled` 默认保持 `false`、`sandbox.g3c_audit.enabled` 默认保持 `false`。
 - 本票只新增/更新文档（及可选只读状态脚本）；不修改测试/生产代码；未创建临时目录（`.tmp-m3-7` 未使用）。
+- 2026-12-16 G3-B1 更新（分支 `g3b1-probe`，worktree `D:\code\go\pieqi-v5-g3b1-probe`）：srt-win 操作仅限临时目录 `.tmp-g3b1`（同进程 holder `grant`→`exec`→`revoke`/`restore`/`forget`，结束确认 `persistent_grants.state=none`、`profile_grant.state=none`、临时目录删除）；未重启/停止 pieqi、未访问 3000、未写真实 `~/.pieqi`、未启用沙箱、未 push。
