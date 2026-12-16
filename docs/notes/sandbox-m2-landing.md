@@ -348,3 +348,19 @@
 
 - 详见 `docs/notes/sandbox-m5-2a-windows-autostart.md`：在 `sandboxd/lifecycle` 增加 `CommandRunner`/`FakeCommandRunner`/`ExecCommandRunner`（真实 runner 仅定义，`AllowRealCommands`/`AllowSystemChanges` 默认 false 双 gate）、`WindowsScheduledTaskAutostart` 骨架（任务名含用户/session/hash、per-user ONLOGON `/RL LIMITED` 不存凭据、动作 `run --config`、Query/Create/Change/Disable/Delete/Status fake 测试、XML 电池/延迟/交互令牌/LeastPrivilege 定义、结构化脱敏错误）、`StartupFolderFallback` 显式非默认计划（拒绝 RunKey、不写文件）及与 lifecycle Manager consent/撤回/升级/repair/卸载协作测试；`AutostartSpec`/`PersistedState` 透传可选 `ConfigPath`。
 - 验证：`cd sandboxd && go test ./... -count=1`、`go vet ./...`、`GOOS=linux GOARCH=amd64 go build ./...` 与 `go vet ./...` 全通过；仅本地 commit，不 push/tag；未实际注册计划任务/写注册表/Startup/服务/任务 XML，未调用真实 `schtasks`，`sandbox.enabled` 默认仍 `false`；真实 UAC/安装器物化与登录自启真机演练留 M5-3/M5-6。
+
+## M3-7 最终阻塞复核补充（2026-12-16，基线 `59f5731`）
+
+- 详见 `docs/notes/sandbox-m3-7-gate-status.md`（最终阻塞复核更新，工作树 `D:\code\go\pieqi-v5-gate-adr`，分支 `gate-adr`）：纳入 `docs/notes/sandbox-m5-6-prod-real-gate.md`（生产 `enabled=true` 装配真实启动门在临时目录 + 真实 srt-win/fs-helper/ACL/SecretDeny + 前台 daemon/controlpipe + doctor 10/10 真实探针下通过，真实租约物化/租约内写/租约外与 secret deny 拒绝/清理/`doctor_check` 审计通过）、`docs/notes/sandbox-m5-6-daemon-host.md`（前台 daemon 宿主 + controlpipe selftest）、`docs/notes/sandbox-m5-6-daemon-config.md`（严格配置面/CLI 与 pieqi `control_plane_pipe` 联调）、`docs/notes/sandbox-m5-2a-windows-autostart.md`（Windows 登录自启适配器骨架，仅 fake/默认 gate 拒绝真实 schtasks/注册表/服务/Startup）、`docs/notes/sandbox-test-stability.md`（doctor controlplane 与重启交接单并行 flaky 修复）。
+- **M3-7 总体仍 NOT PASSED / 不得签通过**；`sandbox.enabled=false`、`sandbox.g3c_audit.enabled=false` 默认保持。生产 enabled=true 临时布局真实启动门通过**不替代** M5-3 安装器/UAC/系统服务/登录自启/真实 `~/.pieqi` 部署；G7/G11/G12 仍 `partial`（已补前台/临时布局真实启动证据但仍非安装器/UAC 关闭）；M5-0A 证书/签名流水线与 M5-3 真实提权安装/回滚/repair 未做；G3-C 真实 opt-in 授权运行与覆盖率记录未执行。
+- 只读状态脚本 `scripts/windows/m3-7-gate-status.ps1` 同步更新新文档/脚本检查项与状态输出，保持 `M37_OVERALL=NOT_PASSED`、`M37_SIGNOFF=FORBIDDEN_DO_NOT_SIGN_PASSED`、`CHANGES_APPLIED=none`；纯 ASCII、只读、不访问网络/服务/真实 `~/.pieqi`/系统变更。
+
+## M6 布局 D 决策备忘补充（2026-12-16）
+
+- 详见 `docs/notes/sandbox-m6-layout-d-decision.md`：梳理 v5 plan/impl-plan 的 M6/布局 D 定义与 M6-1/M6-2 出口、M3-6/W2 布局 C 残余（共享 `.git/objects` 篡改、`best_effort/guarantee=not_provided`、检查到 merge TOCTOU、无周期 ticker、工作区改动不在范围、Git 卫生检查范围、宿主 `git worktree add` 未隔离 global/system config 等）、候选方案（A 每任务独立 gitdir/对象库、B 强制检查-合并协议、C fs-helper 管控 git 写入、D 对象图完整性校验/隔离克隆验证（非 Snapshot 产品）、E 维持布局 C+风险接受）、推荐方向（A+B 为主、C 纵深、D 验收证据）与成本/风险，及需用户拍板的 D1–D7 决策点（方案范围/隔离粒度/合并协议/是否生产启用前置/旧任务迁移/`worktree add` 隔离/W2 可证明验收标准）。
+- 本票**仅决策备忘**：未改代码/测试/配置、未实施布局 D、未宣称 W2 强隔离关闭；M3-6 的 `best_effort/not_provided` 结论与 M3-7 NOT PASSED 保持；需用户拍板后另立 M6-1（ADR/设计评审/契约更新）与 M6-2（实现/真机验收）。
+
+## 用户/外部介入清单补充（2026-12-16）
+
+- 详见 `docs/notes/sandbox-user-intervention-pack.md`：汇总需用户/外部介入事项与优先级——P0：G3-C 真实 opt-in 授权与提权串行运行（runbook/只读 dry-run/前置检查/回滚/覆盖率记录空）、M5-0A 证书采购/发布者身份/启用 pin/签名与发布流水线（验证器已就绪但无真实证书/自产签名正例）、M5-3/M5-6 真实提权安装/升级/回滚/repair/崩溃对账演练（需 M5-0A + M5-3 真实接线 + 用户在场确认 UAC/目标机/回滚方案；M5-6 计划 CLI 仍为占位不可当已可用）、系统服务/登录自启真实注册与真实 `~/.pieqi` 部署验证（自启适配器仅 fake/默认 gate，前台 daemon 非安装服务，v1 无 LocalSystem 守护）；P1：M6 布局 D 决策、旧审批按钮 v2 产品决策、scoped session TTL（当前代码常量 `30m` 未进配置）是否进配置；P2：多用户/非 Windows 支持范围、独立长存活 `DenyHolderPID` holder 架构（当前缺省复用 holder PID + 启动 warn，真实门同 PID）。
+- 每项列明现状/为什么需要用户介入/需要谁做什么/前置条件/精确命令或引用文档/风险与回滚/验收标准/不做的后果；明确这些事项未完成前 **M3-7 不得签通过、`sandbox.enabled` 保持 `false`**，不伪造完成。

@@ -67,7 +67,14 @@ $docs = @(
     'sandbox-m5-6-secret-deny-policy.md',
     'sandbox-m5-6-provider-wiring.md',
     'sandbox-m5-6-doctor-wiring.md',
-    'sandbox-m5-6-real-gate.md'
+    'sandbox-m5-6-real-gate.md',
+    'sandbox-m5-6-prod-real-gate.md',
+    'sandbox-m5-6-daemon-host.md',
+    'sandbox-m5-6-daemon-config.md',
+    'sandbox-m5-2a-windows-autostart.md',
+    'sandbox-test-stability.md',
+    'sandbox-m6-layout-d-decision.md',
+    'sandbox-user-intervention-pack.md'
 )
 $missingDocs = 0
 foreach ($d in $docs) {
@@ -91,6 +98,7 @@ $scriptsList = @(
     'm5-3-installer.ps1',
     'm5-6-drill.ps1',
     'm56-real-gate.ps1',
+    'm56-prod-real-gate.ps1',
     'm3-7-gate-status.ps1'
 )
 foreach ($s in $scriptsList) {
@@ -124,14 +132,27 @@ Test-Note 'sandbox-m5-4-real-probes.md' 'M5_4_REAL_PROBES_DOC'
 Test-Note 'sandbox-m5-2b-real-probe.md' 'M5_2B_REAL_PROBE_DOC'
 Test-Note 'sandbox-m5-3-authenticode.md' 'M5_3_AUTHENTICODE_DOC'
 Test-Note 'sandbox-m5-3-installer.md' 'M5_3_INSTALLER_DOC'
+Test-Note 'sandbox-m5-6-prod-real-gate.md' 'M5_6_PROD_REAL_GATE_DOC'
+Test-Note 'sandbox-m5-6-daemon-host.md' 'M5_6_DAEMON_HOST_DOC'
+Test-Note 'sandbox-m5-6-daemon-config.md' 'M5_6_DAEMON_CONFIG_DOC'
+Test-Note 'sandbox-m5-2a-windows-autostart.md' 'M5_2A_AUTOSTART_DOC'
+Test-Note 'sandbox-test-stability.md' 'TEST_STABILITY_DOC'
+Test-Note 'sandbox-m6-layout-d-decision.md' 'M6_LAYOUT_D_DECISION_DOC'
+Test-Note 'sandbox-user-intervention-pack.md' 'USER_INTERVENTION_PACK_DOC'
 
-Write-Kv 'M5_6_REAL_GATE_STATUS' 'passed_fshelper_acl_secretdeny_only_not_installer_daemon_controlpipe'
-Write-Kv 'M5_4_REAL_PROBES_STATUS' 'explicit_gate_10_of_10_supporting_evidence_only_not_prod_enabled'
+Write-Kv 'M5_6_REAL_GATE_STATUS' 'passed_fshelper_acl_secretdeny_only_not_installer_uac_service_autostart'
+Write-Kv 'M5_6_PROD_REAL_GATE_STATUS' 'passed_prod_enabled_real_startup_temp_layout_not_installer_uac_service_autostart_real_pieqi_home'
+Write-Kv 'M5_6_DAEMON_HOST_STATUS' 'foreground_daemon_controlpipe_only_not_installed_service'
+Write-Kv 'M5_6_DAEMON_CONFIG_STATUS' 'config_cli_and_control_plane_pipe_compat_passed_not_installed_service'
+Write-Kv 'M5_2A_AUTOSTART_STATUS' 'adapter_skeleton_fake_default_gate_rejects_real_schedule_not_registered'
+Write-Kv 'M6_LAYOUT_D_DECISION_STATUS' 'decision_memo_only_not_implemented_w2_strong_isolation_not_closed'
+Write-Kv 'USER_INTERVENTION_PACK_STATUS' 'pending_user_decisions_and_authorizations'
+Write-Kv 'M5_4_REAL_PROBES_STATUS' 'explicit_gate_10_of_10_and_prod_enabled_temp_layout_passed_not_installer_uac_service_real_pieqi_home'
 Write-Kv 'M5_3_AUTHENTICODE_STATUS' 'verifier_readonly_implemented_cert_blocked_m5_0a'
 Write-Kv 'M5_3_INSTALLER_STATUS' 'prep_fake_dryrun_only_real_elevated_install_not_executed'
-Write-Kv 'G7_STATUS' 'partial_real_gate_passed_daemon_controlpipe_installer_e2e_not_closed'
-Write-Kv 'G11_STATUS' 'partial_prod_wiring_injected_install_post_doctor_real_start_not_closed'
-Write-Kv 'G12_STATUS' 'partial_reaper_reconcile_fake_dryrun_real_crash_reconcile_not_closed'
+Write-Kv 'G7_STATUS' 'partial_prod_enabled_foreground_daemon_pipe_passed_installer_uac_autostart_real_pieqi_home_not_closed'
+Write-Kv 'G11_STATUS' 'partial_prod_real_startup_temp_passed_installer_uac_service_autostart_real_pieqi_home_not_closed'
+Write-Kv 'G12_STATUS' 'partial_prod_real_cleanup_temp_passed_real_crash_reconcile_drill_installer_not_closed'
 Write-Kv 'M3_6_W2_STATUS' 'partial_best_effort_layout_c'
 Write-Kv 'M5_0A_STATUS' 'open_blocked_external_certificate_signing_pipeline'
 
@@ -160,7 +181,7 @@ if (Test-Path -LiteralPath $cfg -PathType Leaf) {
 }
 
 Write-Kv 'MISSING_DOC_COUNT' $missingDocs.ToString()
-Write-Kv 'BLOCKING_ITEMS' 'M5-0A,M5-3_real_elevated_install,M5-6_real_elevated_drill,G7_sandboxd_daemon_controlpipe_installer_e2e,G11_G12_prod_init_post_install_doctor_reaper_crash_reconcile,G3-C_authorization'
+Write-Kv 'BLOCKING_ITEMS' 'M5-0A_cert_signing_pipeline,M5-3_real_elevated_install,M5-6_real_elevated_drill,installer_system_service_login_autostart_real_pieqi_home_deploy,G7_G11_G12_installer_post_install_doctor_reaper_crash_reconcile,G3-C_authorization,M6_layout_D_decision'
 Write-Kv 'G3C_STATUS' 'blocked_pending_user_authorization'
 Write-Kv 'G3B_STATUS' 'not_closed_as_structured_event'
 Write-Kv 'NETWORK_ACCESS' 'none'
