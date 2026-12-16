@@ -66,7 +66,11 @@ func TestAssembleSandboxRuntimeForServer_MissingSIDFailClosed(t *testing.T) {
 
 func TestAssembleSandboxRuntimeForServer_MissingSecretDenyConfigUnconfigured(t *testing.T) {
 	t.Setenv("PIEQI_SANDBOX_USER_SID", "S-1-5-21-1-2-3-1001")
-	t.Setenv("PIEQI_SANDBOX_SRTWIN_PATH", filepath.Join(t.TempDir(), "srt-win-not-executed.exe"))
+	srtWin := filepath.Join(t.TempDir(), "srt-win-not-executed.exe")
+	if err := os.WriteFile(srtWin, []byte("placeholder"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PIEQI_SANDBOX_SRTWIN_PATH", srtWin)
 	dataRoot := t.TempDir()
 	store, err := core.NewTaskStore(filepath.Join(dataRoot, "tasks"))
 	if err != nil {
@@ -105,7 +109,11 @@ func TestAssembleSandboxRuntimeForServer_DisabledIgnoresSecretDenyConfig(t *test
 
 func TestAssembleSandboxRuntimeForServer_BuildsSecretPolicyFromConfig(t *testing.T) {
 	t.Setenv("PIEQI_SANDBOX_USER_SID", "S-1-5-21-1-2-3-1001")
-	t.Setenv("PIEQI_SANDBOX_SRTWIN_PATH", filepath.Join(t.TempDir(), "srt-win-not-executed.exe"))
+	srtWin := filepath.Join(t.TempDir(), "srt-win-not-executed.exe")
+	if err := os.WriteFile(srtWin, []byte("placeholder"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PIEQI_SANDBOX_SRTWIN_PATH", srtWin)
 	dataRoot := t.TempDir()
 	store, err := core.NewTaskStore(filepath.Join(dataRoot, "tasks"))
 	if err != nil {

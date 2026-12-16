@@ -296,3 +296,9 @@
 - 沙箱身份 `cys\srt-sandbox`（whoami exit 0）；Host control `host_baseline=True`（`8.8.8.8:53` / `223.5.5.5:53` raw TCP OK；https/http `example.com` curl exit 0/HTTP 200；`1.1.1.1:443` 宿主超时）；沙箱临时 loopback 正向对照成功（`127.0.0.1:60880` 非 3000，`G3B1_LOOPBACK_OK`）；沙箱内 3 个 raw TCP 均 `AccessDenied:10013`、2 个 curl 均 exit 7，外连 5/5 失败。
 - 清理后 `persistent_grants.state=none`、`profile_grant.state=none`、临时目录删除；`sandbox.enabled` 默认仍 `false`，未 push。
 - 边界：仅外连拒绝行为探针，不提供 5157/结构化 OS 事件；G3-B1 记 `closed`（行为门），G3-B3 opt-in 不变；M3-7 总体仍 NOT PASSED。
+
+## M5-6 provider/ACL 生产接线补充（2026-12-16）
+
+- 详见 `docs/notes/sandbox-m5-6-provider-wiring.md`：`cmd/pieqi` 生产装配在 `sandbox.enabled=true` 时默认构造真实 `SrtWinACLBackend`（`PIEQI_SANDBOX_USER_SID` 必填且校验格式、`PIEQI_SANDBOX_SRTWIN_PATH` 缺省 `C:\ProgramData\pqsrt\srt-win.exe` 且必须存在/非目录、可选 `PIEQI_SANDBOX_HOLDER_PID`/`PIEQI_SANDBOX_DENY_HOLDER_PID`）与真实 fs-helper-backed `SandboxFSProvider`（`PIEQI_SANDBOX_FSHELPER_PATH` 或当前 pieqi 可执行文件 + `fs-helper` 子命令，必须存在/可执行）；缺配置/非法/不可执行/启动失败一律 fail-closed 结构化错误（`sandbox_acl_backend_unavailable`/`sandbox_provider_unavailable`/`sandbox_secret_policy_unconfigured`），装配失败不建 `sandbox/` 目录、不推进 revision。
+- 保留可注入依赖 `sandboxWiringDeps`（`Getenv`/`ACLRunner`/`ACLBackendFactory`/`ProviderFactory`/`SecretPolicyBuilder`/doctor probes/`Now`）与 `core.SandboxWiringOptions.ACLBackendFactory`/`ProviderFactory`；测试用 fake CLI runner/fake probes/真实 adapter + 临时目录/测试 helper 子进程验证 secret deny → allow ACL → 持久化 revision → cleanup（`acl forget --json` 先于 `acl restore`，全程无 `--path`）及同进程 fake 拒绝；不执行真实 srt-win/系统修改。
+- `enabled=false` 完全不读 env、不调用工厂、不建目录/不启进程，非沙箱行为不变；真实 srt-win/sandboxd/安装器端到端真机门、独立长存活 deny holder 服务、doctor 真实 `fshelper.reachable`/`controlplane.reachable`/`network.outbound_denied` 探针与真实 `~/.pieqi` 验证仍待串行。

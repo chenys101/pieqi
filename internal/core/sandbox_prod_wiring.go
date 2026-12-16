@@ -93,8 +93,10 @@ type SandboxWiringOptions struct {
 	AuditDir string
 	// AuditOpener 可注入（默认 sandbox.OpenAuditStore）。
 	AuditOpener func(sandbox.AuditStoreOptions) (*sandbox.AuditStore, error)
-	// ACLBackend 必填：生产为 srt-win adapter，测试为 FakeACLBackend。
-	ACLBackend sandbox.ACLBackend
+	// ACLBackend 必填（或通过 ACLBackendFactory 构造）：生产为 srt-win adapter，测试为 FakeACLBackend。
+	// ACLBackendFactory 可注入：ACLBackend 为空时调用；返回 nil/错误 fail-closed（不伪造 SID/不跑真实 srt-win）。
+	ACLBackendFactory func() (sandbox.ACLBackend, error)
+	ACLBackend        sandbox.ACLBackend
 	// DoctorProbes 显式探针集合（测试 fake）；nil 时用 DoctorProbeBuilder 或默认真实探针。
 	DoctorProbes []doctor.Probe
 	// DoctorProbeBuilder 可注入探针构造（生产默认 RealWindowsProbes）。
@@ -105,8 +107,10 @@ type SandboxWiringOptions struct {
 	DoctorListeners *doctor.PortConfig
 	// DoctorAuditSink 覆盖 doctor 审计 sink（默认写 AuditStore）。
 	DoctorAuditSink doctor.AuditSink
-	// Provider 直接注入 fs-helper provider；否则用 ProviderBuilder / HelperExe 构造。
+	// Provider 直接注入 fs-helper provider；否则用 ProviderFactory / ProviderBuilder / HelperExe 构造
+	// （生产默认用 HelperExe + "fs-helper" 构造真实 fs-helper-backed SandboxFSProvider）。
 	Provider        *SandboxFSProvider
+	ProviderFactory func(ctx context.Context, rt *SandboxRuntime) (*SandboxFSProvider, error)
 	ProviderBuilder func(ctx context.Context, rt *SandboxRuntime) (*SandboxFSProvider, error)
 	HelperExe       string
 	HelperArgs      []string
@@ -316,6 +320,23 @@ func AssembleSandboxRuntime(ctx context.Context, opts SandboxWiringOptions) (*Sa
 	if auditDir == "" {
 		auditDir = filepath.Join(dataRoot, "sandbox", "audit")
 	}
+	// 先校验/解析 ACL 后端与默认 provider 可执行文件（失败时不创建审计目录/库，fail-closed 无副作用）。
+	aclBackend := opts.ACLBackend
+	if aclBackend == nil && opts.ACLBackendFactory != nil {
+		b, berr := opts.ACLBackendFactory()
+		if berr != nil {
+			return nil, &SandboxWiringError{Code: SandboxWiringCodeACLBackendUnavailable, Detail: "sandbox acl backend is unavailable", Err: berr}
+		}
+		aclBackend = b
+	}
+	if aclBackend == nil {
+		return nil, &SandboxWiringError{Code: SandboxWiringCodeACLBackendUnavailable, Detail: "sandbox acl backend is not configured"}
+	}
+	if opts.Provider == nil && opts.ProviderFactory == nil && opts.ProviderBuilder == nil {
+		if err := sandbox.ValidateExecutable(opts.HelperExe); err != nil {
+			return nil, &SandboxWiringError{Code: SandboxWiringCodeProviderUnavailable, Detail: "sandbox filesystem provider unavailable", Err: err}
+		}
+	}
 	if err := validateSandboxPrivateDir(auditDir); err != nil {
 		return nil, &SandboxWiringError{Code: SandboxWiringCodeAuditPathInvalid, Detail: "audit dir validation failed", Err: err}
 	}
@@ -341,17 +362,13 @@ func AssembleSandboxRuntime(ctx context.Context, opts SandboxWiringOptions) (*Sa
 		cleanupOnErr()
 		return nil, &SandboxWiringError{Code: SandboxWiringCodeLeaseStoreFailed, Detail: "open persistent lease manager", Err: err}
 	}
-	if opts.ACLBackend == nil {
-		cleanupOnErr()
-		return nil, &SandboxWiringError{Code: SandboxWiringCodeACLBackendUnavailable, Detail: "sandbox acl backend is not configured"}
-	}
 	attempts := sandbox.NewAttemptRegistry()
 	leases.SetAttemptRegistry(attempts)
-	secrets := sandbox.NewSecretDenyManager(opts.ACLBackend)
-	apply := sandbox.NewLeaseApplyService(leases, opts.ACLBackend)
+	secrets := sandbox.NewSecretDenyManager(aclBackend)
+	apply := sandbox.NewLeaseApplyService(leases, aclBackend)
 	apply.Secrets = secrets
 	apply.Attempts = attempts
-	reaper := sandbox.NewReaper(opts.ACLBackend, leases)
+	reaper := sandbox.NewReaper(aclBackend, leases)
 	reaper.Secrets = secrets
 	reaper.Attempts = attempts
 
@@ -405,12 +422,16 @@ func AssembleSandboxRuntime(ctx context.Context, opts SandboxWiringOptions) (*Sa
 	}
 	if opts.Provider != nil {
 		rt.provider = opts.Provider
-	} else if opts.ProviderBuilder != nil {
-		p, perr := opts.ProviderBuilder(reconcileCtx, rt)
+	} else if opts.ProviderFactory != nil || opts.ProviderBuilder != nil {
+		factory := opts.ProviderFactory
+		if factory == nil {
+			factory = opts.ProviderBuilder
+		}
+		p, perr := factory(reconcileCtx, rt)
 		if perr != nil || p == nil {
 			cleanupOnErr()
 			if perr == nil {
-				perr = errors.New("provider builder returned nil provider")
+				perr = errors.New("provider factory returned nil provider")
 			}
 			return nil, &SandboxWiringError{Code: SandboxWiringCodeProviderUnavailable, Detail: "sandbox filesystem provider unavailable", Err: perr}
 		}
@@ -436,14 +457,7 @@ func (rt *SandboxRuntime) buildDefaultProvider() (*SandboxFSProvider, error) {
 		return nil, errors.New("sandbox runtime is nil")
 	}
 	exe := strings.TrimSpace(rt.helperExe)
-	if exe == "" {
-		return nil, errors.New("fs-helper executable is not configured")
-	}
-	st, err := os.Stat(exe)
-	if err != nil || st.IsDir() {
-		if err == nil {
-			err = errors.New("fs-helper path is a directory")
-		}
+	if err := sandbox.ValidateExecutable(exe); err != nil {
 		return nil, fmt.Errorf("fs-helper executable unavailable: %w", err)
 	}
 	return NewSandboxFSProvider(context.Background(), SandboxFSProviderConfig{

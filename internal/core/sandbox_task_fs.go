@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -246,12 +245,8 @@ func (p *SandboxFSProvider) ValidateConfigured(task *model.Task) error {
 	if strings.TrimSpace(cfg.HelperExe) == "" {
 		return errors.New("sandbox fs provider: helper executable is required")
 	}
-	st, err := os.Stat(cfg.HelperExe)
-	if err != nil {
+	if err := sandbox.ValidateExecutable(cfg.HelperExe); err != nil {
 		return fmt.Errorf("sandbox fs provider: helper executable unavailable: %w", err)
-	}
-	if st.IsDir() {
-		return errors.New("sandbox fs provider: helper executable is a directory")
 	}
 	if cfg.PlanFor == nil {
 		return errors.New("sandbox fs provider: LeasePlan resolver is required")
@@ -289,6 +284,9 @@ func (p *SandboxFSProvider) TaskFilesystemFor(task *model.Task) (*sandbox.TaskFi
 	}
 	if strings.TrimSpace(p.cfg.HelperExe) == "" {
 		return nil, errors.New("sandbox fs provider: helper executable is required")
+	}
+	if err := sandbox.ValidateExecutable(p.cfg.HelperExe); err != nil {
+		return nil, fmt.Errorf("sandbox fs provider: helper executable unavailable: %w", err)
 	}
 	if p.cfg.PlanFor == nil {
 		return nil, errors.New("sandbox fs provider: LeasePlan resolver is required")
@@ -345,7 +343,7 @@ func (p *SandboxFSProvider) TaskFilesystemFor(task *model.Task) (*sandbox.TaskFi
 		if token != nil {
 			_ = token.Close()
 		}
-		return nil, fmt.Errorf("sandbox fs provider: start fs-helper: %w", err)
+		return nil, errors.New("sandbox fs provider: start fs-helper failed (helper unavailable)")
 	}
 	p.entries[key] = &sandboxProviderEntry{fs: fs, attempt: attempt}
 	return fs, nil
