@@ -4,13 +4,13 @@
 - 工作树/分支：`D:\code\go\pieqi-v5-gate-adr`（分支 `gate-adr`，基线 `59f5731`；本地提交，未 push、未打 tag）
 - 文档性质：**只汇总需用户/外部介入的事项与现状/引用，不执行任何授权、系统变更、提权、安装、证书操作或真实 srt-win/MCP**；不伪造任何完成状态。
 - **总口径（不可违反）**：以下事项未完成前，**M3-7 总门禁不得签通过**，`sandbox.enabled` 保持 `false`、`sandbox.g3c_audit.enabled` 保持 `false`（`internal/config/config.go` 默认值、`config.example.yaml` 同）；已完成的自动化/临时目录/隔离证据不替代真实授权、证书、提权安装、系统服务/登录自启、真实 `~/.pieqi` 部署与用户签收。详见 `docs/notes/sandbox-m3-7-gate-status.md`（仍 **NOT PASSED / 不得签通过**）。
-- 最新复核证据入口：`docs/notes/sandbox-m5-6-prod-real-gate.md`（生产 enabled=true 装配在临时目录 + 前台 daemon/pipe + 真实 srt-win/fs-helper/ACL/SecretDeny + doctor 10/10 下真实启动通过，但**不替代** M5-3 安装器/UAC/系统服务/登录自启/真实 `~/.pieqi` 部署）、`docs/notes/sandbox-m5-6-daemon-host.md`、`docs/notes/sandbox-m5-6-daemon-config.md`、`docs/notes/sandbox-m5-2a-windows-autostart.md`、`docs/notes/sandbox-m6-layout-d-decision.md`。
+- 最新复核证据入口：`docs/notes/sandbox-m5-6-prod-real-gate.md`（生产 enabled=true 装配在临时目录 + 前台 daemon/pipe + 真实 srt-win/fs-helper/ACL/SecretDeny + doctor 10/10 下真实启动通过，但**不替代** M5-3 安装器/UAC/系统服务/登录自启/真实 `~/.pieqi` 部署）、`docs/notes/sandbox-m5-6-daemon-host.md`、`docs/notes/sandbox-m5-6-daemon-config.md`、`docs/notes/sandbox-m5-2a-windows-autostart.md`、`docs/notes/sandbox-m6-layout-d-decision.md`。 G3-C 2026-12-17 授权预检阻断记录见 `docs/notes/sandbox-g3c-optin-run.md`（未提权，前置阶段停止，无系统变更）。
 
 ## 0. 优先级总览
 
 | 优先级 | 事项 | 需要谁介入 | 当前状态（不得高估） |
 |---|---|---|---|
-| **P0** | 1. G3-C 真实 opt-in 授权与提权串行运行（覆盖率记录） | 用户明确授权 + 提权管理员会话 + 用户在场 | 准备/只读 dry-run 完成；真实运行未执行、覆盖率未记录（blocked） |
+| **P0** | 1. G3-C 真实 opt-in 授权与提权串行运行（覆盖率记录） | 用户明确授权 + 提权管理员会话 + 用户在场 | 用户已授权；2026-12-17 预检因当前会话未提权（Medium/Administrators deny-only）在前置阶段停止，无系统变更；真实运行未执行、覆盖率未记录（blocked） |
 | **P0** | 2. M5-0A 证书采购 / 发布者身份 / 签名与发布流水线 | 用户/组织（证书采购、发布者身份与 pin 决策、签名流水线/CI 负责人） | Authenticode 只读 `WinVerifyTrust` 验证器已实现；无真实证书、无自产签名 payload 正例、无发布哈希/签名流水线（open/blocked） |
 | **P0** | 3. M5-3/M5-6 真实提权安装/升级/回滚/repair/崩溃对账演练 | 用户授权 + 用户在场确认 UAC + 目标机/回滚方案 | 安装器核心/fake/dry-run、前台 daemon/配置面、临时布局生产装配真实启动门已过；真实 OSAdapter/ElevationChecker/installer CLI 未实现；真实提权演练**未执行** |
 | **P0** | 4. 系统服务 / 登录自启真实注册与真实 `~/.pieqi` 部署验证 | 用户授权 + 目标机 + 本地登录会话/UAC/在场（按机制） | 前台 daemon/CLI 配置面通过；登录自启适配器仅 fake/默认 gate 拒绝真实 schtasks/注册表/服务/Startup；真实注册、真实 `~/.pieqi` 部署**未执行** |
@@ -26,6 +26,7 @@
 ## 1. G3-C 真实 opt-in 授权与提权串行运行（含覆盖率记录）
 
 - **现状**：`sandbox.g3c_audit.enabled` 默认 `false`；配置规范化告警、`g3c_coverage` 审计记录/脱敏/统计/非阻断健康告警、纯 ASCII 只读 dry-run 脚本 `scripts/windows/g3c-optin-audit.ps1`（无 apply/commit 开关）、runbook `docs/notes/sandbox-g3c-optin-runbook.md` 已就绪（`3ecf067`）；**真实 opt-in 运行未执行**：未改 `auditpol`/Advanced Audit、未写 SACL、未采集 4656 Failure、未启用隔离配置运行诊断、**覆盖率未记录**；生产 `AuditStore` 装配接线已随 M5-6 落代码路径，但 G3-C 覆盖率/4656 真实采集与真实启用未验证。
+- **2026-12-17 授权预检结果（blocked）**：用户已授权 G3-C opt-in 诊断与回滚，但执行会话 `CYS\13631` 为 Medium 完整性、`IsInRole(Administrator)=False`、`BUILTIN\Administrators` 为 deny-only；只读 dry-run 显示 `ELEVATED=False`、`auditpol` 返回 1314、SACL 读取缺 `SeSecurityPrivilege`、Security 日志读取/容量未授权。按 runbook §5 在前置阶段停止，**未做任何系统变更**，未采集 4656 Failure，未写入 `g3c_coverage`，覆盖率仍为空；未绕过 UAC。详见 `docs/notes/sandbox-g3c-optin-run.md`。
 - **为什么需要用户介入**：修改系统审计策略（Advanced Audit/`auditpol`）与目标目录 SACL、读取 Security 日志属**系统级变更**，需用户逐项明确授权与提权会话；不得在运行中 pieqi 上热改或并发执行；`sandbox.enabled` 默认 `false` 不应为此改为 `true`（除非另行授权）。
 - **需要谁做什么**：用户明确授权系统审计策略/SACL 变更范围与时间窗；管理员/提权会话执行；用户在场确认采集窗口、日志容量与隐私边界；由执行者留存基线/命令/原始输出并回滚。
 - **前置条件**：用户逐项明确授权（`auditpol` 子类、SACL 目标、Security 日志读取、隔离配置 `sandbox.g3c_audit.enabled=true`）；提权管理员会话（`auditpol /set`、SACL 读写、`SeSecurityPrivilege`）；捕获基线（`Object Access`、File System `{0CCE921D-69AE-11D9-BED3-505054503030}`、Handle Manipulation `{0CCE9223-69AE-11D9-BED3-505054503030}`）；评估 Security 日志大小/记录数/覆盖模式与 4656 事件量；隔离临时探针目录（不指向真实秘密/用户目录/整盘）；隔离配置与真实 `AuditStore`/采集接线确认；`sandbox.enabled` 保持 `false`（除非另行授权）；不得在运行中服务热改。
