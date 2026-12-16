@@ -547,6 +547,7 @@ func (rt *SandboxRuntime) buildDefaultProvider() (*SandboxFSProvider, error) {
 			}
 			return sandbox.NewWorktreeForbiddenSet(task.WorktreePath)
 		},
+		SecretDenies: rt.secrets,
 	}), nil
 }
 

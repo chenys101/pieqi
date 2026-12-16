@@ -525,7 +525,7 @@ func (s *SrtWinACLBackend) grantPaths(ctx context.Context, op, kind string, path
 
 func srtWinPathKey(path string) string {
 	p := strings.TrimSpace(path)
-	p = strings.TrimPrefix(p, `\?\`)
+	p = strings.TrimPrefix(p, `\\?\`)
 	p = strings.ReplaceAll(p, "/", `\`)
 	return strings.ToLower(filepath.Clean(p))
 }
@@ -848,18 +848,23 @@ func (s *SrtWinACLBackend) denyTracked(holder string) *srtWinDenies {
 }
 
 // GrantDenyRead 显式 deny-read ACE（M2-11 秘密读隔离接线点）：映射 srt-win acl stamp stdin {"denyRead":[path]}。
+//
+// srt-win 实测语义（2026-12-16 M5-6 真机门）：同一 holder 同一路径的 stamp 只保留一个
+// deny ACE，mask 由最近一次 stamp 决定；denyRead 对应 (N)（同时拒绝读与写），随后单独
+// denyWrite 会把 (N) 覆盖成仅写拒绝（读重新放行）。因此同一路径已有 read deny 时，
+// write deny 不再单独发 denyWrite stamp（(N) 已覆盖写），只记录追踪。
 func (s *SrtWinACLBackend) GrantDenyRead(principal, path string) error {
 	_ = principal
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return &ACLError{Code: ACLCodeInvalidRequest, Op: ACLOpGrantDenyRead, Detail: "path required"}
 	}
+	s.denyMu.Lock()
+	defer s.denyMu.Unlock()
 	if err := s.stampDeny(context.Background(), ACLOpGrantDenyRead, "denyRead", []string{path}); err != nil {
 		return err
 	}
-	s.denyMu.Lock()
 	s.denyTracked(s.denyHolderPID()).read[path] = struct{}{}
-	s.denyMu.Unlock()
 	return nil
 }
 
@@ -869,12 +874,18 @@ func (s *SrtWinACLBackend) GrantDenyWrite(principal, path string) error {
 	if path == "" {
 		return &ACLError{Code: ACLCodeInvalidRequest, Op: ACLOpGrantDenyWrite, Detail: "path required"}
 	}
-	if err := s.stampDeny(context.Background(), ACLOpGrantDenyWrite, "denyWrite", []string{path}); err != nil {
+	s.denyMu.Lock()
+	defer s.denyMu.Unlock()
+	if err := preflightSecretHardLinks(path); err != nil {
 		return err
 	}
-	s.denyMu.Lock()
-	s.denyTracked(s.denyHolderPID()).write[path] = struct{}{}
-	s.denyMu.Unlock()
+	d := s.denyTracked(s.denyHolderPID())
+	if _, readHeld := d.read[path]; !readHeld {
+		if err := s.stampDeny(context.Background(), ACLOpGrantDenyWrite, "denyWrite", []string{path}); err != nil {
+			return err
+		}
+	}
+	d.write[path] = struct{}{}
 	return nil
 }
 
@@ -925,8 +936,16 @@ func (s *SrtWinACLBackend) revokeDenyPath(kind, op, path string) error {
 			return err
 		}
 	}
-	if len(remainingWrite) > 0 {
-		if err := s.stampDeny(context.Background(), op, "denyWrite", remainingWrite); err != nil {
+	// read-deny 的 (N) ACE 已覆盖写拒绝；同一路径不要再发 denyWrite 覆盖它。
+	writeOnly := make([]string, 0, len(remainingWrite))
+	for _, p := range remainingWrite {
+		if _, readHeld := d.read[p]; readHeld {
+			continue
+		}
+		writeOnly = append(writeOnly, p)
+	}
+	if len(writeOnly) > 0 {
+		if err := s.stampDeny(context.Background(), op, "denyWrite", writeOnly); err != nil {
 			return err
 		}
 	}

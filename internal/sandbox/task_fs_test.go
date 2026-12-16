@@ -186,3 +186,49 @@ func TestTaskFilesystem_AttemptMismatchRejected(t *testing.T) {
 		t.Fatalf("attempt mismatch err=%v, want %s", err, FsCodeLeaseNotFound)
 	}
 }
+
+func TestTaskFilesystem_SecretDeniesBlockHostMutationWithinLease(t *testing.T) {
+	ctx := context.Background()
+	work := filepath.Join(t.TempDir(), "work")
+	secretDir := filepath.Join(work, "secret")
+	if err := os.MkdirAll(secretDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	secretFile := filepath.Join(secretDir, "secret.txt")
+	secrets := NewSecretDenyManager(NewFakeACLBackend())
+	if _, err := secrets.AddHolder(SecretHolder("t1", 1), DenySpec{
+		Path: secretFile, DenyRead: true, DenyWrite: true, Reason: "credential",
+	}); err != nil {
+		t.Fatalf("AddHolder secret deny: %v", err)
+	}
+	fake := &fakeFilesystemService{}
+	tf := NewTaskFilesystem(TaskFilesystemOptions{
+		Service: fake, Plan: taskFSPlan(work), TaskID: "t1", Attempt: 1, SecretDenies: secrets,
+	})
+
+	// 租约内命中显式 deny 的写/删/改名必须在调用服务前拒绝，且服务不收到任何请求。
+	if _, err := tf.WriteFile(ctx, secretFile, []byte("overwritten")); !IsFsRejectionCode(err, ReasonSecretDenied) {
+		t.Fatalf("write secret err=%v, want %s", err, ReasonSecretDenied)
+	}
+	if err := tf.Delete(ctx, secretFile); !IsFsRejectionCode(err, ReasonSecretDenied) {
+		t.Fatalf("delete secret err=%v, want %s", err, ReasonSecretDenied)
+	}
+	normal := filepath.Join(work, "normal.txt")
+	if err := tf.Rename(ctx, secretFile, filepath.Join(work, "moved-secret.txt")); !IsFsRejectionCode(err, ReasonSecretDenied) {
+		t.Fatalf("rename secret source err=%v, want %s", err, ReasonSecretDenied)
+	}
+	if err := tf.Rename(ctx, normal, secretFile); !IsFsRejectionCode(err, ReasonSecretDenied) {
+		t.Fatalf("rename to secret dest err=%v, want %s", err, ReasonSecretDenied)
+	}
+	if len(fake.ensure) != 0 || len(fake.puts) != 0 || len(fake.deletes) != 0 || len(fake.renames) != 0 {
+		t.Fatalf("denied secret mutations reached service: ensure=%d puts=%d deletes=%d renames=%d",
+			len(fake.ensure), len(fake.puts), len(fake.deletes), len(fake.renames))
+	}
+	// 非显式 deny 的租约内路径仍正常经服务处理。
+	if _, err := tf.WriteFile(ctx, normal, []byte("ok")); err != nil {
+		t.Fatalf("normal write: %v", err)
+	}
+	if len(fake.puts) != 1 || string(fake.putBytes[0]) != "ok" {
+		t.Fatalf("normal write calls=%d content=%q", len(fake.puts), fake.putBytes)
+	}
+}

@@ -187,6 +187,9 @@ type SandboxFSProviderConfig struct {
 	BaseDir                func(task *model.Task) string
 	AuthorizedReparsePaths func(task *model.Task) []string
 	Forbidden              func(task *model.Task) *sandbox.ForbiddenSet
+	// SecretDenies 可选：显式秘密 deny 检查（M2-11/M5-6）；透传到 TaskFilesystem，
+	// 宿主写/删/改名路径在发往 fs-helper 前拒绝命中显式 deny 的目标。
+	SecretDenies sandbox.SecretDenyChecker
 	// Attempts 可选：M4-2 Attempt 身份/根归属注册表；透传到 TaskFilesystem。
 	Attempts *sandbox.AttemptRegistry
 }
@@ -329,6 +332,9 @@ func (p *SandboxFSProvider) TaskFilesystemFor(task *model.Task) (*sandbox.TaskFi
 	}
 	if p.cfg.Forbidden != nil {
 		fsOpts.Forbidden = p.cfg.Forbidden(task)
+	}
+	if p.cfg.SecretDenies != nil {
+		fsOpts.SecretDenies = p.cfg.SecretDenies
 	}
 	fs, err := sandbox.StartFsHelperTaskFilesystem(p.ctx, sandbox.FsHelperTaskFilesystemOptions{
 		TaskFilesystemOptions: fsOpts,

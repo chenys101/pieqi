@@ -29,6 +29,9 @@ type TaskFilesystemOptions struct {
 	BaseDir                string
 	AuthorizedReparsePaths []string
 	Forbidden              *ForbiddenSet
+	// SecretDenies 可选：显式秘密 deny 检查（M2-11/M5-6）；设置后宿主代写路径在发往
+	// fs-helper 之前按显式 deny 拒绝写/删/改名/建目录（含 rename 目标），不绕过 deny。
+	SecretDenies SecretDenyChecker
 	// Attempts 可选：M4-2 Attempt 身份/根归属注册表；设置后旧/伪造 Attempt 与跨 Attempt 根拒绝。
 	Attempts *AttemptRegistry
 }
@@ -43,6 +46,7 @@ type TaskFilesystem struct {
 	baseDir       string
 	reparse       []string
 	forbidden     *ForbiddenSet
+	secretDenies  SecretDenyChecker
 	attempts      *AttemptRegistry
 }
 
@@ -61,6 +65,7 @@ func NewTaskFilesystem(opts TaskFilesystemOptions) *TaskFilesystem {
 		baseDir:       strings.TrimSpace(opts.BaseDir),
 		reparse:       append([]string(nil), opts.AuthorizedReparsePaths...),
 		forbidden:     opts.Forbidden,
+		secretDenies:  opts.SecretDenies,
 		attempts:      opts.Attempts,
 	}
 }
@@ -195,6 +200,11 @@ func (tf *TaskFilesystem) requestFor(target string, op Operation) (ValidateWrite
 	targetRes, rej := tf.resolve(target, op)
 	if rej != nil {
 		return ValidateWriteRequest{}, rej
+	}
+	if tf.secretDenies != nil {
+		if derr := tf.secretDenies.CheckResolved(targetRes, op); derr != nil {
+			return ValidateWriteRequest{}, rejectionFromErr(ValidateWriteRequest{RequestedPath: targetRes.AbsolutePath, Operation: op}, "", ReasonSecretDenied, derr)
+		}
 	}
 	var best *LeaseGrant
 	bestLen := -1
@@ -346,6 +356,11 @@ func (tf *TaskFilesystem) Rename(ctx context.Context, src, dst string) error {
 	dstRes, rej := tf.resolve(dst, OperationMove)
 	if rej != nil {
 		return rej
+	}
+	if tf.secretDenies != nil {
+		if derr := tf.secretDenies.CheckResolved(dstRes, OperationMove); derr != nil {
+			return rejectionFromErr(ValidateWriteRequest{RequestedPath: dstRes.AbsolutePath, Operation: OperationMove}, "", ReasonSecretDenied, derr)
+		}
 	}
 	if rej := tf.checkAttemptRoot(dstRes.AbsolutePath, dstRes.CanonicalPath, OperationMove); rej != nil {
 		return rej

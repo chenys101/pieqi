@@ -101,6 +101,9 @@ func TestSandboxWiring_FactoriesConstructRealProviderAndACL(t *testing.T) {
 	if rt.provider.cfg.PlanFor == nil || rt.provider.cfg.Attempts != rt.attempts {
 		t.Fatalf("provider wiring missing PlanFor/Attempts: plan=%v attempts=%v", rt.provider.cfg.PlanFor != nil, rt.provider.cfg.Attempts == rt.attempts)
 	}
+	if checker, ok := rt.provider.cfg.SecretDenies.(*sandbox.SecretDenyManager); !ok || checker != rt.secrets {
+		t.Fatalf("provider SecretDenies not wired to runtime secret manager: type=%T", rt.provider.cfg.SecretDenies)
+	}
 	if rt.leases == nil || rt.reaper == nil || rt.attempts == nil {
 		t.Fatalf("persistent manager/reaper/attempts not wired: leases=%v reaper=%v attempts=%v", rt.leases != nil, rt.reaper != nil, rt.attempts != nil)
 	}
