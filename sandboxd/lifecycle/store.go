@@ -35,6 +35,7 @@ type PersistedState struct {
 	AutostartMechanism      AutostartMechanism `json:"autostart_mechanism,omitempty"`
 	AutostartRegistered     bool               `json:"autostart_registered,omitempty"`
 	AutostartExecutable     string             `json:"autostart_executable,omitempty"`
+	AutostartConfigPath     string             `json:"autostart_config_path,omitempty"`
 	AutostartArgs           []string           `json:"autostart_args,omitempty"`
 	AutostartDelayedStart   bool               `json:"autostart_delayed_start,omitempty"`
 	PendingAction           string             `json:"pending_action,omitempty"`

@@ -305,6 +305,7 @@ func (m *Manager) DeclineConsent(ctx context.Context) error {
 	m.state.AutostartRegistered = false
 	m.state.AutostartMechanism = ""
 	m.state.AutostartExecutable = ""
+	m.state.AutostartConfigPath = ""
 	m.state.AutostartArgs = nil
 	m.state.AutostartDelayedStart = false
 	return m.saveLocked()
@@ -362,6 +363,7 @@ func (m *Manager) revokeConsentLocked(ctx context.Context, timeout time.Duration
 	m.state.AutostartRegistered = false
 	m.state.AutostartMechanism = ""
 	m.state.AutostartExecutable = ""
+	m.state.AutostartConfigPath = ""
 	m.state.AutostartArgs = nil
 	m.state.AutostartDelayedStart = false
 	if m.state.State != StateConsentRequired {
@@ -412,6 +414,7 @@ func (m *Manager) EnableAutostart(ctx context.Context, spec AutostartSpec) error
 	m.state.AutostartMechanism = spec.Mechanism
 	m.state.AutostartRegistered = true
 	m.state.AutostartExecutable = spec.ExecutablePath
+	m.state.AutostartConfigPath = spec.ConfigPath
 	m.state.AutostartArgs = append([]string(nil), spec.Args...)
 	m.state.AutostartDelayedStart = spec.DelayedStart
 	return m.saveLocked()
@@ -435,6 +438,7 @@ func (m *Manager) DisableAutostart(ctx context.Context) error {
 	m.state.AutostartRegistered = false
 	m.state.AutostartMechanism = ""
 	m.state.AutostartExecutable = ""
+	m.state.AutostartConfigPath = ""
 	m.state.AutostartArgs = nil
 	m.state.AutostartDelayedStart = false
 	if m.state.State == StateNotInstalled {
@@ -570,6 +574,7 @@ func (m *Manager) reconcileAutostartLocked(ctx context.Context) error {
 		User:           m.currentUser,
 		Mechanism:      m.state.AutostartMechanism,
 		ExecutablePath: m.state.AutostartExecutable,
+		ConfigPath:     m.state.AutostartConfigPath,
 		Args:           append([]string(nil), m.state.AutostartArgs...),
 		DelayedStart:   m.state.AutostartDelayedStart,
 	}

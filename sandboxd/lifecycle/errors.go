@@ -25,5 +25,6 @@ var (
 	ErrInsecurePermissions     = errors.New("lifecycle: state file permissions are not private")
 	ErrSystemMutationDisabled  = errors.New("lifecycle: real system mutation is disabled in M5-2a")
 	ErrInvalidAutostartSpec    = errors.New("lifecycle: invalid autostart spec")
+	ErrApplyRequiresInstaller  = errors.New("lifecycle: autostart apply requires explicit M5-3 installer/UAC allowance")
 	ErrRepairNotAllowed        = errors.New("lifecycle: repair not allowed in current state")
 )

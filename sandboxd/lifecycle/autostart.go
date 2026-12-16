@@ -42,6 +42,7 @@ type AutostartSpec struct {
 	User           string             `json:"user"`
 	Mechanism      AutostartMechanism `json:"mechanism"`
 	ExecutablePath string             `json:"executable_path"`
+	ConfigPath     string             `json:"config_path,omitempty"`
 	Args           []string           `json:"args,omitempty"`
 	DelayedStart   bool               `json:"delayed_start,omitempty"`
 }
@@ -51,6 +52,7 @@ type AutostartEntry struct {
 	User           string             `json:"user"`
 	Mechanism      AutostartMechanism `json:"mechanism"`
 	ExecutablePath string             `json:"executable_path"`
+	ConfigPath     string             `json:"config_path,omitempty"`
 	Args           []string           `json:"args,omitempty"`
 	DelayedStart   bool               `json:"delayed_start,omitempty"`
 	RegisteredAt   time.Time          `json:"registered_at,omitempty"`
@@ -124,6 +126,7 @@ func (p *MemoryAutostartProvider) Register(ctx context.Context, spec AutostartSp
 		User:           spec.User,
 		Mechanism:      spec.Mechanism,
 		ExecutablePath: spec.ExecutablePath,
+		ConfigPath:     spec.ConfigPath,
 		Args:           append([]string(nil), spec.Args...),
 		DelayedStart:   spec.DelayedStart,
 		RegisteredAt:   p.now().UTC(),
@@ -243,6 +246,7 @@ func (p *FileAutostartProvider) Register(ctx context.Context, spec AutostartSpec
 		User:           spec.User,
 		Mechanism:      spec.Mechanism,
 		ExecutablePath: spec.ExecutablePath,
+		ConfigPath:     spec.ConfigPath,
 		Args:           append([]string(nil), spec.Args...),
 		DelayedStart:   spec.DelayedStart,
 		RegisteredAt:   p.now().UTC(),

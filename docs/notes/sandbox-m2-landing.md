@@ -343,3 +343,8 @@
 
 - 详见 `docs/notes/sandbox-m5-6-prod-real-gate.md`：新增显式门 `internal/core/sandbox_prod_real_gate_windows_test.go`（`PIEQI_M56_PROD_REAL_GATE=1`，默认 skip）与纯 ASCII wrapper `scripts/windows/m56-prod-real-gate.ps1`；在 `.tmp-prod-real-gate` 临时目录 + in-process 前台 sandboxd daemon（临时 state dir/显式 consent/唯一临时 pipe/注入内存 doctor 报告 selftest）下，走生产 `AssembleSandboxRuntime` enabled=true 装配：真实 srt-win ACL/deny、真实 `BuildSandboxSecretDenyPolicy`（temp dataRoot 基线 + 显式）、真实 `PersistentLeaseManager`/SQLite/AuditStore、真实 fs-helper 子进程、真实 doctor 10 项探针（startup 与 pre_task 均 10/10、`cache_status=force`）；真实租约内写成功、租约外/secret deny 被拒、无同进程 fake 降级；清理后 helper 退出、租约 revoked、`srt-win status` 为 `none/none`、临时目录与临时 `web/dist` 占位删除。
 - 边界：不替代 M5-3 安装器/UAC/系统服务/登录自启/真实 `~/.pieqi` 部署，不宣称 M3-7 通过；`sandbox.enabled` 默认仍 `false`；未修改生产代码。
+
+## M5-2a Windows 每用户登录自启适配器骨架补充（2026-12-16）
+
+- 详见 `docs/notes/sandbox-m5-2a-windows-autostart.md`：在 `sandboxd/lifecycle` 增加 `CommandRunner`/`FakeCommandRunner`/`ExecCommandRunner`（真实 runner 仅定义，`AllowRealCommands`/`AllowSystemChanges` 默认 false 双 gate）、`WindowsScheduledTaskAutostart` 骨架（任务名含用户/session/hash、per-user ONLOGON `/RL LIMITED` 不存凭据、动作 `run --config`、Query/Create/Change/Disable/Delete/Status fake 测试、XML 电池/延迟/交互令牌/LeastPrivilege 定义、结构化脱敏错误）、`StartupFolderFallback` 显式非默认计划（拒绝 RunKey、不写文件）及与 lifecycle Manager consent/撤回/升级/repair/卸载协作测试；`AutostartSpec`/`PersistedState` 透传可选 `ConfigPath`。
+- 验证：`cd sandboxd && go test ./... -count=1`、`go vet ./...`、`GOOS=linux GOARCH=amd64 go build ./...` 与 `go vet ./...` 全通过；仅本地 commit，不 push/tag；未实际注册计划任务/写注册表/Startup/服务/任务 XML，未调用真实 `schtasks`，`sandbox.enabled` 默认仍 `false`；真实 UAC/安装器物化与登录自启真机演练留 M5-3/M5-6。
