@@ -147,6 +147,8 @@ type MemoryLeaseManager struct {
 	revision uint64
 	leases   map[string]*leaseEntry
 	order    []string
+	// M4-2：可选 Attempt 身份/根归属注册表；nil 时保持 M1-5 旧行为。
+	attempts *AttemptRegistry
 }
 
 // NewMemoryLeaseManager 构造内存租约管理器；nowFn 为 nil 时用 time.Now。
@@ -158,6 +160,33 @@ func NewMemoryLeaseManager(nowFn func() time.Time) *MemoryLeaseManager {
 		now:    nowFn,
 		leases: make(map[string]*leaseEntry),
 	}
+}
+
+// NewMemoryLeaseManagerWithAttempts 构造带 AttemptRegistry 的租约管理器（M4-2）。
+func NewMemoryLeaseManagerWithAttempts(nowFn func() time.Time, reg *AttemptRegistry) *MemoryLeaseManager {
+	m := NewMemoryLeaseManager(nowFn)
+	m.attempts = reg
+	return m
+}
+
+// SetAttemptRegistry 设置 Attempt 注册表（构造后接线用；nil 清除）。
+func (m *MemoryLeaseManager) SetAttemptRegistry(reg *AttemptRegistry) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.attempts = reg
+	m.mu.Unlock()
+}
+
+// AttemptRegistry 返回当前 Attempt 注册表（可能为 nil）。
+func (m *MemoryLeaseManager) AttemptRegistry() *AttemptRegistry {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.attempts
 }
 
 func (m *MemoryLeaseManager) clock() time.Time {
@@ -278,6 +307,18 @@ func (m *MemoryLeaseManager) Grant(g LeaseGrant) (uint64, error) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// M4-2：租约身份绑定活跃 Attempt + 根归属（跨 Attempt 根拒绝）。
+	if m.attempts != nil {
+		id := AttemptIdentity{LogicalTaskID: logicalTaskIDOrTaskID(g), TaskID: g.TaskID, Attempt: g.Attempt}.Normalize()
+		if err := m.attempts.CheckActive(id); err != nil {
+			return m.revision, err
+		}
+		if isPathResource(g.Resource) {
+			if _, err := m.attempts.ClaimRoot(id, g.Resource.Value, ResolveOptions{}); err != nil {
+				return m.revision, err
+			}
+		}
+	}
 	now := m.clock()
 	if e, ok := m.leases[g.LeaseID]; ok {
 		if !sameGrant(e.grant, g) {
@@ -357,10 +398,33 @@ func (m *MemoryLeaseManager) RevokeTask(taskID string, attempt int) (uint64, err
 		e.updatedAt = now
 		changed = true
 	}
+	// M4-2：按 TaskID(+Attempt) 回收时同步退休该 Attempt 身份（旧身份/旧 leaseID 不可再用）。
+	if m.attempts != nil {
+		m.attempts.RetireByTask(taskID, attempt)
+	}
 	if !changed {
 		return m.revision, nil
 	}
 	return m.bumpLocked(now), nil
+}
+
+// RetireAttempt 退休指定 Attempt 身份并撤销其全部租约（M4-2；幂等）。
+func (m *MemoryLeaseManager) RetireAttempt(id AttemptIdentity) (uint64, error) {
+	if m == nil {
+		return 0, nil
+	}
+	id = id.Normalize()
+	if !id.Valid() {
+		return m.CurrentRevision(), attemptReasonErr(ReasonAttemptMismatch, "", ErrAttemptMismatch, "task id required for attempt identity")
+	}
+	rev, err := m.RevokeTask(id.TaskID, id.Attempt)
+	if err != nil {
+		return rev, err
+	}
+	if m.attempts != nil {
+		m.attempts.Retire(id)
+	}
+	return rev, nil
 }
 
 // ValidateApplied 仅 applied == current 放行；stale 一律拒绝（fail-closed）。

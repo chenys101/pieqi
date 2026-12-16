@@ -234,3 +234,8 @@
 
 - 详见 `docs/notes/sandbox-m5-1-module.md`：新增同仓独立 module `sandboxd/`（`github.com/chenys101/pieqi/sandboxd`，`replace ./sandboxd`，独立 tag `sandboxd/vX.Y.Z` 规则）；`sandboxd/contract` 保持零 `pieqi/internal` 依赖并冻结 TTL wire 单位 `ttl_seconds`（整秒）、能力协商、LeasePlan revision 握手与同 revision digest 冲突检测（无 Snapshot）；仅最小 `cmd/sandboxd` 查询占位，不含 daemon/管道/安装器。
 - 未改任何 `internal/` 生产代码与行为，`sandbox.enabled` 仍默认 `false`；M5-2a/2b、同句柄写归属与 Forbidden/SecretDenies/Reparse 下发仍为未决。
+
+## M4-2 跨 Attempt 不继承补充（2026-12-16）
+
+- 详见 `docs/notes/sandbox-m4-2-cross-attempt.md`：新增 `AttemptRegistry`（`internal/sandbox/attempt_binding.go`）与租约/ACL/秘密 holder/TaskFilesystem/FilesystemService/fs-helper/hook token/scoped session 的 `(LogicalTaskID, TaskID, Attempt)` 绑定及跨 Attempt 根拒绝负探针。
+- M2-4 留下的「`sandbox_leases` SQLite 持久化/重启对账」仍未关闭，继续由 M5-6 负责；本补充不改变 `sandbox.enabled=false` 默认与非沙箱行为。

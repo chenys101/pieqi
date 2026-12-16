@@ -194,9 +194,12 @@ const sandboxScopedSessionTTL = 30 * time.Minute
 
 // scopedSessionEntry 一条沙箱 OutOfLease scoped session 记忆。
 type scopedSessionEntry struct {
-	attempt    int
-	turnScoped bool
-	expiresAt  time.Time
+	// M4-2：scoped session 绑定完整执行身份 (LogicalTaskID, TaskID, Attempt)，不跨 Attempt/任务。
+	logicalTaskID string
+	taskID        string
+	attempt       int
+	turnScoped    bool
+	expiresAt     time.Time
 }
 
 // permissionTimeoutCooldown 超时后同指纹冷却窗口。
@@ -729,12 +732,17 @@ func (pw *PermissionWire) scopedSessionCovers(req agent.PermissionRequest, task 
 		return false
 	}
 	now := pw.scopedNowTimeLocked()
+	curTaskID := strings.TrimSpace(task.ID)
+	if curTaskID == "" {
+		curTaskID = strings.TrimSpace(pw.taskID)
+	}
+	logical := task.EffectiveLogicalTaskID()
 	for k, ent := range pw.scopedSessions {
 		if ent.expiresAt.IsZero() || !now.Before(ent.expiresAt) {
 			delete(pw.scopedSessions, k)
 			continue
 		}
-		if ent.attempt != attempt {
+		if ent.attempt != attempt || ent.taskID != curTaskID || ent.logicalTaskID != logical {
 			continue
 		}
 		if k == key {
@@ -756,17 +764,34 @@ func (pw *PermissionWire) rememberScopedSession(req agent.PermissionRequest, tas
 	if pw.scopedSessions == nil {
 		pw.scopedSessions = make(map[string]scopedSessionEntry)
 	}
+	taskID := strings.TrimSpace(task.ID)
+	if taskID == "" {
+		taskID = strings.TrimSpace(pw.taskID)
+	}
 	pw.scopedSessions[key] = scopedSessionEntry{
-		attempt:    attempt,
-		turnScoped: turnScoped,
-		expiresAt:  pw.scopedNowTimeLocked().Add(sandboxScopedSessionTTL),
+		logicalTaskID: task.EffectiveLogicalTaskID(),
+		taskID:        taskID,
+		attempt:       attempt,
+		turnScoped:    turnScoped,
+		expiresAt:     pw.scopedNowTimeLocked().Add(sandboxScopedSessionTTL),
 	}
 	pw.mu.Unlock()
 	pw.logger.Info("sandbox scoped session remembered",
-		zap.String("task", pw.taskID),
+		zap.String("task", taskID),
+		zap.String("logical_task_id", task.EffectiveLogicalTaskID()),
 		zap.Int("attempt", attempt),
 		zap.Bool("turn_scoped", turnScoped),
 		zap.Duration("ttl", sandboxScopedSessionTTL))
+}
+
+// ClearScopedSessions 清空全部 OutOfLease scoped session（任务终态/Attempt 失效边界）。
+func (pw *PermissionWire) ClearScopedSessions() {
+	if pw == nil {
+		return
+	}
+	pw.mu.Lock()
+	pw.scopedSessions = make(map[string]scopedSessionEntry)
+	pw.mu.Unlock()
 }
 
 // localExecuteCovers Settings 打开本机回环免审，且整条命令通过 LocalExecuteCommand。

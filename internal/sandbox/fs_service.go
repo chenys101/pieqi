@@ -55,6 +55,8 @@ type ValidateWriteRequest struct {
 	Forbidden              *ForbiddenSet `json:"-"`
 	// SecretDenies 可选：显式秘密 deny 检查（M2-11；不依赖未授权）。
 	SecretDenies SecretDenyChecker `json:"-"`
+	// attempts 可选（M4-2）：服务级 AttemptRegistry，由构造器/helper 服务端注入。
+	attempts *AttemptRegistry
 }
 
 // ValidatedWrite 校验通过后的句柄/身份/真实路径（Close 释放底层句柄）。
@@ -146,11 +148,26 @@ type FilesystemService interface {
 	EnsureDir(ctx context.Context, req ValidateWriteRequest) *FsRejection
 }
 
-type sameHandleFS struct{}
+type sameHandleFS struct {
+	attempts *AttemptRegistry
+}
 
 // NewFilesystemService 构造同句柄 Filesystem Service（Windows 真实现；非 Windows 返回 unsupported）。
 func NewFilesystemService() FilesystemService {
 	return &sameHandleFS{}
+}
+
+// NewFilesystemServiceWithAttempts 构造带 AttemptRegistry 的同句柄服务（M4-2）：
+// 请求必须携带 (LogicalTaskID, TaskID, Attempt) 且为活跃 Attempt，旧/伪造身份与跨 Attempt 根拒绝。
+func NewFilesystemServiceWithAttempts(reg *AttemptRegistry) FilesystemService {
+	return &sameHandleFS{attempts: reg}
+}
+
+func (s *sameHandleFS) attachAttempts(req ValidateWriteRequest) ValidateWriteRequest {
+	if s != nil && s.attempts != nil {
+		req.attempts = s.attempts
+	}
+	return req
 }
 
 func newFsRejection(code string, req ValidateWriteRequest, detail string, err error) *FsRejection {
@@ -276,14 +293,23 @@ func validateWriteLease(req ValidateWriteRequest) (LeaseGrant, *FsRejection) {
 	if _, ok := accessForOperation(req.Operation); !ok {
 		return LeaseGrant{}, newFsRejection(FsCodeOperationNotAllowed, req, fmt.Sprintf("unsupported operation %q", req.Operation), nil)
 	}
-	if taskID := strings.TrimSpace(req.TaskID); taskID != "" && grant.TaskID != taskID {
+	hasIdentity := strings.TrimSpace(req.TaskID) != "" || strings.TrimSpace(req.LogicalTaskID) != "" ||
+		strings.TrimSpace(req.Principal) != "" || req.Attempt > 0
+	if taskID := strings.TrimSpace(req.TaskID); taskID != "" && strings.TrimSpace(grant.TaskID) != taskID {
 		return LeaseGrant{}, newFsRejection(FsCodeOutOfLease, req, fmt.Sprintf("lease %q task %q != %q", leaseID, grant.TaskID, taskID), nil)
 	}
 	if logical := strings.TrimSpace(req.LogicalTaskID); logical != "" && logicalTaskIDOrTaskID(grant) != logical {
 		return LeaseGrant{}, newFsRejection(FsCodeOutOfLease, req, fmt.Sprintf("lease %q logical task %q != %q", leaseID, logicalTaskIDOrTaskID(grant), logical), nil)
 	}
-	if req.Attempt > 0 && normalizedAttempt(grant.Attempt) != req.Attempt {
-		return LeaseGrant{}, newFsRejection(FsCodeOutOfLease, req, fmt.Sprintf("lease %q attempt %d != %d", leaseID, normalizedAttempt(grant.Attempt), req.Attempt), nil)
+	if hasIdentity {
+		reqAttempt := normalizedAttempt(req.Attempt)
+		if normalizedAttempt(grant.Attempt) != reqAttempt {
+			return LeaseGrant{}, newFsRejection(FsCodeOutOfLease, req, fmt.Sprintf("lease %q attempt %d != %d", leaseID, normalizedAttempt(grant.Attempt), reqAttempt), nil)
+		}
+		if strings.TrimSpace(req.LogicalTaskID) == "" && strings.TrimSpace(grant.LogicalTaskID) != "" &&
+			logicalTaskIDOrTaskID(grant) != strings.TrimSpace(grant.TaskID) {
+			return LeaseGrant{}, newFsRejection(FsCodeOutOfLease, req, fmt.Sprintf("lease %q requires matching logical_task_id", leaseID), nil)
+		}
 	}
 	if p := strings.TrimSpace(req.Principal); p != "" && grant.Principal != p {
 		return LeaseGrant{}, newFsRejection(FsCodeOutOfLease, req, fmt.Sprintf("lease %q principal mismatch", leaseID), nil)
@@ -307,6 +333,20 @@ func prepareWriteContext(req ValidateWriteRequest) (*writeContext, *FsRejection)
 		return nil, rej
 	}
 	opts := ResolveOptions{BaseDir: req.BaseDir, AuthorizedReparsePaths: req.AuthorizedReparsePaths}
+	if req.attempts != nil {
+		if strings.TrimSpace(req.TaskID) == "" || strings.TrimSpace(req.LogicalTaskID) == "" || req.Attempt <= 0 {
+			return nil, newFsRejection(FsCodeOutOfLease, req, "attempt identity (logical_task_id/task_id/attempt) is required", nil)
+		}
+		id := AttemptIdentity{LogicalTaskID: req.LogicalTaskID, TaskID: req.TaskID, Attempt: req.Attempt}.Normalize()
+		if err := req.attempts.CheckActive(id); err != nil {
+			return nil, newFsRejection(FsCodeOutOfLease, req, "attempt identity rejected: "+err.Error(), err)
+		}
+		if isPathResource(grant.Resource) {
+			if _, err := req.attempts.ClaimRoot(id, grant.Resource.Value, opts); err != nil {
+				return nil, newFsRejection(FsCodeOutOfLease, req, "attempt root rejected: "+err.Error(), err)
+			}
+		}
+	}
 	leaseRes, err := ResolvePath(grant.Resource.Value, opts)
 	if err != nil {
 		return nil, rejectionFromErr(req, grant.LeaseID, FsCodeInvalidRequest, err)
@@ -331,6 +371,12 @@ func resolveTargetWithinLease(wc *writeContext, targetPath string) (ResolveResul
 	if wc.req.SecretDenies != nil {
 		if derr := wc.req.SecretDenies.CheckResolved(tr, wc.req.Operation); derr != nil {
 			return ResolveResult{}, rejectionFromErr(wc.req, wc.grant.LeaseID, ReasonSecretDenied, derr)
+		}
+	}
+	if wc.req.attempts != nil {
+		id := AttemptIdentity{LogicalTaskID: wc.req.LogicalTaskID, TaskID: wc.req.TaskID, Attempt: wc.req.Attempt}.Normalize()
+		if aerr := wc.req.attempts.CheckRoot(id, tr.CanonicalPath, wc.opts); aerr != nil {
+			return ResolveResult{}, newFsRejection(FsCodeOutOfLease, wc.req, "cross-attempt root rejected: "+aerr.Error(), aerr)
 		}
 	}
 	if isMutationOperation(wc.req.Operation) &&
@@ -467,6 +513,7 @@ func validateParentDirHandle(wc *writeContext, parentRequested string) (*fsHandl
 // ValidateWrite 校验 LeasePlan/LeaseID/Operation/RequestedPath 并返回不跟随 reparse 的
 // 已校验句柄/身份/真实路径；调用方必须 Close。
 func (s *sameHandleFS) ValidateWrite(ctx context.Context, req ValidateWriteRequest) (*ValidatedWrite, *FsRejection) {
+	req = s.attachAttempts(req)
 	if err := ctxErr(ctx); err != nil {
 		return nil, rejectionFromErr(req, req.LeaseID, FsCodeIOError, err)
 	}
@@ -512,6 +559,7 @@ func (s *sameHandleFS) WriteFile(ctx context.Context, req ValidateWriteRequest, 
 // PutFile 校验并写入文件：已存在 → ValidateWrite + 同句柄 Write；不存在 → 父句柄 CreateFile +
 // 同句柄 Write。返回校验后的 canonical 路径。
 func (s *sameHandleFS) PutFile(ctx context.Context, req ValidateWriteRequest, content []byte) (string, *FsRejection) {
+	req = s.attachAttempts(req)
 	if req.Operation != OperationWrite {
 		return "", newFsRejection(FsCodeOperationNotAllowed, req,
 			fmt.Sprintf("PutFile requires operation %q, got %q", OperationWrite, req.Operation), nil)
@@ -552,6 +600,7 @@ func (s *sameHandleFS) PutFile(ctx context.Context, req ValidateWriteRequest, co
 // EnsureDir 校验/创建目录：目标已存在则校验目录句柄（不跟随 reparse）；不存在则从租约内
 // 最近存在祖先句柄起逐级创建子目录句柄并校验身份/最终路径；任一步失败 fail-closed。
 func (s *sameHandleFS) EnsureDir(ctx context.Context, req ValidateWriteRequest) *FsRejection {
+	req = s.attachAttempts(req)
 	if req.Operation != OperationWrite {
 		return newFsRejection(FsCodeOperationNotAllowed, req,
 			fmt.Sprintf("EnsureDir requires operation %q, got %q", OperationWrite, req.Operation), nil)
@@ -655,6 +704,7 @@ func (s *sameHandleFS) EnsureDir(ctx context.Context, req ValidateWriteRequest) 
 
 // CreateFile 校验父目录句柄后经父句柄相对创建文件，并校验新文件句柄；返回句柄需 Close。
 func (s *sameHandleFS) CreateFile(ctx context.Context, req ValidateWriteRequest) (*ValidatedWrite, *FsRejection) {
+	req = s.attachAttempts(req)
 	if req.Operation != OperationWrite {
 		return nil, newFsRejection(FsCodeOperationNotAllowed, req,
 			fmt.Sprintf("CreateFile requires operation %q, got %q", OperationWrite, req.Operation), nil)
@@ -701,6 +751,7 @@ func (s *sameHandleFS) CreateFile(ctx context.Context, req ValidateWriteRequest)
 
 // Delete 校验父目录句柄与目标句柄后，经同一目标句柄设置删除处置。
 func (s *sameHandleFS) Delete(ctx context.Context, req ValidateWriteRequest) *FsRejection {
+	req = s.attachAttempts(req)
 	if req.Operation != OperationDelete {
 		return newFsRejection(FsCodeOperationNotAllowed, req,
 			fmt.Sprintf("Delete requires operation %q, got %q", OperationDelete, req.Operation), nil)
@@ -773,6 +824,7 @@ func validateOpenTargetHandle(h *fsHandle, expected ResolveResult, req ValidateW
 
 // Rename 校验源/目标父目录句柄与源句柄后，经源句柄相对目标父句柄重命名。
 func (s *sameHandleFS) Rename(ctx context.Context, req ValidateWriteRequest, destinationPath string) *FsRejection {
+	req = s.attachAttempts(req)
 	if req.Operation != OperationMove {
 		return newFsRejection(FsCodeOperationNotAllowed, req,
 			fmt.Sprintf("Rename requires operation %q, got %q", OperationMove, req.Operation), nil)

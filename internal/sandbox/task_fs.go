@@ -29,6 +29,8 @@ type TaskFilesystemOptions struct {
 	BaseDir                string
 	AuthorizedReparsePaths []string
 	Forbidden              *ForbiddenSet
+	// Attempts 可选：M4-2 Attempt 身份/根归属注册表；设置后旧/伪造 Attempt 与跨 Attempt 根拒绝。
+	Attempts *AttemptRegistry
 }
 
 // TaskFilesystem 绑定某一任务 Attempt 的 Filesystem Service 写入口。
@@ -41,6 +43,7 @@ type TaskFilesystem struct {
 	baseDir       string
 	reparse       []string
 	forbidden     *ForbiddenSet
+	attempts      *AttemptRegistry
 }
 
 // NewTaskFilesystem 构造 TaskFilesystem（不执行 I/O；具体操作逐次校验，缺服务 fail-closed）。
@@ -58,7 +61,44 @@ func NewTaskFilesystem(opts TaskFilesystemOptions) *TaskFilesystem {
 		baseDir:       strings.TrimSpace(opts.BaseDir),
 		reparse:       append([]string(nil), opts.AuthorizedReparsePaths...),
 		forbidden:     opts.Forbidden,
+		attempts:      opts.Attempts,
 	}
+}
+
+// AttemptIdentity 返回本 TaskFilesystem 绑定的执行身份（M4-2）。
+func (tf *TaskFilesystem) AttemptIdentity() AttemptIdentity {
+	if tf == nil {
+		return AttemptIdentity{}
+	}
+	return AttemptIdentity{LogicalTaskID: tf.logicalTaskID, TaskID: tf.taskID, Attempt: tf.attempt}.Normalize()
+}
+
+// AttemptRegistry 返回绑定的 Attempt 注册表（可能为 nil）。
+func (tf *TaskFilesystem) AttemptRegistry() *AttemptRegistry {
+	if tf == nil {
+		return nil
+	}
+	return tf.attempts
+}
+
+func (tf *TaskFilesystem) checkAttemptActive(target string, op Operation) *FsRejection {
+	if tf == nil || tf.attempts == nil {
+		return nil
+	}
+	if err := tf.attempts.CheckActive(tf.AttemptIdentity()); err != nil {
+		return rejectionForTaskFS(FsCodeOutOfLease, target, op, "attempt identity rejected: "+err.Error())
+	}
+	return nil
+}
+
+func (tf *TaskFilesystem) checkAttemptRoot(target, canonical string, op Operation) *FsRejection {
+	if tf == nil || tf.attempts == nil {
+		return nil
+	}
+	if err := tf.attempts.CheckRoot(tf.AttemptIdentity(), canonical, tf.options()); err != nil {
+		return rejectionForTaskFS(FsCodeOutOfLease, target, op, "cross-attempt root rejected: "+err.Error())
+	}
+	return nil
 }
 
 // IsFsHelperBacked 报告该 TaskFilesystem 是否绑定了独立 fs-helper 子进程服务。
@@ -149,6 +189,9 @@ func (tf *TaskFilesystem) requestFor(target string, op Operation) (ValidateWrite
 		return ValidateWriteRequest{}, rejectionForTaskFS(FsCodeOperationNotAllowed, target, op,
 			fmt.Sprintf("unsupported operation %q", op))
 	}
+	if rej := tf.checkAttemptActive(target, op); rej != nil {
+		return ValidateWriteRequest{}, rej
+	}
 	targetRes, rej := tf.resolve(target, op)
 	if rej != nil {
 		return ValidateWriteRequest{}, rej
@@ -167,7 +210,12 @@ func (tf *TaskFilesystem) requestFor(target string, op Operation) (ValidateWrite
 		if strings.TrimSpace(g.TaskID) != tf.taskID || normalizedAttempt(g.Attempt) != tf.attempt {
 			continue
 		}
-		if tf.logicalTaskID != "" && logicalTaskIDOrTaskID(g) != tf.logicalTaskID {
+		if tf.logicalTaskID != "" {
+			if logicalTaskIDOrTaskID(g) != tf.logicalTaskID {
+				continue
+			}
+		} else if strings.TrimSpace(g.LogicalTaskID) != "" {
+			// 显式 LogicalTaskID 绑定必须与请求身份同时存在；缺省不能绕过绑定。
 			continue
 		}
 		anyMatchingOp = true
@@ -191,6 +239,15 @@ func (tf *TaskFilesystem) requestFor(target string, op Operation) (ValidateWrite
 		}
 		return ValidateWriteRequest{}, rejectionForTaskFS(code, targetRes.AbsolutePath, op,
 			fmt.Sprintf("no LeasePlan grant allows %q on %q", op, targetRes.CanonicalPath))
+	}
+	if tf.attempts != nil {
+		if _, err := tf.attempts.ClaimRoot(tf.AttemptIdentity(), best.Resource.Value, tf.options()); err != nil {
+			return ValidateWriteRequest{}, rejectionForTaskFS(FsCodeOutOfLease, targetRes.AbsolutePath, op,
+				"attempt root rejected: "+err.Error())
+		}
+		if rej := tf.checkAttemptRoot(targetRes.AbsolutePath, targetRes.CanonicalPath, op); rej != nil {
+			return ValidateWriteRequest{}, rej
+		}
 	}
 	req := ValidateWriteRequest{
 		Plan:                   tf.plan,
@@ -283,8 +340,14 @@ func (tf *TaskFilesystem) Rename(ctx context.Context, src, dst string) error {
 	if rej != nil {
 		return rej
 	}
+	if rej := tf.checkAttemptActive(dst, OperationMove); rej != nil {
+		return rej
+	}
 	dstRes, rej := tf.resolve(dst, OperationMove)
 	if rej != nil {
+		return rej
+	}
+	if rej := tf.checkAttemptRoot(dstRes.AbsolutePath, dstRes.CanonicalPath, OperationMove); rej != nil {
 		return rej
 	}
 	if rej := tf.service.Rename(ctx, req, dstRes.AbsolutePath); rej != nil {

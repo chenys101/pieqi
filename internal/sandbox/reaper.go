@@ -57,7 +57,9 @@ type Reaper struct {
 	Manager LeaseManager
 	// Secrets 可选：显式秘密 deny 管理器；按 (TaskID, Attempt) holder 精确回收。
 	Secrets *SecretDenyManager
-	mu      sync.Mutex
+	// Attempts 可选：Attempt 身份/根归属注册表；回收时退休对应 Attempt（M4-2）。
+	Attempts *AttemptRegistry
+	mu       sync.Mutex
 }
 
 // NewReaper 构造 Reaper；manager 可为 nil（崩溃重启后只有后端孤儿 ACL 可回收）。
@@ -173,6 +175,9 @@ func (r *Reaper) Reap(ctx context.Context, req ReapRequest) (ReapResult, error) 
 		if _, serr := r.Secrets.ReleaseTask(taskID, req.Attempt); serr != nil {
 			return res, serr
 		}
+	}
+	if r.Attempts != nil {
+		r.Attempts.RetireByTask(taskID, req.Attempt)
 	}
 	return res, nil
 }

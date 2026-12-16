@@ -103,6 +103,10 @@ func (s *Server) createTaskAttempt(c *gin.Context) {
 	}
 
 	if !res.Idempotent {
+		// M4-2：旧 Attempt 失效即回收其 hook token/pending，新 Attempt 不复用旧凭据。
+		if s.hooks != nil && res.Previous != nil {
+			s.hooks.RetireAttempt(res.Previous.ID, res.Previous.EffectiveAttempt())
+		}
 		if s.bus != nil {
 			if res.Previous != nil {
 				s.bus.Publish(core.Event{Type: "task_updated", TaskID: res.Previous.ID, Task: res.Previous})

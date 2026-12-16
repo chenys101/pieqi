@@ -142,22 +142,40 @@ func (h *HookService) AuthenticateHookToken(token string) (taskID string, attemp
 
 // RevokeHookTokens 回收某任务的全部 hook token（任务终态/删除时调用）。
 func (h *HookService) RevokeHookTokens(taskID string) {
+	h.RevokeHookTokensForAttempt(taskID, 0)
+}
+
+// RevokeHookTokensForAttempt 精确回收某 (TaskID, Attempt) 的 hook token（attempt<=0 表示全部 Attempt）。
+// M4-2：旧 Attempt 失效后其 token 不可再用，新 Attempt 也不能复用旧 token。
+func (h *HookService) RevokeHookTokensForAttempt(taskID string, attempt int) {
 	if h == nil || taskID == "" {
 		return
+	}
+	targetAttempt := 0
+	if attempt > 0 {
+		targetAttempt = normalizeAttempt(attempt)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	var revokedTokens []string
 	for tok, b := range h.tokens {
-		if b.taskID == taskID {
-			revokedTokens = append(revokedTokens, tok)
-			delete(h.tokens, tok)
+		if b.taskID != taskID {
+			continue
 		}
+		if targetAttempt > 0 && b.attempt != targetAttempt {
+			continue
+		}
+		revokedTokens = append(revokedTokens, tok)
+		delete(h.tokens, tok)
 	}
-	prefix := taskID + "|"
-	for key := range h.attempts {
-		if strings.HasPrefix(key, prefix) {
-			delete(h.attempts, key)
+	if targetAttempt > 0 {
+		delete(h.attempts, fmt.Sprintf("%s|%d", taskID, targetAttempt))
+	} else {
+		prefix := taskID + "|"
+		for key := range h.attempts {
+			if strings.HasPrefix(key, prefix) {
+				delete(h.attempts, key)
+			}
 		}
 	}
 	// 清理该任务 token 前缀下的重放记录，避免 seen 无限增长（内存泄漏）。
@@ -173,25 +191,42 @@ func (h *HookService) RevokeHookTokens(taskID string) {
 
 // AbandonTask 让该任务所有 pending hook 立即 deny 并清掉（任务终态/取消时防悬挂）。
 func (h *HookService) AbandonTask(taskID string) {
+	h.AbandonAttempt(taskID, 0)
+}
+
+// AbandonAttempt 让某 (TaskID, Attempt) 的 pending hook 立即 deny 并清掉（attempt<=0 表示全部 Attempt）。
+func (h *HookService) AbandonAttempt(taskID string, attempt int) {
 	if h == nil || taskID == "" {
 		return
+	}
+	targetAttempt := 0
+	if attempt > 0 {
+		targetAttempt = normalizeAttempt(attempt)
 	}
 	h.mu.Lock()
 	var victims []*pendingDecision
 	for k, pd := range h.pending {
-		if k.taskID == taskID {
-			victims = append(victims, pd)
-			delete(h.pending, k)
+		if k.taskID != taskID {
+			continue
 		}
+		if targetAttempt > 0 && k.attempt != targetAttempt {
+			continue
+		}
+		victims = append(victims, pd)
+		delete(h.pending, k)
 	}
 	// 任务结束时也按该任务 token 前缀清理重放表（即使调用方只调 AbandonTask）。
 	for tok, b := range h.tokens {
-		if b.taskID == taskID {
-			seenPrefix := tok + "|"
-			for key := range h.seen {
-				if strings.HasPrefix(key, seenPrefix) {
-					delete(h.seen, key)
-				}
+		if b.taskID != taskID {
+			continue
+		}
+		if targetAttempt > 0 && b.attempt != targetAttempt {
+			continue
+		}
+		seenPrefix := tok + "|"
+		for key := range h.seen {
+			if strings.HasPrefix(key, seenPrefix) {
+				delete(h.seen, key)
 			}
 		}
 	}
@@ -202,6 +237,12 @@ func (h *HookService) AbandonTask(taskID string) {
 		default:
 		}
 	}
+}
+
+// RetireAttempt 回收某 (TaskID, Attempt) 的 hook token 并放弃其 pending（M4-2 Attempt 失效边界）。
+func (h *HookService) RetireAttempt(taskID string, attempt int) {
+	h.RevokeHookTokensForAttempt(taskID, attempt)
+	h.AbandonAttempt(taskID, attempt)
 }
 
 func normalizeAttempt(attempt int) int {

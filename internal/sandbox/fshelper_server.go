@@ -15,6 +15,9 @@ import (
 // 不持有任何宿主凭据、不接受任意 ACL/Principal 参数、不暴露任意路径写 API。
 type FsHelperServer struct {
 	Service FilesystemService
+	// Attempts 可选：M4-2 AttemptRegistry；设置后请求必须携带活跃 Attempt 身份且不得使用
+	// 已退休/伪造身份或跨 Attempt 根目录。
+	Attempts *AttemptRegistry
 }
 
 // NewFsHelperServer 构造 helper 服务端；svc 为 nil 时使用 NewFilesystemService()。
@@ -23,6 +26,13 @@ func NewFsHelperServer(svc FilesystemService) *FsHelperServer {
 		svc = NewFilesystemService()
 	}
 	return &FsHelperServer{Service: svc}
+}
+
+// NewFsHelperServerWithAttempts 构造带 AttemptRegistry 的 helper 服务端（M4-2）。
+func NewFsHelperServerWithAttempts(svc FilesystemService, reg *AttemptRegistry) *FsHelperServer {
+	srv := NewFsHelperServer(svc)
+	srv.Attempts = reg
+	return srv
 }
 
 func fsHelperReject(id string, op FsHelperOp, code, detail string) FsHelperResponse {
@@ -155,6 +165,9 @@ func (s *FsHelperServer) Handle(ctx context.Context, req FsHelperRequest) (resp 
 		TaskID:        req.TaskID,
 		Attempt:       req.Attempt,
 		// 刻意不设置 Principal / Forbidden / AuthorizedReparsePaths：不接受任意 ACL/Principal 参数。
+	}
+	if s.Attempts != nil {
+		baseReq.attempts = s.Attempts
 	}
 
 	switch op {

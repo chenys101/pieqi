@@ -17,6 +17,18 @@ func (m *MemoryLeaseManager) checkLeaseLocked(req LeaseCheckRequest) LeaseCheckR
 		attempt = 1
 	}
 	res := LeaseCheckResult{Verdict: OutOfLease, CurrentRevision: m.revision}
+	// M4-2：启用注册表时先校验请求身份是当前活跃 Attempt；退休/伪造旧 Attempt 一律拒绝
+	// （即使请求仍携带旧 TaskID/Attempt 与旧 lease 匹配，也不能跨 Attempt 复用）。
+	if m.attempts != nil {
+		rid := AttemptIdentity{LogicalTaskID: req.LogicalTaskID, TaskID: req.TaskID, Attempt: req.Attempt}.Normalize()
+		if err := m.attempts.CheckActive(rid); err != nil {
+			res.Reason = ReasonCode(err)
+			if res.Reason == "" {
+				res.Reason = ReasonAttemptInactive
+			}
+			return res
+		}
+	}
 	for _, id := range m.order {
 		e, ok := m.leases[id]
 		if !ok || e.state != LeaseActive {

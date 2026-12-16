@@ -64,6 +64,8 @@ type LeaseApplyService struct {
 	Policy *ContainmentPolicy
 	// Secrets 可选：显式秘密 deny 管理器（M2-11）。nil 表示无显式秘密拒绝（非沙箱/旧行为不变）。
 	Secrets *SecretDenyManager
+	// Attempts 可选：Attempt 身份/根归属注册表（M4-2）。未设置时回退使用 Manager 上的注册表。
+	Attempts *AttemptRegistry
 
 	mu           sync.Mutex
 	applied      uint64
@@ -78,6 +80,37 @@ func NewLeaseApplyService(manager LeaseManager, backend ACLBackend) *LeaseApplyS
 		Backend:      backend,
 		materialized: make(map[string]LeaseGrant),
 	}
+}
+
+// attemptRegistry 返回本服务使用的 AttemptRegistry（显式字段优先，其次 Manager 实现）。
+func (s *LeaseApplyService) attemptRegistry() *AttemptRegistry {
+	if s == nil {
+		return nil
+	}
+	if s.Attempts != nil {
+		return s.Attempts
+	}
+	if m, ok := s.Manager.(interface{ AttemptRegistry() *AttemptRegistry }); ok {
+		return m.AttemptRegistry()
+	}
+	return nil
+}
+
+func (s *LeaseApplyService) checkAttemptGrant(g LeaseGrant) error {
+	reg := s.attemptRegistry()
+	if reg == nil {
+		return nil
+	}
+	id := AttemptIdentity{LogicalTaskID: logicalTaskIDOrTaskID(g), TaskID: g.TaskID, Attempt: g.Attempt}.Normalize()
+	if err := reg.CheckActive(id); err != nil {
+		return err
+	}
+	if isPathResource(g.Resource) {
+		if _, err := reg.ClaimRoot(id, g.Resource.Value, ResolveOptions{}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // AppliedRevision 返回最近一次成功物化并认证的 revision。
@@ -220,6 +253,9 @@ func (s *LeaseApplyService) GrantWithSecrets(g LeaseGrant, specs ...DenySpec) (u
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.checkAttemptGrant(normalized); err != nil {
+		return 0, err
+	}
 	if err := s.Policy.ValidateGrant(normalized); err != nil {
 		return 0, err
 	}
@@ -395,11 +431,30 @@ func (s *LeaseApplyService) RevokeTask(taskID string, attempt int) (uint64, erro
 		s.markFailedLocked()
 		return 0, firstErr
 	}
+	// M4-2：按 (TaskID, Attempt) 回收后清除该 Attempt principal 的残余 ACL/SID 登记（幂等）。
+	principals := map[string]struct{}{}
+	for _, g := range candidates {
+		if p := strings.TrimSpace(g.Principal); p != "" {
+			principals[p] = struct{}{}
+		}
+	}
+	if attempt > 0 {
+		principals[AttemptPrincipal(taskID, attempt)] = struct{}{}
+	}
+	for p := range principals {
+		if err := s.Backend.RevokePrincipal(p); err != nil {
+			s.markFailedLocked()
+			return 0, wrapACLBackendError(ACLOpRevokeAll, LeaseGrant{Principal: p}, err)
+		}
+	}
 	if s.Secrets != nil {
 		if _, serr := s.Secrets.ReleaseTask(taskID, attempt); serr != nil {
 			s.markFailedLocked()
 			return 0, serr
 		}
+	}
+	if reg := s.attemptRegistry(); reg != nil {
+		reg.RetireByTask(taskID, attempt)
 	}
 	if err := s.Manager.ValidateApplied(rev); err != nil {
 		s.markFailedLocked()
@@ -410,6 +465,25 @@ func (s *LeaseApplyService) RevokeTask(taskID string, attempt int) (uint64, erro
 	}
 	s.applied = rev
 	s.failClosed = false
+	return rev, nil
+}
+
+// RetireAttempt 退休指定 Attempt：撤销其租约/ACL/秘密持有者并标记身份失效（M4-2；幂等）。
+func (s *LeaseApplyService) RetireAttempt(id AttemptIdentity) (uint64, error) {
+	if s == nil || s.Manager == nil || s.Backend == nil {
+		return 0, &ACLError{Code: ACLCodeInvalidRequest, Detail: "lease apply service requires manager and backend"}
+	}
+	id = id.Normalize()
+	if !id.Valid() {
+		return 0, attemptReasonErr(ReasonAttemptMismatch, "", ErrAttemptMismatch, "task id required for attempt identity")
+	}
+	rev, err := s.RevokeTask(id.TaskID, id.Attempt)
+	if err != nil {
+		return rev, err
+	}
+	if reg := s.attemptRegistry(); reg != nil {
+		reg.Retire(id)
+	}
 	return rev, nil
 }
 
@@ -435,6 +509,9 @@ func (s *LeaseApplyService) normalizePlanForApplyLocked(plan LeasePlan) ([]Lease
 		seen[g.LeaseID] = struct{}{}
 		if !leaseActiveInPlan(active, g) {
 			return nil, &ACLError{Code: ACLCodeInvalidRequest, LeaseID: g.LeaseID, Detail: "plan grant is not an active manager lease"}
+		}
+		if err := s.checkAttemptGrant(g); err != nil {
+			return nil, err
 		}
 		if err := s.Policy.ValidateGrant(g); err != nil {
 			return nil, err
