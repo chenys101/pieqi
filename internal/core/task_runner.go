@@ -426,7 +426,16 @@ func worktreeDirPresent(path string) bool {
 // projectForTask 构造 WorktreeManager 用的 Project；需求票带上 IntegrationBranch 作 BaseRef。
 func (tr *TaskRunner) projectForTask(task *model.Task) *model.Project {
 	p := &model.Project{ID: task.ProjectID, RepoPath: task.ProjectPath}
-	if task == nil || task.RequirementID == "" || tr.requirements == nil {
+	if task == nil {
+		return p
+	}
+	// M4-1：Attempt+1 以创建时固化的 AttemptBaseRef.Commit 为 worktree 基点
+	//（合入 tip 快照；为空时回落到需求集成分支/默认基线）。
+	if task.AttemptBaseRef != nil && strings.TrimSpace(task.AttemptBaseRef.Commit) != "" {
+		p.BaseRef = strings.TrimSpace(task.AttemptBaseRef.Commit)
+		return p
+	}
+	if task.RequirementID == "" || tr.requirements == nil {
 		return p
 	}
 	if req, ok := tr.requirements.Get(task.RequirementID); ok && req != nil {
@@ -2639,13 +2648,12 @@ func (tr *TaskRunner) scheduleReadyDependents(completed *model.Task) {
 		}
 	}
 	// 显式依赖优先：跨节点的 test 票必须等齐所有前置，不能被顺序兜底抢跑。
+	// M4-1：显式 DependsOn 可能指向旧 Attempt ID；同一逻辑节点的新 Attempt 完成
+	// 同样唤醒下游（按 Node completed 判定）。
 	explicit := make([]*model.Task, 0)
 	for _, t := range ready {
-		for _, d := range t.DependsOn {
-			if d == completed.ID {
-				explicit = append(explicit, t)
-				break
-			}
+		if dependsOnCompleted(tr.store, t, completed) {
+			explicit = append(explicit, t)
 		}
 	}
 	add(explicit)

@@ -41,6 +41,9 @@ func normalizeLeaseGrant(g LeaseGrant) (LeaseGrant, error) {
 	if g.Attempt <= 0 {
 		g.Attempt = 1
 	}
+	if g.LogicalTaskID == "" {
+		g.LogicalTaskID = g.TaskID
+	}
 	if g.Principal == "" && g.TaskID != "" {
 		g.Principal = AttemptPrincipal(g.TaskID, g.Attempt)
 	}

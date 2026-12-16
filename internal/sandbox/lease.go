@@ -206,6 +206,7 @@ func validateGrant(g *LeaseGrant) error {
 	if g == nil {
 		return ErrLeaseInvalid
 	}
+	g.LogicalTaskID = strings.TrimSpace(g.LogicalTaskID)
 	g.TaskID = strings.TrimSpace(g.TaskID)
 	g.Principal = strings.TrimSpace(g.Principal)
 	g.Resource.Value = strings.TrimSpace(g.Resource.Value)
@@ -213,6 +214,10 @@ func validateGrant(g *LeaseGrant) error {
 	g.PolicyVersion = strings.TrimSpace(g.PolicyVersion)
 	if g.Attempt <= 0 {
 		g.Attempt = 1
+	}
+	// M4-1：LogicalTaskID 为 (LogicalTaskID, Attempt) 执行身份的一部分；旧数据缺省回退 TaskID。
+	if g.LogicalTaskID == "" {
+		g.LogicalTaskID = g.TaskID
 	}
 	if g.TaskID == "" || g.Principal == "" || g.Resource.Value == "" || g.Operation == "" {
 		return fmt.Errorf("%w: task_id/principal/resource/operation required", ErrLeaseInvalid)
@@ -229,9 +234,17 @@ func validateGrant(g *LeaseGrant) error {
 	return nil
 }
 
+// logicalTaskIDOrTaskID 返回租约的逻辑任务 ID；旧数据缺省回退 TaskID（与 model.Task.EffectiveLogicalTaskID 一致）。
+func logicalTaskIDOrTaskID(g LeaseGrant) string {
+	if id := strings.TrimSpace(g.LogicalTaskID); id != "" {
+		return id
+	}
+	return strings.TrimSpace(g.TaskID)
+}
+
 func sameGrant(a, b LeaseGrant) bool {
 	return a.LeaseID == b.LeaseID &&
-		a.LogicalTaskID == b.LogicalTaskID &&
+		logicalTaskIDOrTaskID(a) == logicalTaskIDOrTaskID(b) &&
 		a.TaskID == b.TaskID &&
 		a.Attempt == b.Attempt &&
 		a.Principal == b.Principal &&

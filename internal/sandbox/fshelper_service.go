@@ -202,6 +202,7 @@ func fsHelperRequestFor(req ValidateWriteRequest, op FsHelperOp, content []byte,
 		RequestedPath:   req.RequestedPath,
 		DestinationPath: dst,
 		Content:         content,
+		LogicalTaskID:   req.LogicalTaskID,
 		TaskID:          req.TaskID,
 		Attempt:         req.Attempt,
 	}

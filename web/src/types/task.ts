@@ -44,6 +44,15 @@ export interface Task {
   verify?: string
   /** 同一 Node 的执行序号（1 起）；缺省按 1 */
   attempt?: number
+  /** 逻辑任务 ID（Attempt+1 复用；短路径 = id） */
+  logicalTaskId?: string
+  /** Attempt+1 基线信息（base ref/commit/来源节点状态） */
+  attemptBaseRef?: AttemptBaseRef
+  /** 被新 Attempt 接替的旧 Attempt 记录（新 Attempt 上不设；旧 Attempt 上为接替者 id） */
+  supersededByTaskId?: string
+  /** 沙箱模式快照（off/sandbox） */
+  sandboxMode?: string
+  failureClass?: string
   status: TaskStatus
   /** 执行 Agent 业务名（claude / qoder，取值见 GET /api/agents） */
   agent: string
@@ -92,6 +101,18 @@ export interface Task {
    * UI 必须**隐藏**用量显示，而不是渲染 0%（那是"未知"被读成"空"）。
    */
   usage?: TaskUsage
+}
+
+/** Attempt+1 基线信息（后端 model.AttemptBaseRef） */
+export interface AttemptBaseRef {
+  baseRef?: string
+  commit?: string
+  sourceTaskId?: string
+  sourceAttempt?: number
+  nodeId?: string
+  nodeStatus?: string
+  nodeCompleted?: boolean
+  capturedAt?: string
 }
 
 /**

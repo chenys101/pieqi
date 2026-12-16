@@ -44,9 +44,10 @@ type ValidateWriteRequest struct {
 	RequestedPath string    `json:"requested_path"`
 
 	// 可选身份/上下文约束（提供则必须与租约匹配）。
-	TaskID    string `json:"task_id,omitempty"`
-	Attempt   int    `json:"attempt,omitempty"`
-	Principal string `json:"principal,omitempty"`
+	LogicalTaskID string `json:"logical_task_id,omitempty"`
+	TaskID        string `json:"task_id,omitempty"`
+	Attempt       int    `json:"attempt,omitempty"`
+	Principal     string `json:"principal,omitempty"`
 
 	// 解析上下文（与 ResolveOptions 一致）。
 	BaseDir                string        `json:"-"`
@@ -277,6 +278,9 @@ func validateWriteLease(req ValidateWriteRequest) (LeaseGrant, *FsRejection) {
 	}
 	if taskID := strings.TrimSpace(req.TaskID); taskID != "" && grant.TaskID != taskID {
 		return LeaseGrant{}, newFsRejection(FsCodeOutOfLease, req, fmt.Sprintf("lease %q task %q != %q", leaseID, grant.TaskID, taskID), nil)
+	}
+	if logical := strings.TrimSpace(req.LogicalTaskID); logical != "" && logicalTaskIDOrTaskID(grant) != logical {
+		return LeaseGrant{}, newFsRejection(FsCodeOutOfLease, req, fmt.Sprintf("lease %q logical task %q != %q", leaseID, logicalTaskIDOrTaskID(grant), logical), nil)
 	}
 	if req.Attempt > 0 && normalizedAttempt(grant.Attempt) != req.Attempt {
 		return LeaseGrant{}, newFsRejection(FsCodeOutOfLease, req, fmt.Sprintf("lease %q attempt %d != %d", leaseID, normalizedAttempt(grant.Attempt), req.Attempt), nil)

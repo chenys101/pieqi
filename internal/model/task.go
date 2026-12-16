@@ -278,14 +278,18 @@ type PlanPayload struct {
 // TaskEvent 执行流中的一个事件,按时间顺序追加到 Task.Events。
 // 前端详情视图按 Seq 顺序渲染,实时展示 claude code 执行过程。
 type TaskEvent struct {
-	Seq       int             `json:"seq"` // 单调递增序号,前端判断是否新增
-	Type      TaskEventType   `json:"type"`
-	Text      string          `json:"text,omitempty"`      // type=text 时
-	ToolName  string          `json:"tool_name,omitempty"` // tool_use/tool_result 的工具名
-	ToolUseID string          `json:"tool_use_id,omitempty"`
-	Input     json.RawMessage `json:"input,omitempty"`    // tool_use 的参数(原样 JSON)
-	Result    string          `json:"result,omitempty"`   // tool_result 文本化内容
-	IsError   bool            `json:"is_error,omitempty"` // tool_result 是否失败
+	Seq int `json:"seq"` // 单调递增序号,前端判断是否新增
+	// LogicalTaskID / Attempt：事件归属的执行身份（沙箱 v5 (LogicalTaskID, Attempt)）。
+	// 由 TaskStore.AppendEvent/Create 统一补齐；旧事件缺省为空/0，消费方按 Task 身份兜底。
+	LogicalTaskID string          `json:"logical_task_id,omitempty"`
+	Attempt       int             `json:"attempt,omitempty"`
+	Type          TaskEventType   `json:"type"`
+	Text          string          `json:"text,omitempty"`      // type=text 时
+	ToolName      string          `json:"tool_name,omitempty"` // tool_use/tool_result 的工具名
+	ToolUseID     string          `json:"tool_use_id,omitempty"`
+	Input         json.RawMessage `json:"input,omitempty"`    // tool_use 的参数(原样 JSON)
+	Result        string          `json:"result,omitempty"`   // tool_result 文本化内容
+	IsError       bool            `json:"is_error,omitempty"` // tool_result 是否失败
 	// Images 该事件随附的图片。
 	//
 	// 两类来源，**前端按 Stored 决定画不画**：
@@ -541,10 +545,38 @@ type Task struct {
 	// FailureClass 失败分类（M1-6 字段冻结；M4-3 填行为，如 sandbox_denied）。
 	FailureClass string `json:"failure_class,omitempty"`
 
+	// --- Attempt 正式化（M4-1）---
+	// AttemptBaseRef 记录本 Attempt 的基线信息（worktree 起点 base ref/commit）与来源 Attempt 的
+	// 节点状态（Attempt+1 创建时写入；Attempt=1 为空）。仅 Attempt+1 路径设置。
+	AttemptBaseRef *AttemptBaseRef `json:"attempt_base_ref,omitempty"`
+	// SupersededByTaskID / SupersededAt：旧 Attempt 被新 Attempt 接替的留痕。
+	// 旧 Attempt 状态保持 failed（禁止就地改 completed）；新 Attempt 创建时回写。
+	SupersededByTaskID string     `json:"superseded_by_task_id,omitempty"`
+	SupersededAt       *time.Time `json:"superseded_at,omitempty"`
+	// AttemptIdempotencyKey 创建本 Attempt 时的幂等键（可选；同一 source Attempt 重试同一 key 返回本任务）。
+	AttemptIdempotencyKey string `json:"attempt_idempotency_key,omitempty"`
+
 	CreatedAt  time.Time  `json:"created_at"`
 	UpdatedAt  time.Time  `json:"updated_at"`
 	StartedAt  *time.Time `json:"started_at,omitempty"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
+}
+
+// AttemptBaseRef 记录 Attempt+1 的基线信息与来源 Attempt 的节点状态（M4-1）。
+//
+//   - BaseRef/Commit：新 Attempt worktree 的起点（需求集成分支 tip 或仓库默认基线；无 git 时为空）；
+//   - SourceTaskID/SourceAttempt：被接替的旧 Attempt 身份；
+//   - NodeID/NodeStatus/NodeCompleted：创建时来源节点（旧 Attempt）的状态快照（旧 Attempt 恒为 failed，
+//     NodeCompleted 为 false，表示节点尚未完成，下游仍等待新 Attempt 的 Node completed）。
+type AttemptBaseRef struct {
+	BaseRef       string     `json:"base_ref,omitempty"`
+	Commit        string     `json:"commit,omitempty"`
+	SourceTaskID  string     `json:"source_task_id,omitempty"`
+	SourceAttempt int        `json:"source_attempt,omitempty"`
+	NodeID        string     `json:"node_id,omitempty"`
+	NodeStatus    TaskStatus `json:"node_status,omitempty"`
+	NodeCompleted bool       `json:"node_completed,omitempty"`
+	CapturedAt    time.Time  `json:"captured_at,omitempty"`
 }
 
 // SandboxMode 任务沙箱模式快照（M1-6 字段冻结）。
@@ -614,8 +646,8 @@ func (t *Task) EffectiveSandboxMode() SandboxMode {
 	return NormalizeSandboxMode(string(t.SandboxMode))
 }
 
-// NextAttempt 预留：同一 LogicalTaskID 的下一个 Attempt 元数据（复用 LogicalTaskID，Attempt+1）。
-// 本批只预留 helper/字段，不实现重跑入口（M4-1 接线）。
+// NextAttempt 返回同一 LogicalTaskID 的下一个 Attempt 元数据（复用 LogicalTaskID，Attempt+1）。
+// 实际创建入口见 core.CreateNextAttempt / POST /api/tasks/:id/attempts（M4-1）。
 func (t *Task) NextAttempt() (logicalTaskID string, attempt int) {
 	if t == nil {
 		return "", 1

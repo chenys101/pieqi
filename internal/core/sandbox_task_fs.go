@@ -264,9 +264,10 @@ func (p *SandboxFSProvider) TaskFilesystemFor(task *model.Task) (*sandbox.TaskFi
 		return nil, fmt.Errorf("sandbox fs provider: restricted token: %w", err)
 	}
 	fsOpts := sandbox.TaskFilesystemOptions{
-		Plan:    plan,
-		TaskID:  task.ID,
-		Attempt: attempt,
+		Plan:          plan,
+		LogicalTaskID: task.EffectiveLogicalTaskID(),
+		TaskID:        task.ID,
+		Attempt:       attempt,
 	}
 	if p.cfg.BaseDir != nil {
 		fsOpts.BaseDir = p.cfg.BaseDir(task)

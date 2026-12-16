@@ -23,6 +23,7 @@ import (
 type TaskFilesystemOptions struct {
 	Service                FilesystemService
 	Plan                   LeasePlan
+	LogicalTaskID          string
 	TaskID                 string
 	Attempt                int
 	BaseDir                string
@@ -32,13 +33,14 @@ type TaskFilesystemOptions struct {
 
 // TaskFilesystem 绑定某一任务 Attempt 的 Filesystem Service 写入口。
 type TaskFilesystem struct {
-	service   FilesystemService
-	plan      LeasePlan
-	taskID    string
-	attempt   int
-	baseDir   string
-	reparse   []string
-	forbidden *ForbiddenSet
+	service       FilesystemService
+	plan          LeasePlan
+	logicalTaskID string
+	taskID        string
+	attempt       int
+	baseDir       string
+	reparse       []string
+	forbidden     *ForbiddenSet
 }
 
 // NewTaskFilesystem 构造 TaskFilesystem（不执行 I/O；具体操作逐次校验，缺服务 fail-closed）。
@@ -48,13 +50,14 @@ func NewTaskFilesystem(opts TaskFilesystemOptions) *TaskFilesystem {
 		attempt = 1
 	}
 	return &TaskFilesystem{
-		service:   opts.Service,
-		plan:      opts.Plan,
-		taskID:    strings.TrimSpace(opts.TaskID),
-		attempt:   attempt,
-		baseDir:   strings.TrimSpace(opts.BaseDir),
-		reparse:   append([]string(nil), opts.AuthorizedReparsePaths...),
-		forbidden: opts.Forbidden,
+		service:       opts.Service,
+		plan:          opts.Plan,
+		logicalTaskID: strings.TrimSpace(opts.LogicalTaskID),
+		taskID:        strings.TrimSpace(opts.TaskID),
+		attempt:       attempt,
+		baseDir:       strings.TrimSpace(opts.BaseDir),
+		reparse:       append([]string(nil), opts.AuthorizedReparsePaths...),
+		forbidden:     opts.Forbidden,
 	}
 }
 
@@ -164,6 +167,9 @@ func (tf *TaskFilesystem) requestFor(target string, op Operation) (ValidateWrite
 		if strings.TrimSpace(g.TaskID) != tf.taskID || normalizedAttempt(g.Attempt) != tf.attempt {
 			continue
 		}
+		if tf.logicalTaskID != "" && logicalTaskIDOrTaskID(g) != tf.logicalTaskID {
+			continue
+		}
 		anyMatchingOp = true
 		grantRes, gerr := ResolvePath(strings.TrimSpace(g.Resource.Value), tf.options())
 		if gerr != nil {
@@ -191,6 +197,7 @@ func (tf *TaskFilesystem) requestFor(target string, op Operation) (ValidateWrite
 		LeaseID:                best.LeaseID,
 		Operation:              op,
 		RequestedPath:          targetRes.AbsolutePath,
+		LogicalTaskID:          tf.logicalTaskID,
 		TaskID:                 tf.taskID,
 		Attempt:                tf.attempt,
 		Principal:              AttemptPrincipal(tf.taskID, tf.attempt),

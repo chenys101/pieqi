@@ -66,9 +66,10 @@ type FsHelperRequest struct {
 	RequestedPath   string     `json:"requested_path"`
 	DestinationPath string     `json:"destination_path,omitempty"`
 	Content         []byte     `json:"content,omitempty"`
-	// TaskID/Attempt 仅用于与租约内绑定身份做一致性校验（不匹配即 out_of_lease）。
-	TaskID  string `json:"task_id,omitempty"`
-	Attempt int    `json:"attempt,omitempty"`
+	// LogicalTaskID/TaskID/Attempt 仅用于与租约内绑定身份做一致性校验（不匹配即 out_of_lease）。
+	LogicalTaskID string `json:"logical_task_id,omitempty"`
+	TaskID        string `json:"task_id,omitempty"`
+	Attempt       int    `json:"attempt,omitempty"`
 }
 
 // FsHelperResult 成功响应结果（不回传底层句柄）。

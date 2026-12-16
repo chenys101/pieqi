@@ -151,6 +151,7 @@ func (s *FsHelperServer) Handle(ctx context.Context, req FsHelperRequest) (resp 
 		LeaseID:       req.LeaseID,
 		Operation:     req.Operation,
 		RequestedPath: reqPath,
+		LogicalTaskID: req.LogicalTaskID,
 		TaskID:        req.TaskID,
 		Attempt:       req.Attempt,
 		// 刻意不设置 Principal / Forbidden / AuthorizedReparsePaths：不接受任意 ACL/Principal 参数。

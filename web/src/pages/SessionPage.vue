@@ -72,6 +72,11 @@ const {
   removeConfirming,
   askRemove,
   doRemove,
+  retryConfirming,
+  retrying,
+  canRetry,
+  askRetry,
+  doRetry,
 } = useSessionPage(taskId)
 
 const promoteOpen = ref(false)
@@ -94,14 +99,37 @@ const showPromote = computed(() => canPromoteToRequirement(task.value))
           :show-feedback="!isWide"
           :feedback-active="mobilePane === 'feedback'"
           :can-promote="showPromote"
+          :can-retry="canRetry"
           @cancel="cancel"
           @remove="askRemove"
           @feedback="openFeedback"
           @promote="promoteOpen = true"
+          @retry="askRetry"
         />
 
         <!-- 移动端切到「变更反馈」时，时间线整段让位（v-show：不卸载，切回来保留滚动位置） -->
         <div v-show="!isMobile || mobilePane === 'timeline'" class="flex min-h-0 flex-1 flex-col">
+          <!-- Attempt+1 确认条：显式用户动作；旧 Attempt 保持 failed，新任务以新 TaskID 运行 -->
+          <div v-if="retryConfirming" class="shrink-0 px-3 pb-2 md:px-4" data-testid="attempt-retry-confirm">
+            <ContentColumn :resizable="false">
+              <div class="flex flex-wrap items-center gap-2 rounded-lg border border-accent/40 bg-accent/5 px-3 py-2">
+                <span class="min-w-0 flex-1 text-xs text-text-secondary">
+                  将创建新的 Attempt（新任务），旧 Attempt 保持 failed；新 Attempt 初始不继承旧审批/租约。确认继续？
+                </span>
+                <Button variant="ghost" size="sm" :disabled="retrying" @click="retryConfirming = false">取消</Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  :disabled="retrying"
+                  data-testid="attempt-retry-confirm-btn"
+                  @click="doRetry"
+                >
+                  {{ retrying ? '创建中…' : '确认重试' }}
+                </Button>
+              </div>
+            </ContentColumn>
+          </div>
+
           <!-- 内联确认条：紧贴任务头部，用户看着任务名确认删的是不是它 -->
           <div v-if="removeConfirming" class="shrink-0 px-3 pb-2 md:px-4">
             <ContentColumn :resizable="false">

@@ -58,10 +58,12 @@ const props = withDefaults(
      * 不占 composer 上方 sticky——多数任务会一直短路径收工。
      */
     canPromote?: boolean
+    /** failed 任务可显式创建 Attempt+1（M4-1；入口为次要动作，确认在页面内联条） */
+    canRetry?: boolean
   }>(),
-  { showFeedback: true, compact: false, feedbackActive: false, canPromote: false },
+  { showFeedback: true, compact: false, feedbackActive: false, canPromote: false, canRetry: false },
 )
-const emit = defineEmits<{ cancel: []; remove: []; feedback: []; promote: [] }>()
+const emit = defineEmits<{ cancel: []; remove: []; feedback: []; promote: []; retry: [] }>()
 const router = useRouter()
 const route = useRoute()
 const agentStore = useAgentStore()
@@ -215,6 +217,18 @@ function goBack() {
             升格
           </button>
 
+          <!-- 失败任务：显式创建 Attempt+1（新任务；旧 Attempt 保持 failed） -->
+          <button
+            v-if="canRetry"
+            type="button"
+            class="shrink-0 rounded-md px-1.5 py-1 text-[11px] text-accent transition-colors hover:bg-accent/10"
+            title="创建新 Attempt 重试"
+            data-testid="session-retry-attempt"
+            @click="emit('retry')"
+          >
+            重试
+          </button>
+
           <!-- 当前状态：裸圆点；点开是这个任务的状态详情（浮层本体挂在 header 上，见后） -->
           <div class="shrink-0">
             <button
@@ -308,6 +322,16 @@ function goBack() {
           <div class="flex shrink-0 items-center gap-2">
             <StatusBadge :status="task.status" />
             <span class="h-4 w-px shrink-0 bg-border" aria-hidden="true" />
+            <Button
+              v-if="canRetry"
+              variant="ghost"
+              size="sm"
+              title="创建新 Attempt 重试"
+              data-testid="session-retry-attempt"
+              @click="emit('retry')"
+            >
+              重试
+            </Button>
             <Button v-if="showFeedback" variant="ghost" size="sm" title="变更反馈" @click="emit('feedback')">反馈</Button>
             <Button
               v-if="canPromote"
@@ -337,6 +361,12 @@ function goBack() {
               class="shrink-0 font-mono text-[11px] text-text-tertiary"
               :title="`任务 ID：${task.id}`"
             >#{{ shortId(task.id) }}</span>
+            <span
+              v-if="task.attempt && task.attempt > 1"
+              class="shrink-0 rounded-[var(--radius-xs)] border border-border/70 bg-surface px-1 py-0.5 text-[10px] font-medium text-text-secondary"
+              :title="`逻辑任务：${task.logicalTaskId || task.id}`"
+              data-testid="session-attempt"
+            >Attempt {{ task.attempt }}</span>
             <span class="shrink-0 text-[10px] text-text-tertiary/50" aria-hidden="true">·</span>
             <!-- agent：本任务跑在哪个 agent 上（与项目名同级、同一行）。
                  放在项目名**之前**：换了 agent 往往比换了项目更能解释"行为为什么不一样"。 -->

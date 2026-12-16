@@ -145,12 +145,23 @@ func (s *TaskStore) InterruptedByRestart(id string) bool {
 
 // Create 新建一个 pending 任务并持久化。
 func (s *TaskStore) Create(t *model.Task) (*model.Task, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.createLocked(t)
+}
+
+// createLocked 在已持 s.mu 写锁的前提下落库新任务（Create / Attempt+1 原子创建共用）。
+func (s *TaskStore) createLocked(t *model.Task) (*model.Task, error) {
 	if t.ID == "" {
 		t.ID = uuid.New().String()
 	}
 	// 短路径/未显式指定逻辑任务 ID 时回退 TaskID（plan materialize 会显式传新值）。
 	if t.LogicalTaskID == "" {
 		t.LogicalTaskID = t.ID
+	}
+	// M4-1 Attempt 正式化：Attempt 为真实字段，0/缺省归一为 1。
+	if t.Attempt <= 0 {
+		t.Attempt = 1
 	}
 	if t.ClaudeSessionID == "" {
 		t.ClaudeSessionID = uuid.New().String()
@@ -160,13 +171,15 @@ func (s *TaskStore) Create(t *model.Task) (*model.Task, error) {
 	if t.Status == "" {
 		t.Status = model.TaskPending
 	}
+	// 事件绑定执行身份 (LogicalTaskID, Attempt)；创建时预置的首条事件也补齐。
+	for i := range t.Events {
+		t.Events[i].LogicalTaskID = t.EffectiveLogicalTaskID()
+		t.Events[i].Attempt = t.EffectiveAttempt()
+	}
 	t.CreatedAt = now
 	t.UpdatedAt = now
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.tasks[t.ID] = t
-
 	if err := s.persist(t); err != nil {
 		delete(s.tasks, t.ID)
 		return nil, err
@@ -355,6 +368,9 @@ func (s *TaskStore) EventRetention() int {
 // 保留上限才不会在某个新写的路径上被漏掉（漏掉的表现是内存缓慢上涨，
 // 而长任务是这个产品里最正常的用法）。
 func (s *TaskStore) AppendEvent(t *model.Task, ev model.TaskEvent) {
+	// M4-1：事件统一绑定所属任务的执行身份 (LogicalTaskID, Attempt)。
+	ev.LogicalTaskID = t.EffectiveLogicalTaskID()
+	ev.Attempt = t.EffectiveAttempt()
 	if t.NextEventSeq <= 0 {
 		// 旧任务（本次改动前落盘）没有计数器：用最后一个事件的 Seq 推起点。
 		// 不能用 len(Events)+1 —— 若该任务此前已被裁过，len 会偏小，
@@ -415,10 +431,29 @@ func (s *TaskStore) load() error {
 	}
 	for _, tp := range list {
 		t := *tp
-		// M1-3：旧任务 payload 无 logical_task_id（omitempty）→ 回填 LogicalTaskID = TaskID。
-		// 幂等：仅空时写回；不改 SQLite 表结构（Task 以 JSON payload 存储）。
+		// M1-3 / M4-1：旧任务 payload 无 logical_task_id/attempt（omitempty）→ 回填
+		// LogicalTaskID = TaskID、Attempt = 1，并把旧事件补齐执行身份。
+		// 幂等：仅缺失时写回；不改 SQLite 表结构（Task 以 JSON payload 存储）。
+		backfilled := false
 		if t.LogicalTaskID == "" {
 			t.LogicalTaskID = t.ID
+			backfilled = true
+		}
+		if t.Attempt <= 0 {
+			t.Attempt = 1
+			backfilled = true
+		}
+		for i := range t.Events {
+			if t.Events[i].LogicalTaskID == "" {
+				t.Events[i].LogicalTaskID = t.EffectiveLogicalTaskID()
+				backfilled = true
+			}
+			if t.Events[i].Attempt <= 0 {
+				t.Events[i].Attempt = t.EffectiveAttempt()
+				backfilled = true
+			}
+		}
+		if backfilled {
 			_ = s.persist(&t)
 		}
 		// 进程重启后 claude 子进程已死。

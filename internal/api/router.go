@@ -287,6 +287,8 @@ func (s *Server) Register(r gin.IRouter) {
 		// 该任务会话此刻的能力位（如能否收图）。会话级运行时事实，不进 Task 持久化模型。
 		api.GET("/tasks/:id/capabilities", s.taskCapabilities)
 		api.POST("/tasks", s.createTask)
+		// M4-1：Attempt+1 显式创建（新 TaskID / 同 LogicalTaskID / Attempt+1）。
+		api.POST("/tasks/:id/attempts", s.createTaskAttempt)
 		api.POST("/tasks/:id/intervene", s.intervene)
 		// 会话内切换模型：落库 + 追加一条 model_switch 事件（时间线上的切换记录）。
 		// 与 intervene 的 per-turn model 分工见 model_switch.go 顶部。

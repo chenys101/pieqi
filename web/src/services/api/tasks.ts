@@ -1,7 +1,7 @@
 // Task API（协议见 docs/frontend-v2/baseline.md §2，不修改后端）
 
 import { request, adaptTask } from './client'
-import type { TaskGroupDto, TaskDto, InterveneRequestDto } from '@/types/api'
+import type { AttemptBaseRefDto, CreateAttemptResponseDto, TaskGroupDto, TaskDto, InterveneRequestDto } from '@/types/api'
 import type { Task, TaskGroup, TaskStatus } from '@/types/task'
 import { groupKey } from '@/utils/format'
 import { timestamp } from '@/utils/date'
@@ -212,6 +212,62 @@ export async function startPlannedTask(
     },
   })
   return adaptTask(dto)
+}
+
+/** POST /api/tasks/:id/attempts 请求体（M4-1 Attempt+1） */
+export interface CreateAttemptPayload {
+  /** 覆盖新 Attempt 的沙箱模式（缺省继承旧 Attempt） */
+  sandboxMode?: string
+  sandboxEnabled?: boolean
+  sandbox?: boolean
+  /** 幂等键：同一来源重试返回既有 Attempt */
+  idempotencyKey?: string
+  /** 创建后立即启动（缺省 true）；false 时保持 planned，可经 /start 启动 */
+  start?: boolean
+}
+
+export interface CreateAttemptResult {
+  task: TaskDto
+  taskId: string
+  logicalTaskId: string
+  attempt: number
+  previousTaskId: string
+  idempotent: boolean
+  attemptBaseRef?: AttemptBaseRefDto
+}
+
+/**
+ * POST /api/tasks/:id/attempts — 为 failed 任务显式创建 Attempt+1（M4-1）。
+ *
+ * 返回新任务（新 TaskID、同 LogicalTaskID、Attempt+1）；旧 Attempt 保持 failed。
+ * 后端会拒绝非 failed 来源/已有活跃 Attempt/重复并发（409），默认创建后立即启动。
+ */
+export async function createNextAttempt(
+  taskId: string,
+  payload: CreateAttemptPayload = {},
+): Promise<CreateAttemptResult> {
+  const dto = await request<CreateAttemptResponseDto>(
+    `/tasks/${encodeURIComponent(taskId)}/attempts`,
+    {
+      method: 'POST',
+      body: {
+        sandbox_mode: payload.sandboxMode || undefined,
+        sandbox_enabled: payload.sandboxEnabled,
+        sandbox: payload.sandbox,
+        idempotency_key: payload.idempotencyKey || undefined,
+        start: payload.start,
+      },
+    },
+  )
+  return {
+    task: dto.task,
+    taskId: dto.task_id,
+    logicalTaskId: dto.logical_task_id,
+    attempt: dto.attempt,
+    previousTaskId: dto.previous_task_id,
+    idempotent: dto.idempotent === true,
+    attemptBaseRef: dto.attempt_base_ref,
+  }
 }
 
 /** POST /api/tasks/:id/cancel */

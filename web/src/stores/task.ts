@@ -205,6 +205,17 @@ export const useTaskStore = defineStore('task', {
       return task
     },
 
+    /** failed → 创建 Attempt+1（新任务），成功后 upsert 返回的新任务 */
+    async createNextAttempt(
+      id: string,
+      opts?: import('@/services/api/tasks').CreateAttemptPayload,
+    ): Promise<Task> {
+      const res = await api.createNextAttempt(id, opts)
+      const task = adaptTask(res.task)
+      this.upsertTask(task)
+      return task
+    },
+
     /** planned → 启动：可选补写 agent/model；成功后 upsert 返回的任务 */
     async startPlannedTask(id: string, opts?: { agent?: string; model?: string }): Promise<Task> {
       const task = await api.startPlannedTask(id, opts)

@@ -50,6 +50,9 @@ export type RiskLevelDto = 'L0' | 'L1' | 'L2' | 'L3'
 
 export interface TaskEventDto {
   seq: number
+  /** 事件归属执行身份 (LogicalTaskID, Attempt)；旧事件可能缺省 */
+  logical_task_id?: string
+  attempt?: number
   type: TaskEventTypeDto
   text?: string
   tool_name?: string
@@ -136,6 +139,15 @@ export interface TaskDto {
   verify?: string
   /** 同一 Node 的执行序号；0/缺省按 1 */
   attempt?: number
+  /** 逻辑任务 ID（沙箱 v5 身份模型；短路径 = id） */
+  logical_task_id?: string
+  /** Attempt+1 基线信息（base ref/commit/来源节点状态）；Attempt=1 缺省 */
+  attempt_base_ref?: AttemptBaseRefDto
+  /** 旧 Attempt 被新 Attempt 接替的留痕（旧 Attempt 仍 failed） */
+  superseded_by_task_id?: string
+  /** 沙箱模式快照（默认 off/缺省） */
+  sandbox_mode_at_start?: string
+  failure_class?: string
   claude_session_id: string
   acp_session_id?: string
   status: TaskStatusDto
@@ -158,6 +170,29 @@ export interface TaskDto {
   usage?: TaskUsageDto
   /** 用户干预记录（R6）。旧任务/新口径前任务没有 → undefined；**消费方一律 `?? []`**（Go nil 切片序列化为 null 的老坑在适配层归一） */
   interventions?: InterventionDto[]
+}
+
+/** Attempt+1 基线信息（后端 model.AttemptBaseRef） */
+export interface AttemptBaseRefDto {
+  base_ref?: string
+  commit?: string
+  source_task_id?: string
+  source_attempt?: number
+  node_id?: string
+  node_status?: string
+  node_completed?: boolean
+  captured_at?: string
+}
+
+/** POST /api/tasks/:id/attempts 响应（M4-1） */
+export interface CreateAttemptResponseDto {
+  task: TaskDto
+  task_id: string
+  logical_task_id: string
+  attempt: number
+  previous_task_id: string
+  idempotent?: boolean
+  attempt_base_ref?: AttemptBaseRefDto
 }
 
 /**

@@ -348,6 +348,32 @@ export function useSessionPage(taskId: ComputedRef<string>) {
     router.replace('/dashboard')
   }
 
+  // M4-1：failed 任务显式创建 Attempt+1（新 TaskID/Attempt+1；旧 Attempt 保持 failed）。
+  // 确认不用原生 confirm()：沿用删除的内联确认条口径（用户要看着当前任务/错误决定）。
+  const retryConfirming = ref(false)
+  const retrying = ref(false)
+  const canRetry = computed(() => !!task.value && task.value.status === 'failed')
+
+  function askRetry() {
+    if (canRetry.value) retryConfirming.value = true
+  }
+
+  async function doRetry() {
+    const cur = task.value
+    if (!cur || retrying.value) return
+    retrying.value = true
+    try {
+      const next = await taskStore.createNextAttempt(cur.id, { start: true })
+      retryConfirming.value = false
+      notify.success(`已创建 Attempt ${next.attempt ?? ''}（新任务）`)
+      await router.push(`/sessions/${next.id}`)
+    } catch (err) {
+      notify.error(err instanceof Error ? err.message : '创建新 Attempt 失败')
+    } finally {
+      retrying.value = false
+    }
+  }
+
   return {
     route,
     router,
@@ -393,5 +419,10 @@ export function useSessionPage(taskId: ComputedRef<string>) {
     removeConfirming,
     askRemove,
     doRemove,
+    retryConfirming,
+    retrying,
+    canRetry,
+    askRetry,
+    doRetry,
   }
 }

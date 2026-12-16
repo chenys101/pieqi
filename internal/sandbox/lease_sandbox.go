@@ -26,6 +26,10 @@ func (m *MemoryLeaseManager) checkLeaseLocked(req LeaseCheckRequest) LeaseCheckR
 		if g.TaskID != req.TaskID || g.Attempt != attempt {
 			continue
 		}
+		// M4-1：执行身份绑定 (LogicalTaskID, Attempt)；旧数据缺省回退 TaskID。
+		if req.LogicalTaskID != "" && logicalTaskIDOrTaskID(g) != req.LogicalTaskID {
+			continue
+		}
 		if req.Principal != "" && g.Principal != req.Principal {
 			continue
 		}
