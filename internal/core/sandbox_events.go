@@ -1,13 +1,17 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
 	"pieqi/internal/agent"
 	"pieqi/internal/model"
 	"pieqi/internal/sandbox"
+
+	"go.uber.org/zap"
 )
 
 // M1-4 事件模型辅助：ToolInvocation / PermissionEvaluation / PermissionDecision。
@@ -221,17 +225,24 @@ func (pw *PermissionWire) emitTaskEvent(ev model.TaskEvent) {
 	})
 }
 
-func (pw *PermissionWire) emitInvocationForReq(req agent.PermissionRequest) {
+func (pw *PermissionWire) emitInvocationForReq(req agent.PermissionRequest) error {
 	if pw == nil || pw.store == nil || pw.taskID == "" {
-		return
+		return nil
+	}
+	if err := pw.auditInvocationForReq(req); err != nil {
+		return err
 	}
 	payload := toolInvocationFromPermissionRequest(req)
 	_, _ = pw.store.Update(pw.taskID, func(t *model.Task) bool {
 		return appendToolInvocationEvent(t, pw.store, payload)
 	})
+	return nil
 }
 
-func (pw *PermissionWire) emitEvaluationForReq(req agent.PermissionRequest, verdict sandbox.Verdict, reason string) {
+func (pw *PermissionWire) emitEvaluationForReq(req agent.PermissionRequest, verdict sandbox.Verdict, reason string) error {
+	if err := pw.auditEvaluationForReq(req, verdict, reason); err != nil {
+		return err
+	}
 	pw.emitTaskEvent(model.TaskEvent{
 		Type:      model.EventPermissionEvaluation,
 		ToolName:  req.ToolTitle,
@@ -251,6 +262,7 @@ func (pw *PermissionWire) emitEvaluationForReq(req agent.PermissionRequest, verd
 			DenialSource:  model.DenialSourcePolicy,
 		}),
 	})
+	return nil
 }
 
 func (pw *PermissionWire) emitDecisionForReq(req agent.PermissionRequest, decision string, source model.DenialSource, reason string) {
@@ -270,4 +282,166 @@ func (pw *PermissionWire) emitDecisionForReq(req agent.PermissionRequest, decisi
 			ReadOnly:    isReadOnlyToolKind(req.ToolKind),
 		}),
 	})
+}
+
+// ---- M2-12a G3-A 审计事件（独立 SQLite append-only 通道）----
+
+func (pw *PermissionWire) auditSinkSnapshot() sandbox.AuditSink {
+	if pw == nil {
+		return nil
+	}
+	pw.mu.Lock()
+	defer pw.mu.Unlock()
+	return pw.auditSink
+}
+
+// SetAuditSink 注入独立审计 sink（默认 nil = 保持现状，不强制新审计库）。
+// G3-A 策略事件（tool_invocation / permission_evaluation / permission_decision）
+// 在放行/拒绝前同步落库；写失败 fail-closed（拒绝且不继续执行）。
+func (pw *PermissionWire) SetAuditSink(sink sandbox.AuditSink) {
+	if pw == nil {
+		return
+	}
+	pw.mu.Lock()
+	pw.auditSink = sink
+	pw.mu.Unlock()
+}
+
+func (pw *PermissionWire) auditTaskSnapshot() *model.Task {
+	if pw == nil || pw.store == nil || pw.taskID == "" {
+		return nil
+	}
+	t, _ := pw.store.Get(pw.taskID)
+	return t
+}
+
+func buildPermissionAuditRecord(taskID string, task *model.Task, req agent.PermissionRequest, eventType string, verdict, reason string, payload map[string]any) sandbox.AuditRecord {
+	logical := strings.TrimSpace(taskID)
+	attempt := 1
+	if task != nil {
+		if strings.TrimSpace(task.LogicalTaskID) != "" {
+			logical = task.LogicalTaskID
+		}
+		attempt = model.NormalizeAttempt(task.Attempt)
+	}
+	principal := ""
+	if strings.TrimSpace(taskID) != "" {
+		principal = sandbox.AttemptPrincipal(taskID, attempt)
+	}
+	resource := ""
+	if len(req.Resources) > 0 {
+		resource = req.Resources[0]
+	}
+	rc := strings.TrimSpace(reason)
+	return sandbox.RedactAuditRecord(sandbox.AuditRecord{
+		EventType:     eventType,
+		Source:        model.DenialSourcePolicy,
+		Timestamp:     time.Now().UTC().Format(time.RFC3339Nano),
+		LogicalTaskID: logical,
+		TaskID:        strings.TrimSpace(taskID),
+		Attempt:       attempt,
+		Principal:     principal,
+		Resource:      resource,
+		Operation:     req.CanonicalOp,
+		Verdict:       verdict,
+		ReasonCode:    rc,
+		PolicyVersion: "v5",
+		Payload:       payload,
+	})
+}
+
+func (pw *PermissionWire) persistAudit(rec sandbox.AuditRecord) error {
+	sink := pw.auditSinkSnapshot()
+	if sink == nil {
+		return nil
+	}
+	rec = sandbox.RedactAuditRecord(rec)
+	if err := sink.Record(rec); err != nil {
+		var ae *sandbox.AuditError
+		if errors.As(err, &ae) {
+			return ae
+		}
+		return &sandbox.AuditError{Code: sandbox.AuditCodeWriteFailed, EventType: rec.EventType, Err: err}
+	}
+	return nil
+}
+
+func (pw *PermissionWire) auditInvocationForReq(req agent.PermissionRequest) error {
+	if pw == nil || pw.auditSinkSnapshot() == nil {
+		return nil
+	}
+	inv := toolInvocationFromPermissionRequest(req)
+	rec := buildPermissionAuditRecord(pw.taskID, pw.auditTaskSnapshot(), req, sandbox.AuditEventTypeToolInvocation, "", "", map[string]any{
+		"tool_name":      inv.ToolName,
+		"tool_kind":      inv.ToolKind,
+		"canonical_op":   inv.CanonicalOp,
+		"resources":      inv.Resources,
+		"parser_version": inv.ParserVersion,
+		"unclassified":   inv.Unclassified,
+		"read_only":      inv.ReadOnly,
+		"tool_use_id":    inv.ToolUseID,
+		"req_id":         inv.ReqID,
+	})
+	return pw.persistAudit(rec)
+}
+
+func (pw *PermissionWire) auditEvaluationForReq(req agent.PermissionRequest, verdict sandbox.Verdict, reason string) error {
+	if pw == nil || pw.auditSinkSnapshot() == nil {
+		return nil
+	}
+	rec := buildPermissionAuditRecord(pw.taskID, pw.auditTaskSnapshot(), req, sandbox.AuditEventTypePermissionEvaluation, verdict.String(), reason, map[string]any{
+		"tool_name":      req.ToolTitle,
+		"tool_kind":      req.ToolKind,
+		"canonical_op":   req.CanonicalOp,
+		"verdict":        verdict.String(),
+		"reason":         reason,
+		"parser_version": req.ParserVersion,
+		"unclassified":   req.Unclassified,
+		"read_only":      isReadOnlyToolKind(req.ToolKind),
+		"req_id":         req.ReqID,
+		"tool_use_id":    req.ToolCallID,
+	})
+	return pw.persistAudit(rec)
+}
+
+func (pw *PermissionWire) auditDecisionForReq(req agent.PermissionRequest, decision string, source model.DenialSource, reason string) error {
+	if pw == nil || pw.auditSinkSnapshot() == nil {
+		return nil
+	}
+	source = model.NormalizeDenialSource(source)
+	rec := buildPermissionAuditRecord(pw.taskID, pw.auditTaskSnapshot(), req, sandbox.AuditEventTypePermissionDecision, decision, reason, map[string]any{
+		"tool_name":    req.ToolTitle,
+		"tool_kind":    req.ToolKind,
+		"canonical_op": req.CanonicalOp,
+		"decision":     decision,
+		"source":       string(source),
+		"reason":       reason,
+		"read_only":    isReadOnlyToolKind(req.ToolKind),
+		"req_id":       req.ReqID,
+		"tool_use_id":  req.ToolCallID,
+	})
+	return pw.persistAudit(rec)
+}
+
+func (pw *PermissionWire) logAuditFailure(req agent.PermissionRequest, err error) {
+	if pw == nil || err == nil {
+		return
+	}
+	pw.logger.Error("sandbox audit write failed",
+		zap.String("task", pw.taskID),
+		zap.String("req", req.ReqID),
+		zap.String("error", sandbox.SanitizeAuditTextForLog(err.Error(), 300)),
+	)
+}
+
+func (pw *PermissionWire) failClosedAudit(req agent.PermissionRequest, err error) {
+	if pw == nil {
+		return
+	}
+	pw.logAuditFailure(req, err)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_ = pw.adapter.Deny(ctx, req.ReqID)
+	cancel()
+	pw.rememberSettled(req.ReqID, req.ToolTitle, req.ToolKind, recipesFromPermission(req), PermResolveDenied, false)
+	pw.emitDecisionForReq(req, model.PermissionDecisionPolicyDeny, model.DenialSourcePolicy, "audit_write_failed")
 }

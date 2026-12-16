@@ -72,6 +72,9 @@ type TaskRunner struct {
 	// sandboxFS 沙箱任务 Filesystem Service 提供者（M2-9）；nil = 沙箱任务写入口 fail-closed。
 	sandboxFS sandboxFSProvider
 
+	// auditSink 沙箱独立审计通道（M2-12a）；nil = 不改变现状（不强制新审计库）。
+	auditSink sandbox.AuditSink
+
 	// requirements 协作平面回流钩子（Fix→重验→Resolve）；nil = 短路径 / 未接线。
 	requirements *RequirementStore
 
@@ -1178,7 +1181,7 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 	}
 	// M2-6b：沙箱每 Attempt 记录 refs/heads/task/** 快照（best_effort 检测守卫）。
 	if task.IsSandbox() {
-		if _, err := StartW2Attempt(parentCtx, task.WorktreePath, task, nil); err != nil {
+		if _, err := StartW2Attempt(parentCtx, task.WorktreePath, task, tr.auditSinkRef()); err != nil {
 			tr.failTask(task.ID, "sandbox w2: "+err.Error())
 			return
 		}
@@ -1312,8 +1315,11 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 		})
 		claudeErr, stderrStr, streamLines, streamBytes = runClaude(false, newID)
 	}
+	if task.IsSandbox() && strings.TrimSpace(stderrStr) != "" {
+		tr.recordSandboxToolDenial(task, "claude", "execute", stderrStr, 0)
+	}
 	if claudeErr != nil {
-		tr.failTask(task.ID, fmt.Sprintf("claude exit: %v\nstderr: %s", claudeErr, stderrStr))
+		tr.failTask(task.ID, fmt.Sprintf("claude exit: %v\nstderr: %s", claudeErr, tr.sandboxSafeErrText(task, stderrStr)))
 		return
 	}
 	// 正常退出但未拿到 result 事件：若任务确实没产出任何内容（无文本/工具事件、空 output），
@@ -1324,7 +1330,7 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 		if t.Output == "" && !taskHasContent(t) {
 			tr.failTask(task.ID, fmt.Sprintf(
 				"claude 退出码 0 但未产出任何内容（stdout %d 行/%d 字节）\nstderr: %s",
-				streamLines, streamBytes, truncateErr(stderrStr)))
+				streamLines, streamBytes, truncateErr(tr.sandboxSafeErrText(task, stderrStr))))
 		} else {
 			tr.completeAfterTurn(task.ID, t.Output)
 		}
@@ -1377,7 +1383,7 @@ func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resume
 	}
 	// M2-6b：沙箱每 Attempt 记录 refs/heads/task/** 快照（best_effort 检测守卫）。
 	if task.IsSandbox() {
-		if _, err := StartW2Attempt(parentCtx, task.WorktreePath, task, nil); err != nil {
+		if _, err := StartW2Attempt(parentCtx, task.WorktreePath, task, tr.auditSinkRef()); err != nil {
 			tr.failTask(task.ID, "sandbox w2: "+err.Error())
 			return
 		}
@@ -1557,6 +1563,7 @@ func (tr *TaskRunner) ensureACPSession(ctx context.Context, task *model.Task, re
 	// 注册 wires（跨轮保活：轮末不 unwire，由会话关闭回调 onAgentSessionClosed 统一清理）。
 	dh := WireContentDelta(adapter, tr.bus, tr.store, task.ID)
 	ph := WirePermission(adapter, tr.bus, tr.store, task.ID, tr.notify, tr.permTimeout, tr.autoApproveList(), tr.logger)
+	ph.SetAuditSink(tr.auditSinkRef())
 	ph.SetTrustedRecipes(tr.trustedRecipesList())
 	ph.SetLocalExecuteAutoApprove(tr.localExecuteAutoApprove())
 	th := WireToolCall(adapter, tr.bus, tr.store, task.ID)
@@ -1691,7 +1698,10 @@ func (tr *TaskRunner) runACPTurn(ctx context.Context, task *model.Task, prompt s
 		if a := tr.agentMgr.Adapter(task.ID); a != nil && adapterDead(a) {
 			_ = tr.agentMgr.Close(task.ID)
 		}
-		tr.failTask(task.ID, "agent run: "+runErr.Error())
+		if task.IsSandbox() {
+			tr.recordSandboxToolDenial(task, task.Agent, "execute", runErr.Error(), 0)
+		}
+		tr.failTask(task.ID, "agent run: "+tr.sandboxSafeErrText(task, runErr.Error()))
 		return
 	}
 

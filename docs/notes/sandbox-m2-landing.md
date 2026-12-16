@@ -179,3 +179,19 @@
   - **`acl restore` 与 grant 的 holder 约束**：srt-win 在 holder 仍有 grant 记录时拒绝 restore（exit 1，deny 保留）。调用顺序必须先撤 allow 再 restore deny；生产接线给 deny 独立 `DenyHolderPID`。
   - **SrtWin adapter 单路径 revoke 窗口**：srt-win 无按路径 restore，只能 holder 级 restore 后重 stamp 剩余路径；同步执行且失败返回错误 fail-closed，真实接线前在 M5 sandboxd 复核并发/性能。
   - **口径不变**：deny-read 是 SID 级共享 + 显式 deny ACE 的纵深必需项，不是任务级秘密隔离；未授权≠不可读；管理凭据只留宿主内存/IPC；Secret Broker 仅管凭据路径；不伪造 OS 事件来源。
+## M2-12a/b 审计事件持久化 + G3-B2 `tool_best_effort` 归类
+
+> 详细设计/失败矩阵/残余风险/测试见 `docs/notes/sandbox-m2-12-audit.md`。基线 `cc6b03b`；`sandbox.enabled` 默认仍 false，非沙箱/未注入 `AuditSink` 时行为不变。
+
+- M2-12a（事件接线 + G3-B2）：
+  - `PermissionWire.SetAuditSink` / `TaskRunner.SetAuditSink` 可注入审计通道；默认 nil。`TaskRunner` 新建 ACP wire 时传递 sink，并传给 `StartW2Attempt`。
+  - G3-A 策略事件（`tool_invocation` / `permission_evaluation` / `permission_decision`，含 Forbidden/自动免审/人工 Resolve/超时/冷却/Abandon）在放行或拒绝前**同步**写入 sink；写失败 fail-closed：不 Approve、立即 Deny、返回结构化 `audit_write_failed`，任务事件记 `policy_deny/audit_write_failed`，错误/日志脱敏，不递归写失败审计。
+  - G3-B2：新增 `ClassifyToolDenialText` / `NewToolBestEffortAuditRecord` / `RecordToolBestEffort(Async)`，识别 `AccessDenied:10013`、curl/WinHTTP/access denied、`srt-win`/sandbox-runtime stderr，统一归类 `denial_source=tool_best_effort`、`event_type=tool_denial`；永不产出 `windows_audit`/`network_proxy`/`windows_wfp_audit` 伪事件；G3-B3 5157 仅预留枚举、默认不采集。`TaskRunner` 对沙箱 stderr/错误归类并脱敏。
+  - 脱敏：`payload_json` 按字段白名单；command/stderr/env/headers/url 等只存 sha256；URL 去 userinfo/query/fragment；Authorization/Cookie/token/secret/env 键值等 `[REDACTED]`；资源路径摘要去 home + hash；SQLite/WAL/日志/错误响应单测断言无明文。
+- M2-12b（独立审计存储，`internal/sandbox/audit_store.go`）：
+  - SQLite 独立库 `<Dir>/sandbox_audit.db`，`journal_mode=WAL`、`synchronous=FULL`、`busy_timeout`（默认 5s）、`wal_autocheckpoint=256` + 64 次/4MiB 阈值手动 `wal_checkpoint(TRUNCATE)`；`Checkpoint()`/`Close` 显式 checkpoint。
+  - 单写者：OS 文件锁（Windows `LockFileEx` / Unix `flock`）+ 进程内 mutex；重复打开返回 `ErrAuditStoreLocked`。
+  - `sandbox_audit_events` 保留 M0-0 §9.2 冻结列并扩展 `event_time`/`event_ts_ns`/`ingest_time`/`source_channel`/`source_record_id`/`acked_at`；迁移幂等（`PRAGMA table_info` + `ALTER TABLE ADD COLUMN`）。索引 `(task_id, attempt, event_type, event_time)`、`(logical_task_id, attempt, seq)`、`(event_type, ts)`；唯一部分索引 `(source_channel, source_record_id)` 做 `windows_audit` 源级去重（重放幂等返回既有行）；`event_id` UNIQUE 重复返回 `audit_duplicate_event_id`。
+  - API：`Append`/`Record`（同步）、`Enqueue`（有界队列，满/写失败计数丢弃+健康告警，不静默、不递归写失败审计）、`Query`（TaskID/LogicalTaskID/Attempt/EventType/Source/AfterSeq/UnackedOnly/Limit + NextCursor/HasMore）、`Ack`/`AckUpTo`/`Cursor`（acked_at + meta consumer_cursor）、`Cleanup`（默认 90 天，保留未 ack 与活跃任务事件，追加 `retention_cleanup` 动作审计，重复幂等）、`Export`（JSONL + `audit_export` 动作审计）、`Health`/`DroppedCount`/`Close`。
+  - DB/WAL/SHM 需落宿主私有目录并对沙箱 deny；`dataRoot` 经 symlink/reparse 或同步备份盘覆盖的风险写入文档（未在 Open 内自动拒绝 symlink，属未决项）。
+- 边界/未决：**不宣称防篡改/合规不可抵赖**（应用层 append-only，宿主可改库）；不宣称 G3-B 已关闭为结构化 OS 事件；生产 main 审计库自动打开/注入、保留期定时维护、G3-C 覆盖率记录与消费者 seq 缺口检测未在本票接线；`sandbox.enabled` 仍 false。

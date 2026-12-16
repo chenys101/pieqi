@@ -93,6 +93,10 @@ type PermissionWire struct {
 	timeout time.Duration
 	logger  *zap.Logger
 
+	// auditSink 独立审计通道（M2-12a，默认 nil = 不改变现状）。
+	// G3-A 策略事件放行/拒绝前同步落库；写失败 fail-closed。
+	auditSink sandbox.AuditSink
+
 	// autoApprove 免审名单：ToolKind 命中即自动放行（选首个 allow 选项调 adapter.Approve），
 	// 不置 waiting_input、不弹卡、不推 IM、不启动超时定时器。空 = 关闭（全部走人工审批）。
 	autoApprove map[string]struct{}
@@ -334,6 +338,9 @@ func (pw *PermissionWire) Abandon(reqID string) {
 		// 假装仍是 displayed，让 advance 提升队列或回 running（与 timeout/Resolve 同路径）。
 		pw.rememberSettledLocked(reqID, entry.toolTitle, entry.toolKind, entry.recipes, PermResolveDenied, false)
 		pw.mu.Unlock()
+		if auditErr := pw.auditDecisionForReq(entryReq, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "abandoned"); auditErr != nil {
+			pw.logAuditFailure(entryReq, auditErr)
+		}
 		pw.emitDecisionForReq(entryReq, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "abandoned")
 		pw.logger.Info("approval abandoned (permission RPC ended without settle)",
 			zap.String("task", pw.taskID),
@@ -347,6 +354,9 @@ func (pw *PermissionWire) Abandon(reqID string) {
 	}
 	pw.rememberSettledLocked(reqID, entry.toolTitle, entry.toolKind, entry.recipes, PermResolveDenied, false)
 	pw.mu.Unlock()
+	if auditErr := pw.auditDecisionForReq(entryReq, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "abandoned"); auditErr != nil {
+		pw.logAuditFailure(entryReq, auditErr)
+	}
 	pw.emitDecisionForReq(entryReq, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "abandoned")
 
 	pw.logger.Info("approval abandoned (permission RPC ended without settle)",
@@ -464,7 +474,11 @@ func (pw *PermissionWire) onPermissionRequest(req agent.PermissionRequest) {
 		req = sandbox.DefaultResolver().Apply(req, agentType)
 	}
 	// M1-4：每次工具调用必产 ToolInvocation（permission 路径兜底，toolcall wire 已有则补全）。
-	pw.emitInvocationForReq(req)
+	// M2-12a：若注入 AuditSink，策略事件在放行/拒绝前同步落库；写失败 fail-closed。
+	if err := pw.emitInvocationForReq(req); err != nil {
+		pw.failClosedAudit(req, err)
+		return
+	}
 	policyVerdict, policyReason := (sandbox.ForbiddenPolicy{}).Evaluate(req)
 	verdict := policyVerdict
 	reason := policyReason
@@ -484,8 +498,15 @@ func (pw *PermissionWire) onPermissionRequest(req agent.PermissionRequest) {
 		}
 	}
 	// M1-4：evaluation 与 decision 分离；forbidden 也先产 evaluation 再产 policy_deny decision。
-	pw.emitEvaluationForReq(req, verdict, reason)
+	if err := pw.emitEvaluationForReq(req, verdict, reason); err != nil {
+		pw.failClosedAudit(req, err)
+		return
+	}
 	if verdict == sandbox.Forbidden {
+		if err := pw.auditDecisionForReq(req, model.PermissionDecisionPolicyDeny, model.DenialSourcePolicy, reason); err != nil {
+			pw.failClosedAudit(req, err)
+			return
+		}
 		pw.emitDecisionForReq(req, model.PermissionDecisionPolicyDeny, model.DenialSourcePolicy, reason)
 		pw.rejectForbidden(req, reason)
 		return
@@ -496,10 +517,17 @@ func (pw *PermissionWire) onPermissionRequest(req agent.PermissionRequest) {
 	// 免审名单命中（如 edit/delete/move 等文件改动类）：直接自动放行——
 	// 不置 waiting_input、不弹卡、不推 IM、不启动超时，任务全程不中断。
 	// Unclassified / OutOfLease 强制人工（不得自动批准）。
-	if !forceManual && pw.tryAutoApprove(req) {
-		// 免审也产 decision，标 decision=auto。
-		pw.emitDecisionForReq(req, model.PermissionDecisionAuto, model.DenialSourcePolicy, "auto_approve")
-		return
+	if !forceManual {
+		handled, auditErr := pw.tryAutoApprove(req)
+		if auditErr != nil {
+			pw.failClosedAudit(req, auditErr)
+			return
+		}
+		if handled {
+			// 免审也产 decision，标 decision=auto。
+			pw.emitDecisionForReq(req, model.PermissionDecisionAuto, model.DenialSourcePolicy, "auto_approve")
+			return
+		}
 	}
 	// 超时冷却：同指纹在窗口内再来 → 直接 deny + settled，打断连锁弹卡。
 	if pw.denyIfTimeoutCooldown(req) {
@@ -540,6 +568,9 @@ func (pw *PermissionWire) onPermissionRequest(req agent.PermissionRequest) {
 		delete(pw.pending, req.ReqID)
 		pw.displayed = ""
 		pw.mu.Unlock()
+		if err := pw.auditDecisionForReq(req, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "task unavailable"); err != nil {
+			pw.logAuditFailure(req, err)
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = pw.adapter.Deny(ctx, req.ReqID)
 		cancel()
@@ -571,24 +602,29 @@ func (pw *PermissionWire) rejectForbidden(req agent.PermissionRequest, reason st
 //   - 请求只有 reject 选项（无 allow 选项可放行）；
 //   - adapter.Approve 失败（如请求已被另一路径解决）——回退走人工审批，由 30min 超时兜底，
 //     不会永久卡死。
-func (pw *PermissionWire) tryAutoApprove(req agent.PermissionRequest) bool {
+func (pw *PermissionWire) tryAutoApprove(req agent.PermissionRequest) (bool, error) {
 	// M1-2：Unclassified 默认人工，任何免审路径（kind/配方/可信/本机探活）都不得自动放行。
 	if req.Unclassified {
-		return false
+		return false, nil
 	}
 	byKind, byTurnKind := pw.autoApproves(req.ToolKind)
 	byRecipe := !byKind && pw.sessionRecipesCover(req)
 	byTurnRecipe := !byKind && !byRecipe && pw.turnRecipesCover(req)
 	byLocal := !byKind && !byRecipe && !byTurnRecipe && pw.localExecuteCovers(req)
 	if !byKind && !byRecipe && !byTurnRecipe && !byLocal {
-		return false
+		return false, nil
 	}
 	optionID, ok := pickAllowOption(req.Options)
 	if !ok {
 		// 无 allow 选项无法自动放行：退回人工审批，让用户在卡上看到 reject 选项。
 		pw.logger.Debug("auto-approve skipped: no allow option",
 			zap.String("task", pw.taskID), zap.String("req", req.ReqID), zap.String("tool_kind", req.ToolKind))
-		return false
+		return false, nil
+	}
+	// M2-12a：放行前先同步写审计；写失败 fail-closed 直接拒绝，不调 adapter.Approve。
+	// 具体 Deny/rememberSettled/任务事件由调用方 failClosedAudit 统一处理（避免重复 Deny）。
+	if err := pw.auditDecisionForReq(req, model.PermissionDecisionAuto, model.DenialSourcePolicy, "auto_approve"); err != nil {
+		return true, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	err := pw.adapter.Approve(ctx, req.ReqID, optionID)
@@ -597,7 +633,7 @@ func (pw *PermissionWire) tryAutoApprove(req agent.PermissionRequest) bool {
 		pw.logger.Warn("auto-approve failed, fall back to manual approval",
 			zap.String("task", pw.taskID), zap.String("req", req.ReqID),
 			zap.String("tool_kind", req.ToolKind), zap.Error(err))
-		return false
+		return false, nil
 	}
 	recipes := recipesFromPermission(req)
 	if byTurnKind || byTurnRecipe {
@@ -617,7 +653,7 @@ func (pw *PermissionWire) tryAutoApprove(req agent.PermissionRequest) bool {
 	}
 	// 免审也要留痕：否则"这条 id 怎么查不到"里会混进一批其实已经被自动放行的请求。
 	pw.rememberSettled(req.ReqID, req.ToolTitle, req.ToolKind, recipes, PermResolveApproved, false)
-	return true
+	return true, nil
 }
 
 // localExecuteCovers Settings 打开本机回环免审，且整条命令通过 LocalExecuteCommand。
@@ -1174,10 +1210,21 @@ func (pw *PermissionWire) resolveLocked(decisionID, choice string) (resolveResul
 		// 补偿若记 turn，轮末 Clear 后无处兑现。
 		optionID, ok := pickAllowOption(options)
 		if !ok {
+			if auditErr := pw.auditDecisionForReq(reqSnap, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "no allow option"); auditErr != nil {
+				pw.logAuditFailure(reqSnap, auditErr)
+			}
 			pw.rememberSettled(decisionID, entry.toolTitle, entry.toolKind, recipes, PermResolveDenied, false)
 			pw.emitDecisionForReq(reqSnap, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "no allow option")
 			return resolveResult{reqID: decisionID, status: PermResolveDenied},
 				fmt.Errorf("no allow option to approve for decision %q", decisionID)
+		}
+		// M2-12a：放行前同步写审计；写失败 fail-closed（拒绝，不调 adapter.Approve）。
+		if auditErr := pw.auditDecisionForReq(reqSnap, model.PermissionDecisionManualAllow, model.DenialSourcePolicy, "human approved"); auditErr != nil {
+			pw.logAuditFailure(reqSnap, auditErr)
+			_ = pw.callAdapterDeny(decisionID)
+			pw.rememberSettled(decisionID, entry.toolTitle, entry.toolKind, recipes, PermResolveDenied, false)
+			pw.emitDecisionForReq(reqSnap, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "audit_write_failed")
+			return resolveResult{reqID: decisionID, status: PermResolveDenied}, auditErr
 		}
 		adapterErr = pw.callAdapterApprove(decisionID, optionID)
 		// "同类免审"只在**这次真的放行了**之后记账：approve 失败说明这次没批，
@@ -1194,6 +1241,13 @@ func (pw *PermissionWire) resolveLocked(decisionID, choice string) (resolveResul
 		}
 	case "deny":
 		status = PermResolveDenied
+		if auditErr := pw.auditDecisionForReq(reqSnap, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "human denied"); auditErr != nil {
+			pw.logAuditFailure(reqSnap, auditErr)
+			_ = pw.callAdapterDeny(decisionID)
+			pw.rememberSettled(decisionID, entry.toolTitle, entry.toolKind, recipes, PermResolveDenied, false)
+			pw.emitDecisionForReq(reqSnap, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "audit_write_failed")
+			return resolveResult{reqID: decisionID, status: PermResolveDenied}, auditErr
+		}
 		if optID, ok := pickRejectOption(options); ok {
 			// 选中 reject 选项即拒绝（ACP Selected outcome 带该 optionId）。
 			adapterErr = pw.callAdapterApprove(decisionID, optID)
@@ -1217,6 +1271,9 @@ func (pw *PermissionWire) resolveLocked(decisionID, choice string) (resolveResul
 	if adapterErr != nil {
 		// adapter 拒绝（请求已被另一路解决 / 会话已关）：按已结算处理，让重复点击
 		// 不再落到 no pending 上；结论取"未批准"，因为它确实没被放行。
+		if auditErr := pw.auditDecisionForReq(reqSnap, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "adapter error"); auditErr != nil {
+			pw.logAuditFailure(reqSnap, auditErr)
+		}
 		pw.rememberSettled(decisionID, entry.toolTitle, entry.toolKind, recipes, PermResolveDenied, false)
 		pw.emitDecisionForReq(reqSnap, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "adapter error")
 		return resolveResult{reqID: decisionID, status: PermResolveDenied},
@@ -1377,6 +1434,9 @@ func (pw *PermissionWire) handleTimeout(reqID string) {
 	toolKind, summary := entry.toolKind, entry.summary
 	reqSnap := entry.req
 	pw.mu.Unlock()
+	if auditErr := pw.auditDecisionForReq(reqSnap, model.PermissionDecisionTimeoutDeny, model.DenialSourcePolicy, "decision timeout"); auditErr != nil {
+		pw.logAuditFailure(reqSnap, auditErr)
+	}
 	pw.emitDecisionForReq(reqSnap, model.PermissionDecisionTimeoutDeny, model.DenialSourcePolicy, "decision timeout")
 
 	// ── 审批生命周期日志③（失败）：超时 ─────────────────────────────────────
@@ -1553,6 +1613,9 @@ func (pw *PermissionWire) denyIfTimeoutCooldown(req agent.PermissionRequest) boo
 		zap.String("fingerprint", fp),
 		zap.Time("cooldown_until", until),
 	)
+	if err := pw.auditDecisionForReq(req, model.PermissionDecisionTimeoutDeny, model.DenialSourcePolicy, "timeout_cooldown"); err != nil {
+		pw.logAuditFailure(req, err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	_ = pw.adapter.Deny(ctx, req.ReqID)
 	cancel()

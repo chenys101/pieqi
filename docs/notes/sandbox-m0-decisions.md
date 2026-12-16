@@ -290,7 +290,7 @@ CREATE INDEX IF NOT EXISTS idx_sandbox_audit_task ON sandbox_audit_events(logica
 CREATE INDEX IF NOT EXISTS idx_sandbox_audit_type ON sandbox_audit_events(event_type, ts);
 ```
 
-- append-only；单调 `seq` 作为 cursor；消费者 ack 游标与丢失检测（seq 缺口检测）由 M2-12b 实现。
+- append-only；单调 `seq` 作为 cursor；消费者 ack 游标与丢弃计数/健康告警由 M2-12b 实现（2026-12-16 落地见 `docs/notes/sandbox-m2-12-audit.md`；非不可篡改/不可抵赖；消费者 seq 缺口自动检测与跨进程待写队列未实现，列残余风险）。
 - 不受任务 `event_retention` 裁剪；审计库/日志不在任何租约内且写拒绝。
 - 保留策略：默认保留 90 天（`sandbox.audit.retention_days=90`，宿主配置），超期仅由宿主维护任务在租约外按 `seq` 批量清理；清理动作本身写审计（或保留摘要）；安全事件可按策略延长/导出，不允许沙箱触发删除。
 - G3-C 启用时把覆盖率记录写入本表；G3-A/B 事件走同一 append-only 通道。
@@ -403,3 +403,15 @@ M2-11（deny-read 纵深 + 否定探针 + hook/凭据边界）保持在 M2-12 �
 - **ACL 生命周期约束**：srt-win 在 holder 仍有 session grant 记录时拒绝 `acl restore`（exit 1，deny 保留）；清理/回收必须**先 `acl revoke`/撤 allow 再 `acl restore` 释放 deny**。生产接线应为 deny 配置独立长存活 `DenyHolderPID`（adapter 已预留）。两 holder 引用计数、部分释放不撤销、最后释放撤销、重复释放幂等均已实测；最终 `persistent_grants.state=none` / `profile_grant.state=none`。
 - **任务间同 SID**：Task A deny 后 Task B（同一 `srt-sandbox` SID，即使 B 持有 allowRead grant）读仍失败；A 释放且无其他 holder 后 B 可读——再次确认**非任务级隔离**。
 - **管理面回归**：`scripts/windows/g13-negative-probe.ps1` 以自建临时根复跑 `G13_OK` exit 0；未授权 `secret2` 可读基线仍为 warning（未授权 ≠ 不可读）。
+### 14.6 M2-12a/b 落地状态与残余风险（2026-12-16）
+
+> 详细落地记录见 `docs/notes/sandbox-m2-12-audit.md`。本节补充 §14.1/§14.4 的实现状态；与旧“完整审计/不可抵赖”类措辞冲突处，以本节为准。
+
+- **实现范围**：
+  - M2-12a：`PermissionWire.SetAuditSink`/`TaskRunner.SetAuditSink` 可注入（默认 nil 保持现状）；G3-A `tool_invocation`/`permission_evaluation`/`permission_decision`（含 Forbidden/自动免审/人工审批/拒绝/超时/Abandon）在放行/拒绝前同步落库，写失败 fail-closed（不 Approve、立即 Deny、结构化 `audit_write_failed`）。G3-B2 `tool_best_effort` 归类 helper 与 `TaskRunner` 沙箱 stderr 归类落地；`tool_best_effort` 不伪装权威 OS 来源；G3-B3 5157 仅预留枚举、默认不采集。
+  - M2-12b：独立 SQLite WAL 审计库 `sandbox_audit_events`（`synchronous=FULL`、单写者 OS 文件锁 + 进程内互斥、幂等迁移、cursor/ack、`acks`/保留期保护未 ack 与活跃任务、清理/导出动作审计、脱敏前置、`(source_channel, source_record_id)` 源级去重、`Dropped/Health` 计数）；默认保留 90 天由 `Cleanup` 参数表达（宿主配置接线留后续）。
+- **纠偏（口径必须明确）**：
+  - 审计存储是轻量单写者 SQLite，**不是不可篡改/合规不可抵赖审计**，不宣称防篡改；append-only 仅应用层约定，宿主可改写库文件。任务事件流 `Task.Events` 仍受 `event_retention` 裁剪，不等同独立审计库。
+  - §9.2 旧文“消费者 ack 游标与丢失检测由 M2-12b 实现”应理解为：已实现 ack/cursor 与异步丢弃计数/健康告警；**未实现跨进程待写队列与消费者 seq 缺口自动检测**，列为残余风险。
+  - G3-B 仍未关闭为结构化 OS 网络拒绝事件：仅 G3-B1 行为探针 + G3-B2 工具层归类；无 5157 不代表网络未拒绝。
+- **未决/残余风险**：`dataRoot` 经 symlink/reparse 或云同步/备份覆盖审计库（需部署约束，`OpenAuditStore` 未自动拒绝 symlink）；生产 `main` 尚未自动打开/注入 `AuditStore`（`sandbox.enabled` 默认 false），保留期维护任务/导出/健康 API 与 G3-C 覆盖率写入未接线；异步队列在崩溃时可能丢失队列内事件（仅计数/健康可见，不静默）。
