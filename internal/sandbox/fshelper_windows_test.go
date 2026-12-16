@@ -6,11 +6,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -168,4 +170,88 @@ func TestFsHelperServer_WindowsNarrowOpsAndHandleCleanup(t *testing.T) {
 
 func escapeWinPath(p string) string {
 	return strings.ReplaceAll(p, `\`, `\\`)
+}
+
+// TestFsHelperProcess_RestrictedTokenLaunchAndPrivileges 验证非提权账户下
+// SysProcAttr.Token 可启动 fs-helper，且子进程实际持有受限令牌（仅 SeChangeNotifyPrivilege）。
+func TestFsHelperProcess_RestrictedTokenLaunchAndPrivileges(t *testing.T) {
+	base := t.TempDir()
+	dump := filepath.Join(base, "token.txt")
+	tok, err := NewRestrictedAttemptToken("task-restricted", 1)
+	if err != nil {
+		t.Fatalf("NewRestrictedAttemptToken: %v", err)
+	}
+	defer func() { _ = tok.Close() }()
+	c, err := StartFsHelperProcess(context.Background(), os.Args[0],
+		[]string{"-test.run=^TestFsHelperRestrictedChildDump$", "--", "restricted-dump", dump},
+		FsHelperProcessOptions{Token: tok, HostEnv: append([]string(nil), os.Environ()...)})
+	if err != nil {
+		t.Fatalf("start restricted fs-helper: %v", err)
+	}
+	if c.PID() <= 0 {
+		_ = c.Close()
+		t.Fatalf("helper pid=%d, want >0", c.PID())
+	}
+	if err := c.Close(); err != nil {
+		t.Fatalf("close helper: %v", err)
+	}
+	b, err := os.ReadFile(dump)
+	if err != nil {
+		t.Fatalf("read child token dump: %v", err)
+	}
+	dumpText := string(b)
+	for _, want := range []string{"token_type=1", "privilege_count=1", "restricted_privileges=true"} {
+		if !strings.Contains(dumpText, want) {
+			t.Fatalf("child token dump missing %q: %q", want, dumpText)
+		}
+	}
+}
+
+// TestFsHelperRestrictedChildDump 子进程探针：写当前令牌类型/特权数量/是否仅保留 SeChangeNotifyPrivilege。
+func TestFsHelperRestrictedChildDump(t *testing.T) {
+	idx := -1
+	for i, a := range os.Args {
+		if a == "--" {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 || idx+2 >= len(os.Args) || os.Args[idx+1] != "restricted-dump" {
+		t.Skip("restricted token child probe")
+	}
+	dumpPath := os.Args[idx+2]
+	tok := windows.GetCurrentProcessToken()
+	var tokenType uint32
+	n := uint32(0)
+	b := make([]byte, 4)
+	if err := windows.GetTokenInformation(tok, windows.TokenType, &b[0], uint32(len(b)), &n); err != nil {
+		os.Exit(3)
+	}
+	tokenType = *(*uint32)(unsafe.Pointer(&b[0]))
+	n = 0
+	_ = windows.GetTokenInformation(tok, windows.TokenPrivileges, nil, 0, &n)
+	restricted := true
+	var allowed windows.LUID
+	if err := windows.LookupPrivilegeValue(nil, windows.StringToUTF16Ptr("SeChangeNotifyPrivilege"), &allowed); err != nil {
+		os.Exit(4)
+	}
+	var count uint32
+	if n > 0 {
+		buf := make([]byte, n)
+		if err := windows.GetTokenInformation(tok, windows.TokenPrivileges, &buf[0], uint32(len(buf)), &n); err != nil {
+			os.Exit(5)
+		}
+		tp := (*windows.Tokenprivileges)(unsafe.Pointer(&buf[0]))
+		count = tp.PrivilegeCount
+		for _, luid := range tp.AllPrivileges() {
+			if luid.Luid != allowed {
+				restricted = false
+			}
+		}
+	}
+	content := fmt.Sprintf("token_type=%d\nprivilege_count=%d\nrestricted_privileges=%v\n", tokenType, count, restricted)
+	if err := os.WriteFile(dumpPath, []byte(content), 0o600); err != nil {
+		os.Exit(6)
+	}
+	os.Exit(0)
 }

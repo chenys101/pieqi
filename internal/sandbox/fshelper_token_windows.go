@@ -29,9 +29,13 @@ var procCreateRestrictedToken = windows.NewLazySystemDLL("advapi32.dll").NewProc
 func newRestrictedTokenPlatform(taskID string, attempt int) (*restrictedTokenPlatform, error) {
 	_ = taskID
 	_ = attempt
+	// TOKEN_ASSIGN_PRIMARY 必须一并请求：CreateRestrictedToken 返回的令牌句柄要交给
+	// CreateProcessAsUser 启动子进程；只请求 TOKEN_DUPLICATE|TOKEN_QUERY 时
+	// 非提权账户下 SysProcAttr.Token 启动会失败（Access is denied / errno 5）。
+	// 该权限仍是当前用户对自身令牌的标准访问，不需要提权，也不改用未受限宿主令牌。
 	var existing windows.Token
 	if err := windows.OpenProcessToken(windows.CurrentProcess(),
-		windows.TOKEN_DUPLICATE|windows.TOKEN_QUERY, &existing); err != nil {
+		windows.TOKEN_DUPLICATE|windows.TOKEN_QUERY|windows.TOKEN_ASSIGN_PRIMARY, &existing); err != nil {
 		return nil, fmt.Errorf("sandbox: OpenProcessToken for restricted token: %w", err)
 	}
 	defer func() { _ = existing.Close() }()

@@ -18,9 +18,9 @@ func testHelperProcessArgs() []string {
 	return []string{"-test.run=^TestSandboxHelperChildServer$", "--", "child-server"}
 }
 
-// noRestrictedTokenForTest：测试环境无法用 CreateProcessAsUser 启动受限令牌子进程
-// （Access is denied，平台权限问题；受限令牌创建本身由 sandbox 包单测覆盖），
-// 测试通过显式 TokenFactory 关闭令牌挂载；生产配置默认仍创建/挂载。
+// noRestrictedTokenForTest：显式关闭令牌挂载，便于协议/生命周期用例专注 helper 边界；
+// 受权限限令牌默认创建与真实子进程启动（含 reduced privileges 断言）由
+// TestSandboxFSProvider_DefaultRestrictedTokenLaunch 覆盖。生产配置默认仍创建/挂载。
 func noRestrictedTokenForTest(string, int) (*sandbox.RestrictedAttemptToken, error) {
 	return nil, nil
 }
