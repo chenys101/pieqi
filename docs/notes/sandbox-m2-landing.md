@@ -218,6 +218,7 @@
 - G5 真机：`g5_real_sandbox_loopback: true`（临时真实 `internal/api` 路由+`internal/auth` 中间件、临时数据根、127.0.0.1:0 非 3000）；沙箱内无/伪造凭据调 admin/settings 均 401/403 且无副作用；env 无 `PIEQI_*`/admin token；生产 main 接线/完整部署未由本探针关闭。
 - G6 自动化：`go test ./internal/api ./internal/core -run 'TestG5|TestG6|TestHook|TestIntervene' -count=1` → `ok pieqi/internal/api 1.082s`、`ok pieqi/internal/core 0.458s`；G6 无需 srt-win 真机，沙箱内实发 hook token 场景作为未覆盖边界记录。
 - 固化脚本：`scripts/windows/g4-cross-task-probe.ps1`、`g9-junction-probe.ps1`、`g5-loopback-probe.ps1`、`g5-loopback-server.go`（`//go:build ignore`）；未改生产代码、未 push。
+
 ## M3-1 A1 卡片三层等价性验收补充（2026-12-16）
 
 详见 `docs/notes/sandbox-m3-1-a1-card-equivalence.md`：
