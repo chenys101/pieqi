@@ -222,7 +222,9 @@ func gitKindFor(cmd string) (string, bool) {
 	// M0-7（P6）：带危险全局选项值（-c/--git-dir/--work-tree/-C/--exec-path）的
 	// 命令，值本身就能改变仓库/配置/可执行文件语义 ⇒ 至少 execute（L2 人工）。
 	// 已判 L3 的保留 delete（不能因升级规则把破坏性降档）。
-	if unsafeGlobal && kind != "delete" {
+	// M3-2（G8）：子命令级危险选项（--upload-pack/--receive-pack/--exec）同样能改变
+	// 远端执行命令（如 `git fetch --upload-pack=<cmd>`），按同一规则至少 execute。
+	if kind != "delete" && (unsafeGlobal || hasUnsafeGitSubcommandOption(rest)) {
 		kind = "execute"
 	}
 
@@ -377,6 +379,24 @@ func gitGlobalOptionConsumesNext(w string) bool {
 	switch w {
 	case "-C", "-c", "--git-dir", "--work-tree", "--exec-path":
 		return true
+	}
+	return false
+}
+
+// gitUnsafeSubcommandOptions 是子命令级高危选项（值无法静态白名单）：
+// --upload-pack/--receive-pack 指定远端执行的 upload-pack/receive-pack 命令，
+// --exec 指定传输程序。它们可以把只读子命令（如 git fetch）变成任意命令执行。
+var gitUnsafeSubcommandOptions = []string{"--upload-pack", "--receive-pack", "--exec"}
+
+// hasUnsafeGitSubcommandOption 报告参数中是否出现子命令级高危选项
+// （支持 `--opt=value` 与 `--opt value` 两种形态）。
+func hasUnsafeGitSubcommandOption(args []string) bool {
+	for _, a := range args {
+		for _, o := range gitUnsafeSubcommandOptions {
+			if a == o || strings.HasPrefix(a, o+"=") {
+				return true
+			}
+		}
 	}
 	return false
 }
