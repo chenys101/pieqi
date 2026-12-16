@@ -3,6 +3,7 @@
 - 状态：已实现（仅本地分支 `m5-2b` 提交，不 push、不打 tag）。
 - 分支/基线：`m5-2b`，从 `2b891e4`（`sandbox-v5`）创建；工作位置仅 worktree `D:/code/go/pieqi-v5-m5-2b`。
 - 依据：`docs/notes/sandbox-v5-impl-plan.md`（M5-2b 定义）、`docs/notes/sandbox-v5-plan.md`、`docs/notes/sandbox-m5-0b-contract-spike.md`、`docs/notes/sandbox-m5-1-module.md`、`docs/notes/sandbox-g13-negative-probe.md`、`docs/notes/sandbox-m2-landing.md`。
+- 2026-12-16 补充（分支 `m5-fixes`）：真实 `srt-sandbox` 控制面拒绝探针已落地并通过，见 `docs/notes/sandbox-m5-2b-real-probe.md`。
 - 范围：`sandboxd/controlpipe` 控制面原型与安全边界——每用户/session 唯一命名管道、带显式沙箱拒绝 ACE 的 DACL、对端进程令牌校验、服务端帧/超时/严格 JSON/去重/并发约束、与 `sandboxd/contract` 的 hello / LeasePlan revision 握手集成、最小 `Dial` 客户端；**不实现** M5-2a 生命周期、M5-3 安装器、真实 ACL/srt-win 物化、真实后台服务、`resolve`/`selftest`/`exec` 业务。`sandbox.enabled` 默认仍 `false`。
 
 ## 1. 代码布局
@@ -46,7 +47,7 @@ sandboxd/controlpipe/
   - 通过 `ConvertStringSecurityDescriptorToSecurityDescriptorW` 构造，`CreateNamedPipeW` 的 `SECURITY_ATTRIBUTES` 传入；描述符在内核对象上生效后可释放。
 - `Inspect()`：`GetSecurityDescriptorDacl`/`GetSecurityDescriptorControl`/`GetSecurityDescriptorOwner`/`GetAce` 遍历真实二进制 ACL，返回 owner、allow/deny SID 列表、`Protected` 标志与 SDDL 字符串；测试据此断言 owner/allow/deny/无宽泛主体，而不是只看构造输入。
 - 已测：当前用户真实 `Dial` 连接并握手成功；DACL 解析含沙箱 deny、allow 恰为 3 项、无 Everyone/Users/Anonymous/Authenticated Users、保护标志为真。
-- 未做：未创建/使用真实 `srt-sandbox` 进程验证其连接被拒（红线：不执行真实 srt-win/MCP/机器级命令、不改系统账户/ACL）；以 DACL 二进制解析 + 注入对端身份单测覆盖，真机沙箱否定探针待串行。
+- 已补真机探针（2026-12-16，分支 `m5-fixes`）：`sandboxd/controlpipe/m5_2b_real_windows_test.go`（显式门 `PIEQI_M5_2B_RUN_REAL_PROBE=1`）启动真实控制面 server，当前用户 Dial+hello 成功，真实 `srt-sandbox` 经 `srt-win exec` 连接被 DACL 拒绝（`UnauthorizedAccessException` / `0x80070005`），清理后 `persistent_grants.state=none`/`profile_grant.state=none`。命令、原始输出与残余风险见 `docs/notes/sandbox-m5-2b-real-probe.md`。默认单测仍不调用真实 srt-win，DACL 二进制解析 + 注入对端身份单测保持。
 
 ## 4. 对端令牌校验
 
@@ -114,12 +115,13 @@ Windows 本机真实命名管道本地回环（不安装服务、不改系统服
 | `TestWindowsPeerTokenRejectionInjected` | 注入对端身份：异用户/沙箱用户/沙箱组/受限 SID/低完整性/空用户/检查失败均静默断开并清理；合法注入通过 |
 | `TestWindowsTimeoutsProtectAgainstSlowClients` | 握手超时、空闲读超时、分片帧超时（慢客户端保护） |
 | `TestWindowsConcurrencyLimitAndDisconnectCleanup` | 并发上限前拒绝 `too_many_connections`、断开释放槽位、Stop 关闭空闲握手连接并清理 |
+| `TestRealWindowsControlPipeSandboxDenied_Gated`（显式门） | 真实 srt-sandbox 进程经 srt-win exec 连接控制管道被 DACL 拒绝；当前用户连接/hello 正例；grant→exec→revoke/restore/forget 清理与状态核验（默认 skip，不依赖真机） |
 
 结果：`cd sandboxd && go test ./... -count=1` 通过（`contract`/`controlpipe` ok，`cmd/sandboxd`/`version` 无测试文件）；`GOOS=linux GOARCH=amd64 go build ./...` 通过。
 
 ## 7. 未决 / 后续
 
-- **真实 `srt-sandbox` 客户端否定探针**：本批未启动沙箱进程/未运行 srt-win，DACL 拒绝与对端令牌拒绝通过二进制 DACL 解析 + 注入 `PeerInspector` 单测覆盖；需串行真机阶段用真实 `srt-sandbox` 进程连接控制管道验证被拒（并把结果写入验收记录）。
+- **真实 `srt-sandbox` 客户端否定探针**：已在分支 `m5-fixes`（2026-12-16）用真实 `srt-win exec` 沙箱进程完成，结果见 `docs/notes/sandbox-m5-2b-real-probe.md`（DACL 拒绝：`UnauthorizedAccessException` / `0x80070005`；服务端未观察到连接；清理状态 none）。真实沙箱令牌的 `PeerInspector` 路径仍由注入单测覆盖（真机连接在 CreateFile 即被 DACL 拒绝，未触达服务端令牌校验）。
 - **M5-2a 生命周期协作**：本批不实现每用户后台进程/登录自启/显式同意/卸载升级停止；M5-2a 启动 `controlpipe.Server` 时需提供本机实际沙箱 SID（或账户名）、生成每用户/session 管道名、在退出时 `Stop` 并确保顶层服务无 LocalSystem 守护。
 - **M5-3 安装器 ACL 落盘**：本批 DACL 是进程创建命名管道时按配置物化；安装器/配置如何持久化沙箱账户/SID 与实际 SID 解析（以及升级/repair/reaper）留 M5-3；不得把测试 SID 硬编码进安装器。
 - **与 fs-helper 关系**：M2-8 的 `fs-helper` 是独立子进程 stdin/stdout 窄 IPC（同句柄校验/写）；本控制面管道不是文件写通道，只处理 hello/LeasePlan revision/validate_write 校验/ info；`ValidateWrite` 只返回校验结果，不执行实际写入，同句柄写归属仍未决（不伪造 `FileIdentity`）。
