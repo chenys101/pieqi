@@ -117,7 +117,7 @@
 1. **生产 `SandboxFSProvider` 注入**：`cmd/pieqi/main.go` 尚未构造/注入 provider；`sandbox_leases` SQLite 持久化、每任务/Attempt `LeasePlan` 物化（含 `ForbiddenSet`/SecretDenies/BaseDir/AuthorizedReparsePaths）与 `TokenFactory` 仍是后续票接线；当前生产默认无 provider → 沙箱任务写入口 fail-closed（`sandbox.enabled` 默认 `false`，非沙箱行为不变）。
 2. **`DenyHolderPID` / 显式 deny-read/deny-write 组合**：M2-11 的 `SecretDenyManager`/`LeaseApplyService` 与 fs-helper 同句柄服务的真实 srt-win 组合（含独立 `DenyHolderPID`）未在本票实机验证。
 3. **真实 srt-win 真机 G7 门**：本票红线禁止执行真实 srt-win/MCP/机器级命令，未跑沙箱内跨任务/越界/句柄校验正反探针；需在 M3-7/上线门真机执行后才可作为 G7 整体关闭依据。
-4. **受限令牌子进程启动环境**：`SandboxFSProvider` 默认创建 per-Attempt `RestrictedAttemptToken`（Windows `CreateRestrictedToken` DISABLE_MAX_PRIVILEGE）；本机测试环境用 `SysProcAttr.Token` 启动子进程返回 `Access is denied`（Go `CreateProcessAsUser` 权限/令牌问题），因此测试通过显式 `TokenFactory` 关闭令牌挂载来验证协议/边界；真实部署/M5 sandboxd 需验证受限令牌下 helper 启停权限（不得静默降级为无令牌而不记录告警/门禁）。
+4. **受限令牌子进程启动环境（M3-5 已复核修复）**：根因不是缺少提权，而是 `OpenProcessToken` 只请求了 `TOKEN_DUPLICATE|TOKEN_QUERY`，导致 `CreateRestrictedToken` 令牌交给 Go `SysProcAttr.Token`（`CreateProcessAsUserW`）返回 `ERROR_ACCESS_DENIED (5)`。M3-5 已在 `internal/sandbox/fshelper_token_windows.go` 增加 `TOKEN_ASSIGN_PRIMARY`，非提权账户下可启动 helper 且子进程仍为受限令牌（仅 `SeChangeNotifyPrivilege`）；新增 `TestFsHelperProcess_RestrictedTokenLaunchAndPrivileges`、`TestSandboxFSProvider_DefaultRestrictedTokenLaunch`。此前用显式 `TokenFactory` 关闭令牌挂载仅用于协议/生命周期用例；完整 per-Attempt capability SID/restricted SID 仍在 M5 范围，真实部署需复验且继续 fail-closed（详见 `docs/notes/sandbox-m3-5-g10-g11-g12.md`）。
 5. **全仓盘点收口复核**：`docs/notes/sandbox-host-write-inventory.md` 已逐项加 G7 列；`internal/sandbox/env.go` 启动期私有目录/gitconfig bootstrap 明确租约外/不适用；`internal/core/worktree.go`/git 子进程路径仍属 git 隔离/W2/M3-6 范围，不由 fs-helper 代写。
 
 ## 9. 结论

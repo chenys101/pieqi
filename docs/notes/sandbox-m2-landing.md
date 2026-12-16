@@ -195,3 +195,11 @@
   - API：`Append`/`Record`（同步）、`Enqueue`（有界队列，满/写失败计数丢弃+健康告警，不静默、不递归写失败审计）、`Query`（TaskID/LogicalTaskID/Attempt/EventType/Source/AfterSeq/UnackedOnly/Limit + NextCursor/HasMore）、`Ack`/`AckUpTo`/`Cursor`（acked_at + meta consumer_cursor）、`Cleanup`（默认 90 天，保留未 ack 与活跃任务事件，追加 `retention_cleanup` 动作审计，重复幂等）、`Export`（JSONL + `audit_export` 动作审计）、`Health`/`DroppedCount`/`Close`。
   - DB/WAL/SHM 需落宿主私有目录并对沙箱 deny；`dataRoot` 经 symlink/reparse 或同步备份盘覆盖的风险写入文档（未在 Open 内自动拒绝 symlink，属未决项）。
 - 边界/未决：**不宣称防篡改/合规不可抵赖**（应用层 append-only，宿主可改库）；不宣称 G3-B 已关闭为结构化 OS 事件；生产 main 审计库自动打开/注入、保留期定时维护、G3-C 覆盖率记录与消费者 seq 缺口检测未在本票接线；`sandbox.enabled` 仍 false。
+
+## M3-5 真机复核补充（G10/G11/G12，2026-12-16）
+
+详见 `docs/notes/sandbox-m3-5-g10-g11-g12.md`（仅本地临时目录真机，未启用 sandbox.enabled）：
+
+- G10：`g10_revoke_invalidates: partial`（高优未过门）。持久写根 `acl revoke` 不撤 capability（需 `acl forget`）；会话 grant revoke 后沙箱新建既有文件仍保留继承 sandbox ACE 可覆盖写；`SrtWinACLBackend` 的 `acl revoke --path` 与真实 CLI 不兼容；deny-read `stamp`/`restore` 生效。
+- G11：`g11_fail_closed: partial`。配置门 `enabled:true` 告警强制关闭、`on_failure` fallback/未知值告警忽略、模板无该字段；新增启动前 provider 初始化门（缺 provider/不可用返回结构化 `SandboxInitError`，print/ACP 均 fail-closed 不启动/不 Approve/不裸写）；完整初始化门（srt-win/ACL backend/sandbox_leases）需 M5 接线。另修复受限令牌启动缺 `TOKEN_ASSIGN_PRIMARY` 问题。
+- G12：`g12_cleanup: partial`。显式 `revoke`→`restore`→`forget` 后写拒绝、icacls 无 sandbox ACE、状态 none、临时目录删除；exec 子进程树随 job 回收（标记文件未生成）；沙箱 env 无 `PIEQI_*`/宿主秘密；生产 Reaper/Reconcile/崩溃清理未接线（M5-3/M5-6）。
