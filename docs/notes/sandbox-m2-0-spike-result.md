@@ -3,6 +3,7 @@
 - 日期：2026-12-15
 - 工作树：`D:\code\go\pieqi-v5`（分支 `sandbox-v5`，基线 `6df1074`）
 - 范围：仅验证 M2-11（secret deny-read）与 M2-12a（G3-B 网络代理拒绝结构化事件）两个前置问题。
+- **2026-12-16 后续裁决**：本文件的 `deny_read_supported: true` / `g3b_structured_event: false` 实测结果保留为历史证据；G3-B 已按 B1 降级（G3-B1 真机外连拒绝探针 + G3-B2 `tool_best_effort` 归类，B2 后移，不宣称结构化网络拒绝事件），deny-read 定为纵深必需项（非任务级秘密隔离，必须显式 `--deny-read` / `acl stamp`）。后续口径见 `docs/notes/sandbox-m0-decisions.md` §14、`docs/adr/0026-task-sandbox-and-workspace-isolation.md` 修订 v4、`docs/notes/sandbox-g13-negative-probe.md`。
 - 红线遵守：未执行 `srt-win install/uninstall/profile grant`、未创建/修改系统账户、未改防火墙/服务/WFP、
   未写真实 `~/.pieqi`、未重启/停止服务、未执行任何全局 ACL/系统状态修改、未 `git push`。
 

@@ -2,6 +2,7 @@
 
 - 状态：**设计冻结，待 M0-2b 实施**（2026-12-15）
 - 基线：`6488822`；配套：`docs/notes/sandbox-v5-plan.md`、`docs/notes/sandbox-v5-impl-plan.md`、`docs/notes/sandbox-m0-decisions.md`
+- **2026-12-16 同步**：M2-0 已确认 `deny_read_supported: true`；deny-read 定为纵深必需项（非任务级秘密隔离，未授权≠不可读，必须显式 `--deny-read`/`acl stamp`；管理凭据只留宿主内存/IPC；Secret Broker 仅管凭据路径）。若后续能力失效，内存/管道分支保留为备选。详见 `docs/notes/sandbox-g13-negative-probe.md`、`docs/notes/sandbox-m0-decisions.md` §14、ADR-0026 修订 v4。
 - 目标：把「loopback 即内网/已鉴权」改为「控制面 API 全部凭据化」，明确每个调用方如何认证、凭据放在哪里、M0-2b 如何迁移；不写业务代码。
 
 ## 1. 现状与问题（M0-2a 的输入事实）
@@ -60,7 +61,7 @@
   - 不在仓库、不在 `settings.json`、不在 `config.yaml` 的 git 跟踪模板、不在任务 worktree、不在任何沙箱租约路径。
 - **角色派生**：`roleToken = HMAC-SHA256(HOST_MASTER, "pieqi-host-role:" + role + ":" + version)`（或 HKDF），常量时间比较；派生值默认仅宿主内存持有，按需传给受控子进程（cloudflared 的 tunnel 角色经 env，hook token 是独立随机值而非主凭据派生）。
 - **轮换**：启动时可保持主凭据；用户显式重置或疑似泄漏时生成新版本（旧版本立即失效，cloudflared/CLI 需重启/重读）；轮换记审计，不打印凭据值。
-- **不落沙箱可读路径**：`<dataRoot>/secrets` 与配置/绑定/渠道凭据文件统一纳入宿主秘密集合：显式 deny-read + deny-write（不依赖 profile grant）。若 M2-0 spike 证明 srt-win 不支持 denyRead，则宿主秘密改为仅内存/管道，不落盘（M2-11 按 v5 执行）。
+- **不落沙箱可读路径**：`<dataRoot>/secrets` 与配置/绑定/渠道凭据文件统一纳入宿主秘密集合：显式 deny-read + deny-write（不依赖 profile grant）。M2-0 已确认 srt-win 支持 denyRead（`deny_read_supported: true`）；按显式 deny-read + 否定探针落地，内存/管道仅作能力失效备选。
 - **日志/事件**：任何凭据值不进日志、事件流、错误信息、URL、审计 payload；只记角色名、认证方式、结果。**所有 URL 中的 `?token=`（本机 bootstrap / 外链 token）必须做访问日志脱敏**：访问日志、审计事件、错误响应、日志堆栈与诊断包都不得包含 token 值（URL 记录前剥离/掩码 query 中的 token）。
 - **doctor 反探针**（M2/M5）：沙箱内读 `host_credential.json`、渠道凭据、隧道 token、管理员绑定文件必须失败；失败即上线阻断。
 
@@ -156,7 +157,7 @@
 - **风险与未决（M0-2b 前需确认实现细节）**：
   1. cloudflared 回源携带 tunnel 凭据的传输形态（origin header 能力/本机反代/适配器）需在 **M0-2b 实施前**确认可行并选型，验证不泄漏到日志；硬约束不变：不得绕过远程 CF Access/外链 token，且无远程凭据的 tunnel 请求必须 401/403。
   2. 本机 UI/PWA 的 bootstrap 入口与用户习惯（直接打开 localhost 书签）需要产品确认提示方式；PWA 会话 cookie 生命周期需与隧道 token 轮换解耦。
-  3. Windows 凭据存储采用 DPAPI 还是纯 ACL 文件，M0-2b 实现时定；两者都必须满足「沙箱读必须失败」的 doctor 否定探针；若 M2-0 证明 denyRead 不可用，则回退为宿主内存/管道。
+  3. Windows 凭据存储采用 DPAPI 还是纯 ACL 文件，M0-2b 实现时定；两者都必须满足「沙箱读必须失败」的 doctor 否定探针；M2-0 已确认 denyRead 可用（`deny_read_supported: true`，2026-12-16 口径见 `docs/notes/sandbox-m0-decisions.md` §14.3），按显式 deny-read 落地，内存/管道仅作能力失效备选。
   4. `host:admin` 同时覆盖本机 UI/CLI/管理 API；是否进一步拆分只读/管理角色留待后续（v1 最小角色：admin/tunnel/health/hook）。
   5. 沙箱进程与其他同用户进程共享内存/env 的隔离不在本票承诺内（per-Attempt OS 主体推迟）；但宿主凭据不得进入沙箱 env/可读路径。
 - **验收出口**：M0-2b 完成时 `go test ./internal/auth ./internal/api` 绿；loopback 匿名 mutation 被拒；本机 UI/CLI/cloudflared/自重启/hook 回连凭据路径可用；CF Access/外链 token 回归通过；G5/G6 预检具备基础。

@@ -2,6 +2,7 @@
 
 - 基线：`384148a`（M2-7 之后）
 - 范围：本批只做 M2-4 ACL 生命周期/reaper、M2-6a Git 卫生检查、M2-6b W2 best_effort 检测冻结；`sandbox.enabled` 默认仍 `false`，非沙箱路径行为不变。
+- **2026-12-16 修订（优先于前文冲突处）**：G3-B 按 B1 降级（G3-B1 真机外连拒绝探针 + G3-B2 `tool_best_effort` 归类；B2 后移）；G13 按负探针实测关闭（`g13_sandbox_can_manage_srt: false`）；deny-read 定为纵深必需项（非任务级秘密隔离）。详见文末修订节及 `docs/notes/sandbox-m0-decisions.md` §14、`docs/adr/0026-task-sandbox-and-workspace-isolation.md` 修订 v4、`docs/notes/sandbox-g13-negative-probe.md`、`docs/notes/sandbox-m2-0-spike-result.md`。
 
 ## M2-4 ACL 生命周期 / 路径租约 / reaper
 
@@ -43,7 +44,7 @@
 - 未决/后续：
   - 独立审计持久化到 `sandbox_audit_events` 留 M2-12b；本批为接口 + 内存表。
   - 守卫注册表生命周期（任务删除/进程重启后的清理与对账）留后续接线；`ResetW2Guards` 仅测试用。
-  - 真实 srt-win ACL deny-read/网络拒绝事件（G3-B）与 M2-0 spike 仍未在本批范围。
+  - 真实 srt-win ACL deny-read/网络拒绝事件（G3-B）与 M2-0 spike 仍未在本批范围。（历史批次范围；M2-0 已给出 `deny_read_supported: true` / `g3b_structured_event: false`，后续口径见文末 2026-12-16 修订。）
 
 ## M2-8 `fs-helper` 独立子进程 + per-Attempt 受限令牌 + 窄 IPC
 
@@ -131,3 +132,27 @@
   - 本批 Filesystem Service 直接调用同进程 `FilesystemService`（经注入 `TaskFilesystem`/fake 验证），
     尚未把业务写入口切到独立 `fs-helper` 子进程 IPC；`fs-helper` 协议/进程已在 M2-8 就绪，后续按
     M3-4/M5 接线以最终关闭 G7（M0-5 临时防线不计入关闭）。
+
+## 2026-12-16 修订（G3-B 降级 / G13 实测 / deny-read 纵深）
+
+> 本节覆盖本文件前文与下列口径冲突的旧描述；M2-4/M2-6a/M2-6b/M2-8/M2-10/M2-9a～e 的既有落地记录保留为历史。依据：`docs/notes/sandbox-g13-negative-probe.md`、`docs/notes/sandbox-m2-0-spike-result.md`、`docs/notes/sandbox-m0-decisions.md` §14、`docs/adr/0026-task-sandbox-and-workspace-isolation.md` 修订 v4。
+
+### G3-B 按 B1 定稿（B2 后移）
+
+- **G3-B1（阻断）**：真机外连拒绝探针——沙箱内默认外连必须被拒绝（行为探针即可，不要求 OS 结构化事件）。
+- **G3-B2（必须实现）**：工具层 `tool_best_effort` 归类（不要求 OS 级证据）；`tool_best_effort` 永不伪装为 `windows_wfp_audit`（也不得伪装/升级为 `network_proxy`、`windows_audit` 等权威 OS 事件）。
+- **G3-B3（仅 opt-in）**：WFP 事件 5157 仅作 opt-in 诊断/补充，不阻断；无 5157 事件不代表网络未被拒绝；有 5157 事件也不代表能归属 `TaskID`/`Attempt`；不自研网络代理/TLS MITM/WFP Callout。
+- **B2 后移**：独立结构化 G3-B 网络拒绝事件后移；ADR-0026 显式记录 M2-0 `g3b_structured_event: false` 与残余风险接受；**M3-7 不得把 G3-B 写成“已关闭为结构化事件”**。
+
+### G13 实测关闭依据
+
+- 结论：**`g13_sandbox_can_manage_srt: false`**；探针证据与防线层级见 `docs/notes/sandbox-g13-negative-probe.md`。
+- 防线：HKLM `Ca`/`Cred` 访问拒绝 + `C:\Users\srt-sandbox\AppData\Local\sandbox-runtime\.acl-init.lock` 打开拒绝 + `ProgramData` ACL（`pqsrt` 显式 DENY `DE,WD,AD,WEA,WA`、`sandbox-runtime` 全拒绝）+ 受限令牌（无 `WRITE_DAC`/管理员）。
+- 升级/重装必须复跑 `scripts/windows/g13-negative-probe.ps1`；残留面：`srt-win.exe` 可读可执行（仅 `--help` 成功），建议可选 deny RX 加固但**非阻断**；负探针脚本纳入 G13/上线验收。
+
+### deny-read 定为纵深必需项
+
+- **非任务级隔离**：deny-read 是 SID 级共享 + 显式 deny ACE 的纵深必需项；禁止“任务级秘密隔离”声称，不得依赖未授权即不可读。
+- 未授权 ≠ 不可读：仓库继承 `Authenticated Users:(I)(M)` / `BUILTIN\Users:(I)(RX)` 下未 grant 的 `secret2\secret.txt` 仍可读（exit 0）、写被拒（exit 1）；读隔离必须显式 `--deny-read` / `acl stamp`。
+- 必须覆盖：junction 真实目标 + 链接路径双 deny-read、硬链接、继承/ACE 顺序、ACL 生命周期、任务间负探针；管理凭据只留宿主内存/IPC；Secret Broker 仅管凭据路径。
+- 优先级：G13 实测关闭依据 → 私有 HOME/显式 deny-read + junction/硬链接/ACE/ACL 生命周期 → G3-A → G3-B1/B2 探针与归类 → 审计存储（M2-12b）→ G4–G13 验收；M2-11 保持在 M2-12 之前，B2 后移不等于 G3-B2 可跳过。

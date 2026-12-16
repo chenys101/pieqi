@@ -1,5 +1,6 @@
 # 第二轮回应与实施计划 v2
 
+> **2026-12-16 修订（优先于下文冲突处）**：G3-B 按 B1 定稿——G3-B1 真机外连拒绝探针（阻断）、G3-B2 `tool_best_effort` 归类（必须实现，不要求 OS 级证据）、G3-B3 WFP 5157 仅 opt-in；`tool_best_effort` 永不伪装为 `windows_wfp_audit`；B2 后移，M3-7 不得写 G3-B「已关闭为结构化」。M2-0 已给出 `g3b_structured_event: false`、`deny_read_supported: true`；G13 按负探针实测关闭（`g13_sandbox_can_manage_srt: false`，升级/重装复跑，脚本 `scripts/windows/g13-negative-probe.ps1` 纳入验收）；deny-read 定为纵深必需项（非任务级秘密隔离，必须显式 `--deny-read`/`acl stamp`，未授权≠不可读）。详见 `docs/notes/sandbox-m0-decisions.md` §14、ADR-0026 修订 v4、`docs/notes/sandbox-g13-negative-probe.md`、`docs/notes/sandbox-m2-0-spike-result.md`。
 ## 1. 逐条回应
 
 ### 1.1 对评审结论的回应
@@ -183,7 +184,7 @@
 |---|---|---|---|---|
 | **A1** | 卡片三层等价性：in-lease 两模式卡片序列逐条相同；out-of-lease 沙箱多一张强制人工卡；forbidden 两模式无卡直接拒（沙箱多 deny 记录） | M3-1 | `web/e2e` 真机 + Go 集成；20 条样本 on/off；事件 request/decision diff | **真机 e2e** |
 | **G3-A** | Check/Grant 结构化事件 | M1-4、M2-12a | 事件断言（fake backend + 集成） | 单测 + 集成 |
-| **G3-B** | 网络代理拒绝事件 | M2-0、M2-12a、M3-7 | 真机 srt-win 网络拒绝探针；M2-0 先确认可结构化 | **真机**（依赖 spike） |
+| **G3-B** | 网络拒绝分层验收：G3-B1 真机外连拒绝探针（阻断）+ G3-B2 `tool_best_effort` 归类（必须实现，不要求 OS 级证据）；G3-B3 WFP 5157 仅 opt-in；B2 后移 | M2-0、M2-12a、M3-7 | 真机外连拒绝行为探针（阻断）+ 工具层归类/审计单测；不宣称结构化网络拒绝事件 | **真机 + 单测** |
 | **G3-C** | Advanced Audit + SACL + 4656 Failure；`sandbox.g3c_audit.enabled=false` 默认；启用写覆盖率审计 | M1-6、M2-12b、M3-7 | opt-in 诊断运行 + 审计表记录 | 真机 opt-in，不阻断 |
 | **G4** | 任务 A 无法修改任务 B 的工作区/ref（工作区隔离通过，Git ref 仅检测） | M2-4、M2-5、M2-6b、M4-2、M3-2 | 跨任务写拒绝探针；ref 变化检测/冻结 | 单测 + **真机** |
 | **G5** | Agent 无法调用管理 API | M0-2b、M0-3、M0-8、M2-11、M3-3 | 沙箱内调用 `/api/admin/*`、`PATCH /api/settings` 等被拒 | **真机** |

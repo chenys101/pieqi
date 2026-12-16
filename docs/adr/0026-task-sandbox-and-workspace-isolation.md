@@ -842,6 +842,45 @@ merge/cleanup 只按 `refs/heads` 分支名判。
 
 
 
+## 修订 v4（2026-12-16）：G3-B 降级 / G13 实测关闭 / deny-read 纵深
+
+> 本节优先于 v3 与前文（含 D1/D7/准入条件 G3 的旧处置）；冲突时以本节为准。
+> 依据与配套：
+> - [`docs/notes/sandbox-g13-negative-probe.md`](../notes/sandbox-g13-negative-probe.md)（G13 负探针实测，`g13_sandbox_can_manage_srt: false`）
+> - [`docs/notes/sandbox-m2-0-spike-result.md`](../notes/sandbox-m2-0-spike-result.md)（M2-0：`deny_read_supported: true`、`g3b_structured_event: false`）
+> - [`docs/notes/sandbox-m0-decisions.md`](../notes/sandbox-m0-decisions.md) §14（裁决口径）
+> - [`docs/notes/sandbox-m2-landing.md`](../notes/sandbox-m2-landing.md) 2026-12-16 修订
+
+### V4.1 G3-B 按 B1 降级（B2 后移）
+
+- **G3-B1（阻断门）**：真机外连拒绝探针——沙箱内默认外连必须被拒绝（行为探针即可，不要求 OS 结构化事件）。
+- **G3-B2（必须实现）**：工具层 `tool_best_effort` 归类（不要求 OS 级证据）。`tool_best_effort` **永不伪装为 `windows_wfp_audit`**，也不得伪装/升级为 `network_proxy`、`windows_audit` 等权威 OS 事件。
+- **G3-B3（仅 opt-in）**：WFP 事件 5157 仅作 opt-in 诊断/补充，不阻断；**无 5157 不代表网络未被拒绝；有 5157 不代表能归属 `TaskID`/`Attempt`**。
+- **不自研**：不自研网络代理、TLS MITM、WFP Callout。
+- **B2 后移**：独立结构化 G3-B 网络拒绝事件（权威结构化事件/补充来源）后移。
+- **ADR 显式记录**：M2-0 实测 `g3b_structured_event: false`，接受该残余风险（网络拒绝按 G3-B1 行为探针 + G3-B2 工具层归类验收）；**M3-7 不得把 G3-B 写成“已关闭为结构化事件”**。
+
+### V4.2 G13 实测关闭依据
+
+- 结论：`g13_sandbox_can_manage_srt: false`（30 项负探针结果见 `sandbox-g13-negative-probe.md`）。
+- 防线层级：HKLM `SOFTWARE\sandbox-runtime\Ca`/`Cred` 访问拒绝 + `C:\Users\srt-sandbox\AppData\Local\sandbox-runtime\.acl-init.lock` 打开拒绝 + `C:\ProgramData\pqsrt`（显式 DENY `DE,WD,AD,WEA,WA`）/`C:\ProgramData\sandbox-runtime`（全拒绝）ACL + 受限令牌且无管理员/`WRITE_DAC`。
+- 升级/重装必须复跑：`srt-win install/uninstall/升级`、账户/ACL/版本或 WFP/profile/grant 状态变化后重跑 `scripts/windows/g13-negative-probe.ps1`。
+- 残留面：`srt-win.exe` 可读可执行（仅 `--help` 成功，不构成管理能力）；建议可选 deny RX 加固但**非阻断**。
+- 验收：负探针脚本纳入 G13/上线验收，必须可重复且 `try/finally` 清理自建临时 grant/目录/测试文件。
+
+### V4.3 deny-read 定为纵深必需项（非任务级秘密隔离）
+
+- deny-read 是 **纵深必需项**，但**不是任务级隔离**：同一沙箱 SID/Principal 共享，文件系统/秘密读隔离是 SID 级共享 + 显式 deny ACE 的纵深防护；**禁止“任务级秘密隔离”声称**。
+- **未授权 ≠ 不可读**：仓库继承 `Authenticated Users:(I)(M)` / `BUILTIN\Users:(I)(RX)` 时，未 grant 的临时 `secret2\secret.txt` 仍可读（exit 0，写 exit 1）；读隔离必须显式 `--deny-read` / `acl stamp`，不能依赖未授权。
+- 必须验证：junction 真实目标 + 链接路径双 deny-read、硬链接、继承与 ACE 顺序、ACL 生命周期（写根/会话/撤销/reaper）、任务间负探针。
+- 管理凭据只留宿主内存/IPC；Secret Broker 仅管凭据路径，不扩展为通用/跨任务秘密隔离承诺。
+
+### V4.4 优先级与 A1/G3 验收口径修订
+
+优先级：`G13 已实测关闭依据（升级/重装复跑，脚本验收） → 私有 HOME/显式 deny-read + junction/硬链接/ACE/ACL 生命周期 → G3-A → G3-B1/B2 探针与工具层归类 → 审计存储 → G4–G13 验收`。
+
+- M2-11 / M2-12 顺序保持：M2-11（deny-read 纵深与否定探针）在 M2-12 之前；M2-12a 按 G3-A 事件 + G3-B1/B2 范围实施；M2-12b 审计存储随后；B2 后移不等于 G3-B2 可跳过。
+- 旧「G3 按 fail 处置、违规不接入 TaskEvent」仍作为历史结论保留；当前按本节 G3-A 结构化 + G3-B1/B2 分层验收。
 ## 实测记录：C 的 Git 写入矩阵（2026-12-09，本机 Windows + Git for Windows）
 
 方法：真链接 worktree（`git worktree add -b`），每步前后用标记文件 + `find -newer` 比对写入点。
