@@ -110,6 +110,7 @@ real_windows_test.go:47: cleaned temp root D:\code\go\pieqi-v5-m5-4\.tmp-m5-4
 
 ## 7. 测试摘要
 
+- 2026-12-16（分支 `m5-fixes`）：修复 `runProbe` 的 `select` 竞态——probe 结果与 `pctx.Done()` 同时就绪时原先可能随机取到结果分支，导致取消/超时原因非确定（并发套件下 `context_cancel_marks_canceled_and_returns_error` 偶发）；结果分支现优先检查 `ctx.Err()`/`pctx.Err()` 返回 `probe_canceled`/`probe_timeout`，不放宽 doctor 语义或 fail-closed 行为。
 - 默认单测全部 fake/注入，不调用真实 srt-win（真实测试为 `//go:build windows` 且需 `PIEQI_M5_4_RUN_REAL_PROBE=1` 显式门）：
   - `doctor_test.go`：正反探针聚合/健康状态（healthy/degraded/unhealthy）、必需/可选失败/跳过、缺失必需 `probe_missing`、非法状态/panic、超时部分失败、ctx 取消、并发执行；Registry/运行时伪造 `DenialSource`（`windows_wfp_audit`、ACL deny 声称 `windows_audit`、best_effort 声称 policy）拒绝。
   - `cache_test.go`：miss/hit/age/TTL 到期 stale、`EnsureFreshForStartup` force、backend/doctor 版本变化、TTL 上限校验、坏 JSON/未知字段/schema/version/fingerprint/TTL 篡改/时钟回拨/`unhealthy_cached`/load error 全部 fail-closed 重探、保存失败/审计失败 fail-closed、失败清除旧缓存且不可绕过、FileCache 原子读写回环。

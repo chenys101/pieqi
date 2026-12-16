@@ -243,6 +243,16 @@ func (d *Doctor) runProbe(ctx context.Context, p Probe, timeout time.Duration) O
 	}()
 	select {
 	case out := <-result:
+		// Prefer context cancellation/timeout when both the probe result and
+		// pctx.Done() are ready: otherwise Go's select chooses randomly and a
+		// probe that reacts to ctx.Done() can race with the timer/cancel,
+		// yielding a non-deterministic reason (probe_canceled vs. probe result).
+		if ctx.Err() != nil {
+			return Outcome{Status: StatusFail, ReasonCode: "probe_canceled", Evidence: "probe canceled"}
+		}
+		if pctx.Err() != nil {
+			return Outcome{Status: StatusFail, ReasonCode: "probe_timeout", Evidence: "probe exceeded timeout"}
+		}
 		return out
 	case <-pctx.Done():
 		if ctx.Err() != nil {
