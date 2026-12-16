@@ -244,3 +244,8 @@
 
 - 详见 `docs/notes/sandbox-m5-2a-lifecycle.md`：新增 `sandboxd/lifecycle`（状态机、显式同意门、登录自启接口+内存/临时文件 fake+Windows 禁用占位/计划、单实例锁与陈旧 PID、原子状态存储/损坏隔离、无 LocalSystem 身份校验、与 M5-1 `version`/contract 对齐的升级/回滚兼容策略、drain 超时 abort/回滚与卸载幂等）。
 - 仅代码/契约/fake 模拟测试与文档，**不安装任何真实组件、不写注册表/启动项/计划任务/服务、不启停真实后台进程**；未改 `internal/` 生产代码，`sandbox.enabled` 仍默认 `false`；真实自启安装/卸载留 M5-3/M5-6 演练，控制面管道启动/停止协作留 M5-2b。
+
+## M5-4 健康 doctor 活探补充（2026-12-16）
+
+- 详见 `docs/notes/sandbox-m5-4-doctor.md`：新增 `sandboxd/doctor`（正反探针 `Probe` 接口/注册表、TTL/版本/clock-rollback fail-closed 缓存与启动前强制重验、M2-12 对齐的 `doctor_check` 结构化审计记录与 `tool_best_effort` 边界、敏感监听/端口配置告警、可选真实 Windows srt-win 探针适配器）。
+- 默认单测全部 fake/显式注入；真实 srt-win 正反探针仅通过 `PIEQI_M5_4_RUN_REAL_PROBE=1` 显式运行于本 worktree `.tmp-m5-4` 并以同一进程 PID 为 holder 完成清理（`persistent_grants.state=none`/`profile_grant.state=none`）。未改 `internal/` 生产代码，`sandbox.enabled` 仍默认 `false`；main 启动接线、M5-3 安装后活探、fs-helper/控制面/网络真实探针仍未接线。
