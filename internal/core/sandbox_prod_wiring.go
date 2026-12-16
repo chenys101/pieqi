@@ -15,6 +15,8 @@ import (
 	"pieqi/internal/sandbox"
 	"pieqi/internal/store"
 
+	"github.com/chenys101/pieqi/sandboxd/controlpipe"
+	"github.com/chenys101/pieqi/sandboxd/controlpipe/doctoradapter"
 	"github.com/chenys101/pieqi/sandboxd/doctor"
 	"go.uber.org/zap"
 )
@@ -24,6 +26,7 @@ import (
 
 const (
 	SandboxWiringCodeDoctorInitFailed      = "sandbox_doctor_init_failed"
+	SandboxWiringCodeDoctorConfigInvalid   = "sandbox_doctor_config_invalid"
 	SandboxWiringCodeDoctorFailed          = "sandbox_doctor_failed"
 	SandboxWiringCodeDoctorUnhealthy       = "sandbox_doctor_unhealthy"
 	SandboxWiringCodeProviderUnavailable   = "sandbox_provider_unavailable"
@@ -101,6 +104,19 @@ type SandboxWiringOptions struct {
 	DoctorProbes []doctor.Probe
 	// DoctorProbeBuilder 可注入探针构造（生产默认 RealWindowsProbes）。
 	DoctorProbeBuilder func(ctx context.Context, opts SandboxWiringOptions) ([]doctor.Probe, error)
+	// M5-6 真实 doctor 探针配置注入（enabled=true 默认探针构建器使用）：
+	// FSHelperExe/Args 复用 provider 配置（PIEQI_SANDBOX_FSHELPER_PATH 或当前 pieqi exe + fs-helper）；
+	// ControlPlanePipeName 来自 sandbox.control_plane_pipe / PIEQI_SANDBOX_CONTROL_PIPE_NAME；
+	// SrtWinPath/SandboxSID/HolderPID 复用 ACL/provider 配置。缺/非法即 fail-closed。
+	DoctorFSHelperExe          string
+	DoctorFSHelperArgs         []string
+	DoctorControlPlanePipeName string
+	DoctorSrtWinPath           string
+	DoctorSandboxSID           string
+	DoctorHolderPID            int
+	// DoctorRealProbeConfig 可选完整覆盖（测试注入 fake runner/reachability/dial）；
+	// 未提供时从上面字段构造，TempRoot 始终落在 <DataRoot>/sandbox/doctor-tmp。
+	DoctorRealProbeConfig *doctor.RealProbeConfig
 	// DoctorRequiredChecks 默认 StandardProbeSpecs 中全部 Required 项。
 	DoctorRequiredChecks []string
 	// DoctorListeners 注入监听/隧道配置（敏感端口告警）。
@@ -252,16 +268,58 @@ func defaultSandboxDoctorRequiredChecks() []string {
 	return out
 }
 
+// resolveSandboxDoctorRealProbeConfig 将生产装配配置映射为 doctor.RealWindowsProbes 输入。
+// 缺失/非法配置 fail-closed（错误文本不拼接路径/pipe 原文），且不创建任何目录。
+func resolveSandboxDoctorRealProbeConfig(opts SandboxWiringOptions) (doctor.RealProbeConfig, error) {
+	dataRoot := strings.TrimSpace(opts.DataRoot)
+	if dataRoot == "" {
+		return doctor.RealProbeConfig{}, errors.New("data root required for real doctor probes")
+	}
+	tempRoot := filepath.Join(dataRoot, "sandbox", "doctor-tmp")
+	if opts.DoctorRealProbeConfig != nil {
+		cfg := *opts.DoctorRealProbeConfig
+		cfg.FSHelperArgs = append([]string(nil), cfg.FSHelperArgs...)
+		if strings.TrimSpace(cfg.TempRoot) == "" {
+			cfg.TempRoot = tempRoot
+		}
+		return cfg, nil
+	}
+	pipeName := strings.TrimSpace(opts.DoctorControlPlanePipeName)
+	if pipeName == "" {
+		return doctor.RealProbeConfig{}, errors.New("doctor control plane pipe name is not configured (fail-closed)")
+	}
+	if err := controlpipe.ValidatePipeName(pipeName); err != nil {
+		// 不回传 err 详情，避免把配置原值写入错误/日志。
+		return doctor.RealProbeConfig{}, errors.New("doctor control plane pipe name is invalid (fail-closed)")
+	}
+	helperExe := strings.TrimSpace(opts.DoctorFSHelperExe)
+	if helperExe == "" {
+		return doctor.RealProbeConfig{}, errors.New("doctor fs-helper executable is not configured (fail-closed)")
+	}
+	if err := sandbox.ValidateExecutable(helperExe); err != nil {
+		return doctor.RealProbeConfig{}, fmt.Errorf("doctor fs-helper executable is unavailable: %w", err)
+	}
+	return doctor.RealProbeConfig{
+		SrtWinPath:           strings.TrimSpace(opts.DoctorSrtWinPath),
+		TempRoot:             tempRoot,
+		HolderPID:            opts.DoctorHolderPID,
+		SandboxSID:           strings.TrimSpace(opts.DoctorSandboxSID),
+		FSHelperExe:          helperExe,
+		FSHelperArgs:         append([]string(nil), opts.DoctorFSHelperArgs...),
+		ControlPlanePipeName: pipeName,
+	}, nil
+}
+
 func defaultSandboxDoctorProbes(ctx context.Context, opts SandboxWiringOptions) ([]doctor.Probe, error) {
 	_ = ctx
-	if strings.TrimSpace(opts.DataRoot) == "" {
-		return nil, errors.New("data root required for real doctor probes")
+	cfg, err := resolveSandboxDoctorRealProbeConfig(opts)
+	if err != nil {
+		return nil, err
 	}
-	tempRoot := filepath.Join(opts.DataRoot, "sandbox", "doctor-tmp")
-	if err := os.MkdirAll(tempRoot, 0o700); err != nil {
+	if err := os.MkdirAll(cfg.TempRoot, 0o700); err != nil {
 		return nil, fmt.Errorf("create doctor temp root: %w", err)
 	}
-	return doctor.RealWindowsProbes(doctor.RealProbeConfig{TempRoot: tempRoot})
+	return doctor.RealWindowsProbes(cfg)
 }
 
 func buildSandboxDoctor(ctx context.Context, opts SandboxWiringOptions, auditSink doctor.AuditSink) (*doctor.Doctor, error) {
@@ -335,6 +393,17 @@ func AssembleSandboxRuntime(ctx context.Context, opts SandboxWiringOptions) (*Sa
 	if opts.Provider == nil && opts.ProviderFactory == nil && opts.ProviderBuilder == nil {
 		if err := sandbox.ValidateExecutable(opts.HelperExe); err != nil {
 			return nil, &SandboxWiringError{Code: SandboxWiringCodeProviderUnavailable, Detail: "sandbox filesystem provider unavailable", Err: err}
+		}
+	}
+	// 默认真实 doctor 探针配置在创建任何审计目录/临时目录前校验（fail-closed、无落盘副作用）；
+	// 显式注入 DoctorProbes/DoctorProbeBuilder 的测试/自定义接缝跳过真实配置要求。
+	if opts.DoctorProbes == nil && opts.DoctorProbeBuilder == nil {
+		if _, cfgErr := resolveSandboxDoctorRealProbeConfig(opts); cfgErr != nil {
+			return nil, &SandboxWiringError{
+				Code:   SandboxWiringCodeDoctorConfigInvalid,
+				Detail: "sandbox doctor real probe config invalid (fail-closed)",
+				Err:    cfgErr,
+			}
 		}
 	}
 	if err := validateSandboxPrivateDir(auditDir); err != nil {
@@ -510,6 +579,31 @@ func (rt *SandboxRuntime) AuditHealth() sandbox.AuditHealth {
 		return sandbox.AuditHealth{}
 	}
 	return rt.audit.Health()
+}
+
+// DoctorSelfTestProvider 返回可注入 sandboxd controlpipe.Server.Config.SelfTestProvider 的
+// doctor 报告适配器（仅构造，不启动/安装 daemon、不创建命名管道、不访问运行中服务）。
+// 真实控制面宿主启动点（sandboxd daemon/M5-3 安装器）尚未接线；调用方显式注入后才生效，
+// 未注入时 controlpipe 保持 selftest_unavailable fail-closed。runtime 为 nil/已关闭时
+// provider 执行返回结构化错误（由 controlpipe 映射为通用 selftest_failed）。
+func (rt *SandboxRuntime) DoctorSelfTestProvider() *doctoradapter.DoctorSelfTestProvider {
+	runner := doctoradapter.DoctorRunnerFunc(func(ctx context.Context) (doctor.Report, error) {
+		if rt == nil {
+			return doctor.Report{}, &SandboxWiringError{Code: SandboxWiringCodeRuntimeClosed, Detail: "sandbox runtime is nil"}
+		}
+		rt.mu.Lock()
+		closed := rt.closed
+		doc := rt.doctor
+		rt.mu.Unlock()
+		if closed || doc == nil {
+			return doctor.Report{}, &SandboxWiringError{Code: SandboxWiringCodeRuntimeClosed, Detail: "sandbox runtime is closed"}
+		}
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		return doc.Run(ctx)
+	})
+	return doctoradapter.NewDoctorSelfTestProvider(runner)
 }
 
 // AttachTaskRunner 把审计 sink、fs-helper provider、任务前 doctor 门与终态回收接到 runner。

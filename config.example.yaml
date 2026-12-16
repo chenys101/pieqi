@@ -154,6 +154,11 @@ agents:
 #   PIEQI_SANDBOX_DENY_HOLDER_PID 可选，缺省复用 HolderPID（独立长存活 holder 服务仍待接线）。
 sandbox:
   enabled: false
+  # M5-6 真实 doctor 探针 controlplane.reachable 要 dial 的本地命名管道名
+  # （\\.\pipe\...；通常由 sandboxd daemon / M5-3 安装器生成并经
+  # PIEQI_SANDBOX_CONTROL_PIPE_NAME 注入）。默认空 = enabled=true 启动装配
+  # fail-closed（sandbox_doctor_config_invalid）；不伪造管道/服务。
+  control_plane_pipe: ""
   g3c_audit:
     enabled: false                   # G3-C Advanced Audit/SACL opt-in 诊断，默认关、不阻断
   # M2-10：显式只读 MCP 工具白名单（默认空 = 无；必须含 server+tool，如 mcp__server__tool；

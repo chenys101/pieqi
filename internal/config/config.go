@@ -147,6 +147,11 @@ type SandboxConfig struct {
 	// 默认空 = 生产装配 fail-closed（sandbox_secret_policy_unconfigured）；不静默使用空策略。
 	// 每条必须给出绝对路径；deny_read/deny_write 省略时默认均为 true。
 	SecretDeny []SandboxSecretDenySpec `mapstructure:"secret_deny"`
+	// ControlPlanePipeName 真实 doctor 探针 controlplane.reachable 要 dial 的本地
+	// 控制面命名管道名（\\.\pipe\...）。默认空 = enabled=true 启动装配 fail-closed
+	// （sandbox_doctor_config_invalid）；环境变量 PIEQI_SANDBOX_CONTROL_PIPE_NAME
+	// 可覆盖本项。sandboxd daemon 未安装前不伪造管道/服务。
+	ControlPlanePipeName string `mapstructure:"control_plane_pipe"`
 }
 
 // SandboxSecretDenySpec 一条显式秘密拒绝路径（与 internal/sandbox.DenySpec 对齐）。
@@ -693,6 +698,7 @@ func Load(configPath string) (*Config, error) {
 	v.SetDefault("sandbox.enabled", false)
 	v.SetDefault("sandbox.on_failure", "")
 	v.SetDefault("sandbox.g3c_audit.enabled", false)
+	v.SetDefault("sandbox.control_plane_pipe", "")
 
 	if err := v.ReadInConfig(); err != nil {
 		return nil, fmt.Errorf("read config: %w", err)

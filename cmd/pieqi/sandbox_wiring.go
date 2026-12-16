@@ -15,6 +15,7 @@ import (
 	"pieqi/internal/model"
 	"pieqi/internal/sandbox"
 
+	"github.com/chenys101/pieqi/sandboxd/controlpipe"
 	"github.com/chenys101/pieqi/sandboxd/doctor"
 	"go.uber.org/zap"
 )
@@ -26,6 +27,7 @@ const (
 	sandboxEnvFSHelperPath = "PIEQI_SANDBOX_FSHELPER_PATH"
 	sandboxEnvHolderPID    = "PIEQI_SANDBOX_HOLDER_PID"
 	sandboxEnvDenyHolder   = "PIEQI_SANDBOX_DENY_HOLDER_PID"
+	sandboxEnvControlPipe  = "PIEQI_SANDBOX_CONTROL_PIPE_NAME"
 
 	// sandboxDefaultSrtWinPath 与 sandboxd/doctor 真实探针及文档默认安装路径一致。
 	sandboxDefaultSrtWinPath = `C:\ProgramData\pqsrt\srt-win.exe`
@@ -64,14 +66,15 @@ func sandboxDoctorPortConfig(cfg *config.Config) *doctor.PortConfig {
 //   - 测试可注入 fake CLI runner / ProviderFactory / ACLBackendFactory / fake doctor probes，
 //     不执行真实 srt-win、不修改系统、不启动机器级服务。
 type sandboxWiringDeps struct {
-	Getenv              func(string) string
-	ACLRunner           sandbox.ACLCommandRunner
-	ACLBackendFactory   func() (sandbox.ACLBackend, error)
-	ProviderFactory     func(ctx context.Context, rt *core.SandboxRuntime) (*core.SandboxFSProvider, error)
-	SecretPolicyBuilder func(*config.Config, string) (func(*model.Task) ([]sandbox.DenySpec, error), error)
-	DoctorProbes        []doctor.Probe
-	DoctorProbeBuilder  func(ctx context.Context, opts core.SandboxWiringOptions) ([]doctor.Probe, error)
-	Now                 func() time.Time
+	Getenv                func(string) string
+	ACLRunner             sandbox.ACLCommandRunner
+	ACLBackendFactory     func() (sandbox.ACLBackend, error)
+	ProviderFactory       func(ctx context.Context, rt *core.SandboxRuntime) (*core.SandboxFSProvider, error)
+	SecretPolicyBuilder   func(*config.Config, string) (func(*model.Task) ([]sandbox.DenySpec, error), error)
+	DoctorProbes          []doctor.Probe
+	DoctorProbeBuilder    func(ctx context.Context, opts core.SandboxWiringOptions) ([]doctor.Probe, error)
+	DoctorRealProbeConfig *doctor.RealProbeConfig
+	Now                   func() time.Time
 }
 
 func defaultSandboxWiringDeps() sandboxWiringDeps {
@@ -172,6 +175,70 @@ func resolveSandboxFSHelper(execPath string, getenv func(string) string) (string
 	return exe, []string{"fs-helper"}, nil
 }
 
+// sandboxDoctorWiringConfig 是 cmd/pieqi 注入给 core 默认真实 doctor 探针构建器的输入映射。
+type sandboxDoctorWiringConfig struct {
+	FSHelperExe          string
+	FSHelperArgs         []string
+	ControlPlanePipeName string
+	SrtWinPath           string
+	SandboxSID           string
+	HolderPID            int
+}
+
+// resolveSandboxControlPipeName 解析真实 controlplane.reachable 探针的本地 pipe 名：
+// 环境变量 PIEQI_SANDBOX_CONTROL_PIPE_NAME 优先，否则 sandbox.control_plane_pipe；
+// 默认空/非法一律 fail-closed（错误不含配置原值）。
+func resolveSandboxControlPipeName(cfg *config.Config, getenv func(string) string) (string, error) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	raw := strings.TrimSpace(getenv(sandboxEnvControlPipe))
+	if raw == "" && cfg != nil {
+		raw = strings.TrimSpace(cfg.Sandbox.ControlPlanePipeName)
+	}
+	if raw == "" {
+		return "", errors.New("sandbox control plane pipe name is not configured (set sandbox.control_plane_pipe or PIEQI_SANDBOX_CONTROL_PIPE_NAME; fail-closed)")
+	}
+	if err := controlpipe.ValidatePipeName(raw); err != nil {
+		return "", errors.New("sandbox control plane pipe name is invalid (fail-closed)")
+	}
+	return raw, nil
+}
+
+// resolveSandboxDoctorWiringConfig 把 provider/ACL 配置复用到真实 doctor 探针字段映射：
+// fs-helper exe/args 来自 provider 解析结果；control plane pipe 来自配置/env；
+// srt-win 路径/sandbox SID/holder PID 与 ACL/provider 使用同一来源。
+func resolveSandboxDoctorWiringConfig(cfg *config.Config, getenv func(string) string, helperExe string, helperArgs []string, defaultHolderPID int) (sandboxDoctorWiringConfig, error) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	sid := strings.TrimSpace(getenv(sandboxEnvUserSID))
+	srtWin := strings.TrimSpace(getenv(sandboxEnvSrtWinPath))
+	if srtWin == "" {
+		srtWin = sandboxDefaultSrtWinPath
+	}
+	holderPID := defaultHolderPID
+	if raw := strings.TrimSpace(getenv(sandboxEnvHolderPID)); raw != "" {
+		p, err := parseSandboxHolderPID(raw)
+		if err != nil {
+			return sandboxDoctorWiringConfig{}, errors.New("PIEQI_SANDBOX_HOLDER_PID is invalid (fail-closed)")
+		}
+		holderPID = p
+	}
+	pipeName, err := resolveSandboxControlPipeName(cfg, getenv)
+	if err != nil {
+		return sandboxDoctorWiringConfig{}, err
+	}
+	return sandboxDoctorWiringConfig{
+		FSHelperExe:          strings.TrimSpace(helperExe),
+		FSHelperArgs:         append([]string(nil), helperArgs...),
+		ControlPlanePipeName: pipeName,
+		SrtWinPath:           srtWin,
+		SandboxSID:           sid,
+		HolderPID:            holderPID,
+	}, nil
+}
+
 // sandboxSecretPolicyBuilder 可注入（测试可替换）；生产默认为配置驱动构建器。
 var sandboxSecretPolicyBuilder = core.BuildSandboxSecretDenyPolicy
 
@@ -224,32 +291,38 @@ func assembleSandboxRuntimeForServerWithDeps(ctx context.Context, cfg *config.Co
 	if err != nil {
 		return nil, err
 	}
-	var helperExe string
-	var helperArgs []string
-	if deps.ProviderFactory == nil {
-		helperExe, helperArgs, err = resolveSandboxFSHelper(execPath, getenv)
-		if err != nil {
-			return nil, &core.SandboxWiringError{Code: core.SandboxWiringCodeProviderUnavailable, Detail: "sandbox filesystem provider unavailable", Err: err}
-		}
+	helperExe, helperArgs, err := resolveSandboxFSHelper(execPath, getenv)
+	if err != nil {
+		return nil, &core.SandboxWiringError{Code: core.SandboxWiringCodeProviderUnavailable, Detail: "sandbox filesystem provider unavailable", Err: err}
+	}
+	doctorCfg, err := resolveSandboxDoctorWiringConfig(cfg, getenv, helperExe, helperArgs, os.Getpid())
+	if err != nil {
+		return nil, &core.SandboxWiringError{Code: core.SandboxWiringCodeDoctorConfigInvalid, Detail: "sandbox doctor wiring config invalid (fail-closed)", Err: err}
 	}
 	nowFn := deps.Now
 	if nowFn == nil {
 		nowFn = time.Now
 	}
 	opts := core.SandboxWiringOptions{
-		Enabled:          true,
-		DataRoot:         dataRoot,
-		Logger:           logger,
-		LeaseRepo:        store.SandboxLeaseRepo(),
-		ActiveAttempts:   core.ActiveSandboxAttempts(store),
-		AuditDir:         filepath.Join(dataRoot, "sandbox", "audit"),
-		ACLBackend:       backend,
-		DoctorListeners:  sandboxDoctorPortConfig(cfg),
-		HelperExe:        helperExe,
-		HelperArgs:       helperArgs,
-		HostEnv:          os.Environ(),
-		Now:              nowFn,
-		SecretDenyPolicy: secretPolicy,
+		Enabled:                    true,
+		DataRoot:                   dataRoot,
+		Logger:                     logger,
+		LeaseRepo:                  store.SandboxLeaseRepo(),
+		ActiveAttempts:             core.ActiveSandboxAttempts(store),
+		AuditDir:                   filepath.Join(dataRoot, "sandbox", "audit"),
+		ACLBackend:                 backend,
+		DoctorListeners:            sandboxDoctorPortConfig(cfg),
+		DoctorFSHelperExe:          doctorCfg.FSHelperExe,
+		DoctorFSHelperArgs:         doctorCfg.FSHelperArgs,
+		DoctorControlPlanePipeName: doctorCfg.ControlPlanePipeName,
+		DoctorSrtWinPath:           doctorCfg.SrtWinPath,
+		DoctorSandboxSID:           doctorCfg.SandboxSID,
+		DoctorHolderPID:            doctorCfg.HolderPID,
+		HelperExe:                  helperExe,
+		HelperArgs:                 helperArgs,
+		HostEnv:                    os.Environ(),
+		Now:                        nowFn,
+		SecretDenyPolicy:           secretPolicy,
 	}
 	if deps.ProviderFactory != nil {
 		opts.ProviderFactory = deps.ProviderFactory
@@ -259,6 +332,9 @@ func assembleSandboxRuntimeForServerWithDeps(ctx context.Context, cfg *config.Co
 	}
 	if deps.DoctorProbeBuilder != nil {
 		opts.DoctorProbeBuilder = deps.DoctorProbeBuilder
+	}
+	if deps.DoctorRealProbeConfig != nil {
+		opts.DoctorRealProbeConfig = deps.DoctorRealProbeConfig
 	}
 	return core.AssembleSandboxRuntime(ctx, opts)
 }

@@ -240,9 +240,12 @@ func newCmdWiringStore(t *testing.T) (*core.TaskStore, string) {
 	return store, dataRoot
 }
 
+const cmdWiringTestPipe = "\\\\.\\pipe\\pieqi-doctor-wiring-test"
+
 func cmdWiringConfig(secretDir string) *config.Config {
 	cfg := &config.Config{}
 	cfg.Sandbox.Enabled = true
+	cfg.Sandbox.ControlPlanePipeName = cmdWiringTestPipe
 	if secretDir != "" {
 		cfg.Sandbox.SecretDeny = []config.SandboxSecretDenySpec{
 			{Path: secretDir, DenyRead: true, DenyWrite: true, Reason: "configured"},
@@ -507,7 +510,7 @@ func TestSandboxWiring_InjectedFactoriesUsedAndErrorsFailClosed(t *testing.T) {
 	store, dataRoot := newCmdWiringStore(t)
 	aclCalls, providerCalls := 0, 0
 	deps := sandboxWiringDeps{
-		Getenv: mapGetenv(nil),
+		Getenv: mapGetenv(map[string]string{sandboxEnvFSHelperPath: os.Args[0]}),
 		ACLBackendFactory: func() (sandbox.ACLBackend, error) {
 			aclCalls++
 			return sandbox.NewFakeACLBackend(), nil

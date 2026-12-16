@@ -25,6 +25,9 @@ func TestConfig_SandboxDefaultsOff(t *testing.T) {
 	if len(cfg.Sandbox.MCPReadonlyTools) != 0 {
 		t.Fatalf("sandbox.mcp_readonly_tools default = %v, want empty", cfg.Sandbox.MCPReadonlyTools)
 	}
+	if cfg.Sandbox.ControlPlanePipeName != "" {
+		t.Fatalf("sandbox.control_plane_pipe default = %q, want empty (fail-closed)", cfg.Sandbox.ControlPlanePipeName)
+	}
 	for _, d := range cfg.Deprecations {
 		if strings.Contains(d, "sandbox") {
 			t.Fatalf("default config should not warn about sandbox: %s", d)
@@ -102,6 +105,9 @@ func TestConfig_ExampleSandboxSection(t *testing.T) {
 	if len(cfg.Sandbox.SecretDeny) != 0 {
 		t.Fatalf("example sandbox.secret_deny default should be empty (documented as commented example), got %+v", cfg.Sandbox.SecretDeny)
 	}
+	if cfg.Sandbox.ControlPlanePipeName != "" {
+		t.Fatalf("example sandbox.control_plane_pipe default = %q, want empty (fail-closed)", cfg.Sandbox.ControlPlanePipeName)
+	}
 	if len(cfg.Deprecations) != 0 {
 		t.Fatalf("example should have no deprecations, got %v", cfg.Deprecations)
 	}
@@ -161,6 +167,29 @@ func TestConfig_ExampleHasNoSandboxOnFailure(t *testing.T) {
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "on_failure:") {
 			t.Fatal("example config must not expose sandbox.on_failure")
+		}
+	}
+}
+
+func TestConfig_SandboxControlPlanePipeExplicit(t *testing.T) {
+	p := writeTestConfig(t, `server:
+  port: 3000
+sandbox:
+  control_plane_pipe: '\\.\pipe\pieqi-sandboxd-test'
+`)
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.Sandbox.ControlPlanePipeName != `\\.\pipe\pieqi-sandboxd-test` {
+		t.Fatalf("control_plane_pipe = %q, want explicit pipe name", cfg.Sandbox.ControlPlanePipeName)
+	}
+	if cfg.Sandbox.Enabled {
+		t.Fatal("sandbox.enabled must stay false")
+	}
+	for _, d := range cfg.Deprecations {
+		if strings.Contains(d, "sandbox") {
+			t.Fatalf("explicit control_plane_pipe should not warn about sandbox: %s", d)
 		}
 	}
 }
