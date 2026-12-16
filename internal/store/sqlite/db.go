@@ -159,6 +159,32 @@ CREATE INDEX IF NOT EXISTS idx_turns_topic ON turns(topic_id, seq);
 -- 幂等键：同一会话内 message_id 只记一轮。空 message_id（老路径/渠道未给）
 -- 不参与唯一约束，否则多条空 id 会互相冲突。
 CREATE UNIQUE INDEX IF NOT EXISTS idx_turns_message ON turns(conversation_id, message_id) WHERE message_id <> '';
+
+-- M1-5/M5-6：沙箱租约计划持久化（冻结 schema 见 docs/notes/sandbox-m0-decisions.md §9.1）。
+CREATE TABLE IF NOT EXISTS sandbox_leases (
+  lease_id          TEXT PRIMARY KEY,
+  logical_task_id   TEXT NOT NULL,
+  task_id           TEXT NOT NULL,
+  attempt           INTEGER NOT NULL DEFAULT 1,
+  principal         TEXT NOT NULL,
+  resource          TEXT NOT NULL,
+  operation         TEXT NOT NULL,
+  policy_version    TEXT NOT NULL,
+  ttl_seconds       INTEGER NOT NULL,
+  max_uses          INTEGER NOT NULL DEFAULT 0,
+  used_count        INTEGER NOT NULL DEFAULT 0,
+  revision          INTEGER NOT NULL,
+  applied_revision  INTEGER NOT NULL DEFAULT 0,
+  state             TEXT NOT NULL,
+  backend           TEXT NOT NULL,
+  contract_version  TEXT NOT NULL,
+  created_at        TEXT NOT NULL,
+  updated_at        TEXT NOT NULL,
+  expires_at        TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_sandbox_leases_task ON sandbox_leases(task_id, attempt);
+CREATE INDEX IF NOT EXISTS idx_sandbox_leases_logical ON sandbox_leases(logical_task_id, attempt);
+CREATE INDEX IF NOT EXISTS idx_sandbox_leases_state ON sandbox_leases(state);
 `
 	if _, err := s.db.Exec(schema); err != nil {
 		return fmt.Errorf("schema: %w", err)

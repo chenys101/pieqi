@@ -71,23 +71,19 @@ func TestConfig_SandboxUnknownOnFailureWarnsAndIgnored(t *testing.T) {
 	}
 }
 
-func TestConfig_SandboxEnableGate(t *testing.T) {
+func TestConfig_SandboxEnabledPreserved(t *testing.T) {
 	p := writeTestConfig(t, "server:\n  port: 3000\nsandbox:\n  enabled: true\n")
 	cfg, err := Load(p)
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if cfg.Sandbox.Enabled {
-		t.Fatal("sandbox.enabled=true must be gated off in M0-M1")
+	if !cfg.Sandbox.Enabled {
+		t.Fatal("sandbox.enabled=true must be preserved (M5-6 production wiring is fail-closed at startup)")
 	}
-	found := false
 	for _, d := range cfg.Deprecations {
 		if strings.Contains(d, "sandbox.enabled") {
-			found = true
+			t.Fatalf("unexpected deprecation for sandbox.enabled: %v", cfg.Deprecations)
 		}
-	}
-	if !found {
-		t.Fatalf("expected gate warning for sandbox.enabled=true, got %v", cfg.Deprecations)
 	}
 }
 
@@ -126,29 +122,29 @@ sandbox:
 	}
 }
 
-func TestConfig_SandboxEnableGateAndOnFailureBothWarnNeverFallback(t *testing.T) {
+func TestConfig_SandboxEnabledAndOnFailureNoFallback(t *testing.T) {
 	p := writeTestConfig(t, "server:\n  port: 3000\nsandbox:\n  enabled: true\n  on_failure: fallback\n")
 	cfg, err := Load(p)
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if cfg.Sandbox.Enabled {
-		t.Fatal("sandbox.enabled=true must stay gated off (no silent enable)")
+	if !cfg.Sandbox.Enabled {
+		t.Fatal("sandbox.enabled=true must be preserved (no silent disable)")
 	}
 	if cfg.Sandbox.OnFailure != "" {
 		t.Fatalf("sandbox.on_failure=fallback must be ignored, got %q", cfg.Sandbox.OnFailure)
 	}
-	hasEnable, hasFailure := false, false
+	hasFailure := false
 	for _, d := range cfg.Deprecations {
 		if strings.Contains(d, "sandbox.enabled") {
-			hasEnable = true
+			t.Fatalf("unexpected enable deprecation: %v", cfg.Deprecations)
 		}
 		if strings.Contains(d, "sandbox.on_failure") && strings.Contains(d, "fallback") {
 			hasFailure = true
 		}
 	}
-	if !hasEnable || !hasFailure {
-		t.Fatalf("expected both enable gate and on_failure warnings, got %v", cfg.Deprecations)
+	if !hasFailure {
+		t.Fatalf("expected on_failure warning, got %v", cfg.Deprecations)
 	}
 }
 

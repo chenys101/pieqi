@@ -50,6 +50,37 @@ type ConversationRepo interface {
 	UpdateTurn(t *model.ConversationTurn) error
 }
 
+// SandboxLeaseRow 是 sandbox_leases 表的一行（M1-5/M5-6 冻结 schema）。
+// 持久化字段与 docs/notes/sandbox-m0-decisions.md §9.1 对齐；revision 单一真相存 meta 表。
+type SandboxLeaseRow struct {
+	LeaseID         string
+	LogicalTaskID   string
+	TaskID          string
+	Attempt         int
+	Principal       string
+	Resource        string
+	Operation       string
+	PolicyVersion   string
+	TTLSeconds      int64
+	MaxUses         int
+	UsedCount       int
+	Revision        uint64
+	AppliedRevision uint64
+	State           string
+	Backend         string
+	ContractVersion string
+	CreatedAt       string
+	UpdatedAt       string
+	ExpiresAt       string
+}
+
+// SandboxLeaseRepo 沙箱租约表持久化（pieqi.db 内 sandbox_leases 表；由 internal/sandbox
+// PersistentLeaseManager 消费）。SaveSandboxLeases 必须在单事务内替换整份计划并写 revision。
+type SandboxLeaseRepo interface {
+	ListSandboxLeases() (rows []SandboxLeaseRow, revision uint64, err error)
+	SaveSandboxLeases(rows []SandboxLeaseRow, revision uint64) error
+}
+
 // Store 统一入口。Close 释放底层连接。
 type Store interface {
 	TaskRepo

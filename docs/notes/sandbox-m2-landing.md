@@ -255,3 +255,8 @@
 - 详见 `docs/notes/sandbox-m5-5-meta-version.md`：Task 新增 `version_meta`（`contract_version` 取 `sandboxd/contract.ContractVersion`；`backend` 非沙箱 `none`/沙箱 `srt-win`/旧记录 `unknown`；`payload_hash` 为 canonical JSON 计划摘要 SHA-256；`policy_version`/`parser_version` 与 `internal/sandbox` 共用 model 单一来源常量；含 `recorded_at`/`source`）。
 - 创建与 Attempt+1 在 `TaskStore.createLocked` 固化（服务端唯一来源；`Update` 冻结不改写；旧任务/旧 DB/JSON 迁移懒回填 `legacy_unknown`，幂等）；详情/列表/Attempt API 随 Task 可读，客户端伪造字段被忽略。
 - 未改 `sandbox.enabled=false` 默认与非沙箱行为；未实现 `sandbox_leases` 持久化/真实 sandboxd handshake/升级演练/前端展示（留 M5-6 等后续票）；未 push、未打 tag。
+
+## M5-6 生产启动装配补充（2026-12-16）
+
+- 详见 `docs/notes/sandbox-m5-6-prod-wiring.md`：`sandbox_leases` SQLite 持久化/启动对账（`PersistentLeaseManager` + `ReconcileLeasesOnStartup` + Reaper/AttemptRegistry）、`AuditStore` 启动打开/注入/关闭与 doctor 审计适配、`doctor.EnsureFreshForStartup` 启动前/任务前重验、任务终态/取消/失败回收钩子与失败可见性，全部 fail-closed 且可注入测试。
+- 配置加载期 M0–M1「enabled=true 强制关闭」门由启动装配取代：默认仍 `false`；`enabled=true` 在启动前做 fail-closed 装配，初始化失败拒绝启动，绝不静默降级。M2-4 遗留的 `sandbox_leases` 持久化/重启对账接线已落地（真实 srt-win/daemon/安装器与 M5-6 真机演练仍未关闭）。

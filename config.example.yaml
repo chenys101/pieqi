@@ -140,7 +140,9 @@ agents:
       sys_prompt: ""
 
 # ── 沙箱（v5 M1 骨架）───────────────────────────────────────────────────────
-# 默认关闭（false）；M0–M1 期间不得启用（写了 enabled: true 加载期告警并忽略）。
+# 默认关闭（false）。M5-6 起 enabled: true 会在启动前做 fail-closed 装配：
+# doctor 活探（缺 provider/srt-win/探针失败即拒绝启动）、打开 AuditStore、sandbox_leases
+# 重启对账与 Reaper 接线；任何初始化失败都拒绝启动，绝不静默降级到非沙箱。
 # 新配置不提供 on_failure / fallback 语义：失败一律 fail-closed，降级只能用户显式确认后
 # 走 Attempt+1；若配置里出现 sandbox.on_failure（含 fallback），加载期会告警并忽略。
 sandbox:

@@ -76,6 +76,10 @@ type TaskRunner struct {
 
 	// auditSink 沙箱独立审计通道（M2-12a）；nil = 不改变现状（不强制新审计库）。
 	auditSink sandbox.AuditSink
+	// sandboxPreStartGate 沙箱任务运行前门（M5-6：启动前 doctor 重验等）；nil = 不改变现状。
+	sandboxPreStartGate func(context.Context, *model.Task) error
+	// sandboxCleanup 沙箱任务终态/取消/失败回收钩子（M5-6）；nil = 不改变现状。
+	sandboxCleanup func(*model.Task) error
 
 	// requirements 协作平面回流钩子（Fix→重验→Resolve）；nil = 短路径 / 未接线。
 	requirements *RequirementStore
@@ -1173,6 +1177,10 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 		tr.failTaskWithFailureClass(task.ID, err.Error(), model.FailureClassSandboxDenied)
 		return
 	}
+	if err := tr.runSandboxPreStartGate(parentCtx, task); err != nil {
+		tr.failTaskWithFailureClass(task.ID, err.Error(), model.FailureClassSandboxInitFailed)
+		return
+	}
 	if err := tr.sandboxInitGate(task); err != nil {
 		tr.failTaskWithFailureClass(task.ID, err.Error(), model.FailureClassSandboxInitFailed)
 		return
@@ -1416,6 +1424,10 @@ func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resume
 		zap.String("worktree", task.WorktreePath), zap.Bool("use_acp", tr.useACP), zap.Bool("has_mgr", tr.agentMgr != nil))
 	if err := tr.sandboxMixedModeGate(task); err != nil {
 		tr.failTaskWithFailureClass(task.ID, err.Error(), model.FailureClassSandboxDenied)
+		return
+	}
+	if err := tr.runSandboxPreStartGate(parentCtx, task); err != nil {
+		tr.failTaskWithFailureClass(task.ID, err.Error(), model.FailureClassSandboxInitFailed)
 		return
 	}
 	if err := tr.sandboxInitGate(task); err != nil {
@@ -2355,6 +2367,7 @@ func (tr *TaskRunner) Cancel(taskID string) error {
 	})
 	tr.bus.Publish(Event{Type: "task_updated", TaskID: taskID, Task: updated})
 	tr.releaseSandboxFS(taskID)
+	tr.runSandboxTaskCleanup(updated)
 	// 这里直接 Update 绕过了 transition（进程被杀后 run 的收尾会走 failTask，而
 	// 终态→终态被 transition 拦截），所以锁要就地释放，别等 run 的 defer 才放。
 	tr.releaseTurnLock(taskID)
@@ -2773,6 +2786,7 @@ func (tr *TaskRunner) forceFailTask(taskID, errMsg string) {
 	tr.logger.Error("task failed", zap.String("task", taskID), zap.String("err", errMsg))
 	tr.bus.Publish(Event{Type: "task_updated", TaskID: taskID, Task: updated})
 	tr.releaseSandboxFS(taskID)
+	tr.runSandboxTaskCleanup(updated)
 	tr.notifyFinished(updated, "❌ 任务失败: "+errMsg)
 	if tr.requirements != nil {
 		tr.requirements.OnTaskFailed(updated)
@@ -2854,6 +2868,7 @@ func (tr *TaskRunner) transition(taskID string, target model.TaskStatus, mutator
 		tr.captureTurnEnd(taskID)
 		tr.clearTurnAutoPass(taskID)
 		tr.releaseSandboxFS(taskID)
+		tr.runSandboxTaskCleanup(updated)
 		if tr.hooks != nil {
 			tr.hooks.RevokeHookTokens(taskID)
 			tr.hooks.AbandonTask(taskID)

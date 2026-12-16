@@ -249,6 +249,7 @@ func main() {
 		execPath, cfg.Server.Port, cfg.Pieqi.HookTools, hookTimeoutSec,
 		cfg.Pieqi.MaxConcurrentPerProject,
 	)
+	var sandboxRuntime *core.SandboxRuntime
 	runner.SetUseWorktrees(cfg.Pieqi.UseWorktrees)
 	// 项目级执行锁（UC-6）：bot 对话任务在 ProjectPath 原地执行，同一项目同一时刻
 	// 只允许一个 turn（OS 文件锁，跨进程有效；锁文件在 <dataRoot>/locks/）。
@@ -281,6 +282,9 @@ func main() {
 	// runner 挂钩（baseline / Turn 快照捕获），API 侧经 SetFeedback 接线。
 	feedbackStore := core.NewFeedbackStore(logger, filepath.Join(dataRoot, "checkpoints"))
 	runner.SetFeedbackStore(feedbackStore)
+	if sandboxRuntime != nil {
+		sandboxRuntime.AttachFeedbackStore(feedbackStore)
+	}
 	previewMgr := core.NewPreviewManager(logger)
 	// Task 终态/删除时自动回收 preview 进程
 	previewMgr.WatchBus(bus)
@@ -361,6 +365,25 @@ func main() {
 
 	// M1-7：注入当前 claude 传输（沙箱任务启动门禁用）；运行期设置变更时随 OnChange 更新。
 	runner.SetClaudeTransport(claudeTransportRT)
+
+	// M5-6：生产沙箱装配（sandbox.enabled=false 默认完全不触发）。
+	if cfg.Sandbox.Enabled {
+		sandboxRuntime, err = assembleSandboxRuntimeForServer(context.Background(), cfg, dataRoot, logger, store, execPath)
+		if err != nil {
+			logger.Fatal("sandbox startup wiring failed (fail-closed)",
+				zap.String("code", core.SandboxWiringErrorCode(err)), zap.Error(err))
+		}
+		if sandboxRuntime == nil {
+			logger.Fatal("sandbox enabled but runtime assembly returned nil (fail-closed)")
+		}
+		sandboxRuntime.AttachTaskRunner(runner)
+		defer func() {
+			if err := sandboxRuntime.Close(); err != nil {
+				logger.Error("close sandbox runtime", zap.Error(err))
+			}
+		}()
+		logger.Info("sandbox enabled: doctor/audit/leases/reaper wired")
+	}
 
 	// --- Bridge（IM 渠道编排） ---
 	bridge := core.NewBridge(logger)
@@ -649,6 +672,9 @@ func main() {
 		reqStore.SetWorkflowRegistry(wfReg)
 		runner.SetRequirementStore(reqStore)
 		apiServer.SetRequirementStore(reqStore)
+		if sandboxRuntime != nil {
+			sandboxRuntime.AttachRequirementStore(reqStore)
+		}
 
 		// R3 周期补拉（reconcile.go）：依赖已齐却长期 planned 的票自愈启动。
 		// 只有在需求/任务会被创建（API 启用、reqStore 已接上 runner）时才有意义；
@@ -772,6 +798,11 @@ func main() {
 		}
 		// Feedback P0：服务器关停回收全部 preview dev server 进程
 		previewMgr.CleanupAll()
+		if sandboxRuntime != nil {
+			if err := sandboxRuntime.Close(); err != nil {
+				logger.Error("close sandbox runtime", zap.Error(err))
+			}
+		}
 		os.Exit(0)
 	}()
 

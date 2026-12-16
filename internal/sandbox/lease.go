@@ -133,6 +133,7 @@ type LeaseManager interface {
 type leaseEntry struct {
 	grant           LeaseGrant
 	state           LeaseState
+	revision        uint64
 	appliedRevision uint64
 	used            int
 	expiresAt       time.Time

@@ -126,7 +126,8 @@ type ReconcileConfig struct {
 
 // SandboxConfig 沙箱 v5 配置骨架（M1-6）。
 //
-// 默认关闭（Enabled=false）；M0–M1 期间禁止启用（加载期告警并忽略 true）。
+// 默认关闭（Enabled=false）；M5-6 起 enabled=true 由启动装配做 fail-closed 初始化
+// （doctor 活探 / AuditStore / sandbox_leases 对账），初始化失败拒绝启动，不静默降级。
 // 新配置不提供 on_failure/fallback 语义：显式写 sandbox.on_failure（含 fallback）
 // 只产生 Deprecation 告警并被忽略，失败一律 fail-closed。
 // g3c_audit 是 G3-C（Advanced Audit + SACL + 4656 Failure）opt-in 诊断开关，默认关闭。
@@ -645,17 +646,14 @@ func Load(configPath string) (*Config, error) {
 
 	// 5) M1-6 沙箱配置门：
 	//    - on_failure 新配置不提供（禁止 fallback/静默降级）；未知值/fallback 加载期告警并忽略；
-	//    - M0–M1 期间不得启用沙箱模式：enabled=true 告警并强制关闭（默认 false 不影响现有行为）。
+	//    - M5-6：sandbox.enabled=true 不再在加载期强制关闭；生产装配在启动前用 doctor 活探
+	//      与 AuditStore/租约对账做 fail-closed 初始化（缺 provider/srt-win/探针失败即拒绝启动），
+	//      绝不静默降级到非沙箱。默认仍为 false，非沙箱行为不变。
 	if v.InConfig("sandbox.on_failure") || strings.TrimSpace(cfg.Sandbox.OnFailure) != "" {
 		val := strings.TrimSpace(cfg.Sandbox.OnFailure)
 		cfg.Deprecations = append(cfg.Deprecations,
 			fmt.Sprintf("sandbox.on_failure=%q 已移除且不生效（新配置不提供 fallback 语义；失败 fail-closed，降级只能用户显式确认后走 Attempt+1），已忽略", val))
 		cfg.Sandbox.OnFailure = ""
-	}
-	if cfg.Sandbox.Enabled {
-		cfg.Deprecations = append(cfg.Deprecations,
-			"sandbox.enabled=true 在 M0–M1 阶段禁止启用（沙箱初始化/fs-helper 等未完成），已按关闭处理")
-		cfg.Sandbox.Enabled = false
 	}
 
 	return &cfg, nil

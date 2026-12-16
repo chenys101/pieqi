@@ -117,6 +117,9 @@ var auditPayloadAllowedKeys = map[string]struct{}{
 	"g3c_event_id": {}, "g3c_result": {}, "g3c_sample_count": {},
 	"g3c_covered_count": {}, "g3c_policy_enabled": {}, "g3c_sacl_configured": {},
 	"g3c_authoritative_os": {}, "g3c_note": {},
+	// M5-6：doctor_check 结构化记录（doctor 侧已脱敏，入库仍走本白名单/递归脱敏）。
+	"doctor_version": {}, "checked_at": {}, "health": {}, "cached": {}, "force": {},
+	"canceled": {}, "duration_ms": {}, "checks": {}, "warnings": {}, "backend_version": {},
 }
 
 var auditDigestOnlyKeys = map[string]string{
@@ -172,6 +175,8 @@ func sanitizeAuditPayload(in map[string]any) map[string]any {
 			out["violations"] = sanitizeViolations(v)
 		case "detail":
 			out["detail"] = sanitizeScalarString(v)
+		case "checks", "warnings", "summary":
+			out[lk] = sanitizeAuditNestedValue(v)
 		default:
 			out[lk] = sanitizeAuditPayloadValue(v)
 		}
@@ -194,6 +199,44 @@ func auditValueForDigest(v any) string {
 			return fmt.Sprint(x)
 		}
 		return string(b)
+	}
+}
+
+// sanitizeAuditNestedValue 递归脱敏/限长嵌套结构（doctor_check 的 checks/warnings/summary）。
+func sanitizeAuditNestedValue(v any) any {
+	switch x := v.(type) {
+	case string:
+		return sanitizeScalarString(x)
+	case bool, float64, float32, int, int64, uint64, json.Number, nil:
+		return x
+	case []any:
+		out := make([]any, 0, len(x))
+		for _, e := range x {
+			out = append(out, sanitizeAuditNestedValue(e))
+		}
+		return out
+	case []string:
+		out := make([]any, 0, len(x))
+		for _, e := range x {
+			out = append(out, sanitizeScalarString(e))
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			out[RedactAuditString(k)] = sanitizeAuditNestedValue(val)
+		}
+		return out
+	default:
+		b, err := json.Marshal(x)
+		if err != nil {
+			return sanitizeScalarString(fmt.Sprint(x))
+		}
+		var decoded any
+		if json.Unmarshal(b, &decoded) == nil {
+			return sanitizeAuditNestedValue(decoded)
+		}
+		return sanitizeScalarString(string(b))
 	}
 }
 
