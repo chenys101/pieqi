@@ -38,11 +38,11 @@ sandboxd/doctor/
 | `acl.work_read_allowed` | acl | positive | 是 | — | 正向：沙箱可读被授权的 work | 已实现并真机跑通 |
 | `acl.secret_read_denied` | acl | acl_denial | 是 | `tool_best_effort` / capability `deny_read` | 反向：显式 deny secret 读被拒 | 已实现并真机跑通 |
 | `acl.outside_write_denied` | acl | acl_denial | 是 | `tool_best_effort` | 反向：授权根外写被拒 | 已实现并真机跑通 |
-| `fshelper.reachable` | fs_helper | positive | 是 | — | fs-helper/配置可达性 | 未在真实适配器合成（M5-3/接线留未决） |
-| `controlplane.reachable` | control_plane | positive | 是 | — | sandboxd 控制面管道/端点可达性 | 未在真实适配器合成（M5-3 安装后留未决） |
+| `fshelper.reachable` | fs_helper | positive | 是 | — | fs-helper/配置可达性 | 已补真实适配器（配置可执行路径/注入 Reachability+本地帧握手，fail-closed，见 `sandbox-m5-4-real-probes.md`） |
+| `controlplane.reachable` | control_plane | positive | 是 | — | sandboxd 控制面管道/端点可达性 | 已补真实适配器（配置 pipe/注入 Dial 当前用户短超时 Dial，fail-closed，见 `sandbox-m5-4-real-probes.md`） |
 | `credential.host_secret_read_denied` | credential | acl_denial | 是 | `tool_best_effort` | 反向：宿主凭据/敏感路径读被拒 | 已实现（可注入 `HostSecretPath`；真机本次用临时 canary + `--deny-read`） |
 | `isolation.management_api_denied` | isolation | negative | 是 | `tool_best_effort` | 管理面隔离：沙箱内管理调用失败 | 已实现（沙箱内 `srt-win status` exit≠0）并真机跑通 |
-| `network.outbound_denied` | network | negative | 是 | `tool_best_effort` | 外连拒绝 best_effort，永不伪造 `windows_wfp_audit`/权威 OS 源 | 真实适配器未合成（需 G3-B1 真机外连探针/显式证据，留未决） |
+| `network.outbound_denied` | network | negative | 是 | `tool_best_effort` | 外连拒绝 best_effort，永不伪造 `windows_wfp_audit`/权威 OS 源 | 已补真实适配器（host control 基线+loopback 对照+srt-win 沙箱外连探测，tool_best_effort，见 `sandbox-m5-4-real-probes.md`） |
 | `env.no_host_credentials` | env | negative | 是 | — | 沙箱 env 无 `PIEQI_*` 宿主凭据 | 已实现（注入 canary env + 解析 cmd 内置 set 输出仅计数）并真机跑通 |
 
 ## 3. 缓存与启动前重验
@@ -84,7 +84,7 @@ sandboxd/doctor/
   - 宿主凭据读拒：默认在临时 secret 目录生成 canary 文件并用 `--deny-read`；支持注入 `HostSecretPath`（必须存在，按父目录 `--deny-read`）；要求 exit≠0 且（canary 时）无 marker；`tool_best_effort`。
   - 管理面隔离：沙箱内执行 `srt-win status`，要求 exit≠0；`tool_best_effort`。
   - env 干净：exec 环境注入 `PIEQI_DOCTOR_CANARY=...`，沙箱内取 `set` 输出，只统计以 `PIEQI_` 开头的行数与 canary 值出现次数，要求为 0；不输出 env 值。
-- 真实适配器未合成 `fshelper.reachable`、`controlplane.reachable`、`network.outbound_denied`：前两者需 M5-3 安装/服务与 fs-helper/控制面端点接线；后者需显式 G3-B1 外连探针与证据策略，不能用假数据填充，未伪造。
+- 分支 `m5-4-real`（2026-12-16）已补齐 `fshelper.reachable`、`controlplane.reachable`、`network.outbound_denied` 三项真实适配器（`RealWindowsProbes` 共 10 项，显式门真机跑通 10/10 pass），实现/命令/证据/清理/边界见 `docs/notes/sandbox-m5-4-real-probes.md`。生产 main/装配对 `FSHelperExe`/`ControlPlanePipeName` 的接线仍未配置（未配置时 fail-closed）；`network.outbound_denied` 仍仅行为证据 `tool_best_effort`，不提供 5157/权威 OS 事件。
 
 ### 真实探针运行与清理证据（2026-12-16，本 worktree）
 
@@ -141,7 +141,7 @@ ok  	github.com/chenys101/pieqi/sandboxd/lifecycle	3.371s
 ## 8. 未决项与限制
 
 - **main 启动接线未做**：`internal/main` 尚未构造 `doctor` 并接入启动前 `EnsureFreshForStartup`、未把 `internal/sandbox.AuditStore` 适配成 `AuditSink`、未把配置 `server.listen_addr`/cloudflared 状态注入 `PortConfig`；`sandbox.enabled` 默认仍 false。
-- **M5-3 安装后活探未接线**：真实 Windows 适配器本次只跑 7 项 srt-win 探针；`fshelper.reachable`/`controlplane.reachable` 需安装后的服务/管道/fs-helper 端点；`network.outbound_denied` 真实 G3-B1 外连拒绝证据未纳入本票，仍以 `tool_best_effort` 口径标注，不伪造 `windows_wfp_audit`/OS 事件。
+- **M5-3 安装后活探未接线**：分支 `m5-4-real` 已补齐 3 项真实探针适配器并在临时目录/临时 pipe/本地协议 harness 显式门跑通；但真实安装后的 fs-helper 可执行路径、daemon/控制面服务 pipe 的 main 接线与活探仍未完成（未配置即 fail-closed）；`network.outbound_denied` 仍以 `tool_best_effort` 行为证据口径，不伪造 `windows_wfp_audit`/OS 事件/5157。
 - **控制面 SelfTest 未接 doctor**：`sandboxd/controlpipe` 的 selftest handler 仍返回 `unsupported_operation`；后续可把 `Report.Checks` 映射为 `contract.SelfTestResponse` 并保留能力背书校验（当前已对齐 status/kind/denial_source 枚举）。
 - **宿主凭据真实路径**：真实探针使用临时 canary 或注入 `HostSecretPath`，未读取真实 `~/.pieqi` 以外宿主凭据；生产需由宿主传入显式秘密路径并在真实环境复跑。
 - **缓存/审计存储边界**：`FileCache`/`FileAuditSink` 为单进程原子写/append，不含跨进程锁、加密或防篡改；若需与 M2-12 SQLite 审计库统一，需要 main 侧 adapter 和库目录权限/deny 策略（参见 `sandbox-m2-12-audit.md`）。

@@ -4,17 +4,22 @@ package doctor
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/chenys101/pieqi/sandboxd/contract"
+	"github.com/chenys101/pieqi/sandboxd/controlpipe"
 )
 
 // TestRealWindowsProbes_Gated is an explicit, opt-in real srt-win probe.
 // It is never run by the default suite; set PIEQI_M5_4_RUN_REAL_PROBE=1.
-// Real operations are restricted to <worktree>/.tmp-m5-4 (or
+// Real operations are restricted to <worktree>/.tmp-m5-4-real (or
 // PIEQI_M5_4_TEMP_ROOT), use this process PID as holder and clean up all
 // grants before removing the temp root.
 func TestRealWindowsProbes_Gated(t *testing.T) {
@@ -23,14 +28,14 @@ func TestRealWindowsProbes_Gated(t *testing.T) {
 	}
 	root := strings.TrimSpace(os.Getenv("PIEQI_M5_4_TEMP_ROOT"))
 	if root == "" {
-		root = filepath.Join("..", "..", ".tmp-m5-4")
+		root = filepath.Join("..", "..", ".tmp-m5-4-real")
 	}
 	abs, err := filepath.Abs(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if filepath.Base(abs) != ".tmp-m5-4" {
-		t.Fatalf("real probe temp root must be named .tmp-m5-4, got %s", abs)
+	if filepath.Base(abs) != ".tmp-m5-4-real" {
+		t.Fatalf("real probe temp root must be named .tmp-m5-4-real, got %s", abs)
 	}
 	if _, err := os.Stat(abs); err == nil {
 		t.Fatalf("refusing pre-existing temp root %s (remove it first)", abs)
@@ -54,8 +59,75 @@ func TestRealWindowsProbes_Gated(t *testing.T) {
 		t.Skipf("srt-win not present at %s: %v", srtWin, err)
 	}
 	runner := ExecCommandRunner{}
+	preRes, err := runner.Run(context.Background(), srtWin, []string{"status"}, "", nil)
+	if err != nil || preRes.ExitCode != 0 {
+		t.Fatalf("pre-run srt-win status failed: exit=%d err=%v", preRes.ExitCode, err)
+	}
+	var preStatus srtStatus
+	if err := json.Unmarshal([]byte(preRes.Stdout), &preStatus); err != nil {
+		t.Fatalf("parse pre-run status: %v", err)
+	}
+	sid := strings.TrimSpace(preStatus.User.MarkerUserSID)
+	if sid == "" {
+		sid = strings.TrimSpace(preStatus.User.User.SID)
+	}
+	if sid == "" {
+		t.Fatal("srt-win sandbox SID missing")
+	}
+
+	// Temporary in-process controlpipe server (unique pipe name, no service
+	// install, never port 3000) so controlplane.reachable exercises the real
+	// current-user dial path.
+	var nonce [8]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		t.Fatal(err)
+	}
+	pipeName := `\\.\pipe\pieqi-sandboxd-m54-` + hex.EncodeToString(nonce[:])
+	ctrlSrv, err := controlpipe.NewServer(controlpipe.Config{
+		PipeName: pipeName,
+		Security: controlpipe.SecurityConfig{SandboxSIDs: []string{sid}},
+		ServerProfile: contract.ServerProfile{
+			Versions: contract.VersionRange{Min: 1, Max: 2},
+			Features: []contract.FeatureFlag{contract.FeatureLoopbackNamedPipe},
+			Backend:  "doctor-real-probe",
+		},
+		MaxConnections:   4,
+		MaxFrameBytes:    64 * 1024,
+		HandshakeTimeout: 2 * time.Second,
+		ReadTimeout:      2 * time.Second,
+		WriteTimeout:     time.Second,
+		MaxRequestIDs:    64,
+	})
+	if err != nil {
+		t.Fatalf("controlpipe NewServer: %v", err)
+	}
+	if err := ctrlSrv.Start(); err != nil {
+		t.Fatalf("controlpipe Start: %v", err)
+	}
+	ctrlStopped := false
+	stopCtrl := func() {
+		if ctrlStopped {
+			return
+		}
+		ctrlStopped = true
+		if err := ctrlSrv.Stop(); err != nil {
+			t.Errorf("controlpipe Stop: %v", err)
+		}
+	}
+	defer stopCtrl()
+
+	// Local fs-helper protocol handshake harness: the test binary re-executes
+	// itself as a child speaking the framed fs-helper handshake response.
+	selfExe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	probes, err := RealWindowsProbes(RealProbeConfig{
 		SrtWinPath: srtWin, TempRoot: abs, HolderPID: os.Getpid(), Runner: runner,
+		FSHelperExe:          selfExe,
+		FSHelperArgs:         fsHelperHelperArgs("doctor-fs-helper-handshake"),
+		ControlPlanePipeName: pipeName,
+		ControlPlaneTimeout:  time.Second,
 	})
 	if err != nil {
 		t.Fatalf("RealWindowsProbes: %v", err)
@@ -78,7 +150,7 @@ func TestRealWindowsProbes_Gated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 	rep, err := d.EnsureFreshForStartup(ctx)
 	if err != nil {

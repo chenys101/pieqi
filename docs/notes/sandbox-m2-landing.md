@@ -248,7 +248,7 @@
 ## M5-4 健康 doctor 活探补充（2026-12-16）
 
 - 详见 `docs/notes/sandbox-m5-4-doctor.md`：新增 `sandboxd/doctor`（正反探针 `Probe` 接口/注册表、TTL/版本/clock-rollback fail-closed 缓存与启动前强制重验、M2-12 对齐的 `doctor_check` 结构化审计记录与 `tool_best_effort` 边界、敏感监听/端口配置告警、可选真实 Windows srt-win 探针适配器）。
-- 默认单测全部 fake/显式注入；真实 srt-win 正反探针仅通过 `PIEQI_M5_4_RUN_REAL_PROBE=1` 显式运行于本 worktree `.tmp-m5-4` 并以同一进程 PID 为 holder 完成清理（`persistent_grants.state=none`/`profile_grant.state=none`）。未改 `internal/` 生产代码，`sandbox.enabled` 仍默认 `false`；main 启动接线、M5-3 安装后活探、fs-helper/控制面/网络真实探针仍未接线。
+- 默认单测全部 fake/显式注入；真实 srt-win 正反探针仅通过 `PIEQI_M5_4_RUN_REAL_PROBE=1` 显式运行于本 worktree `.tmp-m5-4` 并以同一进程 PID 为 holder 完成清理（`persistent_grants.state=none`/`profile_grant.state=none`）。未改 `internal/` 生产代码，`sandbox.enabled` 仍默认 `false`；main 启动接线、M5-3 安装后活探仍未接线。2026-12-16 分支 `m5-4-real` 已补齐 `fshelper.reachable`/`controlplane.reachable`/`network.outbound_denied` 三项真实探针适配器（`RealWindowsProbes` 10 项，显式门 `.tmp-m5-4-real` 10/10 pass、清理 none、临时目录删除），详见 `docs/notes/sandbox-m5-4-real-probes.md`；生产 main 对 fs-helper 路径/控制面 pipe 的配置接线仍未完成（未配置 fail-closed）。
 
 ## M5-5 任务元数据版本记录补充（2026-12-16）
 

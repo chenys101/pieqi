@@ -79,6 +79,27 @@ type RealProbeConfig struct {
 	HostSecretPath string
 	Runner         CommandRunner
 	Timeout        time.Duration
+
+	// FSHelperExe/FSHelperArgs configure the fs-helper executable launched for
+	// a local protocol handshake (fshelper.reachable). FSHelperReachability
+	// overrides the default executable/process handshake when set.
+	FSHelperExe          string
+	FSHelperArgs         []string
+	FSHelperReachability func(ctx context.Context) error
+
+	// ControlPlanePipeName configures the local named pipe checked by
+	// controlplane.reachable. ControlPlaneDial overrides the default
+	// current-user controlpipe.Dial when set; ControlPlaneTimeout bounds the
+	// connect attempt (default 2s, capped at 5s).
+	ControlPlanePipeName string
+	ControlPlaneDial     func(ctx context.Context, pipeName string, timeout time.Duration) error
+	ControlPlaneTimeout  time.Duration
+
+	// NetworkConnectTimeoutMS and NetworkCurlMaxTimeSec bound each individual
+	// external probe attempt (defaults 5000ms / 5s). Targets themselves are
+	// fixed and small (single attempt each, no scanning/flooding).
+	NetworkConnectTimeoutMS int
+	NetworkCurlMaxTimeSec   int
 }
 
 type realState struct {
@@ -88,10 +109,12 @@ type realState struct {
 	sid    string
 }
 
-// RealWindowsProbes returns the real Windows srt-win live probe set. It does
-// not perform any I/O until a probe runs. Control-plane/fs-helper reachability
-// and best-effort outbound network probes are intentionally not synthesized
-// here (they require M5-3 installation / explicit G3-B1 evidence).
+// RealWindowsProbes returns the real Windows live probe set: the seven srt-win
+// probes plus fshelper.reachable (configured executable/process handshake),
+// controlplane.reachable (configured local pipe dial) and
+// network.outbound_denied (host baseline + sandbox attempt, tool_best_effort).
+// It does not perform any I/O until a probe runs. Unconfigured reachability
+// probes fail closed (never fake a pass).
 func RealWindowsProbes(cfg RealProbeConfig) ([]Probe, error) {
 	if cfg.Runner == nil {
 		cfg.Runner = ExecCommandRunner{}
@@ -119,8 +142,11 @@ func RealWindowsProbes(cfg RealProbeConfig) ([]Probe, error) {
 		ProbeACLWorkReadAllowed,
 		ProbeACLSecretReadDenied,
 		ProbeACLOutsideWriteDenied,
+		ProbeFSHelperReachable,
+		ProbeControlPlaneReachable,
 		ProbeHostSecretReadDenied,
 		ProbeManagementIsolation,
+		ProbeNetworkOutboundDenied,
 		ProbeEnvNoHostCredentials,
 	}
 	specMap := map[string]ProbeSpec{}
@@ -134,6 +160,10 @@ func RealWindowsProbes(cfg RealProbeConfig) ([]Probe, error) {
 			continue
 		}
 		spec.Timeout = cfg.Timeout
+		if name == ProbeNetworkOutboundDenied && spec.Timeout < 90*time.Second {
+			// Host control + loopback + bounded single-attempt external probes.
+			spec.Timeout = 90 * time.Second
+		}
 		n := name
 		probes = append(probes, NewFuncProbe(spec, func(ctx context.Context) Outcome {
 			return st.runNamed(ctx, n)
@@ -328,6 +358,12 @@ func (st *realState) runNamed(ctx context.Context, name string) Outcome {
 		return st.probeSecretReadDenied(ctx)
 	case ProbeACLOutsideWriteDenied:
 		return st.probeOutsideWriteDenied(ctx)
+	case ProbeFSHelperReachable:
+		return st.probeFSHelperReachable(ctx)
+	case ProbeControlPlaneReachable:
+		return st.probeControlPlaneReachable(ctx)
+	case ProbeNetworkOutboundDenied:
+		return st.probeNetworkOutboundDenied(ctx)
 	case ProbeHostSecretReadDenied:
 		return st.probeHostSecretReadDenied(ctx)
 	case ProbeManagementIsolation:

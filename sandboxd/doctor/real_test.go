@@ -90,7 +90,8 @@ func TestRealWindowsProbes_ConfigAndFakeBackend(t *testing.T) {
 	}
 	wantNames := []string{
 		ProbeBackendAvailable, ProbeACLWorkReadAllowed, ProbeACLSecretReadDenied,
-		ProbeACLOutsideWriteDenied, ProbeHostSecretReadDenied, ProbeManagementIsolation,
+		ProbeACLOutsideWriteDenied, ProbeFSHelperReachable, ProbeControlPlaneReachable,
+		ProbeHostSecretReadDenied, ProbeManagementIsolation, ProbeNetworkOutboundDenied,
 		ProbeEnvNoHostCredentials,
 	}
 	if len(probes) != len(wantNames) {
