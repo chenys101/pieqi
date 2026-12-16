@@ -47,7 +47,7 @@ sandboxd/doctor/
 
 - 按 `RealProbeConfig.ControlPlanePipeName` 或注入 `ControlPlaneDial func(ctx, pipeName, timeout) error` 尝试连接；未配置 → `fail` `controlplane_not_configured`；pipe 名非法 → `fail` `controlplane_invalid_config`；
 - 默认 `Dial` 使用 `controlpipe.Dial(pipeName, timeout)` 以**当前用户**连接本地命名管道，短超时（默认 2s，上限 5s，受 ctx deadline 收紧），连接成功后立即关闭，不发送管理面请求、不访问运行中服务/3000；
-- 连接失败 → `fail` `controlplane_unreachable`（错误脱敏限长）；超时/取消 → `controlplane_timeout`/`controlplane_canceled`；
+- 连接失败 → `fail` `controlplane_unreachable`（错误脱敏限长）；超时/取消 → `controlplane_timeout`/`controlplane_canceled`；`controlpipe.Dial` 超时错误包装 `context.DeadlineExceeded`，移除 pipe 后拨号耗尽超时确定性归类 `controlplane_timeout`（2026-12-16 稳定性修复，见 `docs/notes/sandbox-test-stability.md`；fail-closed 不变）；
 - 测试中启动同进程临时 `controlpipe.Server`（唯一随机 pipe 名、无服务安装）验证真实默认 Dial 可达，Stop 后再测为 fail-closed；也可使用注入 Dial fake。
 
 ## 2. 测试

@@ -44,6 +44,22 @@ func TestControlPlaneReachable_DefaultDialTempServer(t *testing.T) {
 	if err := srv.Start(); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
+	// Wait until the named pipe is actually connectable before invoking the
+	// probe (readiness poll, not a fixed sleep). Start() creates the pipe
+	// instance synchronously, but accepting is asynchronous and under load the
+	// first probe attempt should not race listener readiness.
+	readyDeadline := time.Now().Add(2 * time.Second)
+	for {
+		st, dialErr := controlpipe.Dial(pipeName, 200*time.Millisecond)
+		if dialErr == nil {
+			_ = st.Close()
+			break
+		}
+		if time.Now().After(readyDeadline) {
+			t.Fatalf("temp controlpipe never became dialable: %v", dialErr)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	stopped := false
 	stop := func() {
 		if stopped {
@@ -58,7 +74,8 @@ func TestControlPlaneReachable_DefaultDialTempServer(t *testing.T) {
 
 	root := t.TempDir()
 	probes := mkRealProbes(t, RealProbeConfig{
-		TempRoot: root, ControlPlanePipeName: pipeName, ControlPlaneTimeout: 500 * time.Millisecond,
+		// Generous budget: positive reachability must not depend on machine load.
+		TempRoot: root, ControlPlanePipeName: pipeName, ControlPlaneTimeout: 2 * time.Second,
 	})
 	out := findProbe(t, probes, ProbeControlPlaneReachable).Run(context.Background())
 	if out.Status != StatusPass {
@@ -70,7 +87,10 @@ func TestControlPlaneReachable_DefaultDialTempServer(t *testing.T) {
 		TempRoot: root, ControlPlanePipeName: pipeName, ControlPlaneTimeout: 150 * time.Millisecond,
 	})
 	out2 := findProbe(t, probes2, ProbeControlPlaneReachable).Run(context.Background())
-	if out2.Status != StatusFail || out2.ReasonCode != "controlplane_unreachable" {
+	// Removed pipe must fail closed. Dial now reports DeadlineExceeded on
+	// timeout, so both the probe timer and the dial result deterministically
+	// classify as controlplane_timeout (no race with controlplane_unreachable).
+	if out2.Status != StatusFail || out2.ReasonCode != "controlplane_timeout" {
 		t.Fatalf("removed pipe dial = %+v", out2)
 	}
 }

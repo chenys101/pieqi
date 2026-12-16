@@ -3,6 +3,7 @@
 package controlpipe
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -268,7 +269,7 @@ func Dial(pipeName string, timeout time.Duration) (Stream, error) {
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			return nil, fmt.Errorf("controlpipe: dial %s timed out: %w", pipeName, err)
+			return nil, fmt.Errorf("controlpipe: dial %s timed out (%v): %w", pipeName, err, context.DeadlineExceeded)
 		}
 		ms := uint32(remaining / time.Millisecond)
 		if ms < 1 {
@@ -276,7 +277,7 @@ func Dial(pipeName string, timeout time.Duration) (Stream, error) {
 		}
 		_, _, _ = procWaitNamedPipeW.Call(uintptr(unsafe.Pointer(name)), uintptr(ms))
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("controlpipe: dial %s timed out: %w", pipeName, err)
+			return nil, fmt.Errorf("controlpipe: dial %s timed out (%v): %w", pipeName, err, context.DeadlineExceeded)
 		}
 	}
 }

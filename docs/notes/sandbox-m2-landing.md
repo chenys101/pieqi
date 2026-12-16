@@ -318,3 +318,8 @@
 
 - 详见 `docs/notes/sandbox-m5-6-daemon-host.md`：新增 `sandboxd/daemon` 前台 daemon 宿主（`Config`/`New`/`Start`/`Run`/`Stop`，结构化脱敏错误）与 `sandboxd/cmd/sandboxd run` 前台本地控制管道子命令；复用 `lifecycle` 显式同意/状态机/单实例锁/原子状态存储/陈旧 PID 与陈旧锁恢复，复用 `controlpipe` DACL（显式拒绝沙箱 SID）+ 对端令牌校验 + selftest 严格约束/脱敏/大小上限，接线 `doctor.Doctor` + `doctoradapter` 注入 provider（默认 nil → `selftest_unavailable`；真实探针仅显式 `RealProbeConfig` 注入，默认不跑；CLI 不暴露真实探针），通过 ctx/Stop 优雅关闭并取消在途 selftest/连接。
 - 仅代码/临时状态目录/唯一临时 pipe 的本地测试（Windows 真实命名管道 + 非 Windows 交叉编译/纯测试）；**不安装/卸载/启动/停止系统服务或常驻进程，不写注册表/启动项/计划任务/服务，不提权**；未改 `internal/`、`sandbox.enabled` 默认仍 `false`；M5-3 安装器/提权自启/服务托管、真实 srt-win/fs-helper/doctor 真实探针运行、多用户命名空间仍为未决。
+
+## 测试稳定性修复补充（2026-12-16）
+
+- 详见 `docs/notes/sandbox-test-stability.md`：修复两处并行/全套负载下的 flaky——（1）`sandboxd/doctor` `TestControlPlaneReachable_DefaultDialTempServer`：临时 server 启动后增加就绪轮询、正向探针超时放宽到 2s，`controlpipe.Dial` 超时错误包装 `context.DeadlineExceeded` 使移除 pipe 后确定性归类 `controlplane_timeout`（fail-closed 不变）；（2）`internal/core` `TestResolveRestartHandoff_WaitsForLateJournal`：`readRestartJournal` 对 Windows 瞬时共享占用做有限重试而非误判损坏并删除交接单，等待窗口内遇瞬时占用继续重试，测试不再忽略写入错误并将窗口放宽到 3s。
+- 验证：doctor 目标 `-count=200`、doctor `-count=20`、`sandboxd/... -count=1`、controlpipe `-count=20`、core 目标 `-count=100`、core 重启相关 `-count=10` 与 `internal/core -count=1` 全绿；仅本地 commit，不 push/tag；`sandbox.enabled` 默认仍 `false`。
