@@ -11,7 +11,7 @@
 `internal/` 生产代码未改动；全部新代码位于独立 module `sandboxd/installer`，仅依赖 `sandboxd/lifecycle` 与 `sandboxd/version`（不 import `pieqi/internal`）。
 
 - `errors.go`：结构化错误 `CodedError{Kind, Code, Path, Reason, Cause}`（`errors.Is` 兼容）；签名/哈希/发布者错误有稳定 code：`no_signature`、`invalid_signature`、`publisher_mismatch`、`hash_mismatch`；版本/生命周期错误直接别名 `lifecycle` 哨兵（降级、跨 major、契约不兼容、drain 超时、同意门等）。
-- `signature.go`：`AuthenticodeVerifier` 接口；`FakeAuthenticodeVerifier`（测试/演练，记录调用路径）；`RealAuthenticodeVerifier` 为**禁用占位**，返回 `ErrAuthenticodeUnavailable`，注释明确生产实现需 Windows `WinVerifyTrust`（`wintrust.dll`、`WINTRUST_ACTION_GENERIC_VERIFY_V2`）+ 证书链/发布者 pin/过期/撤销，本票不调用。
+- `signature.go` / `authenticode_windows.go` / `authenticode_other.go`：`AuthenticodeVerifier` 接口；`FakeAuthenticodeVerifier`（测试/演练，记录调用路径）；`RealAuthenticodeVerifier` 已升级为 Windows 原生只读 `WinVerifyTrust`（`wintrust.dll` 的 `WINTRUST_ACTION_GENERIC_VERIFY_V2`，非 Windows 保持 fail-closed stub），实现/离线撤销策略/映射/测试见 `docs/notes/sandbox-m5-3-authenticode.md`；接口、fake 与 `VerifySignature`/`VerifyBundle` 策略调用链不变。
 - `bundle.go`：离线 bundle manifest（`schema_version=1`、`version`、`contract_version`、`publisher`、`entry_point`、`files[{path,size,sha256}]`）；`VerifyBundle` 读 bundle 目录（测试仅 temp 目录）、校验相对路径/无遍历/无重复/文件大小与 SHA-256、对 entry point 调 verifier、校验 manifest publisher 与 signer publisher 同时命中 pin。
 - `os_adapter.go` / `fake_os.go`：所有 OS 特权操作抽象为 `OSAdapter`（文件系统、ACL、SID、进程、服务、注册表、计划任务、secret holders）；`DisabledOSAdapter` 全部返回 `ErrSystemMutationDisabled`，绝不调用 `sc/reg/schtasks/icacls`；`FakeOSAdapter` 纯内存并记录 `Call{Op,Target}` 序列，支持失败注入与 seed，用于全部单测。
 - `layout.go`：per-user 布局 `installRoot/versions/<version>/...` + `installer-state.json`；ACL 计划为当前用户 allow 全控、sandbox 账户 SID deny 全部权限（目录继承、文件不继承），通过 `OSAdapter.ApplyACL` 物化。
@@ -23,7 +23,7 @@
 
 ## 2. 签名前置（M5-0A 证书阻塞）与 fail-closed 矩阵
 
-**M5-0A 证书/发布流程是外部阻塞项**：本票不采购证书、不产真实签名、不调用 `WinVerifyTrust`。`RealAuthenticodeVerifier` 明确返回 `ErrAuthenticodeUnavailable`；真实 Authenticode/WinVerifyTrust（含证书链、过期、撤销、发布者/缩略图 pin）待 M5-0A 证书与发布流水线落地后接入。当前测试/dry-run 使用 `FakeAuthenticodeVerifier` 与只读 `Get-AuthenticodeSignature` 预检。
+**M5-0A 证书/发布流程仍是外部阻塞项**：本票不采购证书、不产真实签名。`RealAuthenticodeVerifier` 现为真实只读 Windows `WinVerifyTrust` 实现（离线 cache-only 吊销策略、证书链/过期/撤销/发布者 subject/SHA-1 缩略图提取，非 Windows stub fail-closed）；真实 M5-0A 证书签名正例、真实 subject/thumbprint pin 与发布流水线待 M5-0A 落地后验证（见 `docs/notes/sandbox-m5-3-authenticode.md`）。fake/engine/bundle 测试仍使用 `FakeAuthenticodeVerifier`。
 
 `VerifySignature` / `VerifyBundle` 全部 fail-closed：
 
@@ -186,7 +186,7 @@ $ cd sandboxd && go vet ./...
 
 ## 8. 未决 / 后续票
 
-- **真实 Authenticode/WinVerifyTrust**：阻塞于 M5-0A 证书采购与签名/发布流水线；当前 `RealAuthenticodeVerifier` 为 fail-closed 占位，`FakeAuthenticodeVerifier` 与脚本只读签名预检仅覆盖接口与策略测试。
+- **M5-0A 真实证书签名正例/发布流水线**：`RealAuthenticodeVerifier` 只读 WinVerifyTrust 已实现并测试（未签/非 PE/截断/缺失/系统内嵌签名 PE 只读正例/错误发布者 pin 拒绝），但无自产真实 certificated 签名 payload 可验；待 M5-0A 证书采购与签名/发布流水线落地（详见 `docs/notes/sandbox-m5-3-authenticode.md`）。
 - **真实提权安装演练**：需 M5-0A + M5-3 真实提权 installer + M5-2a/2b 控制面/真实自启/进程控制 + M5-6 用户 UAC 在场；本票不执行 `install/upgrade/rollback/repair/uninstall` 真实操作，真实自启 provider/进程控制仍为禁用占位。
 - **真实 OSAdapter**：真实 ACL/SID 物化（icacls/Windows API/账户清理）、服务/注册表/计划任务适配未实现（v1 设计本身不设 LocalSystem 守护）；当前只有 fake 与禁用占位，需在真实安装器票中实现并复核 M5-0A 签名与 UAC 流程。
 - **真实 doctor 活探/安装后接线**：安装/回滚/repair 后的 live doctor 正反探针与 `fshelper.reachable`/`controlplane.reachable`/`network.outbound_denied` 真实适配仍未接线（沿用 M5-4/M5-6 未决）；本票 dry-run 仅打印计划，不伪造健康。

@@ -43,19 +43,6 @@ type AuthenticodeVerifier interface {
 	Verify(ctx context.Context, path string) (SignatureInfo, error)
 }
 
-// RealAuthenticodeVerifier is a fail-closed placeholder for the production
-// Windows verifier. The real implementation must call WinVerifyTrust
-// (wintrust.dll, WINTRUST_ACTION_GENERIC_VERIFY_V2) and validate the signer
-// certificate chain, publisher pin, expiry and revocation. M5-0A certificate
-// procurement/release pipeline is a blocking prerequisite; this ticket
-// intentionally does not call WinVerifyTrust or verify any real signature.
-type RealAuthenticodeVerifier struct{}
-
-func (RealAuthenticodeVerifier) Verify(ctx context.Context, path string) (SignatureInfo, error) {
-	return SignatureInfo{}, coded(ErrAuthenticodeUnavailable, "authenticode_unavailable", path,
-		"real WinVerifyTrust verification requires M5-0A certificate and Windows release wiring", nil)
-}
-
 // FakeAuthenticodeVerifier is an in-memory verifier for tests/dry-runs.
 type FakeAuthenticodeVerifier struct {
 	mu      sync.Mutex

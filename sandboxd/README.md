@@ -7,7 +7,7 @@
   - `lifecycle/`：M5-2a 每用户后台进程生命周期（状态机、显式同意门、登录自启抽象、单实例锁、原子状态存储、版本兼容与升级/回滚/卸载/repair）；仅可测骨架与 fake/内存/临时文件 provider，**不执行真实系统修改**。
   - `cmd/sandboxd/`：M5-1 最小入口骨架（仅 `-version` / `-capabilities` 查询占位；不常驻、不监听、不建管道、不安装）。
   - `controlpipe/`：M5-2b 命名管道控制面原型（每用户/session 唯一管道、DACL 显式拒绝沙箱 SID、对端令牌校验、服务端帧/超时/去重/并发约束、hello/LeasePlan revision/validate_write 与 `contract` 集成；不安装服务、不实现 M5-2a/M5-3）。Windows 为真实本地命名管道，非 Windows 为 stub。
-  - `installer/`：M5-3 安装器前置（离线 bundle manifest/SHA-256 校验、`AuthenticodeVerifier` 接口/fake/真实 WinVerifyTrust 占位、发布者 pin/证书链/过期/撤销/降级 fail-closed、安装/升级 drain 超时 abort/显式回滚/repair/卸载幂等、ACL 计划、ACL-SID reaper、脱敏审计；`OSAdapter`/`ElevationChecker` 全程 fake/禁用占位，**不执行真实提权或系统修改**）。
+  - `installer/`：M5-3 安装器前置（离线 bundle manifest/SHA-256 校验、`AuthenticodeVerifier` 接口/fake/真实只读 WinVerifyTrust（Windows 原生，非 Windows fail-closed stub）、发布者 pin/证书链/过期/撤销/降级 fail-closed、安装/升级 drain 超时 abort/显式回滚/repair/卸载幂等、ACL 计划、ACL-SID reaper、脱敏审计；`OSAdapter`/`ElevationChecker` 全程 fake/禁用占位，**不执行真实提权或系统修改**）。
   - `doctor/`：M5-4 健康 doctor 活探（`Probe` 接口/注册表 + 正反探针模型、TTL/版本/fingerprint 缓存与启动前 `EnsureFreshForStartup` 强制重验、坏缓存/时钟回拨 fail-closed、带 `checked_at`/doctor/contract/backend 版本与样本摘要的 M2-12 对齐审计记录、敏感端口/监听地址配置告警、可选真实 Windows srt-win 探针适配器）。不安装、不监听 sockets、不扫描外网、不伪造 OS 证据（ACL/网络拒绝统一 `tool_best_effort`）。
 - 与主仓关系：主仓根 module `pieqi` 通过 `replace github.com/chenys101/pieqi/sandboxd => ./sandboxd` 消费本地 module；当前生产代码尚未 import 该契约（M5-2b 接线时再引入）。
 - 版本 tag：`sandboxd/vX.Y.Z`（独立于主仓 tag；本票不打 tag、不 push）。
@@ -17,4 +17,4 @@
 cd sandboxd && go test ./... -count=1
 ```
 
-- 范围：M5-1 只落地 module 骨架 + 版本化契约/能力协商/LeasePlan revision 握手；M5-2a 落地 `lifecycle/` 状态机与可测骨架（不安装真实组件）；M5-2b 增加 `controlpipe/` 控制面原型（见 `docs/notes/sandbox-m5-2b-control-pipe.md`）；M5-3 增加 `installer/` 核心模型与 dry-run（见 `docs/notes/sandbox-m5-3-installer.md`；真实提权/Authenticode 仍待 M5-0A 与后续票）。M5-4 增加 `doctor/`（见 `docs/notes/sandbox-m5-4-doctor.md`；真实 srt-win 探针需显式 `PIEQI_M5_4_RUN_REAL_PROBE=1`，默认单测不调用）。详见 `docs/notes/sandbox-m5-1-module.md`、`docs/notes/sandbox-m5-2a-lifecycle.md`、`docs/notes/sandbox-m5-2b-control-pipe.md`、`docs/notes/sandbox-m5-4-doctor.md`。
+- 范围：M5-1 只落地 module 骨架 + 版本化契约/能力协商/LeasePlan revision 握手；M5-2a 落地 `lifecycle/` 状态机与可测骨架（不安装真实组件）；M5-2b 增加 `controlpipe/` 控制面原型（见 `docs/notes/sandbox-m5-2b-control-pipe.md`）；M5-3 增加 `installer/` 核心模型与 dry-run（见 `docs/notes/sandbox-m5-3-installer.md`；真实只读 WinVerifyTrust 见 `docs/notes/sandbox-m5-3-authenticode.md`，M5-0A 真实证书签名正例与真实提权仍待后续票）。M5-4 增加 `doctor/`（见 `docs/notes/sandbox-m5-4-doctor.md`；真实 srt-win 探针需显式 `PIEQI_M5_4_RUN_REAL_PROBE=1`，默认单测不调用）。详见 `docs/notes/sandbox-m5-1-module.md`、`docs/notes/sandbox-m5-2a-lifecycle.md`、`docs/notes/sandbox-m5-2b-control-pipe.md`、`docs/notes/sandbox-m5-4-doctor.md`。

@@ -3,6 +3,7 @@ package installer
 import (
 	"context"
 	"errors"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -73,8 +74,13 @@ func TestVerifySignatureValidAndVerifierErrors(t *testing.T) {
 		t.Fatalf("verifier error = %v, want ErrInvalidSignature", err)
 	}
 	real := RealAuthenticodeVerifier{}
-	if _, err := real.Verify(ctx, "sandboxd.exe"); !errors.Is(err, ErrAuthenticodeUnavailable) {
-		t.Fatalf("real verifier err = %v, want ErrAuthenticodeUnavailable", err)
+	_, realErr := real.Verify(ctx, "sandboxd.exe")
+	if runtime.GOOS == "windows" {
+		if !errors.Is(realErr, ErrInvalidSignature) {
+			t.Fatalf("real verifier missing file err = %v, want ErrInvalidSignature", realErr)
+		}
+	} else if !errors.Is(realErr, ErrAuthenticodeUnavailable) {
+		t.Fatalf("real verifier err = %v, want ErrAuthenticodeUnavailable", realErr)
 	}
 }
 
