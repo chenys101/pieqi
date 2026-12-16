@@ -277,6 +277,12 @@
 - 详见 `docs/notes/sandbox-m5-6-auto-lease.md`：沙箱任务/新 Attempt 启动路径在 worktree 就绪后自动按 task/Attempt/worktree 写入范围/显式 secret deny 策略生成 LeasePlan，严格按「secret deny（含硬链接 fail-closed）→ allow ACL/lease → provider/fs-helper/agent」顺序物化；`sandbox_leases` 以单 revision 原子持久化（`GrantPlan` + `ContractPlan`/`PlanDigest` 对齐 M5-1/M5-2b），失败不推进 revision 并回滚部分资源；终态回收/Attempt+1 新租约/重启对账沿用 M4-2 与 prod-wiring 接线。
 - 缺 provider/backend/secret policy fail-closed（结构化错误，无 agent/卡/hook settings/lease）；`sandbox.enabled` 默认仍 `false`，非沙箱行为不变；真实 srt-win/daemon/安装器/生产 secret 策略来源仍未接线（见该文未决）。
 
+## M5-6 secret-policy 生产来源接线补充（2026-12-16）
+
+- 详见 `docs/notes/sandbox-m5-6-secret-deny-policy.md`：`sandbox.secret_deny` 显式配置（路径/deny_read/deny_write/reason，G3-C 同风格规范化告警忽略）+ `config.DefaultSandboxSecretDenySpecs(dataRoot)` 宿主私有基线（`secrets`/`feishu_binding.json`/`lark_credentials.json`/`cloudflared_token`/`config.yaml` 及配置凭据文件路径，始终合并不可去掉）；`core.BuildSandboxSecretDenyPolicy` 缺失/空/非法/相对路径 fail-closed（`sandbox_secret_policy_unconfigured`/`sandbox_secret_policy_invalid`），路径/硬链接错误脱敏不含明文。
+- `cmd/pieqi` 在 `sandbox.enabled=true` 启动装配时构建并注入 `SecretDenyPolicy` 到 `AssembleSandboxRuntime`/`MaterializeTaskLease`/`PlanLeaseForTask`，严格「secret deny（含硬链接 fail-closed）→ allow ACL/lease → 持久化 revision」；失败不启动 agent/不写 hook settings/不推进 revision；`enabled=false` 不调用构建器、不读路径、无副作用。
+- 回归测试：`internal/config`、`internal/core/sandbox_secret_policy_test.go`、`cmd/pieqi/sandbox_wiring_test.go`（临时目录/临时 `PIEQI_HOME`/fake 后端，不跑真实 srt-win/MCP/安装器）；真实 `~/.pieqi`/srt-win/sandboxd/安装器/M5-6 演练仍未决。
+
 ## M3-7 总门禁状态汇总补充（2026-12-16）
 
 - 详见 `docs/notes/sandbox-m3-7-gate-status.md`：汇总 A1/G3-B/G3-C/G4–G13 与 M4/M5 支撑票的门禁状态、残余风险、阻塞项优先级、G3-C 授权前置检查清单与证据索引。

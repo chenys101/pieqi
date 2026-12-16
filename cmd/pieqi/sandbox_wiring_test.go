@@ -8,6 +8,8 @@ import (
 
 	"pieqi/internal/config"
 	"pieqi/internal/core"
+	"pieqi/internal/model"
+	"pieqi/internal/sandbox"
 
 	"github.com/chenys101/pieqi/sandboxd/doctor"
 	"go.uber.org/zap"
@@ -59,5 +61,80 @@ func TestAssembleSandboxRuntimeForServer_MissingSIDFailClosed(t *testing.T) {
 	}
 	if core.SandboxWiringErrorCode(err) != core.SandboxWiringCodeACLBackendUnavailable {
 		t.Fatalf("err=%v code=%q", err, core.SandboxWiringErrorCode(err))
+	}
+}
+
+func TestAssembleSandboxRuntimeForServer_MissingSecretDenyConfigUnconfigured(t *testing.T) {
+	t.Setenv("PIEQI_SANDBOX_USER_SID", "S-1-5-21-1-2-3-1001")
+	t.Setenv("PIEQI_SANDBOX_SRTWIN_PATH", filepath.Join(t.TempDir(), "srt-win-not-executed.exe"))
+	dataRoot := t.TempDir()
+	store, err := core.NewTaskStore(filepath.Join(dataRoot, "tasks"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	cfg := &config.Config{}
+	cfg.Sandbox.Enabled = true
+	rt, err := assembleSandboxRuntimeForServer(context.Background(), cfg, dataRoot, zap.NewNop(), store, os.Args[0])
+	if rt != nil || err == nil {
+		t.Fatalf("missing secret_deny must fail closed: rt=%v err=%v", rt, err)
+	}
+	if code := core.SandboxWiringErrorCode(err); code != core.SandboxWiringCodeSecretPolicyUnconfigured {
+		t.Fatalf("code=%q want %s (err=%v)", code, core.SandboxWiringCodeSecretPolicyUnconfigured, err)
+	}
+	if _, err := os.Stat(filepath.Join(dataRoot, "sandbox")); !os.IsNotExist(err) {
+		t.Fatalf("failed policy wiring created sandbox dir: %v", err)
+	}
+}
+
+func TestAssembleSandboxRuntimeForServer_DisabledIgnoresSecretDenyConfig(t *testing.T) {
+	dataRoot := t.TempDir()
+	cfg := &config.Config{}
+	cfg.Sandbox.Enabled = false
+	cfg.Sandbox.SecretDeny = []config.SandboxSecretDenySpec{
+		{Path: "relative/invalid-secret-path", DenyRead: true, DenyWrite: true},
+	}
+	rt, err := assembleSandboxRuntimeForServer(context.Background(), cfg, dataRoot, zap.NewNop(), nil, os.Args[0])
+	if err != nil || rt != nil {
+		t.Fatalf("disabled sandbox must ignore secret_deny config and return nil,nil: rt=%v err=%v", rt, err)
+	}
+	if _, err := os.Stat(filepath.Join(dataRoot, "sandbox")); !os.IsNotExist(err) {
+		t.Fatalf("disabled sandbox created sandbox dir: %v", err)
+	}
+}
+
+func TestAssembleSandboxRuntimeForServer_BuildsSecretPolicyFromConfig(t *testing.T) {
+	t.Setenv("PIEQI_SANDBOX_USER_SID", "S-1-5-21-1-2-3-1001")
+	t.Setenv("PIEQI_SANDBOX_SRTWIN_PATH", filepath.Join(t.TempDir(), "srt-win-not-executed.exe"))
+	dataRoot := t.TempDir()
+	store, err := core.NewTaskStore(filepath.Join(dataRoot, "tasks"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	cfg := &config.Config{}
+	cfg.Sandbox.Enabled = true
+	cfg.Sandbox.SecretDeny = []config.SandboxSecretDenySpec{
+		{Path: filepath.Join(t.TempDir(), "vault"), DenyRead: true, DenyWrite: true, Reason: "configured"},
+	}
+	orig := sandboxSecretPolicyBuilder
+	t.Cleanup(func() { sandboxSecretPolicyBuilder = orig })
+	called := false
+	sandboxSecretPolicyBuilder = func(c *config.Config, dr string) (func(*model.Task) ([]sandbox.DenySpec, error), error) {
+		called = true
+		if c != cfg || dr != dataRoot {
+			t.Errorf("builder args = %v/%q, want cfg/%q", c == cfg, dr, dataRoot)
+		}
+		return nil, &core.SandboxWiringError{Code: "test_policy_builder_stop", Detail: "stop before core assembly"}
+	}
+	rt, err := assembleSandboxRuntimeForServer(context.Background(), cfg, dataRoot, zap.NewNop(), store, os.Args[0])
+	if !called {
+		t.Fatal("production wiring did not invoke secret policy builder")
+	}
+	if rt != nil || core.SandboxWiringErrorCode(err) != "test_policy_builder_stop" {
+		t.Fatalf("builder error not propagated fail-closed: rt=%v err=%v", rt, err)
+	}
+	if _, err := os.Stat(filepath.Join(dataRoot, "sandbox")); !os.IsNotExist(err) {
+		t.Fatalf("policy builder failure still created sandbox dir: %v", err)
 	}
 }

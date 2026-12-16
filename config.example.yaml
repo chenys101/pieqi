@@ -152,6 +152,18 @@ sandbox:
   # M2-10：显式只读 MCP 工具白名单（默认空 = 无；必须含 server+tool，如 mcp__server__tool；
   # 未知 MCP 工具一律 L2 人工审批；沙箱模式 http/sse MCP 一律禁用，仅允许 stdio）
   mcp_readonly_tools: []
+  # M5-6 secret-policy：显式秘密 deny-read/deny-write 路径清单（仅路径，禁止写入凭据内容）。
+  # enabled=true 时必填；缺失/为空会在启动装配 fail-closed（sandbox_secret_policy_unconfigured）。
+  # 宿主私有基线（<dataRoot>/secrets、feishu_binding.json、lark_credentials.json、
+  # cloudflared_token、config.yaml 及已配置的凭据文件路径）始终与下列条目合并，不可被去掉。
+  # 每条 path 必须是当前平台绝对路径；deny_read / deny_write 省略时默认均为 true。
+  # 解析（给定路径 + junction/symlink 真实目标双登记、硬链接 fail-closed）由
+  # sandbox.SecretPolicy.ResolveTargets 在任务 LeasePlan 生成阶段执行。
+  # secret_deny:
+  #   - path: "C:/Users/<you>/.pieqi/secrets"
+  #     deny_read: true
+  #     deny_write: true
+  #     reason: host_private
 
 # ── 周期补拉（R3 调度自愈）──────────────────────────────────────────────────
 # 依赖已齐、却长期停在 planned 的“饥饿票”由它自动拉起：

@@ -569,12 +569,12 @@ func wrapLeasePlanError(err error) error {
 		return nil
 	}
 	if code := sandbox.LeasePlanErrorCode(err); code != "" {
-		return &SandboxWiringError{Code: code, Detail: "generate sandbox lease plan failed", Err: err}
+		return &SandboxWiringError{Code: code, Detail: "generate sandbox lease plan failed", Err: redactSandboxPolicyError(err)}
 	}
 	if code := sandbox.ReasonCode(err); code != "" {
-		return &SandboxWiringError{Code: SandboxWiringCodeLeasePlanFailed, Detail: "generate sandbox lease plan failed [" + code + "]", Err: err}
+		return &SandboxWiringError{Code: SandboxWiringCodeLeasePlanFailed, Detail: "generate sandbox lease plan failed [" + code + "]", Err: redactSandboxPolicyError(err)}
 	}
-	return &SandboxWiringError{Code: SandboxWiringCodeLeasePlanFailed, Detail: "generate sandbox lease plan failed", Err: err}
+	return &SandboxWiringError{Code: SandboxWiringCodeLeasePlanFailed, Detail: "generate sandbox lease plan failed", Err: redactSandboxPolicyError(err)}
 }
 
 func (rt *SandboxRuntime) leasePlanPolicy(specs []sandbox.DenySpec) sandbox.LeasePlanPolicy {
@@ -639,7 +639,7 @@ func (rt *SandboxRuntime) MaterializeTaskLease(ctx context.Context, task *model.
 	}
 	specs, err := policy(task)
 	if err != nil {
-		return &SandboxWiringError{Code: SandboxWiringCodeSecretPolicyFailed, Detail: "resolve sandbox secret deny policy failed", Err: err}
+		return &SandboxWiringError{Code: SandboxWiringCodeSecretPolicyFailed, Detail: "resolve sandbox secret deny policy failed", Err: redactSandboxPolicyError(err)}
 	}
 	attempt := task.EffectiveAttempt()
 	secretsMap := map[string][]sandbox.DenySpec{}
@@ -648,7 +648,7 @@ func (rt *SandboxRuntime) MaterializeTaskLease(ctx context.Context, task *model.
 	}
 	if existing, perr := rt.PlanForTask(task); perr == nil {
 		if _, aerr := apply.ApplyPlanWithSecrets(existing, secretsMap); aerr != nil {
-			return &SandboxWiringError{Code: SandboxWiringCodeLeaseMaterialize, Detail: "materialize existing sandbox lease plan failed", Err: aerr}
+			return &SandboxWiringError{Code: SandboxWiringCodeLeaseMaterialize, Detail: "materialize existing sandbox lease plan failed", Err: redactSandboxPolicyError(aerr)}
 		}
 		return nil
 	} else if SandboxWiringErrorCode(perr) != SandboxWiringCodeLeaseMissing {
@@ -659,7 +659,7 @@ func (rt *SandboxRuntime) MaterializeTaskLease(ctx context.Context, task *model.
 		return wrapLeasePlanError(gerr)
 	}
 	if _, merr := apply.MaterializePlanWithSecrets(plan, secretsMap); merr != nil {
-		return &SandboxWiringError{Code: SandboxWiringCodeLeaseMaterialize, Detail: "materialize sandbox lease plan failed", Err: merr}
+		return &SandboxWiringError{Code: SandboxWiringCodeLeaseMaterialize, Detail: "materialize sandbox lease plan failed", Err: redactSandboxPolicyError(merr)}
 	}
 	return nil
 }

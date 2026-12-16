@@ -58,6 +58,9 @@ func productionSandboxACLBackend() (sandbox.ACLBackend, error) {
 	return sandbox.NewSrtWinACLBackend(binary, strconv.Itoa(os.Getpid()), sid, nil), nil
 }
 
+// sandboxSecretPolicyBuilder 可注入（测试可替换）；生产默认为配置驱动构建器。
+var sandboxSecretPolicyBuilder = core.BuildSandboxSecretDenyPolicy
+
 // assembleSandboxRuntimeForServer 是 main 的生产装配入口；enabled=false 时直接返回 (nil, nil)。
 func assembleSandboxRuntimeForServer(ctx context.Context, cfg *config.Config, dataRoot string, logger *zap.Logger, store *core.TaskStore, execPath string) (*core.SandboxRuntime, error) {
 	if cfg == nil || !cfg.Sandbox.Enabled {
@@ -70,18 +73,25 @@ func assembleSandboxRuntimeForServer(ctx context.Context, cfg *config.Config, da
 	if err != nil {
 		return nil, &core.SandboxWiringError{Code: core.SandboxWiringCodeACLBackendUnavailable, Detail: err.Error()}
 	}
+	// M5-6 secret-policy：enabled=true 时必须从生产配置构造显式秘密 deny 策略并注入；
+	// 配置缺失/空/非法返回结构化错误（fail-closed，不进入后续审计/doctor/租约装配）。
+	secretPolicy, err := sandboxSecretPolicyBuilder(cfg, dataRoot)
+	if err != nil {
+		return nil, err
+	}
 	return core.AssembleSandboxRuntime(ctx, core.SandboxWiringOptions{
-		Enabled:         true,
-		DataRoot:        dataRoot,
-		Logger:          logger,
-		LeaseRepo:       store.SandboxLeaseRepo(),
-		ActiveAttempts:  core.ActiveSandboxAttempts(store),
-		AuditDir:        filepath.Join(dataRoot, "sandbox", "audit"),
-		ACLBackend:      backend,
-		DoctorListeners: sandboxDoctorPortConfig(cfg),
-		HelperExe:       execPath,
-		HelperArgs:      []string{"fs-helper"},
-		HostEnv:         os.Environ(),
-		Now:             time.Now,
+		Enabled:          true,
+		DataRoot:         dataRoot,
+		Logger:           logger,
+		LeaseRepo:        store.SandboxLeaseRepo(),
+		ActiveAttempts:   core.ActiveSandboxAttempts(store),
+		AuditDir:         filepath.Join(dataRoot, "sandbox", "audit"),
+		ACLBackend:       backend,
+		DoctorListeners:  sandboxDoctorPortConfig(cfg),
+		HelperExe:        execPath,
+		HelperArgs:       []string{"fs-helper"},
+		HostEnv:          os.Environ(),
+		Now:              time.Now,
+		SecretDenyPolicy: secretPolicy,
 	})
 }

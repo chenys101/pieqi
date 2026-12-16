@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -142,6 +143,70 @@ type SandboxConfig struct {
 	// MCPReadonlyTools 显式只读 MCP 工具白名单（M2-10；默认空 = 无只读 MCP 工具，
 	// 未知 MCP 工具一律 L2 人工）。条目必须显式含 server+tool（如 mcp__server__tool）。
 	MCPReadonlyTools []string `mapstructure:"mcp_readonly_tools"`
+	// SecretDeny 显式秘密 deny-read/deny-write 路径规格（M5-6 secret-policy 接线）。
+	// 默认空 = 生产装配 fail-closed（sandbox_secret_policy_unconfigured）；不静默使用空策略。
+	// 每条必须给出绝对路径；deny_read/deny_write 省略时默认均为 true。
+	SecretDeny []SandboxSecretDenySpec `mapstructure:"secret_deny"`
+}
+
+// SandboxSecretDenySpec 一条显式秘密拒绝路径（与 internal/sandbox.DenySpec 对齐）。
+// 路径只表达"宿主私有位置"，禁止写入凭据明文；解析/规范化/双路径/硬链接由
+// sandbox.SecretPolicy.ResolveTargets 在任务 LeasePlan 规划阶段执行。
+type SandboxSecretDenySpec struct {
+	Path      string `mapstructure:"path"`
+	DenyRead  bool   `mapstructure:"deny_read"`
+	DenyWrite bool   `mapstructure:"deny_write"`
+	Reason    string `mapstructure:"reason"`
+}
+
+// DefaultSandboxSecretDenySpecs 返回默认的宿主私有秘密路径基线（绑定 dataRoot）。
+// 该基线始终与显式 sandbox.secret_deny 合并（显式只可追加，不能去掉基线保护），
+// 覆盖宿主主凭据/IM 凭据/隧道 token 等宿主私有文件；只产出路径规格，不读取文件内容。
+func DefaultSandboxSecretDenySpecs(dataRoot string, extraPaths ...string) []SandboxSecretDenySpec {
+	root := strings.TrimSpace(dataRoot)
+	if root == "" {
+		return nil
+	}
+	if abs, err := filepath.Abs(root); err == nil {
+		root = abs
+	}
+	root = filepath.Clean(root)
+	paths := []string{
+		filepath.Join(root, "secrets"),
+		filepath.Join(root, "feishu_binding.json"),
+		filepath.Join(root, "lark_credentials.json"),
+		filepath.Join(root, "cloudflared_token"),
+		filepath.Join(root, "config.yaml"),
+	}
+	for _, p := range extraPaths {
+		if strings.TrimSpace(p) != "" {
+			paths = append(paths, p)
+		}
+	}
+	seen := make(map[string]struct{}, len(paths))
+	out := make([]SandboxSecretDenySpec, 0, len(paths))
+	for _, raw := range paths {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		p = filepath.Clean(p)
+		key := p
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(p)
+		}
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, SandboxSecretDenySpec{
+			Path: p, DenyRead: true, DenyWrite: true, Reason: "host_private",
+		})
+	}
+	return out
 }
 
 // SandboxPathSpec 单条路径发现规格（M2-1）。
@@ -393,6 +458,118 @@ type RateLimitConfig struct {
 	BlacklistDuration time.Duration `mapstructure:"blacklist_duration"`   // 默认 10m
 }
 
+// normalizeSandboxSecretDenyConfig 规范化 sandbox.secret_deny 列表（M5-6 secret-policy 接线）：
+//   - 必须是映射列表；类型错误告警并忽略（空列表 => 装配期 unconfigured fail-closed）；
+//   - 未知字段告警忽略；path 必须是非空字符串（相对路径/盘符相对形式保留到装配期校验拒绝）；
+//   - deny_read / deny_write 省略时默认 true（安全口径），显式布尔字符串按 ParseBool 解析；
+//   - 非法类型告警并按安全默认 true 保留（至少不会静默把拒绝降为 false）；两者都显式为 false 时告警跳过该条目；
+//   - reason 非字符串告警忽略（不阻断安全语义）。
+func normalizeSandboxSecretDenyConfig(v *viper.Viper) []string {
+	var warnings []string
+	if v == nil || !v.InConfig("sandbox.secret_deny") {
+		return warnings
+	}
+	raw := v.Get("sandbox.secret_deny")
+	list, ok := raw.([]any)
+	if !ok {
+		if raw == nil {
+			list = nil
+		} else {
+			warnings = append(warnings, fmt.Sprintf(
+				"sandbox.secret_deny 配置类型无效（需要列表，实际 %T），已忽略", raw))
+			v.Set("sandbox.secret_deny", []any{})
+			return warnings
+		}
+	}
+	normalized := make([]any, 0, len(list))
+	for i, item := range list {
+		m, ok := item.(map[string]any)
+		if !ok {
+			warnings = append(warnings, fmt.Sprintf(
+				"sandbox.secret_deny[%d] 类型无效（需要映射，实际 %T），已忽略", i, item))
+			continue
+		}
+		entry := map[string]any{
+			"path":       "",
+			"deny_read":  true,
+			"deny_write": true,
+			"reason":     "",
+		}
+		pathVal := ""
+		readSet, writeSet := false, false
+		readVal, writeVal := true, true
+		reasonVal := ""
+		for k, val := range m {
+			lk := strings.ToLower(strings.TrimSpace(k))
+			switch lk {
+			case "path":
+				ps, ok := val.(string)
+				if !ok {
+					warnings = append(warnings, fmt.Sprintf(
+						"sandbox.secret_deny[%d].path 类型无效（需要字符串，实际 %T），已忽略该条目", i, val))
+					continue
+				}
+				pathVal = strings.TrimSpace(ps)
+			case "deny_read", "deny_write":
+				b, ok := parseSandboxBool(val)
+				if !ok {
+					warnings = append(warnings, fmt.Sprintf(
+						"sandbox.secret_deny[%d].%s 类型无效（需要 bool，实际 %T），已按 true（安全默认）处理", i, lk, val))
+					b = true
+				}
+				if lk == "deny_read" {
+					readSet, readVal = true, b
+				} else {
+					writeSet, writeVal = true, b
+				}
+			case "reason":
+				rs, ok := val.(string)
+				if !ok {
+					warnings = append(warnings, fmt.Sprintf(
+						"sandbox.secret_deny[%d].reason 类型无效（需要字符串，实际 %T），已忽略", i, val))
+					continue
+				}
+				reasonVal = strings.TrimSpace(rs)
+			default:
+				warnings = append(warnings, fmt.Sprintf(
+					"sandbox.secret_deny[%d].%s 是未知字段，已忽略", i, k))
+			}
+		}
+		if pathVal == "" {
+			warnings = append(warnings, fmt.Sprintf(
+				"sandbox.secret_deny[%d].path 为空，已忽略该条目", i))
+			continue
+		}
+		if readSet && writeSet && !readVal && !writeVal {
+			warnings = append(warnings, fmt.Sprintf(
+				"sandbox.secret_deny[%d] deny_read/deny_write 均为 false（必须至少拒绝一种操作），已忽略该条目", i))
+			continue
+		}
+		entry["path"] = filepath.Clean(pathVal)
+		entry["deny_read"] = readVal
+		entry["deny_write"] = writeVal
+		entry["reason"] = reasonVal
+		normalized = append(normalized, entry)
+	}
+	v.Set("sandbox.secret_deny", normalized)
+	return warnings
+}
+
+func parseSandboxBool(val any) (bool, bool) {
+	switch x := val.(type) {
+	case bool:
+		return x, true
+	case string:
+		b, err := strconv.ParseBool(strings.TrimSpace(x))
+		if err != nil {
+			return false, false
+		}
+		return b, true
+	default:
+		return false, false
+	}
+}
+
 // normalizeG3CAuditConfig 校验 sandbox.g3c_audit 配置骨架（M1-6）：
 //   - 只允许 enabled 字段；未知字段告警并忽略；
 //   - enabled 类型错误（非 bool、不可解析为 bool 的字符串/列表/映射）告警并强制 false；
@@ -522,12 +699,14 @@ func Load(configPath string) (*Config, error) {
 	}
 
 	g3cWarnings := normalizeG3CAuditConfig(v)
+	secretDenyWarnings := normalizeSandboxSecretDenyConfig(v)
 
 	var cfg Config
 	if err := v.Unmarshal(&cfg); err != nil {
 		return nil, fmt.Errorf("unmarshal config: %w", err)
 	}
 	cfg.Deprecations = append(cfg.Deprecations, g3cWarnings...)
+	cfg.Deprecations = append(cfg.Deprecations, secretDenyWarnings...)
 
 	// Normalize: an explicitly-empty feishu_binding_file (e.g. the
 	// production-default config.yaml sets `feishu_binding_file: ""`) must
