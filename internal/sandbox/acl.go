@@ -797,6 +797,13 @@ func (s *SrtWinACLBackend) stampDeny(ctx context.Context, op, kind string, paths
 	if err := s.validate(); err != nil {
 		return err
 	}
+	// M2-11 硬链接缺口修复：真实 srt-win 对多硬链接文件整批拒绝 acl stamp；
+	// 在调用命令前做同样的 fail-closed 检查，避免产生部分 deny 状态/无谓命令调用。
+	for _, p := range pathList {
+		if err := preflightSecretHardLinks(p); err != nil {
+			return err
+		}
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -893,10 +900,6 @@ func (s *SrtWinACLBackend) revokeDenyPath(kind, op, path string) error {
 		return nil
 	}
 	delete(set, path)
-	if err := s.restoreAllDenies(context.Background()); err != nil {
-		set[path] = struct{}{}
-		return err
-	}
 	var remainingRead, remainingWrite []string
 	for p := range d.read {
 		remainingRead = append(remainingRead, p)
@@ -906,6 +909,17 @@ func (s *SrtWinACLBackend) revokeDenyPath(kind, op, path string) error {
 	}
 	sort.Strings(remainingRead)
 	sort.Strings(remainingWrite)
+	// 剩余路径重新 stamp 前先预检硬链接安全；失败则不改动 backend/追踪集合（fail-closed）。
+	for _, p := range append(append([]string(nil), remainingRead...), remainingWrite...) {
+		if err := preflightSecretHardLinks(p); err != nil {
+			set[path] = struct{}{}
+			return err
+		}
+	}
+	if err := s.restoreAllDenies(context.Background()); err != nil {
+		set[path] = struct{}{}
+		return err
+	}
 	if len(remainingRead) > 0 {
 		if err := s.stampDeny(context.Background(), op, "denyRead", remainingRead); err != nil {
 			return err

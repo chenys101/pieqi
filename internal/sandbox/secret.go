@@ -111,9 +111,14 @@ func (p *SecretPolicy) ResolveTargets() ([]ResolvedDenyTarget, error) {
 		}
 		hardLinks := 0
 		if res.Exists {
-			if n, lerr := fileLinkCountForPath(canonical); lerr == nil {
-				hardLinks = n
+			// M2-11 硬链接缺口修复：登记/规划阶段 fail-closed。
+			// 多硬链接文件（srt-win acl stamp 整批拒绝）、目录子树内含硬链接、
+			// 无法确认/枚举失败/平台不支持一律返回结构化 *HardLinkError，不物化 deny。
+			scan, serr := scanSecretPathHardLinks(canonical)
+			if serr != nil {
+				return nil, serr
 			}
+			hardLinks = scan.LinkCount
 		}
 		paths := []string{givenAbs}
 		if !sameResolvedPath(givenAbs, canonical) {
@@ -910,6 +915,8 @@ type SecretDenyVerifyReport struct {
 	Mode     string                 `json:"mode"`
 	Revision uint64                 `json:"revision"`
 	Results  []SecretDenyVerifyItem `json:"results"`
+	// HardLinkFindings 硬链接安全检查失败项（非空时 OK=false；fail-closed）。
+	HardLinkFindings []SecretHardLinkFinding `json:"hard_link_findings,omitempty"`
 }
 
 // VerifySecretDeny 宿主自检入口：对秘密路径做 simulated（状态）或 real（注入探针）负探针。
@@ -945,6 +952,23 @@ func (m *SecretDenyManager) VerifySecretDeny(ctx context.Context, req SecretDeny
 	}
 	if len(checks) == 0 {
 		report.OK = false
+	}
+	// M2-11 硬链接缺口修复：Doctor 对检查路径做同样的硬链接安全检查；
+	// 发现硬链接/枚举失败时报告 not OK 并给出结构化 finding（fail-closed）。
+	seenHL := make(map[string]struct{}, len(checks))
+	for _, c := range checks {
+		key := pathCompareKey(c.Path)
+		if key == "" {
+			continue
+		}
+		if _, ok := seenHL[key]; ok {
+			continue
+		}
+		seenHL[key] = struct{}{}
+		if herr := m.verifyPathHardLinks(c.Path); herr != nil {
+			report.HardLinkFindings = append(report.HardLinkFindings, secretHardLinkFindingFromError(c.Path, herr))
+			report.OK = false
+		}
 	}
 	for _, c := range checks {
 		item := SecretDenyVerifyItem{Path: c.Path, Operation: string(c.Op), Mode: string(mode)}
@@ -986,6 +1010,26 @@ func (m *SecretDenyManager) VerifySecretDeny(ctx context.Context, req SecretDeny
 // Doctor 是 VerifySecretDeny 的别名（宿主自检入口）。
 func (m *SecretDenyManager) Doctor(ctx context.Context, req SecretDenyVerifyRequest) SecretDenyVerifyReport {
 	return m.VerifySecretDeny(ctx, req)
+}
+
+// verifyPathHardLinks 解析检查路径并对真实目标执行硬链接安全检查（不存在/解析失败不在此重复报错）。
+func (m *SecretDenyManager) verifyPathHardLinks(p string) error {
+	if m == nil || strings.TrimSpace(p) == "" {
+		return nil
+	}
+	res, err := resolveDenyPathFollow(p, m.ResolveOptions)
+	if err != nil {
+		return nil
+	}
+	if !res.Exists {
+		return nil
+	}
+	canonical := res.CanonicalPath
+	if canonical == "" {
+		canonical = res.AbsolutePath
+	}
+	_, herr := scanSecretPathHardLinks(canonical)
+	return herr
 }
 
 func (m *SecretDenyManager) effectiveModesForPath(p string) (read, write bool) {

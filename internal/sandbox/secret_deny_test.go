@@ -409,18 +409,27 @@ func TestSecretDeny_HardLinkIdentityBlocksAlias(t *testing.T) {
 		t.Fatal(err)
 	}
 	alias := filepath.Join(aliasDir, "alias.txt")
-	if err := os.Link(orig, alias); err != nil {
-		t.Skipf("hardlink unavailable: %v", err)
-	}
 	mgr := NewSecretDenyManager(NewFakeACLBackend())
 	if _, err := mgr.AddHolder("task:hl:1", DenySpec{Path: orig, DenyRead: true}); err != nil {
-		t.Fatal(err)
+		t.Fatalf("AddHolder single-link file: %v", err)
+	}
+	// 先 stamp 单链接文件后再新建硬链接：共享文件对象，仍按同 FileIdentity 拦截。
+	if err := os.Link(orig, alias); err != nil {
+		t.Skipf("hardlink unavailable: %v", err)
 	}
 	if err := mgr.CheckPath(alias, OperationRead); err == nil || ReasonCode(err) != ReasonSecretDenied {
 		t.Fatalf("hardlink alias must be denied by same FileIdentity, err=%v code=%q", err, ReasonCode(err))
 	}
 	if err := mgr.CheckPath(alias, OperationWrite); err != nil {
 		t.Fatalf("denyRead must not block write mode: %v", err)
+	}
+	// 新登记（已存在多硬链接）必须 fail-closed，不再静默物化。
+	mgr2 := NewSecretDenyManager(NewFakeACLBackend())
+	if _, err := mgr2.AddHolder("task:hl2:1", DenySpec{Path: orig, DenyRead: true}); err == nil || ReasonCode(err) != ReasonHardLinkDetected {
+		t.Fatalf("multi-hardlink AddHolder err=%v code=%q, want %q", err, ReasonCode(err), ReasonHardLinkDetected)
+	}
+	if len(mgr2.Snapshot()) != 0 {
+		t.Fatalf("failed multi-hardlink registration left state: %+v", mgr2.Snapshot())
 	}
 }
 

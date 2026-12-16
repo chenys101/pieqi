@@ -175,7 +175,7 @@
   - 生命周期：两个 holder 部分释放报 `stillHeld` 且读仍失败；最后 holder 释放报 `revoked` 恢复可读；重复 restore 幂等；最终 `persistent_grants.state=none` / `profile_grant.state=none`。
   - G13 脚本以 `-TempRoot .tmp-m2-11\g13` 复跑 `G13_OK` exit 0；未授权 secret2 可读基线仍为 warning。
 - 新约束 / 残余风险（已同步写入口径 §14.5）：
-  - **硬链接缺口**：对已有多个硬链接的文件做 `acl stamp` 被 srt-win 拒绝（exit 1，整批回滚，reason: path-keyed holder 会提前撤销共享 ACE）；对目录 stamp 不阻止目录外已存在硬链接读取（实测 exit 0）；先对单链接文件 stamp 再建硬链接则新硬链接也被拒（exit 1）。代码层按 `FileIdentity` 识别同身份、真实后端 apply 失败 fail-closed；后续票需在登记秘密路径时检测/枚举硬链接并 fail-closed（或清单保证无外部硬链接），不得宣称硬链接自动闭合。
+  - **硬链接缺口（2026-12-16 修复）**：对已有多个硬链接的文件做 `acl stamp` 被 srt-win 拒绝（exit 1，整批回滚，reason: path-keyed holder 会提前撤销共享 ACE）；对目录 stamp 不阻止目录外已存在硬链接读取（实测 exit 0）；先对单链接文件 stamp 再建硬链接则新硬链接也被拒（exit 1）。**已按后续票修复**：`internal/sandbox/secret_hardlink.go`/`hardlink_windows.go`/`hardlink_other.go` 在登记/规划/Doctor/ACL adapter 预检阶段检测/枚举硬链接；多硬链接文件、目录子树内含硬链接、无法确认/枚举失败/平台不支持一律 fail-closed 返回结构化 `*HardLinkError`（含 path/link_count/aliases），不物化 deny、不留部分状态；单链接保持原行为。详见 `docs/notes/sandbox-m2-11-hardlink-fix.md`；仍不宣称硬链接自动闭合（TOCTOU/登记后变化为残余风险，Doctor 可报告 findings）。
   - **`acl restore` 与 grant 的 holder 约束**：srt-win 在 holder 仍有 grant 记录时拒绝 restore（exit 1，deny 保留）。调用顺序必须先撤 allow 再 restore deny；生产接线给 deny 独立 `DenyHolderPID`。
   - **SrtWin adapter 单路径 revoke 窗口**：srt-win 无按路径 restore，只能 holder 级 restore 后重 stamp 剩余路径；同步执行且失败返回错误 fail-closed，真实接线前在 M5 sandboxd 复核并发/性能。
   - **口径不变**：deny-read 是 SID 级共享 + 显式 deny ACE 的纵深必需项，不是任务级秘密隔离；未授权≠不可读；管理凭据只留宿主内存/IPC；Secret Broker 仅管凭据路径；不伪造 OS 事件来源。
