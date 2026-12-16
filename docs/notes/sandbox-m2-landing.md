@@ -228,7 +228,7 @@
   - in-lease 卡片/请求/决策 on/off 逐条相同（差异仅 on 模式沙箱审计 3 条 policy 元数据）；out-of-lease on 恰好多 1 张强制人工卡且 Options 保持 v1 四项；forbidden 两模式 0 卡直接拒，on 多 2 条结构化 policy deny 审计（无 OS 证据伪造）。
 - 顺带修复 OutOfLease scoped session 真实不一致：`internal/core/agent_perm.go` 增加精确 `(CanonicalOp, Resources)` scope + Attempt + TTL（30m）的 scoped session（仅 OutOfLease 的 `approve_session`/`approve_turn` 生效；默认 `approve` 仍 allow-once；非沙箱语义不变），回归 `TestM31_OutOfLeaseScopedSessionSemantics`。
 - 定向：`go test ./internal/core -run 'TestM31_' -count=1 -v` → PASS（2.953s）；全量 `internal/core`（142.864s）与 `internal/sandbox`（14.701s）通过；仅本地隔离，无真实 srt-win/MCP/3000/`~/.pieqi`。
-- **web/e2e**：A1 真机未运行，标记「web/e2e 真机待串行门（需要隔离启动方案）」；现有 `:3100/:3101` 夹具为只读 mock，不能验证真实权限链/20 样本 on/off，online project 指向 3000 禁止使用。`sandbox.enabled` 默认仍 false，M3-7 总门禁未宣称通过。
+- **web/e2e（2026-12-16 补）**：A1 隔离真机门已落地并实跑通过（详见 `docs/notes/sandbox-m3-1-e2e.md`）：真实 `internal/api` 路由 + 真实 auth/中间件 + 临时 `PIEQI_HOME`/SQLite + fake agent + LeaseSandbox/MemoryLeaseManager/MemoryAuditSink，监听 `127.0.0.1:0` 随机端口；Playwright `sandbox-a1` 22/22 通过（20 样本 × off/on + 隔离/矩阵对账 + 仪表盘 ApprovalCard 专项）。`sandbox.enabled` 默认仍 false，M3-7 总门禁未宣称通过；`:3100/:3101` 只读 mock 仍不用于 A1，online project 指向 3000 禁止使用。
 
 ## M5-1 sandboxd 独立 module 骨架补充（2026-12-16）
 

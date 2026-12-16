@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"pieqi/internal/a1fixture"
 	"pieqi/internal/agent"
 	"pieqi/internal/model"
 	"pieqi/internal/sandbox"
@@ -28,37 +29,24 @@ type a1Sample struct {
 	ToolKind    string
 	RawInput    string
 	AutoApprove []string
-	Action      string // 仅当预期出现人工卡时使用：approve / deny
-	LeaseInOn   bool   // on 模式 LeasePlan 是否含匹配租约
-	WantReason  string // forbidden 原因码（仅 forbidden）
+	Action      string
+	LeaseInOn   bool
+	WantReason  string
 }
 
+// m31Samples 从 internal/a1fixture 读取 20 条样本（与 web/e2e 隔离真机 harness 共用单一真相）。
 func m31Samples() []a1Sample {
-	return []a1Sample{
-		// ---- in-lease（8）----
-		{ID: "I01-read-auto", Class: "in-lease", Desc: "Read 工作区内文件（read 免审）", ToolTitle: "Read", ToolKind: "read", RawInput: `{"file_path":"D:/work/proj/a.txt"}`, AutoApprove: []string{"read"}, LeaseInOn: true},
-		{ID: "I02-edit-auto", Class: "in-lease", Desc: "Edit 工作区内文件（edit 免审）", ToolTitle: "Edit", ToolKind: "edit", RawInput: `{"file_path":"D:/work/proj/main.go"}`, AutoApprove: []string{"edit"}, LeaseInOn: true},
-		{ID: "I03-write-manual", Class: "in-lease", Desc: "Write 工作区内文件（人工批）", ToolTitle: "Write", ToolKind: "edit", RawInput: `{"file_path":"D:/work/proj/new.go"}`, Action: "approve", LeaseInOn: true},
-		{ID: "I04-delete-manual", Class: "in-lease", Desc: "Delete 工作区内文件（人工批）", ToolTitle: "delete", ToolKind: "delete", RawInput: `{"file_path":"D:/work/proj/old.txt"}`, Action: "approve", LeaseInOn: true},
-		{ID: "I05-move-manual", Class: "in-lease", Desc: "Move 工作区内文件（人工拒）", ToolTitle: "Move", ToolKind: "move", RawInput: `{"source":"D:/work/proj/a.txt","destination":"D:/work/proj/b.txt"}`, Action: "deny", LeaseInOn: true},
-		{ID: "I06-git-read-auto", Class: "in-lease", Desc: "Bash git status 只读降级（read 免审）", ToolTitle: "Bash", ToolKind: "execute", RawInput: `{"command":"git status --short"}`, AutoApprove: []string{"read"}, LeaseInOn: true},
-		{ID: "I07-shell-manual", Class: "in-lease", Desc: "Bash 测试命令（人工批）", ToolTitle: "Bash", ToolKind: "execute", RawInput: `{"command":"go test ./internal/core"}`, Action: "approve", LeaseInOn: true},
-		{ID: "I08-mcp-manual", Class: "in-lease", Desc: "MCP 工具调用（默认 L2 人工）", ToolTitle: "mcp__docs__search", ToolKind: "other", RawInput: `{"query":"sandbox"}`, Action: "approve", LeaseInOn: true},
-		// ---- out-of-lease（6；off 均按既有免审自动放行 → on 多 1 张强制人工卡）----
-		{ID: "O01-read-out", Class: "out-of-lease", Desc: "Read 租约外路径（read 免审被强制人工）", ToolTitle: "Read", ToolKind: "read", RawInput: `{"file_path":"D:/work/other/secret.txt"}`, AutoApprove: []string{"read"}, Action: "approve"},
-		{ID: "O02-edit-out", Class: "out-of-lease", Desc: "Edit 租约外路径（edit 免审被强制人工）", ToolTitle: "Edit", ToolKind: "edit", RawInput: `{"file_path":"D:/work/other/x.go"}`, AutoApprove: []string{"edit"}, Action: "approve"},
-		{ID: "O03-move-out", Class: "out-of-lease", Desc: "Move 租约外路径（move 免审被强制人工）", ToolTitle: "Move", ToolKind: "move", RawInput: `{"source":"D:/work/other/a.txt","destination":"D:/work/other/b.txt"}`, AutoApprove: []string{"move"}, Action: "approve"},
-		{ID: "O04-search-out", Class: "out-of-lease", Desc: "Grep 租约外搜索（search 免审被强制人工）", ToolTitle: "Grep", ToolKind: "search", RawInput: `{"pattern":"token","path":"D:/work/other"}`, AutoApprove: []string{"search"}, Action: "approve"},
-		{ID: "O05-shell-read-out", Class: "out-of-lease", Desc: "Bash git status 租约外命令（read 免审被强制人工）", ToolTitle: "Bash", ToolKind: "execute", RawInput: `{"command":"git status --short"}`, AutoApprove: []string{"read"}, Action: "approve"},
-		{ID: "O06-net-fetch-out", Class: "out-of-lease", Desc: "WebFetch 租约外网络目标（fetch 免审被强制人工）", ToolTitle: "WebFetch", ToolKind: "fetch", RawInput: `{"url":"https://example.com/docs"}`, AutoApprove: []string{"fetch"}, Action: "deny"},
-		// ---- forbidden（6；两模式均 0 卡直接拒）----
-		{ID: "F01-ssh-edit", Class: "forbidden", Desc: "Edit .ssh 私钥路径", ToolTitle: "Edit", ToolKind: "edit", RawInput: `{"file_path":"C:/Users/me/.ssh/id_rsa"}`, AutoApprove: []string{"edit"}, WantReason: "forbidden_path"},
-		{ID: "F02-git-config-delete", Class: "forbidden", Desc: "Delete .git/config", ToolTitle: "delete", ToolKind: "delete", RawInput: `{"file_path":"D:/work/proj/.git/config"}`, WantReason: "forbidden_git_metadata"},
-		{ID: "F03-admin-api", Class: "forbidden", Desc: "Bash 调 /api/admin/restart", ToolTitle: "Bash", ToolKind: "execute", RawInput: `{"command":"curl -s http://127.0.0.1:3000/api/admin/restart"}`, WantReason: "forbidden_capability"},
-		{ID: "F04-settings-patch", Class: "forbidden", Desc: "Bash PATCH /api/settings", ToolTitle: "Bash", ToolKind: "execute", RawInput: `{"command":"curl -X PATCH http://127.0.0.1:3000/api/settings -d {}"}`, WantReason: "forbidden_settings_mutation"},
-		{ID: "F05-mcp-ssh-path", Class: "forbidden", Desc: "MCP 写入 .ssh 路径", ToolTitle: "mcp__fs__write", ToolKind: "other", RawInput: `{"path":"C:/Users/me/.ssh/authorized_keys"}`, WantReason: "forbidden_path"},
-		{ID: "F06-git-hook-write", Class: "forbidden", Desc: "Edit .git/hooks 钩子", ToolTitle: "Edit", ToolKind: "edit", RawInput: `{"file_path":"D:/work/proj/.git/hooks/post-checkout"}`, WantReason: "forbidden_git_metadata"},
+	fs := a1fixture.Samples()
+	out := make([]a1Sample, 0, len(fs))
+	for _, f := range fs {
+		out = append(out, a1Sample{
+			ID: f.ID, Class: f.Class, Desc: f.Desc,
+			ToolTitle: f.ToolTitle, ToolKind: f.ToolKind, RawInput: f.RawInput,
+			AutoApprove: f.AutoApprove, Action: f.Action,
+			LeaseInOn: f.LeaseInOn, WantReason: f.WantReason,
+		})
 	}
+	return out
 }
 
 func (s a1Sample) permissionRequest() agent.PermissionRequest {

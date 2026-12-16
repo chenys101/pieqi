@@ -116,6 +116,11 @@ type TaskRunner struct {
 	wireMu sync.Mutex
 	wires  map[string]*acpWires // taskID -> ACP 路径的 wire 句柄
 
+	// permWireMu/permWireDecorator 可选的 PermissionWire 创建后注入点（默认 nil = 不变）。
+	// 生产 main 不接线；隔离测试 harness 用它按任务注入 sandbox 引擎/审计 sink。
+	permWireMu        sync.RWMutex
+	permWireDecorator func(task *model.Task, pw *PermissionWire)
+
 	// turns 每任务串行 turn 队列（见 turn_queue.go）：并发 Resume/续问排队执行，
 	// 不再同时打进同一会话把正在跑的任务撞成 failed。
 	turnMu sync.Mutex
@@ -1627,6 +1632,7 @@ func (tr *TaskRunner) ensureACPSession(ctx context.Context, task *model.Task, re
 	ph.SetAuditSink(tr.auditSinkRef())
 	ph.SetTrustedRecipes(tr.trustedRecipesList())
 	ph.SetLocalExecuteAutoApprove(tr.localExecuteAutoApprove())
+	tr.applyPermissionWireDecorator(task, ph)
 	th := WireToolCall(adapter, tr.bus, tr.store, task.ID)
 	// 用量可能为 nil（agent 不上报），setWires/Unwire 均容忍 nil。
 	uh := WireUsage(adapter, tr.bus, tr.store, task.ID)
