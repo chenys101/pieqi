@@ -3,6 +3,7 @@ package contract
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
 // SelfTest 状态/探针类型。
@@ -37,15 +38,34 @@ type SelfTestItem struct {
 	CheckedAt    string       `json:"checked_at,omitempty"`
 }
 
+// SelfTestSummary aggregates the probe status counts in a SelfTest response.
+type SelfTestSummary struct {
+	Total          int `json:"total"`
+	Passed         int `json:"passed"`
+	Failed         int `json:"failed"`
+	Skipped        int `json:"skipped"`
+	RequiredTotal  int `json:"required_total"`
+	RequiredFailed int `json:"required_failed"`
+}
+
 // SelfTestResponse 探针结果 + 经实测背书的能力集合。
+//
+// ReportVersion/CheckedAt/DurationMS/Summary are additive report metadata
+// (RFC3339 timestamp, provider version, summary counts). Older peers that only
+// know the original fields can ignore them; strict decoding against this struct
+// accepts them without altering existing validation semantics.
 type SelfTestResponse struct {
-	RequestID       string         `json:"request_id"`
-	OK              bool           `json:"ok"`
-	ContractVersion int            `json:"contract_version"`
-	Backend         string         `json:"backend,omitempty"`
-	Items           []SelfTestItem `json:"items,omitempty"`
-	Capabilities    []FeatureFlag  `json:"capabilities,omitempty"`
-	Error           *WireError     `json:"error,omitempty"`
+	RequestID       string           `json:"request_id"`
+	OK              bool             `json:"ok"`
+	ContractVersion int              `json:"contract_version"`
+	Backend         string           `json:"backend,omitempty"`
+	Items           []SelfTestItem   `json:"items,omitempty"`
+	Capabilities    []FeatureFlag    `json:"capabilities,omitempty"`
+	ReportVersion   string           `json:"report_version,omitempty"`
+	CheckedAt       string           `json:"checked_at,omitempty"`
+	DurationMS      int64            `json:"duration_ms,omitempty"`
+	Summary         *SelfTestSummary `json:"summary,omitempty"`
+	Error           *WireError       `json:"error,omitempty"`
 }
 
 // ValidateSelfTestRequest 校验 SelfTest 请求（未知能力拒绝）。
@@ -80,6 +100,23 @@ func ValidateSelfTestResponse(resp SelfTestResponse) *WireError {
 	}
 	if !resp.OK {
 		return NewError(CodeInvalidRequest, "selftest ok=false without error")
+	}
+	if resp.CheckedAt != "" {
+		if _, err := time.Parse(time.RFC3339Nano, resp.CheckedAt); err != nil {
+			return NewError(CodeInvalidRequest, "selftest checked_at must be RFC3339")
+		}
+	}
+	if resp.DurationMS < 0 {
+		return NewError(CodeInvalidRequest, "selftest duration_ms must be >= 0")
+	}
+	if resp.Summary != nil {
+		s := resp.Summary
+		if s.Total < 0 || s.Passed < 0 || s.Failed < 0 || s.Skipped < 0 ||
+			s.RequiredTotal < 0 || s.RequiredFailed < 0 ||
+			s.Passed+s.Failed+s.Skipped != s.Total ||
+			s.RequiredFailed > s.RequiredTotal || s.RequiredTotal > s.Total {
+			return NewError(CodeInvalidRequest, "selftest summary counts are inconsistent")
+		}
 	}
 	backed := make(map[FeatureFlag]bool)
 	for i, item := range resp.Items {

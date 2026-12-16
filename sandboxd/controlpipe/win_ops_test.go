@@ -72,13 +72,13 @@ func TestWindowsUnsupportedOperationsRejected(t *testing.T) {
 	if res := decodePayload[contract.ResolveResult](t, resMsg); res.OK || res.Error == nil || res.Error.Code != contract.CodeUnsupportedOperation {
 		t.Fatalf("resolve = %+v", res)
 	}
-	// selftest -> unsupported_operation in SelfTestResponse payload.
+	// selftest with no injected provider -> selftest_unavailable (fail-closed).
 	c.sendMsg(contract.KindSelfTest, "st-1", contract.SelfTestRequest{RequestID: "st-1"})
 	stMsg := c.readMessage()
 	if stMsg.Kind != contract.KindSelfTestResult {
 		t.Fatalf("selftest result kind = %q", stMsg.Kind)
 	}
-	if st := decodePayload[contract.SelfTestResponse](t, stMsg); st.OK || st.Error == nil || st.Error.Code != contract.CodeUnsupportedOperation {
+	if st := decodePayload[contract.SelfTestResponse](t, stMsg); st.OK || st.Error == nil || st.Error.Code != CodeSelfTestUnavailable {
 		t.Fatalf("selftest = %+v", st)
 	}
 	// exec -> exec_not_allowed (no exec execution channel in M5-2b).

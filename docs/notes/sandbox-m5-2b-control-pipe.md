@@ -4,6 +4,7 @@
 - 分支/基线：`m5-2b`，从 `2b891e4`（`sandbox-v5`）创建；工作位置仅 worktree `D:/code/go/pieqi-v5-m5-2b`。
 - 依据：`docs/notes/sandbox-v5-impl-plan.md`（M5-2b 定义）、`docs/notes/sandbox-v5-plan.md`、`docs/notes/sandbox-m5-0b-contract-spike.md`、`docs/notes/sandbox-m5-1-module.md`、`docs/notes/sandbox-g13-negative-probe.md`、`docs/notes/sandbox-m2-landing.md`。
 - 2026-12-16 补充（分支 `m5-fixes`）：真实 `srt-sandbox` 控制面拒绝探针已落地并通过，见 `docs/notes/sandbox-m5-2b-real-probe.md`。
+- 2026-12-16 补充（分支 `controlpipe-selftest`，worktree `D:/code/go/pieqi-v5-controlpipe-selftest`，基线 `09c23a0`）：`selftest` 已接**注入 provider**（含 doctor report 映射适配器），仍**未接**真实 doctor 生产组装/真实探针，见 §9。
 - 范围：`sandboxd/controlpipe` 控制面原型与安全边界——每用户/session 唯一命名管道、带显式沙箱拒绝 ACE 的 DACL、对端进程令牌校验、服务端帧/超时/严格 JSON/去重/并发约束、与 `sandboxd/contract` 的 hello / LeasePlan revision 握手集成、最小 `Dial` 客户端；**不实现** M5-2a 生命周期、M5-3 安装器、真实 ACL/srt-win 物化、真实后台服务、`resolve`/`selftest`/`exec` 业务。`sandbox.enabled` 默认仍 `false`。
 
 ## 1. 代码布局
@@ -135,3 +136,49 @@ Windows 本机真实命名管道本地回环（不安装服务、不改系统服
 - 未重启/停止/杀死 pieqi；未调 `/api/admin/restart`；未写真实 `~/.pieqi`（`PIEQI_HOME`）；未绑 3000/未跑 e2e。
 - 未执行真实 srt-win/MCP/机器级命令；未安装/启动/停止后台服务；未改系统账户/注册表/防火墙/计划任务；`sandbox.enabled` 默认仍 `false`。
 - 未实现 M5-2a 生命周期/M5-3 安装器；临时目录均已清理（测试仅用系统临时目录/唯一命名管道并关闭）。
+
+## 9. 补充（分支 `controlpipe-selftest`）：`selftest` 接注入 provider（安全边界不变）
+
+- 位置/文件：本工作位置仅 worktree `D:/code/go/pieqi-v5-controlpipe-selftest`（分支 `controlpipe-selftest`，从 `09c23a0` 创建）；新增 `sandboxd/controlpipe/selftest.go`（provider 接口/请求处理/脱敏/响应装配/大小限制）、`doctor_adapter.go`（内存 doctor report → `SelfTestProvider` 适配器）；未修改 `sandboxd/doctor/*` 文件。
+- 服务端注入：`Config.SelfTestProvider`（interface `RunSelfTest(ctx, contract.SelfTestRequest) (SelfTestReport, error)`）；`Config.SelfTestTimeout` 服务端上限/默认（默认 `10s`）。`provider == nil` → `selftest_unavailable`（fail-closed，不伪造 healthy；原 `unsupported_operation` 测试改为该码）。
+- 请求约束：仅在已成功 `hello` 握手后处理；`DecodePayloadStrict` 拒绝未知字段（客户端不能注入 command/path/探针参数），payload `request_id` 必须与信封一致；`contract.ValidateSelfTestRequest` 校验未知 capability（`unsupported_feature`）与负 `timeout_ms`（`invalid_request`）；同一会话 FIFO `request_id` 去重与顺序处理沿用，重复 id 返回 `duplicate_request` 且不重复调用 provider。
+- 超时/取消/错误（fail-closed，结构化 `SelfTestResponse` payload 错误，不泄露 provider 错误原文）：
+  - 有效超时 = `min(req.TimeoutMS>0 时的请求值, cfg.SelfTestTimeout)`；客户端只能缩短不能延长服务端上限；provider 调用带派生 ctx（`context.WithTimeout(server.stopCtx, ...)`）。
+  - provider 在独立 goroutine 执行（带 panic recover）；即使 provider 忽略 ctx，handler 也按超时/取消返回；`Server.Stop` 先 cancel `stopCtx` 再关连接，进行中的 selftest 被取消且 `Stop` 不挂起。
+  - provider 返回错误（非 ctx）→ `selftest_failed`（通用文案，不拼接 err）；超时 → `selftest_timeout`；取消 → `selftest_canceled`；panic → `selftest_failed`。
+  - 不阻塞其他连接：每连接独立会话 goroutine，慢 selftest 期间其他连接可握手/`info`；`MaxConnections` 并发上限与超限 `too_many_connections` 规则不变（由测试覆盖）。
+- 报告结构与校验：`contract.SelfTestResponse` 仅做**加字段**（未改 M5-1 冻结错误码语义/校验语义）：`report_version`、`checked_at`（RFC3339Nano，服务端解析规范化，非法/缺失用服务端当前时间）、`duration_ms`（handler 实测耗时）、`summary`（`SelfTestSummary`：total/passed/failed/skipped/required_total/required_failed，由最终 item 计算）。`contract.ValidateSelfTestResponse` 仍执行：required item 非 pass → `selftest_failed`；能力声明必须有 pass + 非空 evidence 探针 → `capability_unverified`；`acl_denial` 不得用权威 OS 来源/`windows_wfp_audit` → `invalid_denial_source`；零探针 → `selftest_failed`（不伪造 healthy）。失败时 `OK=false`、保留脱敏 items、清空 `Capabilities`、填充 `Error`。
+- 能力协商：请求带 `capabilities` 时回显并按背书校验（未背书 fail-closed `capability_unverified`）；否则用 provider 声明（仍校验背书）；否则从 pass+evidence item 推导。`include_optional=false` 过滤非 Required item。
+- 脱敏/限长/大小上限：所有字符串（name/evidence/reason_code/report_version/backend/错误 message/details）经 `sanitizeSelfTestText`（Bearer/Basic、`PIEQI_*`、token/secret/password/credential/api_key/authorization/cookie、`ghp_`/`sk-`/`xox?-`/JWT、`C:\Users\<name>`/`/home`/`/Users` 用户目录；控制字符清理；name/reason/version/backend ≤80 runes，evidence ≤240 runes）；item 数超过 `MaxSelfTestItems=128` → `selftest_response_too_large`；最终编码后的 `selftest_result` 超过 `cfg.MaxFrameBytes` → 用小错误响应替换 `selftest_response_too_large`（不截断伪装成功）。
+- controlpipe 新增错误码（定义在 `controlpipe/codes.go`，由测试锁定）：`selftest_unavailable`、`selftest_timeout`、`selftest_canceled`、`selftest_response_too_large`。provider 错误复用 `contract.CodeSelfTestFailed`；校验复用 `contract` 冻结码（`unsupported_feature`/`capability_unverified`/`invalid_denial_source` 等）。
+- doctor 适配器（可选、未生产接线）：`DoctorSelfTestProvider{Runner DoctorRunner}` / `NewDoctorSelfTestProvider` / `DoctorRunnerFunc` 将 `doctor.Report`（`DoctorVersion`/`Backend`/`CheckedAt`/`Checks` 的 name/kind/capability/required/status/evidence/reason_code/denial_source/checked_at）映射为 `SelfTestReport`；构造不执行探针/命令，默认测试仅用 fake runner/内存报告。**未**在 `cmd/sandboxd`/`internal/` 或 controlpipe 生产启动路径构造 `doctor.Doctor`，**未**接入 `EnsureFreshForStartup`/真实 Windows 探针/缓存/审计 sink——`selfTestProvider` 仍由调用方显式注入，未注入即 `selftest_unavailable`。
+- 新增测试（默认 suite，不依赖真实 srt-win/doctor 探针）：
+  - 平台无关：`selftest_test.go`（响应构建/摘要/脱敏/必需失败/空报告/能力未背书/ACL 伪造来源/超 item 上限/optional 过滤/非法时间戳/未知 capability 脱敏）、`doctor_adapter_test.go`（内存 doctor report 映射、nil/runner 错误）、`contract/selftest_ext_test.go`（新增元数据字段严格往返与校验）。
+  - Windows 真实本地命名管道（唯一临时 pipe 名、当前用户、t.Cleanup Stop 清理）：`selftest_windows_test.go` 覆盖注入 provider 正例（含报告字段/摘要/能力/会话可继续）、响应脱敏与响应大小上限、未握手/版本不兼容/严格 payload 拒绝 command/request_id 不匹配/未知 capability/负超时/重复 request_id（不重复调 provider）/信封 contract_version 不匹配、provider 错误不泄露/panic/返回 canceled/协同超时/provider 忽略 ctx 超时/请求超时不能延长服务端上限、shutdown 取消在途 selftest 且 Stop 不挂起、不阻塞其他连接且并发上限仍生效；原有 `win_ops_test.go` 的 selftest 无 provider 期望改为 `selftest_unavailable`，原有 envelope/超大帧/并发/超时测试保持覆盖未知 kind/超大帧等。
+
+默认套件命令与原始输出（2026-12-16，本 worktree）：
+
+```bash
+cd sandboxd && go test ./... -count=1
+```
+
+```text
+?   	github.com/chenys101/pieqi/sandboxd/cmd/sandboxd	[no test files]
+ok  	github.com/chenys101/pieqi/sandboxd/contract	2.034s
+ok  	github.com/chenys101/pieqi/sandboxd/controlpipe	2.848s
+ok  	github.com/chenys101/pieqi/sandboxd/doctor	0.884s
+ok  	github.com/chenys101/pieqi/sandboxd/drill	2.453s
+ok  	github.com/chenys101/pieqi/sandboxd/installer	7.796s
+ok  	github.com/chenys101/pieqi/sandboxd/lifecycle	2.936s
+?   	github.com/chenys101/pieqi/sandboxd/version	[no test files]
+```
+
+`go vet ./...` 无输出（exit 0）；`GOOS=linux GOARCH=amd64 go build ./...` 通过（stub 保持 `ErrUnsupported`）。
+
+未决/限制：
+- 真实 doctor 生产组装未做：`controlpipe` 尚未在服务端启动路径构造 `doctor.Doctor`/`EnsureFreshForStartup`/缓存/审计注入；生产 `SelfTestProvider` 需由 M5-3/M5-6 或 main 接线显式注入并经过真机探针验证。
+- `DoctorSelfTestProvider` 只是结构映射适配器；未运行真实 doctor 探针，未把 `fshelper.reachable`/`controlplane.reachable`/`network.outbound_denied` 伪造为通过；真实探针仍未合成项见 `sandbox-m5-4-doctor.md`。
+- 响应新增字段为向后兼容加字段；若下游对 `SelfTestResponse` 做严格旧 schema 校验需同步更新契约版本策略（M5-1 未 bump 主版本，本次保持 `contract_version=1`）。
+- 仍无任意执行/任意路径/命令输入通道；`resolve`/实际 `Exec` 仍不支持；`sandbox.enabled` 默认仍 `false`。
+
+红线声明（本补充）：仅修改本 worktree `D:/code/go/pieqi-v5-controlpipe-selftest`（分支 `controlpipe-selftest`）并本地 commit；未改主 worktree `D:/code/go/pieqi-v5`/`D:/code/go/pieqi`、未切主分支、未 push/tag；未重启/停止/杀死 pieqi、未访问运行中 pieqi/3000、未写真实 `~/.pieqi`、未绑 3000、未跑 e2e；未执行真实 srt-win/MCP/机器级命令，未安装/启动/停止服务/后台进程，未改系统账户/注册表/防火墙/计划任务；测试仅用唯一临时命名管道并清理，无残留进程/服务。

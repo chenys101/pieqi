@@ -1,6 +1,7 @@
 package controlpipe
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -28,6 +29,9 @@ type Server struct {
 
 	leaseMu    sync.Mutex
 	leaseState contract.AppliedLeasePlanState
+
+	stopCtx    context.Context
+	stopCancel context.CancelFunc
 }
 
 // NewServer validates and normalizes config, returning a non-started server.
@@ -61,6 +65,12 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 	if cfg.MaxRequestIDs < 1 {
 		return nil, errors.New("controlpipe: MaxRequestIDs must be >= 1")
+	}
+	if cfg.SelfTestTimeout < 0 {
+		return nil, errors.New("controlpipe: SelfTestTimeout must be >= 0")
+	}
+	if cfg.SelfTestTimeout == 0 {
+		cfg.SelfTestTimeout = DefaultSelfTestTimeout
 	}
 	if cfg.ServerProfile.Versions.Min == 0 && cfg.ServerProfile.Versions.Max == 0 {
 		cfg.ServerProfile.Versions = contract.VersionRange{Min: contract.ContractVersion, Max: contract.ContractVersion}
@@ -121,9 +131,12 @@ func NewServer(cfg Config) (*Server, error) {
 		cfg.PeerInspector = platformInspectPeer
 	}
 
+	stopCtx, stopCancel := context.WithCancel(context.Background())
 	return &Server{
-		cfg:   cfg,
-		conns: make(map[uint64]platformConn),
+		cfg:        cfg,
+		conns:      make(map[uint64]platformConn),
+		stopCtx:    stopCtx,
+		stopCancel: stopCancel,
 	}, nil
 }
 
@@ -169,6 +182,9 @@ func (s *Server) Start() error {
 func (s *Server) Stop() error {
 	s.stopOnce.Do(func() {
 		s.stopped.Store(true)
+		if s.stopCancel != nil {
+			s.stopCancel()
+		}
 		if s.ln != nil {
 			_ = s.ln.Close()
 		}

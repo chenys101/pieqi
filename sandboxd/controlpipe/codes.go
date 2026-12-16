@@ -22,6 +22,14 @@ const (
 	CodeDuplicateRequest = "duplicate_request"
 	// CodeHandshakeRequired first message must be hello handshake.
 	CodeHandshakeRequired = "handshake_required"
+	// CodeSelfTestUnavailable selftest provider is not configured (fail-closed).
+	CodeSelfTestUnavailable = "selftest_unavailable"
+	// CodeSelfTestTimeout selftest exceeded the server/request timeout.
+	CodeSelfTestTimeout = "selftest_timeout"
+	// CodeSelfTestCanceled selftest was canceled by server shutdown or provider.
+	CodeSelfTestCanceled = "selftest_canceled"
+	// CodeSelfTestResponseTooLarge selftest report exceeds item/frame limits.
+	CodeSelfTestResponseTooLarge = "selftest_response_too_large"
 )
 
 const (
@@ -31,6 +39,10 @@ const (
 	DefaultReadTimeout      = 10 * time.Second
 	DefaultWriteTimeout     = 5 * time.Second
 	DefaultMaxRequestIDs    = 1024
+	DefaultSelfTestTimeout  = 10 * time.Second
+	MaxSelfTestItems        = 128
+	MaxSelfTestEvidenceLen  = 240
+	MaxSelfTestFieldLen     = 80
 	PipePrefix              = `\\.\pipe\`
 	PipeNamePrefix          = `\\.\pipe\pieqi-sandboxd-`
 	PipeNameMaxLen          = 256

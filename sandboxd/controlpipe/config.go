@@ -40,6 +40,13 @@ type Config struct {
 	PeerPolicy PeerPolicy
 	// PeerInspector overrides peer token inspection (tests inject fake identities).
 	PeerInspector func(pid uint32) (PeerIdentity, error)
+
+	// SelfTestProvider injects the server-side selftest/doctor implementation.
+	// Nil is fail-closed: selftest returns selftest_unavailable.
+	SelfTestProvider SelfTestProvider
+	// SelfTestTimeout bounds a selftest invocation (server default/max; a
+	// non-zero request timeout_ms may shorten it but never extend it).
+	SelfTestTimeout time.Duration
 }
 
 // InfoRequest/InfoResult are the minimal info query payloads (contract has no

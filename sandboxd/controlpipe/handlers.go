@@ -30,11 +30,7 @@ func (sess *session) dispatch(msg contract.Message) error {
 		}
 		return sess.sendPayload(contract.KindResolveResult, msg.RequestID, res)
 	case contract.KindSelfTest:
-		res := contract.SelfTestResponse{
-			RequestID: msg.RequestID, OK: false, ContractVersion: contract.ContractVersion,
-			Error: contract.NewError(contract.CodeUnsupportedOperation, "selftest is not implemented in M5-2b control-plane prototype"),
-		}
-		return sess.sendPayload(contract.KindSelfTestResult, msg.RequestID, res)
+		return sess.handleSelfTest(msg)
 	case contract.KindExec, contract.KindExecFrame:
 		return sess.sendTopLevelError(contract.KindExecFrame, msg.RequestID,
 			contract.NewError(contract.CodeExecNotAllowed, "exec is not available on the M5-2b control-plane prototype"))
