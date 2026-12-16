@@ -392,6 +392,53 @@ type RateLimitConfig struct {
 	BlacklistDuration time.Duration `mapstructure:"blacklist_duration"`   // 默认 10m
 }
 
+// normalizeG3CAuditConfig 校验 sandbox.g3c_audit 配置骨架（M1-6）：
+//   - 只允许 enabled 字段；未知字段告警并忽略；
+//   - enabled 类型错误（非 bool、不可解析为 bool 的字符串/列表/映射）告警并强制 false；
+//   - 整个 g3c_audit 节类型错误（标量/列表）告警并强制 enabled=false；
+//   - 默认 false 不产生告警，不改变生产默认行为。
+func normalizeG3CAuditConfig(v *viper.Viper) []string {
+	var warnings []string
+	if v == nil || !v.InConfig("sandbox.g3c_audit") {
+		return warnings
+	}
+	raw := v.Get("sandbox.g3c_audit")
+	m, ok := raw.(map[string]any)
+	if !ok {
+		warnings = append(warnings, fmt.Sprintf(
+			"sandbox.g3c_audit 配置类型无效（需要映射，实际 %T），已忽略并按 enabled=false 处理", raw))
+		v.Set("sandbox.g3c_audit", map[string]any{"enabled": false})
+		return warnings
+	}
+	enabled := false
+	for k, val := range m {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk != "enabled" {
+			warnings = append(warnings, fmt.Sprintf("sandbox.g3c_audit.%s 是未知字段，已忽略", k))
+			continue
+		}
+		switch x := val.(type) {
+		case bool:
+			enabled = x
+		case string:
+			b, err := strconv.ParseBool(strings.TrimSpace(x))
+			if err != nil {
+				warnings = append(warnings, fmt.Sprintf(
+					"sandbox.g3c_audit.enabled 类型无效（需要 bool，实际 %q），已按 false 处理", x))
+				enabled = false
+			} else {
+				enabled = b
+			}
+		default:
+			warnings = append(warnings, fmt.Sprintf(
+				"sandbox.g3c_audit.enabled 类型无效（需要 bool，实际 %T），已按 false 处理", val))
+			enabled = false
+		}
+	}
+	v.Set("sandbox.g3c_audit", map[string]any{"enabled": enabled})
+	return warnings
+}
+
 // Load 从文件和环境变量加载配置
 func Load(configPath string) (*Config, error) {
 	v := viper.New()
@@ -473,10 +520,13 @@ func Load(configPath string) (*Config, error) {
 		return nil, fmt.Errorf("read config: %w", err)
 	}
 
+	g3cWarnings := normalizeG3CAuditConfig(v)
+
 	var cfg Config
 	if err := v.Unmarshal(&cfg); err != nil {
 		return nil, fmt.Errorf("unmarshal config: %w", err)
 	}
+	cfg.Deprecations = append(cfg.Deprecations, g3cWarnings...)
 
 	// Normalize: an explicitly-empty feishu_binding_file (e.g. the
 	// production-default config.yaml sets `feishu_binding_file: ""`) must

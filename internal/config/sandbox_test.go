@@ -184,3 +184,87 @@ func TestConfig_SandboxExplicitDisabledNoWarn(t *testing.T) {
 		}
 	}
 }
+
+func TestConfig_SandboxG3CAuditExplicitEnabledPreserved(t *testing.T) {
+	p := writeTestConfig(t, "server:\n  port: 3000\nsandbox:\n  g3c_audit:\n    enabled: true\n")
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if !cfg.Sandbox.G3CAudit.Enabled {
+		t.Fatal("explicit sandbox.g3c_audit.enabled=true must be preserved (opt-in diagnostic flag)")
+	}
+	if cfg.Sandbox.Enabled {
+		t.Fatal("sandbox.enabled must stay false")
+	}
+	for _, d := range cfg.Deprecations {
+		if strings.Contains(d, "sandbox.g3c_audit") {
+			t.Fatalf("explicit valid g3c_audit should not warn, got %v", cfg.Deprecations)
+		}
+	}
+}
+
+func TestConfig_SandboxG3CAuditUnknownKeyWarnsAndIgnored(t *testing.T) {
+	p := writeTestConfig(t, "server:\n  port: 3000\nsandbox:\n  g3c_audit:\n    enabled: true\n    unknown_field: 1\n")
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if !cfg.Sandbox.G3CAudit.Enabled {
+		t.Fatal("valid enabled=true should stay true when unknown sibling key is ignored")
+	}
+	found := false
+	for _, d := range cfg.Deprecations {
+		if strings.Contains(d, "sandbox.g3c_audit.unknown_field") && strings.Contains(d, "未知") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected unknown-field warning for sandbox.g3c_audit.unknown_field, got %v", cfg.Deprecations)
+	}
+}
+
+func TestConfig_SandboxG3CAuditInvalidTypeWarnsAndDisabled(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"non_bool_string", "server:\n  port: 3000\nsandbox:\n  g3c_audit:\n    enabled: \"yes\"\n"},
+		{"int_value", "server:\n  port: 3000\nsandbox:\n  g3c_audit:\n    enabled: 1\n"},
+		{"list_value", "server:\n  port: 3000\nsandbox:\n  g3c_audit:\n    enabled: [true]\n"},
+		{"section_bool", "server:\n  port: 3000\nsandbox:\n  g3c_audit: true\n"},
+		{"section_string", "server:\n  port: 3000\nsandbox:\n  g3c_audit: \"bogus\"\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := writeTestConfig(t, tc.body)
+			cfg, err := Load(p)
+			if err != nil {
+				t.Fatalf("load should not fail on invalid g3c_audit type, got %v", err)
+			}
+			if cfg.Sandbox.G3CAudit.Enabled {
+				t.Fatal("invalid g3c_audit value must be forced to false")
+			}
+			found := false
+			for _, d := range cfg.Deprecations {
+				if strings.Contains(d, "sandbox.g3c_audit") {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("expected warning for invalid g3c_audit config, got %v", cfg.Deprecations)
+			}
+		})
+	}
+}
+
+func TestConfig_SandboxG3CAuditBoolStringAccepted(t *testing.T) {
+	p := writeTestConfig(t, "server:\n  port: 3000\nsandbox:\n  g3c_audit:\n    enabled: \"true\"\n")
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if !cfg.Sandbox.G3CAudit.Enabled {
+		t.Fatal("parseable bool string should be accepted")
+	}
+}

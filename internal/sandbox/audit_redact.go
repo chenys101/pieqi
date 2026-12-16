@@ -112,6 +112,11 @@ var auditPayloadAllowedKeys = map[string]struct{}{
 	"cleanup_retained_recent": {}, "retention_days": {}, "export_count": {},
 	"export_format": {}, "export_filter": {}, "query_kind": {}, "query_cursor": {},
 	"query_limit": {}, "summary": {}, "omitted_field_count": {},
+	"g3c_coverage_version": {}, "g3c_status": {}, "g3c_probe": {},
+	"g3c_skip_reason": {}, "g3c_audit_policy": {}, "g3c_audit_subcategory": {},
+	"g3c_event_id": {}, "g3c_result": {}, "g3c_sample_count": {},
+	"g3c_covered_count": {}, "g3c_policy_enabled": {}, "g3c_sacl_configured": {},
+	"g3c_authoritative_os": {}, "g3c_note": {},
 }
 
 var auditDigestOnlyKeys = map[string]string{
