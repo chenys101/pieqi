@@ -218,3 +218,13 @@
 - G5 真机：`g5_real_sandbox_loopback: true`（临时真实 `internal/api` 路由+`internal/auth` 中间件、临时数据根、127.0.0.1:0 非 3000）；沙箱内无/伪造凭据调 admin/settings 均 401/403 且无副作用；env 无 `PIEQI_*`/admin token；生产 main 接线/完整部署未由本探针关闭。
 - G6 自动化：`go test ./internal/api ./internal/core -run 'TestG5|TestG6|TestHook|TestIntervene' -count=1` → `ok pieqi/internal/api 1.082s`、`ok pieqi/internal/core 0.458s`；G6 无需 srt-win 真机，沙箱内实发 hook token 场景作为未覆盖边界记录。
 - 固化脚本：`scripts/windows/g4-cross-task-probe.ps1`、`g9-junction-probe.ps1`、`g5-loopback-probe.ps1`、`g5-loopback-server.go`（`//go:build ignore`）；未改生产代码、未 push。
+## M3-1 A1 卡片三层等价性验收补充（2026-12-16）
+
+详见 `docs/notes/sandbox-m3-1-a1-card-equivalence.md`：
+
+- Go 集成 harness：`internal/core/m3_1_a1_card_equivalence_test.go`（20 样本 × sandbox on/off，in-lease 8 / out-of-lease 6 / forbidden 6，全部 PASS）：
+  - `a1_in_lease_equivalent: true`、`a1_out_of_lease_extra_card: true`、`a1_forbidden_no_card_deny: true`；
+  - in-lease 卡片/请求/决策 on/off 逐条相同（差异仅 on 模式沙箱审计 3 条 policy 元数据）；out-of-lease on 恰好多 1 张强制人工卡且 Options 保持 v1 四项；forbidden 两模式 0 卡直接拒，on 多 2 条结构化 policy deny 审计（无 OS 证据伪造）。
+- 顺带修复 OutOfLease scoped session 真实不一致：`internal/core/agent_perm.go` 增加精确 `(CanonicalOp, Resources)` scope + Attempt + TTL（30m）的 scoped session（仅 OutOfLease 的 `approve_session`/`approve_turn` 生效；默认 `approve` 仍 allow-once；非沙箱语义不变），回归 `TestM31_OutOfLeaseScopedSessionSemantics`。
+- 定向：`go test ./internal/core -run 'TestM31_' -count=1 -v` → PASS（2.953s）；全量 `internal/core`（142.864s）与 `internal/sandbox`（14.701s）通过；仅本地隔离，无真实 srt-win/MCP/3000/`~/.pieqi`。
+- **web/e2e**：A1 真机未运行，标记「web/e2e 真机待串行门（需要隔离启动方案）」；现有 `:3100/:3101` 夹具为只读 mock，不能验证真实权限链/20 样本 on/off，online project 指向 3000 禁止使用。`sandbox.enabled` 默认仍 false，M3-7 总门禁未宣称通过。
