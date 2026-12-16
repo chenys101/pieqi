@@ -313,3 +313,8 @@
 
 - 详见 `docs/notes/sandbox-m5-3-authenticode.md`：`RealAuthenticodeVerifier` 从 fail-closed 占位升级为 Windows 原生只读实现（`wintrust.dll` `WinVerifyTrust` + `WINTRUST_ACTION_GENERIC_VERIFY_V2`，`WTD_UI_NONE`/`WTD_CHOICE_FILE`/`WTD_REVOKE_WHOLECHAIN`/`WTD_REVOCATION_CHECK_CHAIN`/`WTD_CACHE_ONLY_URL_RETRIEVAL` 离线无网络；`CertNameToStrW` 取 signer subject、`CERT_CONTEXT` 编码 SHA-1 取 thumbprint、FILETIME 取有效期；只读不提权不改证书库/注册表/信任根）；非 Windows 保持 fail-closed stub；`AuthenticodeVerifier` 接口、fake、`VerifySignature`/`ValidatePublisherPin`/`VerifyBundle` 策略语义不变。
 - 只读测试：缺失/空路径/目录/取消 ctx → 结构化 `invalid_signature`；非 PE/截断/空文件 → unsigned/invalid fail-closed；PATH 中已内嵌签名 PE 只读正例提取 subject/thumbprint/有效期，错误 publisher pin 被拒绝；catalog-only 系统文件（本机 `notepad.exe`）按 unsigned fail-closed。`cd sandboxd && go test ./... -count=1`、`go vet ./...`、`GOOS=linux GOARCH=amd64 go build ./...` 全部通过；未 push、未打 tag、未改 `D:\code\go\pieqi`；`sandbox.enabled` 默认仍 `false`。
+
+## M5-6 前台 daemon 宿主与 selftest 接线补充（2026-12-16）
+
+- 详见 `docs/notes/sandbox-m5-6-daemon-host.md`：新增 `sandboxd/daemon` 前台 daemon 宿主（`Config`/`New`/`Start`/`Run`/`Stop`，结构化脱敏错误）与 `sandboxd/cmd/sandboxd run` 前台本地控制管道子命令；复用 `lifecycle` 显式同意/状态机/单实例锁/原子状态存储/陈旧 PID 与陈旧锁恢复，复用 `controlpipe` DACL（显式拒绝沙箱 SID）+ 对端令牌校验 + selftest 严格约束/脱敏/大小上限，接线 `doctor.Doctor` + `doctoradapter` 注入 provider（默认 nil → `selftest_unavailable`；真实探针仅显式 `RealProbeConfig` 注入，默认不跑；CLI 不暴露真实探针），通过 ctx/Stop 优雅关闭并取消在途 selftest/连接。
+- 仅代码/临时状态目录/唯一临时 pipe 的本地测试（Windows 真实命名管道 + 非 Windows 交叉编译/纯测试）；**不安装/卸载/启动/停止系统服务或常驻进程，不写注册表/启动项/计划任务/服务，不提权**；未改 `internal/`、`sandbox.enabled` 默认仍 `false`；M5-3 安装器/提权自启/服务托管、真实 srt-win/fs-helper/doctor 真实探针运行、多用户命名空间仍为未决。

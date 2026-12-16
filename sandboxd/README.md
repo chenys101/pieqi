@@ -5,7 +5,8 @@
   - `contract/`：版本化契约（wire/stream/events/lease/write/selftest），仅依赖标准库，**不 import `pieqi/internal`**。
   - `version/`：sandboxd 制品版本与契约版本单一来源。
   - `lifecycle/`：M5-2a 每用户后台进程生命周期（状态机、显式同意门、登录自启抽象、单实例锁、原子状态存储、版本兼容与升级/回滚/卸载/repair）；仅可测骨架与 fake/内存/临时文件 provider，**不执行真实系统修改**。
-  - `cmd/sandboxd/`：M5-1 最小入口骨架（仅 `-version` / `-capabilities` 查询占位；不常驻、不监听、不建管道、不安装）。
+  - `daemon/`：M5-6 前台 daemon 宿主（显式同意/生命周期状态门、单实例锁/陈旧恢复、本地命名管道控制面、`SelfTestProvider`/doctor 适配接线、ctx/Stop 优雅关闭；不安装/不自启/不控制服务/不提权，默认不跑真实探针）。
+  - `cmd/sandboxd/`：保留 `-version` / `-capabilities` 查询，新增 `run` 前台本地控制管道子命令（不安装服务、常驻由调用方/信号控制）。
   - `controlpipe/`：M5-2b 命名管道控制面原型（每用户/session 唯一管道、DACL 显式拒绝沙箱 SID、对端令牌校验、服务端帧/超时/去重/并发约束、hello/LeasePlan revision/validate_write 与 `contract` 集成；不安装服务、不实现 M5-2a/M5-3）。Windows 为真实本地命名管道，非 Windows 为 stub。
   - `installer/`：M5-3 安装器前置（离线 bundle manifest/SHA-256 校验、`AuthenticodeVerifier` 接口/fake/真实只读 WinVerifyTrust（Windows 原生，非 Windows fail-closed stub）、发布者 pin/证书链/过期/撤销/降级 fail-closed、安装/升级 drain 超时 abort/显式回滚/repair/卸载幂等、ACL 计划、ACL-SID reaper、脱敏审计；`OSAdapter`/`ElevationChecker` 全程 fake/禁用占位，**不执行真实提权或系统修改**）。
   - `doctor/`：M5-4 健康 doctor 活探（`Probe` 接口/注册表 + 正反探针模型、TTL/版本/fingerprint 缓存与启动前 `EnsureFreshForStartup` 强制重验、坏缓存/时钟回拨 fail-closed、带 `checked_at`/doctor/contract/backend 版本与样本摘要的 M2-12 对齐审计记录、敏感端口/监听地址配置告警、可选真实 Windows srt-win 探针适配器）。不安装、不监听 sockets、不扫描外网、不伪造 OS 证据（ACL/网络拒绝统一 `tool_best_effort`）。
