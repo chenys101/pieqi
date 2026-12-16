@@ -260,3 +260,9 @@
 
 - 详见 `docs/notes/sandbox-m5-6-prod-wiring.md`：`sandbox_leases` SQLite 持久化/启动对账（`PersistentLeaseManager` + `ReconcileLeasesOnStartup` + Reaper/AttemptRegistry）、`AuditStore` 启动打开/注入/关闭与 doctor 审计适配、`doctor.EnsureFreshForStartup` 启动前/任务前重验、任务终态/取消/失败回收钩子与失败可见性，全部 fail-closed 且可注入测试。
 - 配置加载期 M0–M1「enabled=true 强制关闭」门由启动装配取代：默认仍 `false`；`enabled=true` 在启动前做 fail-closed 装配，初始化失败拒绝启动，绝不静默降级。M2-4 遗留的 `sandbox_leases` 持久化/重启对账接线已落地（真实 srt-win/daemon/安装器与 M5-6 真机演练仍未关闭）。
+
+## M5-6 修订（Reaper.Reconcile 对账补齐）
+
+- `internal/sandbox/reaper.go` 的 `Reconcile` 在原有 ACL principal / secret holder 回收基础上补齐：按解析出的 `(TaskID, Attempt)` 同步撤销孤儿 manager 租约（含只有 manager 租约、后端 ACL principal 已不存在的崩溃残留），并在配置 `Attempts` 注册表时退休孤儿 Attempt 身份；活跃集合内 Attempt 与非 `attempt:*` 主体一律保留；重复对账幂等。
+- 回归测试：`internal/sandbox/m5_6_drill_test.go`（`TestReaper_ReconcileReclaimsOrphanLeasesAndRetiresAttempts`、`TestM56Drill_FullFlowWithRealReaperAndMetaVersion`）；演练矩阵与 dry-run 脚本见 `docs/notes/sandbox-m5-6-drill-runbook.md`。
+- 仍保留未决：真实提权演练待 M5-0A/M5-3（`sandbox_leases` SQLite 持久化与 main 启动对账接线已由 prod-wiring 补充落地）。

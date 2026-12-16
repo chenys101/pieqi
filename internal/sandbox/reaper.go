@@ -221,7 +221,8 @@ func (r *Reaper) Reconcile(ctx context.Context, active []ActiveAttempt) (Reconci
 	}
 	sort.Strings(principals)
 	for _, p := range principals {
-		if _, _, ok := principalAttemptValue(p); !ok {
+		taskID, attempt, ok := principalAttemptValue(p)
+		if !ok {
 			continue // 非 attempt principal 不归 reaper 管
 		}
 		if _, ok := keep[p]; ok {
@@ -234,7 +235,48 @@ func (r *Reaper) Reconcile(ctx context.Context, active []ActiveAttempt) (Reconci
 		if err := r.Backend.RevokePrincipal(p); err != nil {
 			return res, err
 		}
+		if r.Manager != nil {
+			if _, err := r.Manager.RevokeTask(taskID, attempt); err != nil {
+				return res, err
+			}
+		}
+		if r.Attempts != nil {
+			r.Attempts.RetireByTask(taskID, attempt)
+		}
 		res.Reclaimed = append(res.Reclaimed, p)
+	}
+	// 崩溃后可能只留下 manager 租约而 ACL principal 已不存在；同样按 (TaskID, Attempt)
+	// 回收孤儿租约并退休旧 Attempt，活跃集合内的一律保留。
+	if r.Manager != nil {
+		seen := make(map[string]struct{})
+		for _, g := range r.Manager.Plan().Grants {
+			principal := strings.TrimSpace(g.Principal)
+			if principal == "" {
+				principal = AttemptPrincipal(g.TaskID, g.Attempt)
+			}
+			pTask, pAttempt, ok := principalAttemptValue(principal)
+			if !ok {
+				continue
+			}
+			if _, ok := keep[principal]; ok {
+				continue
+			}
+			key := pTask + ":" + strconv.Itoa(pAttempt)
+			if _, done := seen[key]; done {
+				continue
+			}
+			seen[key] = struct{}{}
+			if err := ctxErr(ctx); err != nil {
+				return res, err
+			}
+			if _, err := r.Manager.RevokeTask(pTask, pAttempt); err != nil {
+				return res, err
+			}
+			if r.Attempts != nil {
+				r.Attempts.RetireByTask(pTask, pAttempt)
+			}
+			res.Reclaimed = append(res.Reclaimed, principal)
+		}
 	}
 	if r.Secrets != nil {
 		released, serr := r.Secrets.ReleaseInactive(active)
