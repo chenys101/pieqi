@@ -276,3 +276,11 @@
 
 - 详见 `docs/notes/sandbox-m5-6-auto-lease.md`：沙箱任务/新 Attempt 启动路径在 worktree 就绪后自动按 task/Attempt/worktree 写入范围/显式 secret deny 策略生成 LeasePlan，严格按「secret deny（含硬链接 fail-closed）→ allow ACL/lease → provider/fs-helper/agent」顺序物化；`sandbox_leases` 以单 revision 原子持久化（`GrantPlan` + `ContractPlan`/`PlanDigest` 对齐 M5-1/M5-2b），失败不推进 revision 并回滚部分资源；终态回收/Attempt+1 新租约/重启对账沿用 M4-2 与 prod-wiring 接线。
 - 缺 provider/backend/secret policy fail-closed（结构化错误，无 agent/卡/hook settings/lease）；`sandbox.enabled` 默认仍 `false`，非沙箱行为不变；真实 srt-win/daemon/安装器/生产 secret 策略来源仍未接线（见该文未决）。
+
+## M3-7 总门禁状态汇总补充（2026-12-16）
+
+- 详见 `docs/notes/sandbox-m3-7-gate-status.md`：汇总 A1/G3-B/G3-C/G4–G13 与 M4/M5 支撑票的门禁状态、残余风险、阻塞项优先级、G3-C 授权前置检查清单与证据索引。
+- **M3-7 结论：NOT PASSED / 不得签通过**；已验收（含隔离真机/临时真机）不等于上线通过。`sandbox.enabled` 与 `sandbox.g3c_audit.enabled` 默认仍为 `false`。
+- 主要未闭环阻断：M5-0A 签名与发布流程、M5-3 提权安装器与真实提权演练、G7 最终真机门、G11/G12 完整生产初始化/Reaper/崩溃对账、G3-B1 正式真机外连拒绝门（M2-0 仅历史 spike 行为观察，**不得写成结构化关闭**）、G3-C 真实 opt-in 运行（blocked/待用户授权，覆盖率未记录）；M3-6 W2 仍为 best_effort（布局 C 残余、M6 布局 D 未决）。
+- 本补充只新增/更新文档，不改测试/生产代码，不 push；不代签总门禁。
+>>>>>>> 98e151e (docs(sandbox): M3-7 总门禁状态汇总与阻塞项清单)
