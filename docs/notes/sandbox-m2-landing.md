@@ -203,3 +203,7 @@
 - G10：`g10_revoke_invalidates: partial`（高优未过门）。持久写根 `acl revoke` 不撤 capability（需 `acl forget`）；会话 grant revoke 后沙箱新建既有文件仍保留继承 sandbox ACE 可覆盖写；`SrtWinACLBackend` 的 `acl revoke --path` 与真实 CLI 不兼容；deny-read `stamp`/`restore` 生效。
 - G11：`g11_fail_closed: partial`。配置门 `enabled:true` 告警强制关闭、`on_failure` fallback/未知值告警忽略、模板无该字段；新增启动前 provider 初始化门（缺 provider/不可用返回结构化 `SandboxInitError`，print/ACP 均 fail-closed 不启动/不 Approve/不裸写）；完整初始化门（srt-win/ACL backend/sandbox_leases）需 M5 接线。另修复受限令牌启动缺 `TOKEN_ASSIGN_PRIMARY` 问题。
 - G12：`g12_cleanup: partial`。显式 `revoke`→`restore`→`forget` 后写拒绝、icacls 无 sandbox ACE、状态 none、临时目录删除；exec 子进程树随 job 回收（标记文件未生成）；沙箱 env 无 `PIEQI_*`/宿主秘密；生产 Reaper/Reconcile/崩溃清理未接线（M5-3/M5-6）。
+## G10 修复补充（2026-12-16）
+
+- 见 `docs/notes/sandbox-m3-5-g10-fix.md`：`g10_revoke_invalidates` 修订为 fixed。persistent write root 撤销改用 `acl forget --json <path>`（walk tree 清 capability/group ACE）；read session claim 用 `acl revoke --json` 后重授剩余 read 路径；adapter 按 principal/path 维护引用计数避免多 holder 误伤；会话级 grant 在沙箱新建文件上的残留继承 ACE 记为 srt-win 0.0.1 限制，写授权只用 persistent root + forget。
+- 真机探针：`scripts/windows/g10-revoke-probe.ps1`（纯 ASCII、仅 `.tmp-g10`、try/finally 清理）实测 `G10_OK`，状态 `persistent_grants.state=none` / `profile_grant.state=none`；单测 `internal/sandbox/g10_acl_revoke_test.go` 通过。

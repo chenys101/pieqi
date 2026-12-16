@@ -1,5 +1,7 @@
 # 沙箱 v5 M3-5 真机验收（G10/G11/G12）+ 受限令牌启动复核
 
+> 2026-12-16 G10 修复：见 [`sandbox-m3-5-g10-fix.md`](sandbox-m3-5-g10-fix.md)。`SrtWinACLBackend` 已按真实 CLI 生命周期修复，G10 修订为 **fixed**（真机探针 `G10_OK`）；下方 §3 的失败记录保留为修复前历史证据。
+
 - 日期：2026-12-16
 - 工作树：`D:\code\go\pieqi-v5`（分支 `sandbox-v5`，基线 `1e2b6df`）
 - 本地提交（未 push）：

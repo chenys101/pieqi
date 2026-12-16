@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -394,13 +395,20 @@ func (execACLCommandRunner) Run(ctx context.Context, name string, args []string,
 	return out.String(), errb.String(), err
 }
 
-// SrtWinACLBackend srt-win acl 的真实 adapter 骨架（M2-4）。
+// SrtWinACLBackend srt-win acl 的真实 adapter（M2-4；G10 修复版）。
 //
-// 注意：本批不启用、不在单测中调用；真实机器级命令（acl grant/revoke/profile 等）
-// 由 M2-8/M5 sandboxd 在显式启用门后接线。命令形状按 windows-sandbox-spike.md
-// S3 配方：stdin JSON {"read":[...],"write":[...]} + --persistent --holder-pid
-// --sandbox-user-sid；revoke/reap 子命令为 adapter 预留，接入前需按实际 srt-win
-// CLI 复核（不得在测试或默认路径执行真实 exe）。
+// 实测 srt-win 0.0.1 acl 生命周期语义（2026-12-16，见 docs/notes/sandbox-m3-5-g10-fix.md）：
+//   - acl grant --persistent 的 write 路径成为 persistent root（独立 capability SID +
+//     sandbox group ACE）；acl revoke 不触碰 persistent root，必须 acl forget --json <path>
+//     （walk tree，移除 root 及子项上的 capability/group ACE 与持久记录）；
+//   - acl grant --persistent 的 read 路径是 per-session holder claim；acl revoke 只支持
+//     --holder-pid / --sandbox-user-sid（无 --path；传 --path 会 exit 2），并且按 holder 全量
+//     释放所有 session claim。因此单路径撤销 read 时必须整体 revoke 后重授本 adapter 仍追踪的
+//     其余 read 路径；
+//   - acl forget <path> 按路径无条件移除持久根，不检查其他存活 holder（多 holder 时可能
+//     误伤）；适配器按 principal/path 维护引用计数，只在最后一个 claim 释放时 forget；
+//   - 会话级（无 --persistent）grant 在沙箱新建子文件上残留继承 ACE，revoke/restore/forget
+//     均无法清理；本 adapter 的写授权只用 persistent root + forget。
 type SrtWinACLBackend struct {
 	Binary        string
 	HolderPID     string
@@ -410,11 +418,30 @@ type SrtWinACLBackend struct {
 
 	denyMu    sync.Mutex
 	denyPaths map[string]*srtWinDenies // holderPID -> tracked deny stamps for per-path revoke rebase
+
+	grantMu sync.Mutex
+	grants  map[string]*srtWinGrantState // holderPID -> tracked allow claims
 }
 
 type srtWinDenies struct {
 	read  map[string]struct{}
 	write map[string]struct{}
+}
+
+type srtWinClaim struct {
+	path       string
+	principals map[string]struct{}
+}
+
+type srtWinGrantState struct {
+	read      map[string]*srtWinClaim // pathKey -> claim
+	write     map[string]*srtWinClaim
+	readDirty bool // 上一次 session revoke 成功但剩余 read 重授失败，需要下次重试重授
+}
+
+type srtWinPathStatus struct {
+	Path   string `json:"path"`
+	Status string `json:"status"`
 }
 
 // NewSrtWinACLBackend 构造 srt-win adapter（只构造，不执行任何命令）。
@@ -440,9 +467,9 @@ func (s *SrtWinACLBackend) validate() error {
 	return nil
 }
 
-func (s *SrtWinACLBackend) run(ctx context.Context, args []string, stdin string) error {
+func (s *SrtWinACLBackend) runStdout(ctx context.Context, op, path string, args []string, stdin string) (string, string, error) {
 	if err := s.validate(); err != nil {
-		return err
+		return "", "", err
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -453,9 +480,20 @@ func (s *SrtWinACLBackend) run(ctx context.Context, args []string, stdin string)
 		if detail == "" {
 			detail = strings.TrimSpace(stdout)
 		}
-		return &ACLError{Code: ACLCodeBackendFailure, Detail: detail, Err: err}
+		return stdout, stderr, &ACLError{Code: ACLCodeBackendFailure, Op: op, Path: path, Detail: detail, Err: err}
 	}
-	return nil
+	return stdout, stderr, nil
+}
+
+func (s *SrtWinACLBackend) run(ctx context.Context, args []string, stdin string) error {
+	_, _, err := s.runStdout(ctx, "", "", args, stdin)
+	return err
+}
+
+func allowGrantPayload(kind string, paths []string) string {
+	m := map[string][]string{kind: paths}
+	b, _ := json.Marshal(m)
+	return string(b)
 }
 
 func (s *SrtWinACLBackend) grant(ctx context.Context, kind, path string) error {
@@ -463,45 +501,274 @@ func (s *SrtWinACLBackend) grant(ctx context.Context, kind, path string) error {
 	if path == "" {
 		return &ACLError{Code: ACLCodeInvalidRequest, Detail: "path required"}
 	}
-	payload := fmt.Sprintf("{%q:[%q]}", kind, path)
-	return s.run(ctx, []string{
+	op := ACLOpGrantWrite
+	if kind == "read" {
+		op = ACLOpGrantRead
+	}
+	return s.grantPaths(ctx, op, kind, []string{path})
+}
+
+func (s *SrtWinACLBackend) grantPaths(ctx context.Context, op, kind string, paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	if err := s.validate(); err != nil {
+		return err
+	}
+	_, _, err := s.runStdout(ctx, op, paths[0], []string{
 		"acl", "grant", "--persistent",
 		"--holder-pid", s.HolderPID,
 		"--sandbox-user-sid", s.SandboxSID,
-	}, payload)
+	}, allowGrantPayload(kind, paths))
+	return err
+}
+
+func srtWinPathKey(path string) string {
+	p := strings.TrimSpace(path)
+	p = strings.TrimPrefix(p, `\?\`)
+	p = strings.ReplaceAll(p, "/", `\`)
+	return strings.ToLower(filepath.Clean(p))
+}
+
+func srtWinClaimPrincipal(principal, holder string) string {
+	if p := strings.TrimSpace(principal); p != "" {
+		return p
+	}
+	return "holder:" + holder
+}
+
+func (s *SrtWinACLBackend) grantStateLocked(holder string) *srtWinGrantState {
+	if s.grants == nil {
+		s.grants = make(map[string]*srtWinGrantState)
+	}
+	st := s.grants[holder]
+	if st == nil {
+		st = &srtWinGrantState{
+			read:  make(map[string]*srtWinClaim),
+			write: make(map[string]*srtWinClaim),
+		}
+		s.grants[holder] = st
+	}
+	return st
+}
+
+func (s *SrtWinACLBackend) recordGrantLocked(st *srtWinGrantState, kind, principal, path string) {
+	key := srtWinPathKey(path)
+	target := st.read
+	if kind == "write" {
+		target = st.write
+	}
+	cs := target[key]
+	if cs == nil {
+		cs = &srtWinClaim{
+			path:       strings.TrimSpace(path),
+			principals: make(map[string]struct{}),
+		}
+		target[key] = cs
+	}
+	cs.principals[srtWinClaimPrincipal(principal, s.HolderPID)] = struct{}{}
+}
+
+func copySrtWinPrincipals(in map[string]struct{}) map[string]struct{} {
+	out := make(map[string]struct{}, len(in))
+	for k := range in {
+		out[k] = struct{}{}
+	}
+	return out
+}
+
+func parseSrtWinStatuses(stdout string, allowed ...string) ([]srtWinPathStatus, error) {
+	raw := strings.TrimSpace(stdout)
+	if raw == "" {
+		return nil, errors.New("empty json output")
+	}
+	var entries []srtWinPathStatus
+	if err := json.Unmarshal([]byte(raw), &entries); err != nil {
+		return nil, err
+	}
+	ok := make(map[string]struct{}, len(allowed))
+	for _, a := range allowed {
+		ok[strings.ToLower(a)] = struct{}{}
+	}
+	for _, e := range entries {
+		if _, found := ok[strings.ToLower(strings.TrimSpace(e.Status))]; !found {
+			return nil, fmt.Errorf("unexpected acl status %q for %q", e.Status, e.Path)
+		}
+	}
+	return entries, nil
+}
+
+func (s *SrtWinACLBackend) forgetPath(ctx context.Context, op, path string) error {
+	stdout, _, err := s.runStdout(ctx, op, path, []string{
+		"acl", "forget", "--json", path,
+	}, "")
+	if err != nil {
+		return err
+	}
+	entries, perr := parseSrtWinStatuses(stdout, "removed", "absent")
+	if perr != nil {
+		return &ACLError{Code: ACLCodeBackendFailure, Op: op, Path: path, Detail: "invalid forget output: " + perr.Error(), Err: perr}
+	}
+	want := srtWinPathKey(path)
+	for _, e := range entries {
+		if srtWinPathKey(e.Path) == want {
+			return nil
+		}
+	}
+	return &ACLError{Code: ACLCodeBackendFailure, Op: op, Path: path, Detail: "forget output missing target path"}
+}
+
+func (s *SrtWinACLBackend) revokeSession(ctx context.Context, op, path string) error {
+	stdout, _, err := s.runStdout(ctx, op, path, []string{
+		"acl", "revoke",
+		"--holder-pid", s.HolderPID,
+		"--sandbox-user-sid", s.SandboxSID,
+		"--json",
+	}, "")
+	if err != nil {
+		return err
+	}
+	if _, perr := parseSrtWinStatuses(stdout, "revoked", "absent"); perr != nil {
+		return &ACLError{Code: ACLCodeBackendFailure, Op: op, Path: path, Detail: "invalid revoke output: " + perr.Error(), Err: perr}
+	}
+	return nil
+}
+
+func (s *SrtWinACLBackend) restampReadsLocked(st *srtWinGrantState, op string) error {
+	if len(st.read) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(st.read))
+	for k := range st.read {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	paths := make([]string, 0, len(keys))
+	for _, k := range keys {
+		paths = append(paths, st.read[k].path)
+	}
+	return s.grantPaths(context.Background(), op, "read", paths)
 }
 
 // GrantRead 授予读权限（stdin JSON read）。
 func (s *SrtWinACLBackend) GrantRead(principal, path string) error {
-	// principal 在真实 srt-win 路径中由 sandbox-user-sid 承载；参数保留用于审计/接口一致。
-	_ = principal
-	return s.grant(context.Background(), "read", path)
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return &ACLError{Code: ACLCodeInvalidRequest, Op: ACLOpGrantRead, Detail: "path required"}
+	}
+	if err := s.grant(context.Background(), "read", path); err != nil {
+		return err
+	}
+	s.grantMu.Lock()
+	st := s.grantStateLocked(s.HolderPID)
+	s.recordGrantLocked(st, "read", principal, path)
+	s.grantMu.Unlock()
+	return nil
 }
 
-// RevokeRead 撤销读权限（adapter 预留；真实 CLI 形态待 M5 sandboxd 复核）。
+// RevokeRead 撤销读权限。read 为 session claim，srt-win 只能按 holder 整体 revoke；
+// 因此撤销单路径后重授其余仍被追踪的 read 路径（失败 fail-closed）。
 func (s *SrtWinACLBackend) RevokeRead(principal, path string) error {
-	_ = principal
-	return s.run(context.Background(), []string{
-		"acl", "revoke", "--holder-pid", s.HolderPID, "--sandbox-user-sid", s.SandboxSID, "--path", strings.TrimSpace(path),
-	}, "")
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return &ACLError{Code: ACLCodeInvalidRequest, Op: ACLOpRevokeRead, Detail: "path required"}
+	}
+	if err := s.validate(); err != nil {
+		return err
+	}
+	s.grantMu.Lock()
+	defer s.grantMu.Unlock()
+	st := s.grants[s.HolderPID]
+	if st == nil {
+		return nil
+	}
+	key := srtWinPathKey(path)
+	p := srtWinClaimPrincipal(principal, s.HolderPID)
+	cs := st.read[key]
+	removedPath := false
+	if cs != nil {
+		if _, ok := cs.principals[p]; ok {
+			delete(cs.principals, p)
+			if len(cs.principals) == 0 {
+				delete(st.read, key)
+				removedPath = true
+			}
+		}
+	}
+	if !removedPath && !st.readDirty {
+		return nil
+	}
+	if err := s.revokeSession(context.Background(), ACLOpRevokeRead, path); err != nil {
+		if removedPath {
+			cs.principals[p] = struct{}{}
+			st.read[key] = cs
+		}
+		return err
+	}
+	if err := s.restampReadsLocked(st, ACLOpRevokeRead); err != nil {
+		st.readDirty = true
+		return err
+	}
+	st.readDirty = false
+	return nil
 }
 
-// GrantWrite 授予写权限（stdin JSON write）。
+// GrantWrite 授予写权限（stdin JSON write，persistent root）。
 func (s *SrtWinACLBackend) GrantWrite(principal, path string) error {
-	_ = principal
-	return s.grant(context.Background(), "write", path)
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return &ACLError{Code: ACLCodeInvalidRequest, Op: ACLOpGrantWrite, Detail: "path required"}
+	}
+	if err := s.grant(context.Background(), "write", path); err != nil {
+		return err
+	}
+	s.grantMu.Lock()
+	st := s.grantStateLocked(s.HolderPID)
+	s.recordGrantLocked(st, "write", principal, path)
+	s.grantMu.Unlock()
+	return nil
 }
 
-// RevokeWrite 撤销写权限（adapter 预留）。
+// RevokeWrite 撤销写权限。write 是 persistent root；acl revoke 不触碰它，
+// 最后一个 principal claim 释放时调用 acl forget --json <path> 真正移除 ACE/root。
 func (s *SrtWinACLBackend) RevokeWrite(principal, path string) error {
-	_ = principal
-	return s.run(context.Background(), []string{
-		"acl", "revoke", "--holder-pid", s.HolderPID, "--sandbox-user-sid", s.SandboxSID, "--path", strings.TrimSpace(path),
-	}, "")
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return &ACLError{Code: ACLCodeInvalidRequest, Op: ACLOpRevokeWrite, Detail: "path required"}
+	}
+	if err := s.validate(); err != nil {
+		return err
+	}
+	s.grantMu.Lock()
+	defer s.grantMu.Unlock()
+	st := s.grants[s.HolderPID]
+	if st == nil {
+		return nil
+	}
+	key := srtWinPathKey(path)
+	cs := st.write[key]
+	if cs == nil {
+		return nil
+	}
+	p := srtWinClaimPrincipal(principal, s.HolderPID)
+	if _, ok := cs.principals[p]; !ok {
+		return nil
+	}
+	delete(cs.principals, p)
+	if len(cs.principals) > 0 {
+		return nil
+	}
+	delete(st.write, key)
+	if err := s.forgetPath(context.Background(), ACLOpRevokeWrite, cs.path); err != nil {
+		cs.principals[p] = struct{}{}
+		st.write[key] = cs
+		return err
+	}
+	return nil
 }
 
 // denyHolderPID 返回 deny stamp 使用的 holder PID（未单独配置时复用 HolderPID）。
-// 注意：srt-win `acl restore` 在 holder 仍有 grant 记录时拒绝；生产接线应为 deny 使用独立长存活 holder。
+// 注意：srt-win acl restore 在 holder 仍有 grant 记录时拒绝；生产接线应为 deny 使用独立长存活 holder。
 func (s *SrtWinACLBackend) denyHolderPID() string {
 	if strings.TrimSpace(s.DenyHolderPID) != "" {
 		return strings.TrimSpace(s.DenyHolderPID)
@@ -573,7 +840,7 @@ func (s *SrtWinACLBackend) denyTracked(holder string) *srtWinDenies {
 	return d
 }
 
-// GrantDenyRead 显式 deny-read ACE（M2-11 秘密读隔离接线点）：映射 srt-win `acl stamp` stdin {"denyRead":[path]}。
+// GrantDenyRead 显式 deny-read ACE（M2-11 秘密读隔离接线点）：映射 srt-win acl stamp stdin {"denyRead":[path]}。
 func (s *SrtWinACLBackend) GrantDenyRead(principal, path string) error {
 	_ = principal
 	path = strings.TrimSpace(path)
@@ -604,7 +871,7 @@ func (s *SrtWinACLBackend) GrantDenyWrite(principal, path string) error {
 	return nil
 }
 
-// revokeDenyPath 撤销单个路径的 deny 声明。srt-win `acl restore` 只能按 holder 整体释放，
+// revokeDenyPath 撤销单个路径的 deny 声明。srt-win acl restore 只能按 holder 整体释放，
 // 因此适配器按本地追踪集合做 restore -> 重新 stamp 剩余路径；失败返回错误（调用方 fail-closed）。
 func (s *SrtWinACLBackend) revokeDenyPath(kind, op, path string) error {
 	path = strings.TrimSpace(path)
@@ -662,7 +929,7 @@ func (s *SrtWinACLBackend) RevokeDenyWrite(principal, path string) error {
 	return s.revokeDenyPath("denyWrite", ACLOpRevokeDenyWrite, path)
 }
 
-// RestoreDenies 释放 holder 的全部 deny ACE（映射 srt-win `acl restore --json`）。
+// RestoreDenies 释放 holder 的全部 deny ACE（映射 srt-win acl restore --json）。
 // srt-win 要求 holder 无 grant 记录；有 grant 时 restore 返回非零 -> 这里 fail-closed。
 func (s *SrtWinACLBackend) RestoreDenies(principal string) error {
 	_ = principal
@@ -675,20 +942,100 @@ func (s *SrtWinACLBackend) RestoreDenies(principal string) error {
 	return nil
 }
 
-// ListPrincipals 列出前缀匹配主体（adapter 预留；当前 srt-win CLI 无稳定枚举，返回 unsupported）。
+// ListPrincipals 列出前缀匹配且当前仍有 allow claim 的 principal（来自 adapter 追踪表）。
 func (s *SrtWinACLBackend) ListPrincipals(prefix string) ([]string, error) {
 	if err := s.validate(); err != nil {
 		return nil, err
 	}
-	return nil, &ACLError{Code: ACLCodeUnsupported, Op: ACLOpList, Principal: prefix, Detail: "srt-win acl enumeration not wired in M2-4"}
+	s.grantMu.Lock()
+	defer s.grantMu.Unlock()
+	out := make([]string, 0)
+	st := s.grants[s.HolderPID]
+	if st == nil {
+		return out, nil
+	}
+	seen := make(map[string]struct{})
+	for _, m := range []map[string]*srtWinClaim{st.read, st.write} {
+		for _, cs := range m {
+			for p := range cs.principals {
+				if strings.HasPrefix(p, prefix) {
+					seen[p] = struct{}{}
+				}
+			}
+		}
+	}
+	for p := range seen {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
-// RevokePrincipal 按 principal 回收 ACL/SID（adapter 预留；真实回收走 M5-3 ACL-SID reaper）。
+// RevokePrincipal 回收 principal 的全部 allow claim：read 走 session revoke + 重授其余 read，
+// write 在最后一个 principal 释放时 forget persistent root；失败保留对应 claim 供重试（fail-closed）。
 func (s *SrtWinACLBackend) RevokePrincipal(principal string) error {
 	if err := s.validate(); err != nil {
 		return err
 	}
-	return &ACLError{Code: ACLCodeUnsupported, Op: ACLOpRevokeAll, Principal: principal, Detail: "srt-win principal reaper not wired in M2-4"}
+	s.grantMu.Lock()
+	defer s.grantMu.Unlock()
+	st := s.grants[s.HolderPID]
+	if st == nil {
+		return nil
+	}
+	p := srtWinClaimPrincipal(principal, s.HolderPID)
+	var firstErr error
+	oldRead := make(map[string]*srtWinClaim)
+	readTouched := false
+	for key, cs := range st.read {
+		if _, ok := cs.principals[p]; !ok {
+			continue
+		}
+		oldRead[key] = &srtWinClaim{path: cs.path, principals: copySrtWinPrincipals(cs.principals)}
+		delete(cs.principals, p)
+		readTouched = true
+		if len(cs.principals) == 0 {
+			delete(st.read, key)
+		}
+	}
+	if readTouched || st.readDirty {
+		if err := s.revokeSession(context.Background(), ACLOpRevokeAll, ""); err != nil {
+			for key, cs := range oldRead {
+				st.read[key] = cs
+			}
+			return err
+		}
+		if err := s.restampReadsLocked(st, ACLOpRevokeAll); err != nil {
+			st.readDirty = true
+			firstErr = err
+		} else {
+			st.readDirty = false
+		}
+	}
+	keys := make([]string, 0, len(st.write))
+	for key := range st.write {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		cs := st.write[key]
+		if _, ok := cs.principals[p]; !ok {
+			continue
+		}
+		delete(cs.principals, p)
+		if len(cs.principals) > 0 {
+			continue
+		}
+		delete(st.write, key)
+		if err := s.forgetPath(context.Background(), ACLOpRevokeAll, cs.path); err != nil {
+			cs.principals[p] = struct{}{}
+			st.write[key] = cs
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return firstErr
 }
 
 var _ ACLBackend = (*FakeACLBackend)(nil)
