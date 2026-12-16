@@ -239,3 +239,8 @@
 
 - 详见 `docs/notes/sandbox-m4-2-cross-attempt.md`：新增 `AttemptRegistry`（`internal/sandbox/attempt_binding.go`）与租约/ACL/秘密 holder/TaskFilesystem/FilesystemService/fs-helper/hook token/scoped session 的 `(LogicalTaskID, TaskID, Attempt)` 绑定及跨 Attempt 根拒绝负探针。
 - M2-4 留下的「`sandbox_leases` SQLite 持久化/重启对账」仍未关闭，继续由 M5-6 负责；本补充不改变 `sandbox.enabled=false` 默认与非沙箱行为。
+
+## M5-2a 每用户后台进程生命周期补充（2026-12-16）
+
+- 详见 `docs/notes/sandbox-m5-2a-lifecycle.md`：新增 `sandboxd/lifecycle`（状态机、显式同意门、登录自启接口+内存/临时文件 fake+Windows 禁用占位/计划、单实例锁与陈旧 PID、原子状态存储/损坏隔离、无 LocalSystem 身份校验、与 M5-1 `version`/contract 对齐的升级/回滚兼容策略、drain 超时 abort/回滚与卸载幂等）。
+- 仅代码/契约/fake 模拟测试与文档，**不安装任何真实组件、不写注册表/启动项/计划任务/服务、不启停真实后台进程**；未改 `internal/` 生产代码，`sandbox.enabled` 仍默认 `false`；真实自启安装/卸载留 M5-3/M5-6 演练，控制面管道启动/停止协作留 M5-2b。
