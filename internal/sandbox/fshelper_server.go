@@ -118,7 +118,7 @@ func (s *FsHelperServer) Handle(ctx context.Context, req FsHelperRequest) (resp 
 	}
 	if !validFsHelperOp(op) {
 		return fsHelperReject(req.ID, op, FsCodeOperationNotAllowed,
-			fmt.Sprintf("unsupported helper operation %q (only validate_write/write_file/create_file/delete/rename)", req.Op))
+			fmt.Sprintf("unsupported helper operation %q (only validate_write/write_file/put_file/create_file/delete/rename/ensure_dir)", req.Op))
 	}
 	// 租约/操作/目标路径是必须随每个请求下发的窄接口字段；缺一即拒。
 	if strings.TrimSpace(req.LeaseID) == "" {
@@ -182,6 +182,28 @@ func (s *FsHelperServer) Handle(ctx context.Context, req FsHelperRequest) (resp 
 
 	case FsHelperOpWriteFile:
 		if rej := s.Service.WriteFile(ctx, baseReq, req.Content); rej != nil {
+			return fsHelperRejectFrom(req.ID, op, rej)
+		}
+		return FsHelperResponse{
+			ID: req.ID, ProtocolVersion: FsHelperProtocolVersion, OK: true, Op: op,
+			Result: &FsHelperResult{LeaseID: req.LeaseID, Operation: req.Operation, RequestedPath: reqPath},
+		}
+
+	case FsHelperOpPutFile:
+		canonical, rej := s.Service.PutFile(ctx, baseReq, req.Content)
+		if rej != nil {
+			return fsHelperRejectFrom(req.ID, op, rej)
+		}
+		if canonical == "" {
+			canonical = reqPath
+		}
+		return FsHelperResponse{
+			ID: req.ID, ProtocolVersion: FsHelperProtocolVersion, OK: true, Op: op,
+			Result: &FsHelperResult{LeaseID: req.LeaseID, Operation: req.Operation, RequestedPath: reqPath, CanonicalPath: canonical},
+		}
+
+	case FsHelperOpEnsureDir:
+		if rej := s.Service.EnsureDir(ctx, baseReq); rej != nil {
 			return fsHelperRejectFrom(req.ID, op, rej)
 		}
 		return FsHelperResponse{

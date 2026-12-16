@@ -58,6 +58,38 @@ func NewTaskFilesystem(opts TaskFilesystemOptions) *TaskFilesystem {
 	}
 }
 
+// IsFsHelperBacked 报告该 TaskFilesystem 是否绑定了独立 fs-helper 子进程服务。
+// M3-4（G7）：沙箱模式只允许 provider 产出 helper-backed 实例，核心层据此强制 fail-closed。
+func (tf *TaskFilesystem) IsFsHelperBacked() bool {
+	if tf == nil || tf.service == nil {
+		return false
+	}
+	marker, ok := tf.service.(interface{ FsHelperBacked() bool })
+	return ok && marker.FsHelperBacked()
+}
+
+// Close 关闭绑定的服务（若实现 io.Closer，例如 fs-helper 子进程/令牌回收）；幂等。
+func (tf *TaskFilesystem) Close() error {
+	if tf == nil || tf.service == nil {
+		return nil
+	}
+	if c, ok := tf.service.(interface{ Close() error }); ok {
+		return c.Close()
+	}
+	return nil
+}
+
+// HelperPID 返回 helper 子进程 PID（非 helper 服务/流客户端为 0），供诊断/测试回收检查。
+func (tf *TaskFilesystem) HelperPID() int {
+	if tf == nil || tf.service == nil {
+		return 0
+	}
+	if p, ok := tf.service.(interface{ PID() int }); ok {
+		return p.PID()
+	}
+	return 0
+}
+
 func rejectionForTaskFS(code, target string, op Operation, detail string) *FsRejection {
 	if code == "" {
 		code = FsCodeInvalidRequest

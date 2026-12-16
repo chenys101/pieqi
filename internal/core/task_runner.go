@@ -71,6 +71,8 @@ type TaskRunner struct {
 
 	// sandboxFS 沙箱任务 Filesystem Service 提供者（M2-9）；nil = 沙箱任务写入口 fail-closed。
 	sandboxFS sandboxFSProvider
+	// sandboxFSCloser M3-4：任务终态/取消/失败时回收该任务 fs-helper 子进程（nil = 无回收器）。
+	sandboxFSCloser func(taskID string)
 
 	// auditSink 沙箱独立审计通道（M2-12a）；nil = 不改变现状（不强制新审计库）。
 	auditSink sandbox.AuditSink
@@ -2287,6 +2289,7 @@ func (tr *TaskRunner) Cancel(taskID string) error {
 		return false
 	})
 	tr.bus.Publish(Event{Type: "task_updated", TaskID: taskID, Task: updated})
+	tr.releaseSandboxFS(taskID)
 	// 这里直接 Update 绕过了 transition（进程被杀后 run 的收尾会走 failTask，而
 	// 终态→终态被 transition 拦截），所以锁要就地释放，别等 run 的 defer 才放。
 	tr.releaseTurnLock(taskID)
@@ -2693,6 +2696,7 @@ func (tr *TaskRunner) forceFailTask(taskID, errMsg string) {
 	}
 	tr.logger.Error("task failed", zap.String("task", taskID), zap.String("err", errMsg))
 	tr.bus.Publish(Event{Type: "task_updated", TaskID: taskID, Task: updated})
+	tr.releaseSandboxFS(taskID)
 	tr.notifyFinished(updated, "❌ 任务失败: "+errMsg)
 	if tr.requirements != nil {
 		tr.requirements.OnTaskFailed(updated)
@@ -2769,6 +2773,7 @@ func (tr *TaskRunner) transition(taskID string, target model.TaskStatus, mutator
 	if target == model.TaskCompleted || target == model.TaskFailed || target == model.TaskCancelled {
 		tr.captureTurnEnd(taskID)
 		tr.clearTurnAutoPass(taskID)
+		tr.releaseSandboxFS(taskID)
 		if tr.hooks != nil {
 			tr.hooks.RevokeHookTokens(taskID)
 			tr.hooks.AbandonTask(taskID)

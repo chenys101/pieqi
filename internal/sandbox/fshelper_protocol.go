@@ -13,7 +13,8 @@ import (
 // M2-8：fs-helper 独立子进程窄 IPC 协议。
 //
 // 冻结口径（v5 / G7 / M0-0）：
-//   - 只接受窄接口：ValidateWrite / WriteFile / CreateFile / Delete / Rename；
+//   - 只接受窄接口：ValidateWrite / WriteFile / PutFile / CreateFile / Delete / Rename / EnsureDir；
+//     （M2-8 冻结五种，M3-4 G7 补齐 PutFile/EnsureDir 仍为租约绑定窄操作，不引入任意路径写 API）
 //   - 每个请求必须携带只读 LeasePlan + LeaseID + Operation + RequestedPath（Rename 另带 DestinationPath）；
 //   - 不提供任意路径写 API，不接受任意 ACL/Principal 参数（严格 JSON 解码拒绝未知字段）；
 //   - 传输为长度前缀（4 字节大端）+ JSON 载荷帧；帧大小有上限，协议异常一次性结构化拒绝并 fail-closed；
@@ -34,15 +35,17 @@ type FsHelperOp string
 const (
 	FsHelperOpValidateWrite FsHelperOp = "validate_write"
 	FsHelperOpWriteFile     FsHelperOp = "write_file"
+	FsHelperOpPutFile       FsHelperOp = "put_file"
 	FsHelperOpCreateFile    FsHelperOp = "create_file"
 	FsHelperOpDelete        FsHelperOp = "delete"
 	FsHelperOpRename        FsHelperOp = "rename"
+	FsHelperOpEnsureDir     FsHelperOp = "ensure_dir"
 )
 
 func validFsHelperOp(op FsHelperOp) bool {
 	switch op {
-	case FsHelperOpValidateWrite, FsHelperOpWriteFile, FsHelperOpCreateFile,
-		FsHelperOpDelete, FsHelperOpRename:
+	case FsHelperOpValidateWrite, FsHelperOpWriteFile, FsHelperOpPutFile,
+		FsHelperOpCreateFile, FsHelperOpDelete, FsHelperOpRename, FsHelperOpEnsureDir:
 		return true
 	default:
 		return false

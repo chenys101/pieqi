@@ -3,15 +3,22 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"sync"
+	"time"
 
 	"pieqi/internal/model"
 	"pieqi/internal/sandbox"
 )
 
-// M2-9：core 侧沙箱任务 Filesystem Service 提供者。
+// M2-9/M3-4：core 侧沙箱任务 Filesystem Service 提供者。
 //
-// 生产接线由 main/租约物化提供显式 LeasePlan + TaskFilesystem；测试注入 fake/显式计划。
-// 沙箱任务缺 provider 时必须 fail-closed（绝不回退裸 os.WriteFile）。非沙箱任务不调用。
+// 生产接线由 main/租约物化提供显式 LeasePlan + helper-backed TaskFilesystem；测试注入
+// fs-helper 协议/bypass-free 替身或真实 helper 子进程。沙箱任务缺 provider、provider 返回
+// 非 fs-helper-backed 实例、或 helper 启动/通信失败一律 fail-closed（绝不回退裸 os.WriteFile
+// 或同进程 FilesystemService）。非沙箱任务不调用。
 
 type sandboxFSProvider func(task *model.Task) *sandbox.TaskFilesystem
 
@@ -30,7 +37,13 @@ func sandboxTaskFilesystem(provider sandboxFSProvider, task *model.Task) *sandbo
 	if task == nil || !task.IsSandbox() || provider == nil {
 		return nil
 	}
-	return provider(task)
+	tfs := provider(task)
+	// M3-4（G7）：沙箱模式只接受 fs-helper 子进程支撑的 TaskFilesystem；
+	// 同进程 FilesystemService / 未标注 helper-backed 的实例一律视为不可用（fail-closed）。
+	if tfs == nil || !tfs.IsFsHelperBacked() {
+		return nil
+	}
+	return tfs
 }
 
 func (tr *TaskRunner) sandboxFilesystem(task *model.Task) *sandbox.TaskFilesystem {
@@ -42,15 +55,41 @@ func (tr *TaskRunner) sandboxFilesystem(task *model.Task) *sandbox.TaskFilesyste
 
 // SetSandboxFilesystemProvider 注入沙箱任务 Filesystem Service 提供者（M2-9）。
 // nil = 沙箱任务写入口 fail-closed；非沙箱行为不受影响。
+// 提供者返回值必须为 fs-helper-backed（M3-4 G7）；推荐使用 SetSandboxFSProvider。
 func (tr *TaskRunner) SetSandboxFilesystemProvider(fn func(task *model.Task) *sandbox.TaskFilesystem) {
 	if tr == nil {
 		return
 	}
 	if fn == nil {
 		tr.sandboxFS = nil
+		tr.sandboxFSCloser = nil
 		return
 	}
 	tr.sandboxFS = sandboxFSProvider(fn)
+	tr.sandboxFSCloser = nil
+}
+
+// SetSandboxFSProvider 注入 M3-4 fs-helper-backed provider 并接线任务终态/取消时的
+// helper 进程回收（CloseTask）；nil = fail-closed。
+func (tr *TaskRunner) SetSandboxFSProvider(p *SandboxFSProvider) {
+	if tr == nil {
+		return
+	}
+	if p == nil {
+		tr.sandboxFS = nil
+		tr.sandboxFSCloser = nil
+		return
+	}
+	tr.sandboxFS = p.ForTask
+	tr.sandboxFSCloser = p.CloseTask
+}
+
+// releaseSandboxFS 在任务终态/取消/失败时关闭该任务当前 Attempt 的 fs-helper 进程（幂等）。
+func (tr *TaskRunner) releaseSandboxFS(taskID string) {
+	if tr == nil || taskID == "" || tr.sandboxFSCloser == nil {
+		return
+	}
+	tr.sandboxFSCloser(taskID)
 }
 
 // SetSandboxFilesystemProvider 为 RequirementStore 注入沙箱任务 Filesystem Service 提供者（M2-9f）。
@@ -66,4 +105,196 @@ func (s *RequirementStore) SetSandboxFilesystemProvider(fn func(task *model.Task
 		return
 	}
 	s.sandboxFS = sandboxFSProvider(fn)
+}
+
+// SetSandboxFSProvider 为 RequirementStore 注入 M3-4 fs-helper-backed provider。
+func (s *RequirementStore) SetSandboxFSProvider(p *SandboxFSProvider) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p == nil {
+		s.sandboxFS = nil
+		return
+	}
+	s.sandboxFS = p.ForTask
+}
+
+// SandboxFSProviderConfig 构造 fs-helper-backed 沙箱 Filesystem provider 的配置。
+//
+// HelperExe/HelperArgs 指定 helper 子进程命令（生产：当前 pieqi 可执行文件 + "fs-helper"；
+// 测试：测试二进制子进程或已构建的 pieqi.exe）。PlanFor 返回该任务/Attempt 的 LeasePlan
+// （生产由 sandbox_leases 持久化物化，见 docs/notes/sandbox-m3-4-g7.md 剩余接线）。
+// TokenFactory 为 nil 时默认创建 per-Attempt Windows 受限令牌（失败 fail-closed）。
+type SandboxFSProviderConfig struct {
+	HelperExe              string
+	HelperArgs             []string
+	HostEnv                []string
+	Stderr                 io.Writer
+	CallTimeout            time.Duration
+	TokenFactory           func(taskID string, attempt int) (*sandbox.RestrictedAttemptToken, error)
+	PlanFor                func(task *model.Task) (sandbox.LeasePlan, error)
+	BaseDir                func(task *model.Task) string
+	AuthorizedReparsePaths func(task *model.Task) []string
+	Forbidden              func(task *model.Task) *sandbox.ForbiddenSet
+}
+
+type sandboxTaskProviderKey struct {
+	taskID  string
+	attempt int
+}
+
+type sandboxProviderEntry struct {
+	fs      *sandbox.TaskFilesystem
+	attempt int
+}
+
+// SandboxFSProvider 是 M3-4 可注入 provider：每个任务 Attempt 惰性启动一个
+// pieqi fs-helper 子进程（复用同一 Attempt 的后续写请求），Terminal/取消时 CloseTask 回收。
+type SandboxFSProvider struct {
+	mu      sync.Mutex
+	ctx     context.Context
+	cfg     SandboxFSProviderConfig
+	entries map[sandboxTaskProviderKey]*sandboxProviderEntry
+	closed  bool
+}
+
+// NewSandboxFSProvider 创建 provider；ctx 控制 helper 子进程生命周期（取消时一并回收）。
+func NewSandboxFSProvider(ctx context.Context, cfg SandboxFSProviderConfig) *SandboxFSProvider {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return &SandboxFSProvider{
+		ctx:     ctx,
+		cfg:     cfg,
+		entries: make(map[sandboxTaskProviderKey]*sandboxProviderEntry),
+	}
+}
+
+// Provider 返回适配既有 SetSandboxFilesystemProvider 签名的函数（也可直接用 ForTask）。
+func (p *SandboxFSProvider) Provider() func(task *model.Task) *sandbox.TaskFilesystem {
+	if p == nil {
+		return func(*model.Task) *sandbox.TaskFilesystem { return nil }
+	}
+	return p.ForTask
+}
+
+// ForTask 返回任务当前 Attempt 的 helper-backed TaskFilesystem；失败返回 nil（fail-closed）。
+func (p *SandboxFSProvider) ForTask(task *model.Task) *sandbox.TaskFilesystem {
+	fs, err := p.TaskFilesystemFor(task)
+	if err != nil {
+		return nil
+	}
+	return fs
+}
+
+// TaskFilesystemFor 与 ForTask 相同但返回结构化错误；同一任务 Attempt 复用同一 helper 进程。
+func (p *SandboxFSProvider) TaskFilesystemFor(task *model.Task) (*sandbox.TaskFilesystem, error) {
+	if p == nil {
+		return nil, errors.New("sandbox fs provider is nil")
+	}
+	if task == nil || !task.IsSandbox() {
+		return nil, errors.New("sandbox fs provider: task is not in sandbox mode")
+	}
+	if strings.TrimSpace(task.ID) == "" {
+		return nil, errors.New("sandbox fs provider: task id is required")
+	}
+	if strings.TrimSpace(p.cfg.HelperExe) == "" {
+		return nil, errors.New("sandbox fs provider: helper executable is required")
+	}
+	if p.cfg.PlanFor == nil {
+		return nil, errors.New("sandbox fs provider: LeasePlan resolver is required")
+	}
+	attempt := task.EffectiveAttempt()
+	key := sandboxTaskProviderKey{taskID: task.ID, attempt: attempt}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil, errors.New("sandbox fs provider is closed")
+	}
+	if e := p.entries[key]; e != nil && e.fs != nil && e.fs.IsFsHelperBacked() {
+		return e.fs, nil
+	}
+	plan, err := p.cfg.PlanFor(task)
+	if err != nil {
+		return nil, fmt.Errorf("sandbox fs provider: resolve LeasePlan: %w", err)
+	}
+	var token *sandbox.RestrictedAttemptToken
+	if p.cfg.TokenFactory != nil {
+		token, err = p.cfg.TokenFactory(task.ID, attempt)
+	} else {
+		token, err = sandbox.NewRestrictedAttemptToken(task.ID, attempt)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("sandbox fs provider: restricted token: %w", err)
+	}
+	fsOpts := sandbox.TaskFilesystemOptions{
+		Plan:    plan,
+		TaskID:  task.ID,
+		Attempt: attempt,
+	}
+	if p.cfg.BaseDir != nil {
+		fsOpts.BaseDir = p.cfg.BaseDir(task)
+	}
+	if p.cfg.AuthorizedReparsePaths != nil {
+		fsOpts.AuthorizedReparsePaths = p.cfg.AuthorizedReparsePaths(task)
+	}
+	if p.cfg.Forbidden != nil {
+		fsOpts.Forbidden = p.cfg.Forbidden(task)
+	}
+	fs, err := sandbox.StartFsHelperTaskFilesystem(p.ctx, sandbox.FsHelperTaskFilesystemOptions{
+		TaskFilesystemOptions: fsOpts,
+		Exe:                   p.cfg.HelperExe,
+		Args:                  append([]string(nil), p.cfg.HelperArgs...),
+		HostEnv:               p.cfg.HostEnv,
+		Stderr:                p.cfg.Stderr,
+		Token:                 token,
+		CallTimeout:           p.cfg.CallTimeout,
+	})
+	if err != nil {
+		if token != nil {
+			_ = token.Close()
+		}
+		return nil, fmt.Errorf("sandbox fs provider: start fs-helper: %w", err)
+	}
+	p.entries[key] = &sandboxProviderEntry{fs: fs, attempt: attempt}
+	return fs, nil
+}
+
+// CloseTask 回收指定任务所有 Attempt 的 helper 子进程（幂等）。
+func (p *SandboxFSProvider) CloseTask(taskID string) {
+	if p == nil || strings.TrimSpace(taskID) == "" {
+		return
+	}
+	var closing []*sandbox.TaskFilesystem
+	p.mu.Lock()
+	for k, e := range p.entries {
+		if k.taskID == taskID {
+			closing = append(closing, e.fs)
+			delete(p.entries, k)
+		}
+	}
+	p.mu.Unlock()
+	for _, fs := range closing {
+		_ = fs.Close()
+	}
+}
+
+// Close 关闭 provider 并回收全部 helper 子进程（幂等）。
+func (p *SandboxFSProvider) Close() {
+	if p == nil {
+		return
+	}
+	var closing []*sandbox.TaskFilesystem
+	p.mu.Lock()
+	p.closed = true
+	for k, e := range p.entries {
+		closing = append(closing, e.fs)
+		delete(p.entries, k)
+	}
+	p.mu.Unlock()
+	for _, fs := range closing {
+		_ = fs.Close()
+	}
 }

@@ -138,7 +138,24 @@ func StartFsHelperProcess(ctx context.Context, exe string, args []string, opts F
 	return c, nil
 }
 
+// abortLocked 在持有 c.mu 时中止阻塞中的请求：标记失效并终止进程/关闭流，使读端解除阻塞。
+func (c *FsHelperClient) abortLocked() {
+	if c == nil || c.closed {
+		return
+	}
+	c.closed = true
+	if c.cmd != nil && c.cmd.Process != nil {
+		_ = c.cmd.Process.Kill()
+	}
+	if c.streamOK {
+		if rc, ok := c.out.(io.Closer); ok {
+			_ = rc.Close()
+		}
+	}
+}
+
 // Call 发送一条窄请求并读取对应响应（ID 自动生成/校验）。
+// 上下文取消/超时：中止当前请求（进程 Kill/关闭流）并 fail-closed，后续调用拒绝。
 func (c *FsHelperClient) Call(ctx context.Context, req FsHelperRequest) (FsHelperResponse, error) {
 	if c == nil {
 		return FsHelperResponse{}, errors.New("fs-helper: nil client")
@@ -165,13 +182,36 @@ func (c *FsHelperClient) Call(ctx context.Context, req FsHelperRequest) (FsHelpe
 		return FsHelperResponse{}, err
 	}
 	if err := WriteFsHelperRequest(c.in, req); err != nil {
+		c.abortLocked()
 		return FsHelperResponse{}, err
 	}
-	resp, err := ReadFsHelperResponse(c.out)
-	if err != nil {
-		return FsHelperResponse{}, err
+	type readResult struct {
+		resp FsHelperResponse
+		err  error
 	}
+	ch := make(chan readResult, 1)
+	go func() {
+		resp, err := ReadFsHelperResponse(c.out)
+		ch <- readResult{resp: resp, err: err}
+	}()
+	var rr readResult
+	select {
+	case rr = <-ch:
+	case <-ctx.Done():
+		c.abortLocked()
+		select {
+		case <-ch:
+		case <-time.After(2 * time.Second):
+		}
+		return FsHelperResponse{}, ctx.Err()
+	}
+	if rr.err != nil {
+		c.abortLocked()
+		return FsHelperResponse{}, rr.err
+	}
+	resp := rr.resp
 	if resp.ID != "" && resp.ID != req.ID {
+		c.abortLocked()
 		return FsHelperResponse{}, &FsHelperProtocolError{
 			Code:   FsHelperCodeProtocolError,
 			Detail: fmt.Sprintf("response id %q != request id %q", resp.ID, req.ID),

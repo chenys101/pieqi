@@ -482,6 +482,18 @@ func (fs *FeedbackStore) SetSandboxFilesystemProvider(fn func(task *model.Task) 
 	fs.sandboxFS = sandboxFSProvider(fn)
 }
 
+// SetSandboxFSProvider 注入 M3-4 fs-helper-backed provider（与 TaskRunner/RequirementStore 共用）。
+func (fs *FeedbackStore) SetSandboxFSProvider(p *SandboxFSProvider) {
+	if fs == nil {
+		return
+	}
+	if p == nil {
+		fs.sandboxFS = nil
+		return
+	}
+	fs.sandboxFS = p.ForTask
+}
+
 // rewindFilesystem 返回沙箱任务 Rewind 目标工作区写入的 Filesystem Service 绑定。
 // 非沙箱任务返回 (nil, nil) 保持原 os 写行为；沙箱任务缺 provider fail-closed。
 func (fs *FeedbackStore) rewindFilesystem(task *model.Task) (*sandbox.TaskFilesystem, error) {
