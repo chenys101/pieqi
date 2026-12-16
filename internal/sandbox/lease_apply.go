@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 )
@@ -58,6 +59,8 @@ type LeaseApplyService struct {
 	Backend ACLBackend
 	// Policy 可选：包含策略（Forbidden/活跃租约相交拒绝）。nil 表示本层不做额外包含检查。
 	Policy *ContainmentPolicy
+	// Secrets 可选：显式秘密 deny 管理器（M2-11）。nil 表示无显式秘密拒绝（非沙箱/旧行为不变）。
+	Secrets *SecretDenyManager
 
 	mu           sync.Mutex
 	applied      uint64
@@ -198,6 +201,13 @@ func (s *LeaseApplyService) markFailedLocked() {
 
 // Grant 申请租约并同步物化 ACL，成功返回 applied revision；失败 fail-closed。
 func (s *LeaseApplyService) Grant(g LeaseGrant) (uint64, error) {
+	return s.GrantWithSecrets(g)
+}
+
+// GrantWithSecrets 先应用显式秘密 deny（位于任务执行/读与任何 allow 授权之前），再物化租约 ACL。
+// 顺序：1) 规范化/策略校验；2) 秘密 deny apply（0->1 时 stamp）；3) Manager.Grant；
+// 4) allow ACL apply；5) ValidateApplied。任一步失败 fail-closed，不推进 applied revision。
+func (s *LeaseApplyService) GrantWithSecrets(g LeaseGrant, specs ...DenySpec) (uint64, error) {
 	if s == nil || s.Manager == nil || s.Backend == nil {
 		return 0, &ACLError{Code: ACLCodeInvalidRequest, Detail: "lease apply service requires manager and backend"}
 	}
@@ -210,14 +220,42 @@ func (s *LeaseApplyService) Grant(g LeaseGrant) (uint64, error) {
 	if err := s.Policy.ValidateGrant(normalized); err != nil {
 		return 0, err
 	}
+	if s.Secrets != nil {
+		if err := s.Secrets.CheckGrant(normalized); err != nil {
+			return 0, err
+		}
+	}
+	secretHolder := SecretHolder(normalized.TaskID, normalized.Attempt)
+	secretApplied := false
+	hadSecretHolder := false
+	if s.Secrets != nil && len(specs) > 0 {
+		hadSecretHolder = s.Secrets.HasHolder(secretHolder)
+		if _, serr := s.Secrets.AddHolder(secretHolder, specs...); serr != nil {
+			s.markFailedLocked()
+			return 0, serr
+		}
+		secretApplied = true
+		if cerr := s.Secrets.CheckGrant(normalized); cerr != nil {
+			if !hadSecretHolder {
+				_, _ = s.Secrets.RemoveHolder(secretHolder)
+			}
+			return 0, cerr
+		}
+	}
+	rollbackSecrets := func() {
+		if secretApplied && !hadSecretHolder {
+			_, _ = s.Secrets.RemoveHolder(secretHolder)
+		}
+	}
 	prevRev := s.Manager.CurrentRevision()
 	rev, err := s.Manager.Grant(normalized)
 	if err != nil {
+		rollbackSecrets()
 		return 0, err
 	}
 	plan := s.Manager.Plan()
 	if !leaseActiveInPlan(plan, normalized) {
-		// Manager 幂等/拒绝复活（如已撤销 lease）：不物化 ACL，必须已有 applied == rev。
+		rollbackSecrets()
 		if s.failClosed {
 			return 0, &ACLError{Code: ACLCodeApplyFailed, Detail: "lease apply service is fail-closed after apply failure"}
 		}
@@ -227,20 +265,22 @@ func (s *LeaseApplyService) Grant(g LeaseGrant) (uint64, error) {
 		return rev, nil
 	}
 	if old, ok := s.materialized[normalized.LeaseID]; ok && !sameGrant(old, normalized) {
+		rollbackSecrets()
 		return 0, fmt.Errorf("%w: lease %s bound differently in apply service", ErrLeaseConflict, normalized.LeaseID)
 	}
 	if _, already := s.materialized[normalized.LeaseID]; !already {
 		if err := applyGrantACL(s.Backend, normalized); err != nil {
-			// 回滚本次可能的部分 ACL，且若 revision 因此推进则撤销 manager 租约，保持 fail-closed。
 			_ = revokeGrantACL(s.Backend, normalized)
 			if rev != prevRev {
 				_, _ = s.Manager.Revoke(normalized.LeaseID)
 			}
+			rollbackSecrets()
 			s.markFailedLocked()
 			return 0, err
 		}
 	}
 	if err := s.Manager.ValidateApplied(rev); err != nil {
+		rollbackSecrets()
 		s.markFailedLocked()
 		return 0, err
 	}
@@ -281,6 +321,12 @@ func (s *LeaseApplyService) Revoke(leaseID string) (uint64, error) {
 			return 0, err
 		}
 		delete(s.materialized, leaseID)
+		if s.Secrets != nil && !s.holderHasLeaseLocked(target.TaskID, target.Attempt, leaseID) {
+			if _, serr := s.Secrets.ReleaseTask(target.TaskID, target.Attempt); serr != nil {
+				s.markFailedLocked()
+				return 0, serr
+			}
+		}
 	}
 	if err := s.Manager.ValidateApplied(rev); err != nil {
 		s.markFailedLocked()
@@ -346,6 +392,12 @@ func (s *LeaseApplyService) RevokeTask(taskID string, attempt int) (uint64, erro
 		s.markFailedLocked()
 		return 0, firstErr
 	}
+	if s.Secrets != nil {
+		if _, serr := s.Secrets.ReleaseTask(taskID, attempt); serr != nil {
+			s.markFailedLocked()
+			return 0, serr
+		}
+	}
 	if err := s.Manager.ValidateApplied(rev); err != nil {
 		s.markFailedLocked()
 		return 0, err
@@ -384,6 +436,11 @@ func (s *LeaseApplyService) normalizePlanForApplyLocked(plan LeasePlan) ([]Lease
 		if err := s.Policy.ValidateGrant(g); err != nil {
 			return nil, err
 		}
+		if s.Secrets != nil {
+			if err := s.Secrets.CheckGrant(g); err != nil {
+				return nil, err
+			}
+		}
 		out = append(out, g)
 	}
 	return out, nil
@@ -417,6 +474,12 @@ func (s *LeaseApplyService) applyGrantsLocked(grants []LeaseGrant, skip map[stri
 
 // ApplyPlan 把整份 LeasePlan 物化到 ACL 后端；成功返回 applied revision（= plan.Revision）。
 func (s *LeaseApplyService) ApplyPlan(plan LeasePlan) (uint64, error) {
+	return s.ApplyPlanWithSecrets(plan, nil)
+}
+
+// ApplyPlanWithSecrets 先按 holder 应用显式秘密 deny（全部成功后才物化 allow ACL），
+// 再物化 LeasePlan；deny apply 失败 fail-closed（不物化任何 allow，不推进 applied revision）。
+func (s *LeaseApplyService) ApplyPlanWithSecrets(plan LeasePlan, secrets map[string][]DenySpec) (uint64, error) {
 	if s == nil {
 		return 0, &ACLError{Code: ACLCodeInvalidRequest, Detail: "nil lease apply service"}
 	}
@@ -425,6 +488,24 @@ func (s *LeaseApplyService) ApplyPlan(plan LeasePlan) (uint64, error) {
 	grants, err := s.normalizePlanForApplyLocked(plan)
 	if err != nil {
 		return 0, err
+	}
+	addedSecrets, err := s.applySecretsLocked(secrets)
+	if err != nil {
+		s.markFailedLocked()
+		return 0, err
+	}
+	committedSecrets := false
+	defer func() {
+		if !committedSecrets {
+			s.rollbackAddedSecretsLocked(addedSecrets)
+		}
+	}()
+	if s.Secrets != nil {
+		for _, g := range grants {
+			if cerr := s.Secrets.CheckGrant(g); cerr != nil {
+				return 0, cerr
+			}
+		}
 	}
 	newly, err := s.applyGrantsLocked(grants, nil)
 	if err != nil {
@@ -441,10 +522,79 @@ func (s *LeaseApplyService) ApplyPlan(plan LeasePlan) (uint64, error) {
 	for _, g := range newly {
 		s.materialized[g.LeaseID] = g
 	}
-	// 记录 plan 中已物化但本次跳过的（此前已物化）已在 map；确保 plan 内全部可查。
+	committedSecrets = true
 	s.applied = plan.Revision
 	s.failClosed = false
 	return plan.Revision, nil
+}
+
+func (s *LeaseApplyService) applySecretsLocked(secrets map[string][]DenySpec) ([]string, error) {
+	if s.Secrets == nil || len(secrets) == 0 {
+		return nil, nil
+	}
+	holders := make([]string, 0, len(secrets))
+	for holder := range secrets {
+		holders = append(holders, holder)
+	}
+	sort.Strings(holders)
+	var added []string
+	for _, holder := range holders {
+		specs := secrets[holder]
+		if len(specs) == 0 {
+			continue
+		}
+		holder = strings.TrimSpace(holder)
+		if holder == "" {
+			s.rollbackAddedSecretsLocked(added)
+			return nil, &ACLError{Code: ACLCodeInvalidRequest, Detail: "secret deny holder required"}
+		}
+		existed := s.Secrets.HasHolder(holder)
+		if _, err := s.Secrets.AddHolder(holder, specs...); err != nil {
+			s.rollbackAddedSecretsLocked(added)
+			return nil, err
+		}
+		if !existed {
+			added = append(added, holder)
+		}
+	}
+	return added, nil
+}
+
+func (s *LeaseApplyService) rollbackAddedSecretsLocked(added []string) {
+	if s.Secrets == nil {
+		return
+	}
+	for i := len(added) - 1; i >= 0; i-- {
+		_, _ = s.Secrets.RemoveHolder(added[i])
+	}
+}
+
+func (s *LeaseApplyService) holderHasLeaseLocked(taskID string, attempt int, excludeLeaseID string) bool {
+	for _, g := range s.Manager.Plan().Grants {
+		if g.LeaseID == excludeLeaseID {
+			continue
+		}
+		if strings.TrimSpace(g.TaskID) == strings.TrimSpace(taskID) && normalizedAttempt(g.Attempt) == normalizedAttempt(attempt) {
+			return true
+		}
+	}
+	for id, g := range s.materialized {
+		if id == excludeLeaseID {
+			continue
+		}
+		if strings.TrimSpace(g.TaskID) == strings.TrimSpace(taskID) && normalizedAttempt(g.Attempt) == normalizedAttempt(attempt) {
+			return true
+		}
+	}
+	return false
+}
+
+// AppliedSecretRevision 返回显式秘密 deny 状态 revision（未配置时为 0）。
+func (s *LeaseApplyService) AppliedSecretRevision() uint64 {
+	if s == nil || s.Secrets == nil {
+		return 0
+	}
+	return s.Secrets.Revision()
 }
 
 // CheckoutMaterializeRequest 空目录根先授权再 checkout 的顺序请求。
@@ -452,6 +602,8 @@ type CheckoutMaterializeRequest struct {
 	Plan     LeasePlan
 	RootDir  string
 	Checkout func(root string) error
+	// Secrets 可选：checkout/授权前必须先生效的显式秘密 deny（holder -> specs）。
+	Secrets map[string][]DenySpec
 }
 
 func prepareEmptyRoot(root string) error {
@@ -515,6 +667,24 @@ func (s *LeaseApplyService) ApplyPlanForCheckout(req CheckoutMaterializeRequest)
 	grants, err := s.normalizePlanForApplyLocked(req.Plan)
 	if err != nil {
 		return 0, err
+	}
+	addedSecrets, err := s.applySecretsLocked(req.Secrets)
+	if err != nil {
+		s.markFailedLocked()
+		return 0, err
+	}
+	committedSecrets := false
+	defer func() {
+		if !committedSecrets {
+			s.rollbackAddedSecretsLocked(addedSecrets)
+		}
+	}()
+	if s.Secrets != nil {
+		for _, g := range grants {
+			if cerr := s.Secrets.CheckGrant(g); cerr != nil {
+				return 0, cerr
+			}
+		}
 	}
 	rootIdx := -1
 	for i, g := range grants {
@@ -580,6 +750,7 @@ func (s *LeaseApplyService) ApplyPlanForCheckout(req CheckoutMaterializeRequest)
 	for _, g := range newly {
 		s.materialized[g.LeaseID] = g
 	}
+	committedSecrets = true
 	s.applied = req.Plan.Revision
 	s.failClosed = false
 	return req.Plan.Revision, nil

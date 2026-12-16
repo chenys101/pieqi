@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -22,21 +23,25 @@ import (
 
 // ACL 操作名（fake 调用记录/失败注入用）。
 const (
-	ACLOpGrantRead     = "grant_read"
-	ACLOpRevokeRead    = "revoke_read"
-	ACLOpGrantWrite    = "grant_write"
-	ACLOpRevokeWrite   = "revoke_write"
-	ACLOpGrantDenyRead = "grant_deny_read"
-	ACLOpRevokeDeny    = "revoke_deny_read"
-	ACLOpRevokeAll     = "revoke_principal"
-	ACLOpList          = "list_principals"
+	ACLOpGrantRead       = "grant_read"
+	ACLOpRevokeRead      = "revoke_read"
+	ACLOpGrantWrite      = "grant_write"
+	ACLOpRevokeWrite     = "revoke_write"
+	ACLOpGrantDenyRead   = "grant_deny_read"
+	ACLOpRevokeDeny      = "revoke_deny_read"
+	ACLOpGrantDenyWrite  = "grant_deny_write"
+	ACLOpRevokeDenyWrite = "revoke_deny_write"
+	ACLOpRestoreDenies   = "restore_denies"
+	ACLOpRevokeAll       = "revoke_principal"
+	ACLOpList            = "list_principals"
 )
 
 // ACL 访问权限种类。
 const (
-	ACLAccessRead     = "read"
-	ACLAccessWrite    = "write"
-	ACLAccessDenyRead = "deny_read"
+	ACLAccessRead      = "read"
+	ACLAccessWrite     = "write"
+	ACLAccessDenyRead  = "deny_read"
+	ACLAccessDenyWrite = "deny_write"
 )
 
 // ACL 结构化错误原因码。
@@ -129,6 +134,10 @@ type ACLBackend interface {
 	RevokeWrite(principal, path string) error
 	GrantDenyRead(principal, path string) error
 	RevokeDenyRead(principal, path string) error
+	GrantDenyWrite(principal, path string) error
+	RevokeDenyWrite(principal, path string) error
+	// RestoreDenies 释放该 holder 的全部 deny-read/deny-write 声明（srt-win `acl restore` 语义）。
+	RestoreDenies(principal string) error
 	ListPrincipals(prefix string) ([]string, error)
 	RevokePrincipal(principal string) error
 }
@@ -232,6 +241,28 @@ func (f *FakeACLBackend) GrantDenyRead(principal, path string) error {
 }
 func (f *FakeACLBackend) RevokeDenyRead(principal, path string) error {
 	return f.remove(ACLOpRevokeDeny, ACLAccessDenyRead, principal, path)
+}
+func (f *FakeACLBackend) GrantDenyWrite(principal, path string) error {
+	return f.add(ACLOpGrantDenyWrite, ACLAccessDenyWrite, principal, path)
+}
+func (f *FakeACLBackend) RevokeDenyWrite(principal, path string) error {
+	return f.remove(ACLOpRevokeDenyWrite, ACLAccessDenyWrite, principal, path)
+}
+
+// RestoreDenies 释放该 principal 的全部 deny ACE（幂等）。
+func (f *FakeACLBackend) RestoreDenies(principal string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, ACLBackendCall{Op: ACLOpRestoreDenies, Principal: principal})
+	if err := f.check(ACLOpRestoreDenies, principal, ""); err != nil {
+		return err
+	}
+	for k, e := range f.entries {
+		if e.Principal == principal && (e.Access == ACLAccessDenyRead || e.Access == ACLAccessDenyWrite) {
+			delete(f.entries, k)
+		}
+	}
+	return nil
 }
 
 // ListPrincipals 返回以 prefix 开头且有 ACL/SID 的 principal（字典序）。
@@ -371,10 +402,19 @@ func (execACLCommandRunner) Run(ctx context.Context, name string, args []string,
 // --sandbox-user-sid；revoke/reap 子命令为 adapter 预留，接入前需按实际 srt-win
 // CLI 复核（不得在测试或默认路径执行真实 exe）。
 type SrtWinACLBackend struct {
-	Binary     string
-	HolderPID  string
-	SandboxSID string
-	Runner     ACLCommandRunner
+	Binary        string
+	HolderPID     string
+	SandboxSID    string
+	DenyHolderPID string
+	Runner        ACLCommandRunner
+
+	denyMu    sync.Mutex
+	denyPaths map[string]*srtWinDenies // holderPID -> tracked deny stamps for per-path revoke rebase
+}
+
+type srtWinDenies struct {
+	read  map[string]struct{}
+	write map[string]struct{}
 }
 
 // NewSrtWinACLBackend 构造 srt-win adapter（只构造，不执行任何命令）。
@@ -460,18 +500,179 @@ func (s *SrtWinACLBackend) RevokeWrite(principal, path string) error {
 	}, "")
 }
 
-// GrantDenyRead 显式 deny-read ACE（M2-11 秘密读隔离接线点）。
-func (s *SrtWinACLBackend) GrantDenyRead(principal, path string) error {
-	_ = principal
-	return s.grant(context.Background(), "deny_read", path)
+// denyHolderPID 返回 deny stamp 使用的 holder PID（未单独配置时复用 HolderPID）。
+// 注意：srt-win `acl restore` 在 holder 仍有 grant 记录时拒绝；生产接线应为 deny 使用独立长存活 holder。
+func (s *SrtWinACLBackend) denyHolderPID() string {
+	if strings.TrimSpace(s.DenyHolderPID) != "" {
+		return strings.TrimSpace(s.DenyHolderPID)
+	}
+	return s.HolderPID
 }
 
-// RevokeDenyRead 撤销 deny-read。
+func denyStampPayload(kind string, paths []string) string {
+	m := map[string][]string{kind: paths}
+	b, _ := json.Marshal(m)
+	return string(b)
+}
+
+func (s *SrtWinACLBackend) stampDeny(ctx context.Context, op, kind string, paths []string) error {
+	pathList := make([]string, 0, len(paths))
+	for _, p := range paths {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return &ACLError{Code: ACLCodeInvalidRequest, Op: op, Detail: "path required"}
+		}
+		pathList = append(pathList, p)
+	}
+	if len(pathList) == 0 {
+		return nil
+	}
+	if err := s.validate(); err != nil {
+		return err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	payload := denyStampPayload(kind, pathList)
+	_, stderr, err := s.Runner.Run(ctx, s.Binary, []string{
+		"acl", "stamp", "--holder-pid", s.denyHolderPID(), "--sandbox-user-sid", s.SandboxSID,
+	}, payload, nil)
+	if err != nil {
+		detail := strings.TrimSpace(stderr)
+		return &ACLError{Code: ACLCodeBackendFailure, Op: op, Path: pathList[0], Detail: detail, Err: err}
+	}
+	return nil
+}
+
+func (s *SrtWinACLBackend) restoreAllDenies(ctx context.Context) error {
+	if err := s.validate(); err != nil {
+		return err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_, stderr, err := s.Runner.Run(ctx, s.Binary, []string{
+		"acl", "restore", "--holder-pid", s.denyHolderPID(), "--sandbox-user-sid", s.SandboxSID, "--json",
+	}, "", nil)
+	if err != nil {
+		detail := strings.TrimSpace(stderr)
+		return &ACLError{Code: ACLCodeBackendFailure, Op: ACLOpRestoreDenies, Detail: detail, Err: err}
+	}
+	return nil
+}
+
+func (s *SrtWinACLBackend) denyTracked(holder string) *srtWinDenies {
+	if s.denyPaths == nil {
+		s.denyPaths = make(map[string]*srtWinDenies)
+	}
+	d := s.denyPaths[holder]
+	if d == nil {
+		d = &srtWinDenies{read: make(map[string]struct{}), write: make(map[string]struct{})}
+		s.denyPaths[holder] = d
+	}
+	return d
+}
+
+// GrantDenyRead 显式 deny-read ACE（M2-11 秘密读隔离接线点）：映射 srt-win `acl stamp` stdin {"denyRead":[path]}。
+func (s *SrtWinACLBackend) GrantDenyRead(principal, path string) error {
+	_ = principal
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return &ACLError{Code: ACLCodeInvalidRequest, Op: ACLOpGrantDenyRead, Detail: "path required"}
+	}
+	if err := s.stampDeny(context.Background(), ACLOpGrantDenyRead, "denyRead", []string{path}); err != nil {
+		return err
+	}
+	s.denyMu.Lock()
+	s.denyTracked(s.denyHolderPID()).read[path] = struct{}{}
+	s.denyMu.Unlock()
+	return nil
+}
+
+func (s *SrtWinACLBackend) GrantDenyWrite(principal, path string) error {
+	_ = principal
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return &ACLError{Code: ACLCodeInvalidRequest, Op: ACLOpGrantDenyWrite, Detail: "path required"}
+	}
+	if err := s.stampDeny(context.Background(), ACLOpGrantDenyWrite, "denyWrite", []string{path}); err != nil {
+		return err
+	}
+	s.denyMu.Lock()
+	s.denyTracked(s.denyHolderPID()).write[path] = struct{}{}
+	s.denyMu.Unlock()
+	return nil
+}
+
+// revokeDenyPath 撤销单个路径的 deny 声明。srt-win `acl restore` 只能按 holder 整体释放，
+// 因此适配器按本地追踪集合做 restore -> 重新 stamp 剩余路径；失败返回错误（调用方 fail-closed）。
+func (s *SrtWinACLBackend) revokeDenyPath(kind, op, path string) error {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return &ACLError{Code: ACLCodeInvalidRequest, Op: op, Detail: "path required"}
+	}
+	s.denyMu.Lock()
+	defer s.denyMu.Unlock()
+	holder := s.denyHolderPID()
+	d := s.denyPaths[holder]
+	if d == nil {
+		return nil
+	}
+	set := d.read
+	if kind == "denyWrite" {
+		set = d.write
+	}
+	if _, ok := set[path]; !ok {
+		return nil
+	}
+	delete(set, path)
+	if err := s.restoreAllDenies(context.Background()); err != nil {
+		set[path] = struct{}{}
+		return err
+	}
+	var remainingRead, remainingWrite []string
+	for p := range d.read {
+		remainingRead = append(remainingRead, p)
+	}
+	for p := range d.write {
+		remainingWrite = append(remainingWrite, p)
+	}
+	sort.Strings(remainingRead)
+	sort.Strings(remainingWrite)
+	if len(remainingRead) > 0 {
+		if err := s.stampDeny(context.Background(), op, "denyRead", remainingRead); err != nil {
+			return err
+		}
+	}
+	if len(remainingWrite) > 0 {
+		if err := s.stampDeny(context.Background(), op, "denyWrite", remainingWrite); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *SrtWinACLBackend) RevokeDenyRead(principal, path string) error {
 	_ = principal
-	return s.run(context.Background(), []string{
-		"acl", "revoke", "--holder-pid", s.HolderPID, "--sandbox-user-sid", s.SandboxSID, "--deny-read", "--path", strings.TrimSpace(path),
-	}, "")
+	return s.revokeDenyPath("denyRead", ACLOpRevokeDeny, path)
+}
+
+func (s *SrtWinACLBackend) RevokeDenyWrite(principal, path string) error {
+	_ = principal
+	return s.revokeDenyPath("denyWrite", ACLOpRevokeDenyWrite, path)
+}
+
+// RestoreDenies 释放 holder 的全部 deny ACE（映射 srt-win `acl restore --json`）。
+// srt-win 要求 holder 无 grant 记录；有 grant 时 restore 返回非零 -> 这里 fail-closed。
+func (s *SrtWinACLBackend) RestoreDenies(principal string) error {
+	_ = principal
+	s.denyMu.Lock()
+	defer s.denyMu.Unlock()
+	if err := s.restoreAllDenies(context.Background()); err != nil {
+		return err
+	}
+	delete(s.denyPaths, s.denyHolderPID())
+	return nil
 }
 
 // ListPrincipals 列出前缀匹配主体（adapter 预留；当前 srt-win CLI 无稳定枚举，返回 unsupported）。

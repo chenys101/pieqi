@@ -82,3 +82,23 @@ func finalPathByHandle(h windows.Handle) (string, error) {
 	}
 	return "", fmt.Errorf("GetFinalPathNameByHandle buffer too large")
 }
+
+// fileLinkCountForPath 返回路径对应文件对象的硬链接数（用于识别硬链接同身份/不可单路径 deny 的约束）。
+func fileLinkCountForPath(p string) (int, error) {
+	p16, err := windows.UTF16PtrFromString(filepath.Clean(p))
+	if err != nil {
+		return 0, err
+	}
+	h, err := windows.CreateFile(p16, 0,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return 0, err
+	}
+	defer windows.CloseHandle(h)
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		return 0, err
+	}
+	return int(info.NumberOfLinks), nil
+}

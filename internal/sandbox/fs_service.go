@@ -52,6 +52,8 @@ type ValidateWriteRequest struct {
 	BaseDir                string        `json:"-"`
 	AuthorizedReparsePaths []string      `json:"-"`
 	Forbidden              *ForbiddenSet `json:"-"`
+	// SecretDenies 可选：显式秘密 deny 检查（M2-11；不依赖未授权）。
+	SecretDenies SecretDenyChecker `json:"-"`
 }
 
 // ValidatedWrite 校验通过后的句柄/身份/真实路径（Close 释放底层句柄）。
@@ -320,6 +322,11 @@ func resolveTargetWithinLease(wc *writeContext, targetPath string) (ResolveResul
 	if wc.req.Forbidden != nil {
 		if _, ferr := wc.req.Forbidden.checkPathResolved(targetPath, wc.opts, &tr); ferr != nil {
 			return ResolveResult{}, rejectionFromErr(wc.req, wc.grant.LeaseID, ReasonForbiddenPath, ferr)
+		}
+	}
+	if wc.req.SecretDenies != nil {
+		if derr := wc.req.SecretDenies.CheckResolved(tr, wc.req.Operation); derr != nil {
+			return ResolveResult{}, rejectionFromErr(wc.req, wc.grant.LeaseID, ReasonSecretDenied, derr)
 		}
 	}
 	if isMutationOperation(wc.req.Operation) &&

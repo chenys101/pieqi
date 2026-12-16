@@ -17,3 +17,8 @@ func pathIsReparsePoint(p string) (bool, error) {
 func fileIdentityForPath(string) (FileIdentity, error) {
 	return FileIdentity{}, nil
 }
+
+// fileLinkCountForPath 非 Windows：不枚举硬链接数（返回 0 表示未知）。
+func fileLinkCountForPath(string) (int, error) {
+	return 0, nil
+}

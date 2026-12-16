@@ -135,6 +135,8 @@ type ContainmentPolicy struct {
 	Forbidden      *ForbiddenSet
 	Leases         LeaseManager
 	ResolveOptions ResolveOptions
+	// Secrets 可选：显式秘密 deny 冲突检查（M2-11；只通过显式 deny 列表，不依赖未授权）。
+	Secrets *SecretDenyManager
 }
 
 // ValidateGrant 校验单条 Grant 目标子树不与 Forbidden 集或其他任务活跃租约相交。
@@ -173,6 +175,11 @@ func (p *ContainmentPolicy) ValidatePlan(plan LeasePlan) error {
 func (p *ContainmentPolicy) validateGrantAgainst(g LeaseGrant, others []LeaseGrant) error {
 	if !isPathResource(g.Resource) {
 		return nil
+	}
+	if p.Secrets != nil {
+		if err := p.Secrets.CheckGrant(g); err != nil {
+			return err
+		}
 	}
 	reqPath := strings.TrimSpace(g.Resource.Value)
 	if reqPath == "" {

@@ -40,9 +40,10 @@ type ActiveAttempt struct {
 
 // ReconcileResult 启动对账结果。
 type ReconcileResult struct {
-	Reclaimed []string `json:"reclaimed,omitempty"`
-	Kept      []string `json:"kept,omitempty"`
-	Count     int      `json:"count"`
+	Reclaimed       []string `json:"reclaimed,omitempty"`
+	Kept            []string `json:"kept,omitempty"`
+	ReclaimedSecret []string `json:"reclaimed_secret,omitempty"`
+	Count           int      `json:"count"`
 }
 
 // Reconciler 启动对账接口（pieqi 进程启动时调用；本批为接口+内存/fake 实现）。
@@ -54,6 +55,8 @@ type Reconciler interface {
 type Reaper struct {
 	Backend ACLBackend
 	Manager LeaseManager
+	// Secrets 可选：显式秘密 deny 管理器；按 (TaskID, Attempt) holder 精确回收。
+	Secrets *SecretDenyManager
 	mu      sync.Mutex
 }
 
@@ -166,6 +169,11 @@ func (r *Reaper) Reap(ctx context.Context, req ReapRequest) (ReapResult, error) 
 		res.Principals = append(res.Principals, p)
 	}
 	res.Count = len(res.Principals)
+	if r.Secrets != nil {
+		if _, serr := r.Secrets.ReleaseTask(taskID, req.Attempt); serr != nil {
+			return res, serr
+		}
+	}
 	return res, nil
 }
 
@@ -222,6 +230,13 @@ func (r *Reaper) Reconcile(ctx context.Context, active []ActiveAttempt) (Reconci
 			return res, err
 		}
 		res.Reclaimed = append(res.Reclaimed, p)
+	}
+	if r.Secrets != nil {
+		released, serr := r.Secrets.ReleaseInactive(active)
+		res.ReclaimedSecret = released
+		if serr != nil {
+			return res, serr
+		}
 	}
 	res.Count = len(res.Reclaimed)
 	return res, nil
