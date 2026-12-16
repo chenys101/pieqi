@@ -155,3 +155,51 @@ func TestGzip_ErrorResponsesPassthrough(t *testing.T) {
 		t.Fatalf("status=%d", w.Code)
 	}
 }
+
+// TestGzip_RedirectWithGzipPreserves3xx 回归：gin 的 c.Redirect 先以 -1 调 WriteHeader，
+// gzip 包装必须像底层 responseWriter 一样忽略非正数 code，不能吞掉随后写入的 302。
+// 真实影响：本机 bootstrap（/__host_bootstrap?token=）在带 Accept-Encoding: gzip 的
+// 浏览器/客户端上会被写成 200，拿不到重定向与完成跳转。
+func TestGzip_RedirectWithGzipPreserves3xx(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(GzipMiddleware())
+	r.GET("/redir", func(c *gin.Context) {
+		c.Redirect(http.StatusFound, "/target")
+	})
+
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest("GET", "/redir", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusFound {
+		t.Fatalf("status=%d, want 302; body=%q", w.Code, w.Body.String())
+	}
+	if loc := w.Header().Get("Location"); loc != "/target" {
+		t.Fatalf("Location=%q, want /target", loc)
+	}
+}
+
+// TestGzip_NoRoute404WithGzipPreserves404AndBody 回归：gin 的无路由 404/405 路径会在
+// 中间件 c.Next() 返回后才写默认响应体（serveError）；gzip 中间件必须在收尾后恢复
+// 原始 writer，否则响应体写入已收尾的 gzip 包装会产出截断流（客户端 200 + EOF）。
+func TestGzip_NoRoute404WithGzipPreserves404AndBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(GzipMiddleware())
+	r.GET("/exists", func(c *gin.Context) { c.String(http.StatusOK, "ok") })
+
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest("GET", "/missing-path", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("status=%d, want 404; body=%q", w.Code, w.Body.String())
+	}
+	if enc := w.Header().Get("Content-Encoding"); enc != "" {
+		t.Fatalf("404 不应被 gzip 包装，got Content-Encoding=%q", enc)
+	}
+	if got := w.Body.String(); got != "404 page not found" {
+		t.Fatalf("404 body=%q, want default 404 body", got)
+	}
+}
