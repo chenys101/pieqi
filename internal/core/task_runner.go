@@ -78,6 +78,8 @@ type TaskRunner struct {
 	auditSink sandbox.AuditSink
 	// sandboxPreStartGate 沙箱任务运行前门（M5-6：启动前 doctor 重验等）；nil = 不改变现状。
 	sandboxPreStartGate func(context.Context, *model.Task) error
+	// sandboxLeaseMaterialize 沙箱任务/新 Attempt worktree 就绪后的 LeasePlan 自动生成与物化钩子（M5-6 auto-lease）。
+	sandboxLeaseMaterialize func(context.Context, *model.Task) error
 	// sandboxCleanup 沙箱任务终态/取消/失败回收钩子（M5-6）；nil = 不改变现状。
 	sandboxCleanup func(*model.Task) error
 
@@ -1178,10 +1180,10 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 		return
 	}
 	if err := tr.runSandboxPreStartGate(parentCtx, task); err != nil {
-		tr.failTaskWithFailureClass(task.ID, err.Error(), model.FailureClassSandboxInitFailed)
+		tr.failTaskWithFailureClass(task.ID, tr.sandboxSafeErrText(task, err.Error()), model.FailureClassSandboxInitFailed)
 		return
 	}
-	if err := tr.sandboxInitGate(task); err != nil {
+	if err := tr.sandboxProviderConfiguredGate(task); err != nil {
 		tr.failTaskWithFailureClass(task.ID, err.Error(), model.FailureClassSandboxInitFailed)
 		return
 	}
@@ -1237,6 +1239,16 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 	// M2-6a：沙箱任务进入前检查 Git 卫生（三层 config + .gitattributes）；非沙箱 no-op。
 	if err := checkSandboxGitHygiene(parentCtx, task); err != nil {
 		tr.failTaskWithFailureClass(task.ID, "sandbox git hygiene: "+err.Error(), model.FailureClassSandboxDenied)
+		return
+	}
+	// M5-6 auto-lease：worktree 就绪后先按 secret deny → allow ACL/lease 顺序物化 LeasePlan，
+	// 再解析/启动 fs-helper provider（sandboxInitGate）与 agent；失败 fail-closed。
+	if err := tr.runSandboxLeaseMaterialize(parentCtx, task); err != nil {
+		tr.failTaskWithFailureClass(task.ID, tr.sandboxSafeErrText(task, err.Error()), model.FailureClassSandboxInitFailed)
+		return
+	}
+	if err := tr.sandboxInitGate(task); err != nil {
+		tr.failTaskWithFailureClass(task.ID, tr.sandboxSafeErrText(task, err.Error()), model.FailureClassSandboxInitFailed)
 		return
 	}
 	// M2-6b：沙箱每 Attempt 记录 refs/heads/task/** 快照（best_effort 检测守卫）。
@@ -1427,10 +1439,10 @@ func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resume
 		return
 	}
 	if err := tr.runSandboxPreStartGate(parentCtx, task); err != nil {
-		tr.failTaskWithFailureClass(task.ID, err.Error(), model.FailureClassSandboxInitFailed)
+		tr.failTaskWithFailureClass(task.ID, tr.sandboxSafeErrText(task, err.Error()), model.FailureClassSandboxInitFailed)
 		return
 	}
-	if err := tr.sandboxInitGate(task); err != nil {
+	if err := tr.sandboxProviderConfiguredGate(task); err != nil {
 		tr.failTaskWithFailureClass(task.ID, err.Error(), model.FailureClassSandboxInitFailed)
 		return
 	}
@@ -1457,6 +1469,16 @@ func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resume
 	// M2-6a：沙箱任务进入前检查 Git 卫生（三层 config + .gitattributes）；非沙箱 no-op。
 	if err := checkSandboxGitHygiene(parentCtx, task); err != nil {
 		tr.failTaskWithFailureClass(task.ID, "sandbox git hygiene: "+err.Error(), model.FailureClassSandboxDenied)
+		return
+	}
+	// M5-6 auto-lease：worktree 就绪后先按 secret deny → allow ACL/lease 顺序物化 LeasePlan，
+	// 再解析/启动 fs-helper provider（sandboxInitGate）与 agent；失败 fail-closed。
+	if err := tr.runSandboxLeaseMaterialize(parentCtx, task); err != nil {
+		tr.failTaskWithFailureClass(task.ID, tr.sandboxSafeErrText(task, err.Error()), model.FailureClassSandboxInitFailed)
+		return
+	}
+	if err := tr.sandboxInitGate(task); err != nil {
+		tr.failTaskWithFailureClass(task.ID, tr.sandboxSafeErrText(task, err.Error()), model.FailureClassSandboxInitFailed)
 		return
 	}
 	// M2-6b：沙箱每 Attempt 记录 refs/heads/task/** 快照（best_effort 检测守卫）。

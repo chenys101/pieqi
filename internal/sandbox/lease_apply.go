@@ -552,6 +552,113 @@ func (s *LeaseApplyService) applyGrantsLocked(grants []LeaseGrant, skip map[stri
 	return newly, nil
 }
 
+func (s *LeaseApplyService) normalizeGeneratedGrantsLocked(grants []LeaseGrant) ([]LeaseGrant, error) {
+	if s.Manager == nil || s.Backend == nil {
+		return nil, &ACLError{Code: ACLCodeInvalidRequest, Detail: "lease apply service requires manager and backend"}
+	}
+	if len(grants) == 0 {
+		return nil, &ACLError{Code: ACLCodeInvalidRequest, Detail: "lease plan has no grants"}
+	}
+	seen := make(map[string]struct{}, len(grants))
+	out := make([]LeaseGrant, 0, len(grants))
+	for _, raw := range grants {
+		g, err := normalizeLeaseGrant(raw)
+		if err != nil {
+			return nil, err
+		}
+		if _, dup := seen[g.LeaseID]; dup {
+			return nil, &ACLError{Code: ACLCodeInvalidRequest, LeaseID: g.LeaseID, Detail: "duplicate lease in plan"}
+		}
+		seen[g.LeaseID] = struct{}{}
+		if err := s.checkAttemptGrant(g); err != nil {
+			return nil, err
+		}
+		if err := s.Policy.ValidateGrant(g); err != nil {
+			return nil, err
+		}
+		if s.Secrets != nil {
+			if err := s.Secrets.CheckGrant(g); err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, g)
+	}
+	return out, nil
+}
+
+// MaterializePlanWithSecrets 原子物化自动生成的 LeasePlan（M5-6 auto-lease）：
+//   1) 校验/规范化全部 grant、活跃 Attempt、策略与既有 secret deny 冲突；
+//   2) 先应用显式 secret deny-read/deny-write（含硬链接 fail-closed），失败不物化任何 allow；
+//   3) 再应用 allow ACL；失败回滚已物化 ACL 与本次新增 secret holder；
+//   4) 最后经 PlanGranter 在单 revision 内持久化/生效租约计划（持久化失败回滚内存快照）；
+//   5) 校验 applied revision。
+// 任一步失败 fail-closed：不推进 applied revision；manager 在持久化前失败时 revision 不变。
+func (s *LeaseApplyService) MaterializePlanWithSecrets(plan LeasePlan, secrets map[string][]DenySpec) (uint64, error) {
+	if s == nil {
+		return 0, &ACLError{Code: ACLCodeInvalidRequest, Detail: "nil lease apply service"}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Manager == nil || s.Backend == nil {
+		return 0, &ACLError{Code: ACLCodeInvalidRequest, Detail: "lease apply service requires manager and backend"}
+	}
+	grants, err := s.normalizeGeneratedGrantsLocked(plan.Grants)
+	if err != nil {
+		return 0, err
+	}
+	granter, ok := s.Manager.(PlanGranter)
+	if !ok {
+		return 0, &ACLError{Code: ACLCodeInvalidRequest, Detail: "lease manager does not support atomic plan materialization"}
+	}
+	addedSecrets, err := s.applySecretsLocked(secrets)
+	if err != nil {
+		s.markFailedLocked()
+		return 0, err
+	}
+	committedSecrets := false
+	defer func() {
+		if !committedSecrets {
+			s.rollbackAddedSecretsLocked(addedSecrets)
+		}
+	}()
+	if s.Secrets != nil {
+		for _, g := range grants {
+			if cerr := s.Secrets.CheckGrant(g); cerr != nil {
+				s.markFailedLocked()
+				return 0, cerr
+			}
+		}
+	}
+	newly, err := s.applyGrantsLocked(grants, nil)
+	if err != nil {
+		s.markFailedLocked()
+		return 0, err
+	}
+	rollbackACL := func() {
+		for i := len(newly) - 1; i >= 0; i-- {
+			_ = revokeGrantACL(s.Backend, newly[i])
+		}
+	}
+	rev, err := granter.GrantPlan(grants)
+	if err != nil {
+		rollbackACL()
+		s.markFailedLocked()
+		return 0, err
+	}
+	if err := s.Manager.ValidateApplied(rev); err != nil {
+		rollbackACL()
+		s.markFailedLocked()
+		return 0, err
+	}
+	for _, g := range grants {
+		s.materialized[g.LeaseID] = g
+	}
+	committedSecrets = true
+	s.applied = rev
+	s.failClosed = false
+	return rev, nil
+}
+
 // ApplyPlan 把整份 LeasePlan 物化到 ACL 后端；成功返回 applied revision（= plan.Revision）。
 func (s *LeaseApplyService) ApplyPlan(plan LeasePlan) (uint64, error) {
 	return s.ApplyPlanWithSecrets(plan, nil)

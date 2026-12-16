@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -39,6 +40,21 @@ func (e *SandboxInitError) Error() string {
 		return "sandbox initialization failed [" + e.Code + "]"
 	}
 	return "sandbox initialization failed [" + e.Code + "]: " + e.Detail
+}
+
+// sandboxProviderConfiguredGate 只检查 provider 是否已注入（不启动 helper/不解析 LeasePlan），
+// 用于 run/runACP 早期 fail-closed；真正的 provider/helper 启动在 LeasePlan 物化之后。
+func (tr *TaskRunner) sandboxProviderConfiguredGate(task *model.Task) error {
+	if task == nil || !task.IsSandbox() {
+		return nil
+	}
+	if tr == nil || tr.sandboxFS == nil {
+		return &SandboxInitError{
+			Code:   SandboxInitCodeProviderUnavailable,
+			Detail: "filesystem service provider is not configured or unavailable (fs-helper required)",
+		}
+	}
+	return nil
 }
 
 // sandboxInitGate 沙箱任务启动前要求已初始化的 fs-helper-backed provider（G11）。
@@ -172,6 +188,8 @@ type SandboxFSProviderConfig struct {
 	BaseDir                func(task *model.Task) string
 	AuthorizedReparsePaths func(task *model.Task) []string
 	Forbidden              func(task *model.Task) *sandbox.ForbiddenSet
+	// Attempts 可选：M4-2 Attempt 身份/根归属注册表；透传到 TaskFilesystem。
+	Attempts *sandbox.AttemptRegistry
 }
 
 type sandboxTaskProviderKey struct {
@@ -204,6 +222,41 @@ func NewSandboxFSProvider(ctx context.Context, cfg SandboxFSProviderConfig) *San
 		cfg:     cfg,
 		entries: make(map[sandboxTaskProviderKey]*sandboxProviderEntry),
 	}
+}
+
+// ValidateConfigured 校验 provider 是否已具备启动条件（不启动 helper、不解析 LeasePlan）：
+// 用于任务启动物化前 fail-closed（缺 helper 可执行文件/缺 PlanFor/已关闭 -> 不推进 lease/revision）。
+func (p *SandboxFSProvider) ValidateConfigured(task *model.Task) error {
+	if p == nil {
+		return errors.New("sandbox fs provider is nil")
+	}
+	if task == nil || !task.IsSandbox() {
+		return errors.New("sandbox fs provider: task is not in sandbox mode")
+	}
+	if strings.TrimSpace(task.ID) == "" {
+		return errors.New("sandbox fs provider: task id is required")
+	}
+	p.mu.Lock()
+	closed := p.closed
+	cfg := p.cfg
+	p.mu.Unlock()
+	if closed {
+		return errors.New("sandbox fs provider is closed")
+	}
+	if strings.TrimSpace(cfg.HelperExe) == "" {
+		return errors.New("sandbox fs provider: helper executable is required")
+	}
+	st, err := os.Stat(cfg.HelperExe)
+	if err != nil {
+		return fmt.Errorf("sandbox fs provider: helper executable unavailable: %w", err)
+	}
+	if st.IsDir() {
+		return errors.New("sandbox fs provider: helper executable is a directory")
+	}
+	if cfg.PlanFor == nil {
+		return errors.New("sandbox fs provider: LeasePlan resolver is required")
+	}
+	return nil
 }
 
 // Provider 返回适配既有 SetSandboxFilesystemProvider 签名的函数（也可直接用 ForTask）。
@@ -268,6 +321,7 @@ func (p *SandboxFSProvider) TaskFilesystemFor(task *model.Task) (*sandbox.TaskFi
 		LogicalTaskID: task.EffectiveLogicalTaskID(),
 		TaskID:        task.ID,
 		Attempt:       attempt,
+		Attempts:      p.cfg.Attempts,
 	}
 	if p.cfg.BaseDir != nil {
 		fsOpts.BaseDir = p.cfg.BaseDir(task)

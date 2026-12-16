@@ -71,6 +71,9 @@ func baseWiringOpts(store *TaskStore, dataRoot string, backend sandbox.ACLBacken
 		DoctorProbes:   probes,
 		Provider:       wiringTestProvider(),
 		Now:            time.Now,
+		SecretDenyPolicy: func(*model.Task) ([]sandbox.DenySpec, error) {
+			return nil, nil
+		},
 	}
 }
 

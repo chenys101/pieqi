@@ -114,6 +114,13 @@ var (
 	ErrLeaseConflict = errors.New("sandbox: lease conflict")
 )
 
+// PlanGranter 可选的原子整份计划授予接口（M5-6 自动物化使用）：
+// 一次性校验全部 grant、在单个 revision 内持久化/生效，任一失败不改计划/revision。
+// 不加入 LeaseManager 以保持既有接口/测试替身兼容。
+type PlanGranter interface {
+	GrantPlan(grants []LeaseGrant) (applied uint64, err error)
+}
+
 // LeaseManager 租约计划管理器（内存实现 + 后续持久化/对账替换点）。
 type LeaseManager interface {
 	Plan() LeasePlan
@@ -353,6 +360,90 @@ func (m *MemoryLeaseManager) Grant(g LeaseGrant) (uint64, error) {
 	m.order = append(m.order, g.LeaseID)
 	return rev, nil
 }
+
+// GrantPlan 原子授予一组租约（单个 revision；任一冲突/校验失败不改计划/revision）。
+func (m *MemoryLeaseManager) GrantPlan(grants []LeaseGrant) (uint64, error) {
+	if m == nil {
+		return 0, ErrLeaseInvalid
+	}
+	if len(grants) == 0 {
+		return m.CurrentRevision(), &LeasePlanError{Code: LeasePlanCodeTaskInvalid, Detail: "lease plan has no grants"}
+	}
+	normalized := make([]LeaseGrant, len(grants))
+	for i := range grants {
+		g := grants[i]
+		if err := validateGrant(&g); err != nil {
+			return m.CurrentRevision(), err
+		}
+		normalized[i] = g
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	// 先做全部身份/根归属/冲突校验，再做状态变更（失败不留半份计划）。
+	if m.attempts != nil {
+		for _, g := range normalized {
+			id := AttemptIdentity{LogicalTaskID: logicalTaskIDOrTaskID(g), TaskID: g.TaskID, Attempt: g.Attempt}.Normalize()
+			if err := m.attempts.CheckActive(id); err != nil {
+				return m.revision, err
+			}
+			if isPathResource(g.Resource) {
+				if _, err := m.attempts.ClaimRoot(id, g.Resource.Value, ResolveOptions{}); err != nil {
+					return m.revision, err
+				}
+			}
+		}
+	}
+	var toAdd []LeaseGrant
+	seen := map[string]struct{}{}
+	for _, g := range normalized {
+		if _, dup := seen[g.LeaseID]; dup {
+			return m.revision, fmt.Errorf("%w: duplicate lease %s in plan", ErrLeaseConflict, g.LeaseID)
+		}
+		seen[g.LeaseID] = struct{}{}
+		if e, ok := m.leases[g.LeaseID]; ok {
+			if !sameGrant(e.grant, g) {
+				return m.revision, fmt.Errorf("%w: lease %s already exists with different binding", ErrLeaseConflict, g.LeaseID)
+			}
+			if e.state != LeaseActive {
+				return m.revision, fmt.Errorf("%w: lease %s is not active", ErrLeaseConflict, g.LeaseID)
+			}
+			continue
+		}
+		toAdd = append(toAdd, g)
+	}
+	if len(toAdd) == 0 {
+		return m.revision, nil
+	}
+	now := m.clock()
+	rev := m.revision + 1
+	for _, g := range toAdd {
+		expiresAt := time.Time{}
+		if g.TTL > 0 {
+			expiresAt = now.Add(g.TTL)
+		}
+		e := &leaseEntry{
+			grant:           g,
+			state:           LeaseActive,
+			revision:        rev,
+			appliedRevision: rev,
+			expiresAt:       expiresAt,
+			createdAt:       now,
+			updatedAt:       now,
+		}
+		m.leases[g.LeaseID] = e
+		m.order = append(m.order, g.LeaseID)
+	}
+	m.revision = rev
+	for _, other := range m.leases {
+		if other.state == LeaseActive {
+			other.appliedRevision = rev
+			other.updatedAt = now
+		}
+	}
+	return rev, nil
+}
+
+var _ PlanGranter = (*MemoryLeaseManager)(nil)
 
 // Revoke 撤销租约；不存在/已撤销幂等返回当前 revision。
 func (m *MemoryLeaseManager) Revoke(leaseID string) (uint64, error) {

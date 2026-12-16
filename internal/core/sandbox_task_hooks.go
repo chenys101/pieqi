@@ -17,6 +17,28 @@ func (tr *TaskRunner) SetSandboxPreStartGate(fn func(context.Context, *model.Tas
 	tr.sandboxPreStartGate = fn
 }
 
+// SetSandboxLeaseMaterialize 注入沙箱任务/新 Attempt 启动前 LeasePlan 自动生成与物化钩子（M5-6 auto-lease）。
+func (tr *TaskRunner) SetSandboxLeaseMaterialize(fn func(context.Context, *model.Task) error) {
+	if tr == nil {
+		return
+	}
+	tr.sandboxLeaseMaterialize = fn
+}
+
+// runSandboxLeaseMaterialize 在 worktree 就绪后、provider/fs-helper/agent 启动前物化 LeasePlan。
+func (tr *TaskRunner) runSandboxLeaseMaterialize(ctx context.Context, task *model.Task) error {
+	if tr == nil || task == nil || !task.IsSandbox() {
+		return nil
+	}
+	if tr.sandboxLeaseMaterialize == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return tr.sandboxLeaseMaterialize(ctx, task)
+}
+
 // SetSandboxTaskCleanup 注入沙箱任务终态/取消/失败回收钩子（M5-6）。
 func (tr *TaskRunner) SetSandboxTaskCleanup(fn func(*model.Task) error) {
 	if tr == nil {

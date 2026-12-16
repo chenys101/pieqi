@@ -34,6 +34,10 @@ const (
 	SandboxWiringCodeReconcileFailed       = "sandbox_reconcile_failed"
 	SandboxWiringCodeAttemptActivate       = "sandbox_attempt_activate_failed"
 	SandboxWiringCodeLeaseMissing          = "sandbox_lease_missing"
+	SandboxWiringCodeSecretPolicyMissing   = "sandbox_secret_policy_missing"
+	SandboxWiringCodeSecretPolicyFailed    = "sandbox_secret_policy_failed"
+	SandboxWiringCodeLeasePlanFailed       = "sandbox_lease_plan_failed"
+	SandboxWiringCodeLeaseMaterialize      = "sandbox_lease_materialize_failed"
 	SandboxWiringCodeRuntimeClosed         = "sandbox_runtime_closed"
 	SandboxWiringCodeCleanupFailed         = "sandbox_cleanup_failed"
 	SandboxWiringCodeAuditWriteFailed      = "sandbox_audit_write_failed"
@@ -57,7 +61,7 @@ func (e *SandboxWiringError) Error() string {
 	if e.Err != nil {
 		msg += ": " + e.Err.Error()
 	}
-	return msg
+	return sandbox.RedactAuditString(msg)
 }
 
 func (e *SandboxWiringError) Unwrap() error {
@@ -108,27 +112,39 @@ type SandboxWiringOptions struct {
 	HelperArgs      []string
 	HostEnv         []string
 	Now             func() time.Time
+	// SecretDenyPolicy 必填（任务启动自动物化时）：返回该任务的显式秘密 deny-read/deny-write 规格；
+	// nil 时任务启动 fail-closed（sandbox_secret_policy_missing），不生成/物化 LeasePlan。
+	SecretDenyPolicy func(task *model.Task) ([]sandbox.DenySpec, error)
+	// LeaseWriteRoots 可选：自定义任务写入根；nil 默认 task.WorktreePath。
+	LeaseWriteRoots func(task *model.Task) ([]string, error)
+	// LeaseTTL / LeaseMaxUses 可选：自动生成租约的 TTL（整秒）/次数上限；默认 0。
+	LeaseTTL     time.Duration
+	LeaseMaxUses int
 }
 
 // SandboxRuntime 已装配的沙箱运行时（持有 AuditStore/租约/Reaper/provider/doctor）。
 type SandboxRuntime struct {
-	logger     *zap.Logger
-	dataRoot   string
-	doctor     *doctor.Doctor
-	lastReport doctor.Report
-	audit      *sandbox.AuditStore
-	auditSink  sandbox.AuditSink
-	leases     *sandbox.PersistentLeaseManager
-	attempts   *sandbox.AttemptRegistry
-	secrets    *sandbox.SecretDenyManager
-	apply      *sandbox.LeaseApplyService
-	reaper     *sandbox.Reaper
-	provider   *SandboxFSProvider
-	helperExe  string
-	helperArgs []string
-	hostEnv    []string
-	mu         sync.Mutex
-	closed     bool
+	logger           *zap.Logger
+	dataRoot         string
+	doctor           *doctor.Doctor
+	lastReport       doctor.Report
+	audit            *sandbox.AuditStore
+	auditSink        sandbox.AuditSink
+	leases           *sandbox.PersistentLeaseManager
+	attempts         *sandbox.AttemptRegistry
+	secrets          *sandbox.SecretDenyManager
+	apply            *sandbox.LeaseApplyService
+	reaper           *sandbox.Reaper
+	provider         *SandboxFSProvider
+	helperExe        string
+	helperArgs       []string
+	hostEnv          []string
+	secretDenyPolicy func(task *model.Task) ([]sandbox.DenySpec, error)
+	leaseWriteRoots  func(task *model.Task) ([]string, error)
+	leaseTTL         time.Duration
+	leaseMaxUses     int
+	mu               sync.Mutex
+	closed           bool
 }
 
 // doctorAuditAdapter 把 sandboxd/doctor 的 AuditRecord 适配到 internal/sandbox.AuditSink（M2-12b）。
@@ -368,20 +384,24 @@ func AssembleSandboxRuntime(ctx context.Context, opts SandboxWiringOptions) (*Sa
 	}
 
 	rt := &SandboxRuntime{
-		logger:     logger,
-		dataRoot:   dataRoot,
-		doctor:     doc,
-		lastReport: rep,
-		audit:      audit,
-		auditSink:  audit,
-		leases:     leases,
-		attempts:   attempts,
-		secrets:    secrets,
-		apply:      apply,
-		reaper:     reaper,
-		helperExe:  opts.HelperExe,
-		helperArgs: append([]string(nil), opts.HelperArgs...),
-		hostEnv:    append([]string(nil), opts.HostEnv...),
+		logger:           logger,
+		dataRoot:         dataRoot,
+		doctor:           doc,
+		lastReport:       rep,
+		audit:            audit,
+		auditSink:        audit,
+		leases:           leases,
+		attempts:         attempts,
+		secrets:          secrets,
+		apply:            apply,
+		reaper:           reaper,
+		helperExe:        opts.HelperExe,
+		helperArgs:       append([]string(nil), opts.HelperArgs...),
+		hostEnv:          append([]string(nil), opts.HostEnv...),
+		secretDenyPolicy: opts.SecretDenyPolicy,
+		leaseWriteRoots:  opts.LeaseWriteRoots,
+		leaseTTL:         opts.LeaseTTL,
+		leaseMaxUses:     opts.LeaseMaxUses,
 	}
 	if opts.Provider != nil {
 		rt.provider = opts.Provider
@@ -431,6 +451,19 @@ func (rt *SandboxRuntime) buildDefaultProvider() (*SandboxFSProvider, error) {
 		HelperArgs: append([]string(nil), rt.helperArgs...),
 		HostEnv:    append([]string(nil), rt.hostEnv...),
 		PlanFor:    rt.PlanForTask,
+		Attempts:   rt.attempts,
+		BaseDir: func(task *model.Task) string {
+			if task == nil {
+				return ""
+			}
+			return task.WorktreePath
+		},
+		Forbidden: func(task *model.Task) *sandbox.ForbiddenSet {
+			if task == nil {
+				return nil
+			}
+			return sandbox.NewWorktreeForbiddenSet(task.WorktreePath)
+		},
 	}), nil
 }
 
@@ -475,6 +508,7 @@ func (rt *SandboxRuntime) AttachTaskRunner(tr *TaskRunner) {
 		tr.SetSandboxFSProvider(rt.provider)
 	}
 	tr.SetSandboxPreStartGate(rt.EnsureTaskReady)
+	tr.SetSandboxLeaseMaterialize(rt.MaterializeTaskLease)
 	tr.SetSandboxTaskCleanup(rt.CleanupTask)
 }
 
@@ -530,7 +564,109 @@ func (rt *SandboxRuntime) PlanForTask(task *model.Task) (sandbox.LeasePlan, erro
 	return out, nil
 }
 
-// EnsureTaskReady 任务运行前重验 doctor（EnsureFreshForStartup）并激活 Attempt 身份；失败 fail-closed。
+func wrapLeasePlanError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if code := sandbox.LeasePlanErrorCode(err); code != "" {
+		return &SandboxWiringError{Code: code, Detail: "generate sandbox lease plan failed", Err: err}
+	}
+	if code := sandbox.ReasonCode(err); code != "" {
+		return &SandboxWiringError{Code: SandboxWiringCodeLeasePlanFailed, Detail: "generate sandbox lease plan failed [" + code + "]", Err: err}
+	}
+	return &SandboxWiringError{Code: SandboxWiringCodeLeasePlanFailed, Detail: "generate sandbox lease plan failed", Err: err}
+}
+
+func (rt *SandboxRuntime) leasePlanPolicy(specs []sandbox.DenySpec) sandbox.LeasePlanPolicy {
+	var resolveOpts sandbox.ResolveOptions
+	if rt.secrets != nil {
+		resolveOpts = rt.secrets.ResolveOptions
+	}
+	fetched := append([]sandbox.DenySpec(nil), specs...)
+	return sandbox.LeasePlanPolicy{
+		WriteRoots: rt.leaseWriteRoots,
+		SecretDenies: func(*model.Task) ([]sandbox.DenySpec, error) {
+			return append([]sandbox.DenySpec(nil), fetched...), nil
+		},
+		ResolveOptions: resolveOpts,
+		TTL:            rt.leaseTTL,
+		MaxUses:        rt.leaseMaxUses,
+		PolicyVersion:  model.SandboxPolicyVersion,
+	}
+}
+
+// MaterializeTaskLease 在沙箱任务/新 Attempt 启动时自动生成并物化 LeasePlan（M5-6 auto-lease）：
+//   - 已有该 (TaskID, Attempt) 活跃租约：不重新生成，仅幂等重放 secret deny + allow ACL 并校验 revision；
+//   - 尚无租约：按 task/Attempt/worktree/写入范围/显式 secret deny 策略生成 LeasePlan，
+//     经 LeaseApplyService.MaterializePlanWithSecrets 严格按「secret deny → allow ACL/lease」
+//     顺序原子物化并持久化到 sandbox_leases（单 revision；失败不推进 revision、回滚部分资源）；
+//   - 非沙箱任务 no-op（不触发任何沙箱逻辑）；缺 provider/backend/secret policy 结构化 fail-closed。
+func (rt *SandboxRuntime) MaterializeTaskLease(ctx context.Context, task *model.Task) error {
+	if task == nil || !task.IsSandbox() {
+		return nil
+	}
+	if rt == nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeRuntimeClosed, Detail: "sandbox runtime is not assembled"}
+	}
+	rt.mu.Lock()
+	closed := rt.closed
+	provider := rt.provider
+	apply := rt.apply
+	leases := rt.leases
+	secrets := rt.secrets
+	policy := rt.secretDenyPolicy
+	rt.mu.Unlock()
+	if closed {
+		return &SandboxWiringError{Code: SandboxWiringCodeRuntimeClosed, Detail: "sandbox runtime is closed"}
+	}
+	if leases == nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeLeaseStoreFailed, Detail: "sandbox lease manager is not configured"}
+	}
+	if apply == nil || apply.Backend == nil || secrets == nil || secrets.Backend == nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeACLBackendUnavailable, Detail: "sandbox acl/lease apply service is not configured"}
+	}
+	if provider == nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeProviderUnavailable, Detail: "sandbox filesystem provider is not configured"}
+	}
+	if verr := provider.ValidateConfigured(task); verr != nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeProviderUnavailable, Detail: "sandbox filesystem provider is not ready", Err: verr}
+	}
+	if policy == nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeSecretPolicyMissing, Detail: "sandbox explicit secret deny policy is not configured"}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	specs, err := policy(task)
+	if err != nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeSecretPolicyFailed, Detail: "resolve sandbox secret deny policy failed", Err: err}
+	}
+	attempt := task.EffectiveAttempt()
+	secretsMap := map[string][]sandbox.DenySpec{}
+	if len(specs) > 0 {
+		secretsMap[sandbox.SecretHolder(task.ID, attempt)] = append([]sandbox.DenySpec(nil), specs...)
+	}
+	if existing, perr := rt.PlanForTask(task); perr == nil {
+		if _, aerr := apply.ApplyPlanWithSecrets(existing, secretsMap); aerr != nil {
+			return &SandboxWiringError{Code: SandboxWiringCodeLeaseMaterialize, Detail: "materialize existing sandbox lease plan failed", Err: aerr}
+		}
+		return nil
+	} else if SandboxWiringErrorCode(perr) != SandboxWiringCodeLeaseMissing {
+		return perr
+	}
+	plan, _, gerr := sandbox.PlanLeaseForTask(task, rt.leasePlanPolicy(specs))
+	if gerr != nil {
+		return wrapLeasePlanError(gerr)
+	}
+	if _, merr := apply.MaterializePlanWithSecrets(plan, secretsMap); merr != nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeLeaseMaterialize, Detail: "materialize sandbox lease plan failed", Err: merr}
+	}
+	return nil
+}
+
+// EnsureTaskReady 任务运行前重验 doctor（EnsureFreshForStartup）、激活 Attempt 身份并确保
+// LeasePlan 已生成/物化（有 worktree 时立即物化；worktree 尚未创建时由 post-worktree 钩子物化）；
+// 失败 fail-closed（不启动 agent、不弹卡、不写 hook settings、不降级非沙箱）。
 func (rt *SandboxRuntime) EnsureTaskReady(ctx context.Context, task *model.Task) error {
 	if task == nil || !task.IsSandbox() {
 		return nil
@@ -541,6 +677,8 @@ func (rt *SandboxRuntime) EnsureTaskReady(ctx context.Context, task *model.Task)
 	rt.mu.Lock()
 	closed := rt.closed
 	doc := rt.doctor
+	provider := rt.provider
+	policy := rt.secretDenyPolicy
 	rt.mu.Unlock()
 	if closed || doc == nil {
 		return &SandboxWiringError{Code: SandboxWiringCodeRuntimeClosed, Detail: "sandbox runtime is closed"}
@@ -566,8 +704,16 @@ func (rt *SandboxRuntime) EnsureTaskReady(ctx context.Context, task *model.Task)
 	if err := rt.attempts.Activate(id); err != nil {
 		return &SandboxWiringError{Code: SandboxWiringCodeAttemptActivate, Detail: "activate attempt failed", Err: err}
 	}
-	if rt.provider == nil {
+	if provider == nil {
 		return &SandboxWiringError{Code: SandboxWiringCodeProviderUnavailable, Detail: "sandbox filesystem provider is not configured"}
+	}
+	if policy == nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeSecretPolicyMissing, Detail: "sandbox explicit secret deny policy is not configured"}
+	}
+	if strings.TrimSpace(task.WorktreePath) != "" {
+		if err := rt.MaterializeTaskLease(ctx, task); err != nil {
+			return err
+		}
 	}
 	return nil
 }

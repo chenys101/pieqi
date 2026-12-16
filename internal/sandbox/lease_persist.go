@@ -458,6 +458,110 @@ func (m *PersistentLeaseManager) Grant(g LeaseGrant) (uint64, error) {
 	return rev, nil
 }
 
+// GrantPlan 原子授予一组租约并单次持久化：全部校验通过后单 revision 生效；
+// 持久化失败回滚内存快照（revision 不变、repo 不变）；任一校验/冲突失败不改状态。
+func (m *PersistentLeaseManager) GrantPlan(grants []LeaseGrant) (uint64, error) {
+	if m == nil {
+		return 0, ErrLeaseInvalid
+	}
+	if len(grants) == 0 {
+		return m.CurrentRevision(), &LeasePlanError{Code: LeasePlanCodeTaskInvalid, Detail: "lease plan has no grants"}
+	}
+	normalized := make([]LeaseGrant, len(grants))
+	for i := range grants {
+		g := grants[i]
+		if err := validateGrant(&g); err != nil {
+			return m.CurrentRevision(), err
+		}
+		if g.TTL%time.Second != 0 {
+			return m.CurrentRevision(), &LeaseStoreError{
+				Code: LeaseStoreCodeCorrupt, Lease: g.LeaseID,
+				Detail: fmt.Sprintf("ttl %s must be a whole number of seconds (M5-1 wire ttl_seconds)", g.TTL),
+			}
+		}
+		normalized[i] = g
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.attempts != nil {
+		for _, g := range normalized {
+			id := AttemptIdentity{LogicalTaskID: logicalTaskIDOrTaskID(g), TaskID: g.TaskID, Attempt: g.Attempt}.Normalize()
+			if err := m.attempts.CheckActive(id); err != nil {
+				return m.revision, err
+			}
+			if isPathResource(g.Resource) {
+				if _, err := m.attempts.ClaimRoot(id, g.Resource.Value, ResolveOptions{}); err != nil {
+					return m.revision, err
+				}
+			}
+		}
+	}
+	var toAdd []LeaseGrant
+	seen := map[string]struct{}{}
+	for _, g := range normalized {
+		if _, dup := seen[g.LeaseID]; dup {
+			return m.revision, fmt.Errorf("%w: duplicate lease %s in plan", ErrLeaseConflict, g.LeaseID)
+		}
+		seen[g.LeaseID] = struct{}{}
+		if e, ok := m.leases[g.LeaseID]; ok {
+			if !sameGrant(e.grant, g) {
+				return m.revision, fmt.Errorf("%w: lease %s already exists with different binding", ErrLeaseConflict, g.LeaseID)
+			}
+			if e.state != LeaseActive {
+				return m.revision, fmt.Errorf("%w: lease %s is not active", ErrLeaseConflict, g.LeaseID)
+			}
+			continue
+		}
+		toAdd = append(toAdd, g)
+	}
+	if len(toAdd) == 0 {
+		return m.revision, nil
+	}
+	snap := m.snapshotLocked()
+	now := m.clock()
+	rev := m.revision + 1
+	for _, g := range toAdd {
+		expiresAt := time.Time{}
+		if g.TTL > 0 {
+			expiresAt = now.Add(g.TTL)
+		}
+		e := &leaseEntry{
+			grant:           g,
+			state:           LeaseActive,
+			revision:        rev,
+			appliedRevision: rev,
+			expiresAt:       expiresAt,
+			createdAt:       now,
+			updatedAt:       now,
+		}
+		m.leases[g.LeaseID] = e
+		m.order = append(m.order, g.LeaseID)
+	}
+	m.revision = rev
+	for _, other := range m.leases {
+		if other.state == LeaseActive {
+			other.appliedRevision = rev
+			other.revision = rev
+			other.updatedAt = now
+		}
+	}
+	if err := m.persistLocked(); err != nil {
+		m.restoreLocked(snap)
+		return snap.revision, err
+	}
+	return rev, nil
+}
+
+var _ PlanGranter = (*PersistentLeaseManager)(nil)
+
+// ActiveGrants 返回当前活跃租约快照（实现 ActiveLeaseSource，供包含策略检查）。
+func (m *PersistentLeaseManager) ActiveGrants() []LeaseGrant {
+	if m == nil {
+		return nil
+	}
+	return m.Plan().Grants
+}
+
 // Revoke 撤销租约并持久化；不存在/已撤销幂等。
 func (m *PersistentLeaseManager) Revoke(leaseID string) (uint64, error) {
 	if m == nil {

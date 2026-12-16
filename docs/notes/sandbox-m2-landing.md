@@ -271,3 +271,8 @@
 
 - 详见 `docs/notes/sandbox-m5-3-installer.md`：新增 `sandboxd/installer`（离线 bundle manifest/SHA-256 + `AuthenticodeVerifier` fake/真实占位、发布者 pin/证书链/过期/撤销/降级 fail-closed、安装/升级 drain 超时 abort/显式回滚/repair/卸载幂等、per-user 布局/ACL 计划、ACL-SID/secret-holder reaper、脱敏审计）与只读 dry-run 脚本 `scripts/windows/m5-3-installer.ps1`（纯 ASCII、无 apply/install/commit 开关）。
 - 全部 OS 特权操作走 `OSAdapter`/`ElevationChecker` fake/禁用占位；真实 Authenticode/WinVerifyTrust 待 M5-0A 证书，真实提权演练待 M5-0A+M5-2a/2b+M5-6 用户 UAC 在场；未改 `internal/` 与 `sandbox.enabled=false` 默认。
+
+## M5-6 自动 LeasePlan 生成与物化补充（2026-12-16）
+
+- 详见 `docs/notes/sandbox-m5-6-auto-lease.md`：沙箱任务/新 Attempt 启动路径在 worktree 就绪后自动按 task/Attempt/worktree 写入范围/显式 secret deny 策略生成 LeasePlan，严格按「secret deny（含硬链接 fail-closed）→ allow ACL/lease → provider/fs-helper/agent」顺序物化；`sandbox_leases` 以单 revision 原子持久化（`GrantPlan` + `ContractPlan`/`PlanDigest` 对齐 M5-1/M5-2b），失败不推进 revision 并回滚部分资源；终态回收/Attempt+1 新租约/重启对账沿用 M4-2 与 prod-wiring 接线。
+- 缺 provider/backend/secret policy fail-closed（结构化错误，无 agent/卡/hook settings/lease）；`sandbox.enabled` 默认仍 `false`，非沙箱行为不变；真实 srt-win/daemon/安装器/生产 secret 策略来源仍未接线（见该文未决）。
