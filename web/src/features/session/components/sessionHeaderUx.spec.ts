@@ -301,3 +301,62 @@ describe('M4-1：failed 任务 Attempt+1 入口', () => {
     expect(badge!.textContent).toContain('Attempt 2')
   })
 })
+
+describe('M4-3：无沙箱徽标与降级确认入口', () => {
+  it('非沙箱/降级任务显示「无沙箱」徽标，沙箱任务不显示', () => {
+    const legacy = mount(SessionHeader, { task: baseTask, canCancel: true })
+    expect(legacy.host.querySelector('[data-testid="session-no-sandbox"]')?.textContent).toContain('无沙箱')
+    const off = mount(SessionHeader, {
+      task: { ...baseTask, sandboxMode: 'off' } as unknown as Task,
+      canCancel: true,
+    })
+    expect(off.host.querySelector('[data-testid="session-no-sandbox"]')).not.toBeNull()
+    const sandbox = mount(SessionHeader, {
+      task: { ...baseTask, sandboxMode: 'sandbox' } as unknown as Task,
+      canCancel: true,
+    })
+    expect(sandbox.host.querySelector('[data-testid="session-no-sandbox"]')).toBeNull()
+    // 移动端同样展示无沙箱徽标
+    const compact = mount(SessionHeader, {
+      task: { ...baseTask, sandboxMode: 'off' } as unknown as Task,
+      canCancel: true,
+      compact: true,
+    })
+    expect(compact.host.querySelector('[data-testid="session-no-sandbox"]')?.textContent).toContain('无沙箱')
+  })
+
+  it('仅 failed 沙箱任务显示「无沙箱重试」入口并 emit downgrade', () => {
+    let clicks = 0
+    const desktop = mount(SessionHeader, {
+      task: { ...baseTask, status: 'failed', sandboxMode: 'sandbox' } as unknown as Task,
+      canCancel: false,
+      canRetry: true,
+      canDowngradeRetry: true,
+      onDowngrade: () => {
+        clicks++
+      },
+    })
+    const btn = desktop.host.querySelector('[data-testid="session-downgrade-retry"]') as HTMLButtonElement | null
+    expect(btn).not.toBeNull()
+    expect(btn!.textContent).toContain('无沙箱重试')
+    btn!.click()
+    expect(clicks).toBe(1)
+
+    const compact = mount(SessionHeader, {
+      task: { ...baseTask, status: 'failed', sandboxMode: 'sandbox' } as unknown as Task,
+      canCancel: false,
+      compact: true,
+      canRetry: true,
+      canDowngradeRetry: true,
+    })
+    expect(compact.host.querySelector('[data-testid="session-downgrade-retry"]')).not.toBeNull()
+
+    const noDowngrade = mount(SessionHeader, {
+      task: { ...baseTask, status: 'failed', sandboxMode: 'off' } as unknown as Task,
+      canCancel: false,
+      canRetry: true,
+      canDowngradeRetry: false,
+    })
+    expect(noDowngrade.host.querySelector('[data-testid="session-downgrade-retry"]')).toBeNull()
+  })
+})

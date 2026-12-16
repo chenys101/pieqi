@@ -53,13 +53,18 @@ const (
 	AttemptCodeAlreadyExists       = "attempt_already_exists"
 	AttemptCodeIdempotencyConflict = "attempt_idempotency_conflict"
 	AttemptCodeMetaTask            = "attempt_meta_task_not_allowed"
+	// AttemptCodeSandboxDowngradeUnconfirmed 沙箱任务降级为 off 必须显式确认。
+	AttemptCodeSandboxDowngradeUnconfirmed = "sandbox_downgrade_confirmation_required"
 )
 
 // AttemptCreateOptions Attempt+1 创建选项。
 type AttemptCreateOptions struct {
 	// SandboxMode 可选模式覆盖（nil = 继承旧 Attempt 的 sandbox_mode_at_start）。
-	// M4-3 的降级确认会传 off；本批只提供数据模型/创建路径。
+	// M4-3 的降级确认会传 off；覆盖为 off 时必须同时 ConfirmSandboxDowngrade=true。
 	SandboxMode *model.SandboxMode
+	// ConfirmSandboxDowngrade 显式确认将沙箱 Attempt 降级为无沙箱（sandbox_mode=off）。
+	// 来源 sandbox_mode_at_start=sandbox 且本次覆盖为 off 时必填；未确认拒绝、不静默降级。
+	ConfirmSandboxDowngrade bool
 	// IdempotencyKey 可选幂等键：同一来源 Attempt 重复提交同一 key 返回既有新 Attempt。
 	IdempotencyKey string
 	// Actor 预留审计/事件字段（当前不参与逻辑）。
@@ -96,6 +101,9 @@ func CreateNextAttempt(ctx context.Context, store *TaskStore, requirements *Requ
 	if err := validateAttemptSource(srcSnap); err != nil {
 		return nil, err
 	}
+	if err := validateAttemptSandboxDowngrade(srcSnap, opts); err != nil {
+		return nil, err
+	}
 	idem := strings.TrimSpace(opts.IdempotencyKey)
 	baseRef, commit := resolveAttemptBaseRef(ctx, requirements, srcSnap)
 	now := time.Now()
@@ -108,6 +116,9 @@ func CreateNextAttempt(ctx context.Context, store *TaskStore, requirements *Requ
 		return nil, fmt.Errorf("%w: %s", ErrTaskNotFound, sourceTaskID)
 	}
 	if err := validateAttemptSource(src); err != nil {
+		return nil, err
+	}
+	if err := validateAttemptSandboxDowngrade(src, opts); err != nil {
 		return nil, err
 	}
 
@@ -212,6 +223,28 @@ func validateAttemptSource(src *model.Task) error {
 		}
 	}
 	return nil
+}
+
+// validateAttemptSandboxDowngrade 沙箱 Attempt 显式降级为 off 必须带确认（M4-3）：
+// 未确认不得静默降级/自动新建非沙箱 Attempt；非沙箱来源/继承沙箱/显式开启沙箱不需要确认。
+func validateAttemptSandboxDowngrade(src *model.Task, opts AttemptCreateOptions) error {
+	if src == nil || !src.IsSandbox() {
+		return nil
+	}
+	if opts.SandboxMode == nil {
+		// 缺省继承旧 Attempt 的 sandbox_mode_at_start（仍为沙箱），不是降级。
+		return nil
+	}
+	if model.NormalizeSandboxMode(string(*opts.SandboxMode)).IsSandbox() {
+		return nil
+	}
+	if opts.ConfirmSandboxDowngrade {
+		return nil
+	}
+	return &AttemptError{
+		Code:    AttemptCodeSandboxDowngradeUnconfirmed,
+		Message: "sandbox attempt downgrade to off requires explicit confirmation (confirm_sandbox_downgrade=true)",
+	}
 }
 
 func attemptStatusInProgress(st model.TaskStatus) bool {

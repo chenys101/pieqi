@@ -542,7 +542,8 @@ type Task struct {
 	// SandboxMode 沙箱模式快照（JSON 字段 sandbox_mode_at_start，M1-6 字段冻结）。
 	// 每个 Attempt 创建/启动时快照，启动后不可修改；默认空/off（旧任务兼容）。
 	SandboxMode SandboxMode `json:"sandbox_mode_at_start,omitempty"`
-	// FailureClass 失败分类（M1-6 字段冻结；M4-3 填行为，如 sandbox_denied）。
+	// FailureClass 失败分类（M1-6 字段冻结；M4-3 行为：仅沙箱任务可携带沙箱失败分类，
+	// 与 sandbox_mode_at_start 对齐；非沙箱任务该字段视为空）。取值见 FailureClass* 常量。
 	FailureClass string `json:"failure_class,omitempty"`
 
 	// --- Attempt 正式化（M4-1）---
@@ -602,6 +603,27 @@ func NormalizeSandboxMode(v string) SandboxMode {
 
 // IsSandbox 报告该模式是否为沙箱模式。
 func (m SandboxMode) IsSandbox() bool { return NormalizeSandboxMode(string(m)) == SandboxModeSandbox }
+
+// FailureClass 取值（M4-3 行为；与 sandbox_mode_at_start 对齐：仅沙箱任务可携带）。
+const (
+	// FailureClassSandboxDenied 沙箱准入/策略/环境失败（不支持传输、混合模式冲突、
+	// git 卫生/W2 冻结、hook settings、沙箱 env 等）；可经用户显式确认降级 Attempt+1。
+	FailureClassSandboxDenied = "sandbox_denied"
+	// FailureClassSandboxInitFailed 沙箱初始化失败（G11 fail-closed，不静默降级）。
+	FailureClassSandboxInitFailed = "sandbox_init_failed"
+)
+
+// EffectiveFailureClass 返回有效失败分类：仅沙箱任务（sandbox_mode_at_start=sandbox）
+// 才承认失败分类；非沙箱任务/旧任务一律返回空（与模式快照对齐，避免降级任务沿用沙箱失败归因）。
+func (t *Task) EffectiveFailureClass() string {
+	if t == nil || !t.IsSandbox() {
+		return ""
+	}
+	return strings.TrimSpace(t.FailureClass)
+}
+
+// IsSandboxFailure 报告任务是否携带沙箱失败分类（供 UI 判定降级候选）。
+func (t *Task) IsSandboxFailure() bool { return t.EffectiveFailureClass() != "" }
 
 // NormalizeAttempt 把缺省/非法 Attempt 归一为 1（0/缺省按 1）。
 func NormalizeAttempt(attempt int) int {

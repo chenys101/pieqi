@@ -20,6 +20,20 @@ export function isInterventionable(s: TaskStatus): boolean {
   return s === 'running' || s === 'waiting_input' || s === 'pending' || isTerminalStatus(s)
 }
 
+/** 沙箱模式判定：与后端 model.NormalizeSandboxMode 对齐（sandbox/on/true/1/enabled）。 */
+export function isSandboxMode(mode?: string): boolean {
+  switch ((mode || '').trim().toLowerCase()) {
+    case 'sandbox':
+    case 'on':
+    case 'true':
+    case '1':
+    case 'enabled':
+      return true
+    default:
+      return false
+  }
+}
+
 /**
  * 前端 Task 模型（camelCase）。
  * 与 TaskDto 的差异由 services/api 适配器抹平（方案 §55）。

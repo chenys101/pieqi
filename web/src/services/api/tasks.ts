@@ -220,6 +220,8 @@ export interface CreateAttemptPayload {
   sandboxMode?: string
   sandboxEnabled?: boolean
   sandbox?: boolean
+  /** M4-3：显式确认把沙箱 Attempt 降级为无沙箱（sandbox_mode=off）；未确认后端 400 拒绝 */
+  confirmSandboxDowngrade?: boolean
   /** 幂等键：同一来源重试返回既有 Attempt */
   idempotencyKey?: string
   /** 创建后立即启动（缺省 true）；false 时保持 planned，可经 /start 启动 */
@@ -254,6 +256,7 @@ export async function createNextAttempt(
         sandbox_mode: payload.sandboxMode || undefined,
         sandbox_enabled: payload.sandboxEnabled,
         sandbox: payload.sandbox,
+        confirm_sandbox_downgrade: payload.confirmSandboxDowngrade,
         idempotency_key: payload.idempotencyKey || undefined,
         start: payload.start,
       },

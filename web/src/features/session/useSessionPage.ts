@@ -19,6 +19,7 @@ import { useArtifactsStore } from '@/stores/artifacts'
 import { useNotificationStore } from '@/stores/notification'
 import { paneForDecision } from './decisionReveal'
 import type { PendingImage } from '@/types/image'
+import { isSandboxMode } from '@/types/task'
 
 /**
  * @param taskId 当前路由的任务 id（由页面从 `route.params.id` 传入）。
@@ -353,9 +354,46 @@ export function useSessionPage(taskId: ComputedRef<string>) {
   const retryConfirming = ref(false)
   const retrying = ref(false)
   const canRetry = computed(() => !!task.value && task.value.status === 'failed')
+  // M4-3：failed 沙箱任务可显式确认降级为无沙箱 Attempt+1（与继承沙箱的重试分开）。
+  const downgradeConfirming = ref(false)
+  const downgrading = ref(false)
+  const canDowngradeRetry = computed(
+    () => !!task.value && task.value.status === 'failed' && isSandboxMode(task.value.sandboxMode),
+  )
 
   function askRetry() {
-    if (canRetry.value) retryConfirming.value = true
+    if (canRetry.value) {
+      downgradeConfirming.value = false
+      retryConfirming.value = true
+    }
+  }
+
+  function askDowngrade() {
+    if (canDowngradeRetry.value) {
+      retryConfirming.value = false
+      downgradeConfirming.value = true
+    }
+  }
+
+  async function doDowngrade() {
+    const cur = task.value
+    if (!cur || downgrading.value) return
+    downgrading.value = true
+    try {
+      // 显式确认字段 + sandboxMode=off：后端据此校验并固化新 Attempt 的 sandbox_mode_at_start=off。
+      const next = await taskStore.createNextAttempt(cur.id, {
+        start: true,
+        sandboxMode: 'off',
+        confirmSandboxDowngrade: true,
+      })
+      downgradeConfirming.value = false
+      notify.success('已创建无沙箱 Attempt ' + (next.attempt ?? '') + '（新任务，未隔离）')
+      await router.push('/sessions/' + next.id)
+    } catch (err) {
+      notify.error(err instanceof Error ? err.message : '创建无沙箱 Attempt 失败')
+    } finally {
+      downgrading.value = false
+    }
   }
 
   async function doRetry() {
@@ -424,5 +462,10 @@ export function useSessionPage(taskId: ComputedRef<string>) {
     canRetry,
     askRetry,
     doRetry,
+    downgradeConfirming,
+    downgrading,
+    canDowngradeRetry,
+    askDowngrade,
+    doDowngrade,
   }
 }

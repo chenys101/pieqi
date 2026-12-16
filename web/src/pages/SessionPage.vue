@@ -77,6 +77,11 @@ const {
   canRetry,
   askRetry,
   doRetry,
+  downgradeConfirming,
+  downgrading,
+  canDowngradeRetry,
+  askDowngrade,
+  doDowngrade,
 } = useSessionPage(taskId)
 
 const promoteOpen = ref(false)
@@ -100,11 +105,13 @@ const showPromote = computed(() => canPromoteToRequirement(task.value))
           :feedback-active="mobilePane === 'feedback'"
           :can-promote="showPromote"
           :can-retry="canRetry"
+          :can-downgrade-retry="canDowngradeRetry"
           @cancel="cancel"
           @remove="askRemove"
           @feedback="openFeedback"
           @promote="promoteOpen = true"
           @retry="askRetry"
+          @downgrade="askDowngrade"
         />
 
         <!-- 移动端切到「变更反馈」时，时间线整段让位（v-show：不卸载，切回来保留滚动位置） -->
@@ -125,6 +132,33 @@ const showPromote = computed(() => canPromoteToRequirement(task.value))
                   @click="doRetry"
                 >
                   {{ retrying ? '创建中…' : '确认重试' }}
+                </Button>
+              </div>
+            </ContentColumn>
+          </div>
+
+          <!-- 沙箱降级确认条（M4-3）：显式确认后才以无沙箱模式创建 Attempt+1；未确认不发请求 -->
+          <div v-if="downgradeConfirming" class="shrink-0 px-3 pb-2 md:px-4" data-testid="sandbox-downgrade-confirm">
+            <ContentColumn :resizable="false">
+              <div class="flex flex-wrap items-center gap-2 rounded-lg border border-warning/50 bg-warning/5 px-3 py-2">
+                <span class="min-w-0 flex-1 text-xs text-text-secondary">
+                  将在无沙箱（未隔离）模式下创建新的 Attempt（新任务），旧 Attempt 保持 failed；新 Attempt 不再受 OS 写隔离，agent 可直接修改工作区外文件。确认降级？
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  :disabled="downgrading"
+                  data-testid="sandbox-downgrade-cancel"
+                  @click="downgradeConfirming = false"
+                >取消</Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  :disabled="downgrading"
+                  data-testid="sandbox-downgrade-confirm-btn"
+                  @click="doDowngrade"
+                >
+                  {{ downgrading ? '创建中…' : '确认降级' }}
                 </Button>
               </div>
             </ContentColumn>

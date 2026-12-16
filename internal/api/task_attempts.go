@@ -20,6 +20,10 @@ type createAttemptReq struct {
 	SandboxMode    string `json:"sandbox_mode,omitempty"`
 	SandboxEnabled *bool  `json:"sandbox_enabled,omitempty"`
 	Sandbox        *bool  `json:"sandbox,omitempty"`
+	// ConfirmSandboxDowngrade 显式确认把沙箱任务降级为无沙箱（sandbox_mode=off）。
+	// 来源 sandbox_mode_at_start=sandbox 且本次覆盖为 off 时必填 true；否则 400
+	// sandbox_downgrade_confirmation_required，不落库、不自动降级。
+	ConfirmSandboxDowngrade bool `json:"confirm_sandbox_downgrade,omitempty"`
 	// IdempotencyKey 可选幂等键（也支持 Idempotency-Key 请求头）；同一来源重试返回既有 Attempt。
 	IdempotencyKey string `json:"idempotency_key,omitempty"`
 	// Start 是否创建后立即启动（缺省 true）。false 时新 Attempt 保持 planned，可经 /start 启动。
@@ -77,6 +81,15 @@ func (s *Server) createTaskAttempt(c *gin.Context) {
 		sandboxOverride = &mode
 		effectiveSandbox = on
 	}
+	// M4-3：沙箱任务显式降级为无沙箱必须带确认；未确认拒绝（不静默降级/不自动新建非沙箱 Attempt）。
+	if src.IsSandbox() && !effectiveSandbox && !body.ConfirmSandboxDowngrade {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "sandbox attempt downgrade requires explicit confirmation",
+			"code":  core.AttemptCodeSandboxDowngradeUnconfirmed,
+			"hint":  "set confirm_sandbox_downgrade=true to create a non-sandbox Attempt+1",
+		})
+		return
+	}
 	// M1-7：沙箱任务按 agent×transport 能力矩阵准入（创建时拒绝，不静默回退/改配置）。
 	if effectiveSandbox && src.Status == model.TaskFailed && !core.IsMetaRequirementTask(src) {
 		agentName := strings.TrimSpace(src.Agent)
@@ -94,8 +107,9 @@ func (s *Server) createTaskAttempt(c *gin.Context) {
 	}
 
 	res, err := core.CreateNextAttempt(c.Request.Context(), s.store, s.requirements, id, core.AttemptCreateOptions{
-		SandboxMode:    sandboxOverride,
-		IdempotencyKey: idem,
+		SandboxMode:             sandboxOverride,
+		ConfirmSandboxDowngrade: body.ConfirmSandboxDowngrade,
+		IdempotencyKey:          idem,
 	})
 	if err != nil {
 		writeAttemptError(c, err)
@@ -153,7 +167,11 @@ func writeAttemptError(c *gin.Context, err error) {
 	}
 	var ae *core.AttemptError
 	if errors.As(err, &ae) {
-		c.JSON(http.StatusConflict, gin.H{"error": ae.Message, "code": ae.Code})
+		status := http.StatusConflict
+		if ae.Code == core.AttemptCodeSandboxDowngradeUnconfirmed {
+			status = http.StatusBadRequest
+		}
+		c.JSON(status, gin.H{"error": ae.Message, "code": ae.Code})
 		return
 	}
 	c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})

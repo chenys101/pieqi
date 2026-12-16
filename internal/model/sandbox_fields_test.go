@@ -79,3 +79,25 @@ func TestRequirement_SandboxEnabledJSON(t *testing.T) {
 		t.Fatal("sandbox_enabled=true lost")
 	}
 }
+
+// TestFailureClass_AlignedWithSandboxModeSnapshot M4-3：失败分类仅沙箱任务生效，
+// 非沙箱/旧任务即使带 failure_class 也视为空；IsSandboxFailure 与模式快照对齐。
+func TestFailureClass_AlignedWithSandboxModeSnapshot(t *testing.T) {
+	sb := &Task{ID: "t-sb", SandboxMode: SandboxModeSandbox, FailureClass: FailureClassSandboxInitFailed}
+	if sb.EffectiveFailureClass() != FailureClassSandboxInitFailed || !sb.IsSandboxFailure() {
+		t.Fatalf("sandbox task failure class=%q effective=%q", sb.FailureClass, sb.EffectiveFailureClass())
+	}
+	for _, tk := range []*Task{
+		{ID: "t-off", SandboxMode: SandboxModeOff, FailureClass: FailureClassSandboxDenied},
+		{ID: "t-legacy", FailureClass: FailureClassSandboxDenied},
+		{ID: "t-empty", SandboxMode: SandboxModeSandbox},
+		nil,
+	} {
+		if got := tk.EffectiveFailureClass(); got != "" {
+			t.Fatalf("task %+v effective failure class=%q, want empty", tk, got)
+		}
+		if tk != nil && tk.IsSandboxFailure() {
+			t.Fatalf("task %+v reported sandbox failure", tk)
+		}
+	}
+}

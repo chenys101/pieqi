@@ -368,7 +368,7 @@ func TestCreateNextAttempt_RejectsInvalidStatesAndIdempotency(t *testing.T) {
 		t.Fatalf("stale source code=%q err=%v", attemptErrCode(err), err)
 	}
 	off := model.SandboxModeOff
-	res3, err := CreateNextAttempt(context.Background(), ts, nil, a2.ID, AttemptCreateOptions{SandboxMode: &off})
+	res3, err := CreateNextAttempt(context.Background(), ts, nil, a2.ID, AttemptCreateOptions{SandboxMode: &off, ConfirmSandboxDowngrade: true})
 	if err != nil {
 		t.Fatalf("attempt3: %v", err)
 	}

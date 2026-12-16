@@ -668,7 +668,7 @@ func (tr *TaskRunner) Start(ctx context.Context, task *model.Task) {
 			return
 		}
 		if task != nil {
-			tr.failTask(task.ID, err.Error())
+			tr.failTaskWithFailureClass(task.ID, err.Error(), model.FailureClassSandboxDenied)
 		}
 		return
 	}
@@ -679,7 +679,7 @@ func (tr *TaskRunner) Start(ctx context.Context, task *model.Task) {
 			return
 		}
 		if task != nil {
-			tr.failTask(task.ID, err.Error())
+			tr.failTaskWithFailureClass(task.ID, err.Error(), model.FailureClassSandboxDenied)
 		}
 		return
 	}
@@ -721,7 +721,7 @@ func (tr *TaskRunner) StartRich(ctx context.Context, task *model.Task, images []
 			return
 		}
 		if task != nil {
-			tr.failTask(task.ID, err.Error())
+			tr.failTaskWithFailureClass(task.ID, err.Error(), model.FailureClassSandboxDenied)
 		}
 		return
 	}
@@ -732,7 +732,7 @@ func (tr *TaskRunner) StartRich(ctx context.Context, task *model.Task, images []
 			return
 		}
 		if task != nil {
-			tr.failTask(task.ID, err.Error())
+			tr.failTaskWithFailureClass(task.ID, err.Error(), model.FailureClassSandboxDenied)
 		}
 		return
 	}
@@ -1161,15 +1161,15 @@ func initiatorResumePrompt(version string) string {
 // 每项目并发上限：阻塞等槽位（任务仍是 pending 状态，直到获得槽位才往下走）
 func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePrompt string) {
 	if err := tr.sandboxGate(task); err != nil {
-		tr.failTask(task.ID, err.Error())
+		tr.failTaskWithFailureClass(task.ID, err.Error(), model.FailureClassSandboxDenied)
 		return
 	}
 	if err := tr.sandboxMixedModeGate(task); err != nil {
-		tr.failTask(task.ID, err.Error())
+		tr.failTaskWithFailureClass(task.ID, err.Error(), model.FailureClassSandboxDenied)
 		return
 	}
 	if err := tr.sandboxInitGate(task); err != nil {
-		tr.failTask(task.ID, err.Error())
+		tr.failTaskWithFailureClass(task.ID, err.Error(), model.FailureClassSandboxInitFailed)
 		return
 	}
 	// 项目级执行锁（UC-6）：整轮持有，进入 waiting_input / 终态时由 transition 释放。
@@ -1206,7 +1206,7 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 	// M3-6：新建 worktree 之前先对项目仓库做卫生检查（避免 host git worktree add 在
 	// 拒绝前触发 repo 本地 filter.*）；已有 worktree 时由下方进入前检查覆盖。
 	if err := checkSandboxGitHygienePreWorktree(parentCtx, task); err != nil {
-		tr.failTask(task.ID, "sandbox git hygiene: "+err.Error())
+		tr.failTaskWithFailureClass(task.ID, "sandbox git hygiene: "+err.Error(), model.FailureClassSandboxDenied)
 		return
 	}
 	{
@@ -1223,13 +1223,13 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 
 	// M2-6a：沙箱任务进入前检查 Git 卫生（三层 config + .gitattributes）；非沙箱 no-op。
 	if err := checkSandboxGitHygiene(parentCtx, task); err != nil {
-		tr.failTask(task.ID, "sandbox git hygiene: "+err.Error())
+		tr.failTaskWithFailureClass(task.ID, "sandbox git hygiene: "+err.Error(), model.FailureClassSandboxDenied)
 		return
 	}
 	// M2-6b：沙箱每 Attempt 记录 refs/heads/task/** 快照（best_effort 检测守卫）。
 	if task.IsSandbox() {
 		if _, err := StartW2Attempt(parentCtx, task.WorktreePath, task, tr.auditSinkRef()); err != nil {
-			tr.failTask(task.ID, "sandbox w2: "+err.Error())
+			tr.failTaskWithFailureClass(task.ID, "sandbox w2: "+err.Error(), model.FailureClassSandboxDenied)
 			return
 		}
 	}
@@ -1239,7 +1239,7 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 
 	if err := tr.injectHookSettings(task); err != nil && task.IsSandbox() {
 		// M2-9b：沙箱任务的 hook settings 写入失败必须 fail-closed（不带着缺失的 hook 跑）。
-		tr.failTask(task.ID, "sandbox hook settings: "+err.Error())
+		tr.failTaskWithFailureClass(task.ID, "sandbox hook settings: "+err.Error(), model.FailureClassSandboxDenied)
 		return
 	}
 	// M0-4：print 路径每 Attempt 生成独立随机 hook token，仅经 env 传给 claude/hook 子进程；
@@ -1263,7 +1263,7 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 	// M2-2：沙箱模式用零继承白名单 env；非沙箱返回 nil（保持 os.Environ 原行为）。
 	sandboxEnv, sandboxEnvErr := tr.buildSandboxTaskEnv(task)
 	if sandboxEnvErr != nil {
-		tr.failTask(task.ID, "sandbox env: "+sandboxEnvErr.Error())
+		tr.failTaskWithFailureClass(task.ID, "sandbox env: "+sandboxEnvErr.Error(), model.FailureClassSandboxDenied)
 		return
 	}
 
@@ -1410,11 +1410,11 @@ func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resume
 	tr.logger.Debug("runACP: enter", zap.String("task", task.ID), zap.String("agent", task.Agent),
 		zap.String("worktree", task.WorktreePath), zap.Bool("use_acp", tr.useACP), zap.Bool("has_mgr", tr.agentMgr != nil))
 	if err := tr.sandboxMixedModeGate(task); err != nil {
-		tr.failTask(task.ID, err.Error())
+		tr.failTaskWithFailureClass(task.ID, err.Error(), model.FailureClassSandboxDenied)
 		return
 	}
 	if err := tr.sandboxInitGate(task); err != nil {
-		tr.failTask(task.ID, err.Error())
+		tr.failTaskWithFailureClass(task.ID, err.Error(), model.FailureClassSandboxInitFailed)
 		return
 	}
 	project := tr.projectForTask(task)
@@ -1422,7 +1422,7 @@ func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resume
 	// M3-6：新建 worktree 之前先对项目仓库做卫生检查（避免 host git worktree add 在
 	// 拒绝前触发 repo 本地 filter.*）；已有 worktree 时由下方进入前检查覆盖。
 	if err := checkSandboxGitHygienePreWorktree(parentCtx, task); err != nil {
-		tr.failTask(task.ID, "sandbox git hygiene: "+err.Error())
+		tr.failTaskWithFailureClass(task.ID, "sandbox git hygiene: "+err.Error(), model.FailureClassSandboxDenied)
 		return
 	}
 	{
@@ -1439,13 +1439,13 @@ func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resume
 	tr.captureBaseline(task.ID)
 	// M2-6a：沙箱任务进入前检查 Git 卫生（三层 config + .gitattributes）；非沙箱 no-op。
 	if err := checkSandboxGitHygiene(parentCtx, task); err != nil {
-		tr.failTask(task.ID, "sandbox git hygiene: "+err.Error())
+		tr.failTaskWithFailureClass(task.ID, "sandbox git hygiene: "+err.Error(), model.FailureClassSandboxDenied)
 		return
 	}
 	// M2-6b：沙箱每 Attempt 记录 refs/heads/task/** 快照（best_effort 检测守卫）。
 	if task.IsSandbox() {
 		if _, err := StartW2Attempt(parentCtx, task.WorktreePath, task, tr.auditSinkRef()); err != nil {
-			tr.failTask(task.ID, "sandbox w2: "+err.Error())
+			tr.failTaskWithFailureClass(task.ID, "sandbox w2: "+err.Error(), model.FailureClassSandboxDenied)
 			return
 		}
 	}
@@ -2690,9 +2690,21 @@ func truncateErr(s string) string {
 }
 
 func (tr *TaskRunner) failTask(taskID, errMsg string) {
+	tr.failTaskWithFailureClass(taskID, errMsg, "")
+}
+
+// failTaskWithFailureClass 记录失败并写入结构化失败分类（M4-3）。
+// 只有沙箱任务（sandbox_mode_at_start=sandbox）才承认沙箱失败分类；非沙箱任务恒清空，
+// 与模式快照对齐（非沙箱失败不得被标成沙箱所致，避免 UI 误报可降级）。
+func (tr *TaskRunner) failTaskWithFailureClass(taskID, errMsg, failureClass string) {
 	updated := tr.transition(taskID, model.TaskFailed, func(t *model.Task) {
 		t.Error = errMsg
 		t.CurrentDecision = nil
+		if failureClass != "" && t.IsSandbox() {
+			t.FailureClass = failureClass
+		} else {
+			t.FailureClass = ""
+		}
 		now := time.Now()
 		t.FinishedAt = &now
 	})
@@ -2811,6 +2823,10 @@ func (tr *TaskRunner) transition(taskID string, target model.TaskStatus, mutator
 				}
 			}
 			t.Status = target
+			// M4-3：失败分类只反映最近一次失败；重新进入运行/排队态时清空。
+			if target == model.TaskRunning || target == model.TaskPending || target == model.TaskPlanned {
+				t.FailureClass = ""
+			}
 		}
 		mutator(t)
 		return true

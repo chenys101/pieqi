@@ -10,6 +10,7 @@ vi.mock('@/services/api/tasks', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/services/api/tasks')>()),
   getTasks: vi.fn(),
   createTask: vi.fn(),
+  createNextAttempt: vi.fn(),
 }))
 
 /** 最小 Task fixture */
@@ -124,6 +125,40 @@ describe('TaskStore', () => {
     await s.loadTasks()
     expect(s.loaded).toBe(true)
     expect(s.error).toBe('offline')
+  })
+
+  it('createNextAttempt：透传显式降级确认并 upsert 新 Attempt', async () => {
+    const s = useTaskStore()
+    vi.mocked(api.createNextAttempt).mockResolvedValueOnce({
+      task: {
+        id: 't2',
+        prompt: 'x',
+        project_id: 'erp',
+        project_path: 'G:/ws/erp',
+        status: 'planned',
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+        sandbox_mode_at_start: 'off',
+      } as never,
+      taskId: 't2',
+      logicalTaskId: 't1',
+      attempt: 2,
+      previousTaskId: 't1',
+      idempotent: false,
+    })
+    const next = await s.createNextAttempt('t1', {
+      start: true,
+      sandboxMode: 'off',
+      confirmSandboxDowngrade: true,
+    })
+    expect(api.createNextAttempt).toHaveBeenCalledWith('t1', {
+      start: true,
+      sandboxMode: 'off',
+      confirmSandboxDowngrade: true,
+    })
+    expect(next.id).toBe('t2')
+    expect(next.sandboxMode).toBe('off')
+    expect(s.byId('t2')).toBeTruthy()
   })
 
   it('getters：running / waiting / failed / needsAttention / counts', () => {
