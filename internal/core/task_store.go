@@ -171,6 +171,17 @@ func (s *TaskStore) createLocked(t *model.Task) (*model.Task, error) {
 	if t.Status == "" {
 		t.Status = model.TaskPending
 	}
+	// M5-5：任务/Attempt 创建时固化版本元数据（服务端唯一来源；不信任调用方预填值）。
+	metaSource := model.TaskMetaSourceCreate
+	if t.Attempt > 1 || t.AttemptBaseRef != nil {
+		metaSource = model.TaskMetaSourceAttemptNext
+	}
+	metaVersion, err := model.NewTaskMetaVersion(t, metaSource, now)
+	if err != nil {
+		delete(s.tasks, t.ID)
+		return nil, err
+	}
+	t.VersionMeta = metaVersion
 	// 事件绑定执行身份 (LogicalTaskID, Attempt)；创建时预置的首条事件也补齐。
 	for i := range t.Events {
 		t.Events[i].LogicalTaskID = t.EffectiveLogicalTaskID()
@@ -204,6 +215,7 @@ func (s *TaskStore) createLocked(t *model.Task) (*model.Task, error) {
 func snapshot(t *model.Task) *model.Task {
 	cp := *t
 	cp.Events = slices.Clone(t.Events)
+	cp.VersionMeta = model.CloneTaskMetaVersion(t.VersionMeta)
 	return &cp
 }
 
@@ -324,9 +336,13 @@ func (s *TaskStore) Update(id string, mutator func(*model.Task) bool) (*model.Ta
 		// ErrTaskNotFound 供调用方区分「没有这张票」与「落盘失败」。
 		return nil, fmt.Errorf("%w: %s", ErrTaskNotFound, id)
 	}
+	// M5-5：版本元数据创建后固化，运行期 Update 不得漂移（先快照，mutator 后强制还原）。
+	frozenMeta := model.CloneTaskMetaVersion(t.VersionMeta)
 	if !mutator(t) {
+		t.VersionMeta = frozenMeta
 		return snapshot(t), nil
 	}
+	t.VersionMeta = frozenMeta
 	t.UpdatedAt = time.Now()
 	cp := snapshot(t)
 	if err := s.persist(cp); err != nil {
@@ -441,6 +457,10 @@ func (s *TaskStore) load() error {
 		}
 		if t.Attempt <= 0 {
 			t.Attempt = 1
+			backfilled = true
+		}
+		// M5-5：旧任务/旧 DB 无 version_meta 时懒回填 legacy unknown（不伪造当前版本）。
+		if model.BackfillTaskVersionMeta(&t) {
 			backfilled = true
 		}
 		for i := range t.Events {

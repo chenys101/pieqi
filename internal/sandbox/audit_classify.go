@@ -165,7 +165,7 @@ func NewToolBestEffortAuditRecord(in ToolDenialInput) (AuditRecord, bool) {
 		Operation:     op,
 		Verdict:       "deny",
 		ReasonCode:    cls.ReasonCode,
-		PolicyVersion: "v5",
+		PolicyVersion: PolicyVersion,
 		Payload:       payload,
 	}
 	rec = RedactAuditRecord(rec)

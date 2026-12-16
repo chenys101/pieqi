@@ -345,7 +345,7 @@ func buildPermissionAuditRecord(taskID string, task *model.Task, req agent.Permi
 		Operation:     req.CanonicalOp,
 		Verdict:       verdict,
 		ReasonCode:    rc,
-		PolicyVersion: "v5",
+		PolicyVersion: model.SandboxPolicyVersion,
 		Payload:       payload,
 	})
 }

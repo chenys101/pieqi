@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"pieqi/internal/agent"
+	"pieqi/internal/model"
 )
 
 // ResolutionState Resolver 两态：能可靠分类 / 不能可靠分类。
@@ -20,8 +21,11 @@ const (
 	Unclassified ResolutionState = "unclassified"
 )
 
-// ResolverVersion 当前 canonical parser 版本（写入请求 ParserVersion）。
-const ResolverVersion = "1"
+// ResolverVersion 当前 canonical parser 版本（写入请求 ParserVersion；单一来源 model.SandboxParserVersion）。
+const ResolverVersion = model.SandboxParserVersion
+
+// PolicyVersion 当前策略/租约版本（单一来源 model.SandboxPolicyVersion）。
+const PolicyVersion = model.SandboxPolicyVersion
 
 // UnregisteredParserVersion 未注册 parser 时写入请求的版本标识。
 const UnregisteredParserVersion = "unregistered"

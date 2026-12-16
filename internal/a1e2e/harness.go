@@ -573,7 +573,7 @@ started:
 				Resource:      sandbox.ResourceFromRequest(classified),
 				Operation:     sandbox.OperationFromCanonicalOp(classified.CanonicalOp),
 				TTL:           time.Hour,
-				PolicyVersion: "v5",
+				PolicyVersion: model.SandboxPolicyVersion,
 			}); err != nil {
 				return fail(fmt.Errorf("seed lease plan: %w", err))
 			}

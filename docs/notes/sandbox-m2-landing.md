@@ -249,3 +249,9 @@
 
 - 详见 `docs/notes/sandbox-m5-4-doctor.md`：新增 `sandboxd/doctor`（正反探针 `Probe` 接口/注册表、TTL/版本/clock-rollback fail-closed 缓存与启动前强制重验、M2-12 对齐的 `doctor_check` 结构化审计记录与 `tool_best_effort` 边界、敏感监听/端口配置告警、可选真实 Windows srt-win 探针适配器）。
 - 默认单测全部 fake/显式注入；真实 srt-win 正反探针仅通过 `PIEQI_M5_4_RUN_REAL_PROBE=1` 显式运行于本 worktree `.tmp-m5-4` 并以同一进程 PID 为 holder 完成清理（`persistent_grants.state=none`/`profile_grant.state=none`）。未改 `internal/` 生产代码，`sandbox.enabled` 仍默认 `false`；main 启动接线、M5-3 安装后活探、fs-helper/控制面/网络真实探针仍未接线。
+
+## M5-5 任务元数据版本记录补充（2026-12-16）
+
+- 详见 `docs/notes/sandbox-m5-5-meta-version.md`：Task 新增 `version_meta`（`contract_version` 取 `sandboxd/contract.ContractVersion`；`backend` 非沙箱 `none`/沙箱 `srt-win`/旧记录 `unknown`；`payload_hash` 为 canonical JSON 计划摘要 SHA-256；`policy_version`/`parser_version` 与 `internal/sandbox` 共用 model 单一来源常量；含 `recorded_at`/`source`）。
+- 创建与 Attempt+1 在 `TaskStore.createLocked` 固化（服务端唯一来源；`Update` 冻结不改写；旧任务/旧 DB/JSON 迁移懒回填 `legacy_unknown`，幂等）；详情/列表/Attempt API 随 Task 可读，客户端伪造字段被忽略。
+- 未改 `sandbox.enabled=false` 默认与非沙箱行为；未实现 `sandbox_leases` 持久化/真实 sandboxd handshake/升级演练/前端展示（留 M5-6 等后续票）；未 push、未打 tag。

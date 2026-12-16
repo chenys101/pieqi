@@ -213,7 +213,7 @@ func (s *LeaseSandbox) Grant(task *model.Task, req agent.PermissionRequest, scop
 		Operation:     OperationFromCanonicalOp(req.CanonicalOp),
 		TTL:           scope.TTL,
 		MaxUses:       scope.MaxUses,
-		PolicyVersion: "v5",
+		PolicyVersion: PolicyVersion,
 	})
 	return err
 }

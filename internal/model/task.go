@@ -545,6 +545,9 @@ type Task struct {
 	// FailureClass 失败分类（M1-6 字段冻结；M4-3 行为：仅沙箱任务可携带沙箱失败分类，
 	// 与 sandbox_mode_at_start 对齐；非沙箱任务该字段视为空）。取值见 FailureClass* 常量。
 	FailureClass string `json:"failure_class,omitempty"`
+	// VersionMeta 任务元数据版本记录（M5-5）：创建/Attempt+1 时固化 contract/backend/
+	// payload_hash/policy/parser 版本与来源；运行期不漂移，旧任务缺失按 legacy unknown 兼容。
+	VersionMeta *TaskMetaVersion `json:"version_meta,omitempty"`
 
 	// --- Attempt 正式化（M4-1）---
 	// AttemptBaseRef 记录本 Attempt 的基线信息（worktree 起点 base ref/commit）与来源 Attempt 的

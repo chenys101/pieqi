@@ -329,7 +329,7 @@ func (g *W2Guard) recordAudit(eventType, verdict, reasonCode string, payload map
 		Principal:     AttemptPrincipal(g.taskID, g.attempt),
 		Verdict:       verdict,
 		ReasonCode:    reasonCode,
-		PolicyVersion: "v5",
+		PolicyVersion: PolicyVersion,
 		Enforcement:   g.policy.Enforcement,
 		Detection:     g.policy.Detection,
 		Guarantee:     g.policy.Guarantee,
