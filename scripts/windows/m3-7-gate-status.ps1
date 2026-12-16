@@ -53,9 +53,21 @@ $docs = @(
     'sandbox-m3-6-mixed-git-w2.md',
     'sandbox-m3-7-gate-status.md',
     'sandbox-g3c-optin-runbook.md',
+    'sandbox-g3b1-network-deny-probe.md',
+    'sandbox-m2-11-hardlink-fix.md',
+    'sandbox-m5-2b-control-pipe.md',
+    'sandbox-m5-2b-real-probe.md',
+    'sandbox-m5-3-installer.md',
+    'sandbox-m5-3-authenticode.md',
+    'sandbox-m5-4-doctor.md',
+    'sandbox-m5-4-real-probes.md',
     'sandbox-m5-6-prod-wiring.md',
     'sandbox-m5-6-drill-runbook.md',
-    'sandbox-m2-11-hardlink-fix.md'
+    'sandbox-m5-6-auto-lease.md',
+    'sandbox-m5-6-secret-deny-policy.md',
+    'sandbox-m5-6-provider-wiring.md',
+    'sandbox-m5-6-doctor-wiring.md',
+    'sandbox-m5-6-real-gate.md'
 )
 $missingDocs = 0
 foreach ($d in $docs) {
@@ -75,7 +87,10 @@ $scriptsList = @(
     'g4-cross-task-probe.ps1',
     'g9-junction-probe.ps1',
     'g5-loopback-probe.ps1',
+    'g3b1-network-deny-probe.ps1',
+    'm5-3-installer.ps1',
     'm5-6-drill.ps1',
+    'm56-real-gate.ps1',
     'm3-7-gate-status.ps1'
 )
 foreach ($s in $scriptsList) {
@@ -87,12 +102,38 @@ foreach ($s in $scriptsList) {
     }
 }
 
-if (Test-Path -LiteralPath (Join-Path $scripts 'g3b1-outbound-deny-probe.ps1') -PathType Leaf) {
+if (Test-Path -LiteralPath (Join-Path $scripts 'g3b1-network-deny-probe.ps1') -PathType Leaf) {
     Write-Kv 'G3B1_PROBE_SCRIPT_PRESENT' 'true'
+    Write-Kv 'G3B1_STATUS' 'closed_behaviour_probe_only_no_structured_events'
 } else {
     Write-Kv 'G3B1_PROBE_SCRIPT_PRESENT' 'false'
-    Write-Kv 'G3B1_STATUS' 'open_no_formal_gate_probe_script'
+    Write-Kv 'G3B1_STATUS' 'open_missing_formal_gate_probe_script'
 }
+
+function Test-Note {
+    param([string]$Name, [string]$Key)
+    if (Test-Path -LiteralPath (Join-Path $notes $Name) -PathType Leaf) {
+        Write-Kv $Key 'present'
+    } else {
+        Write-Kv $Key 'missing'
+    }
+}
+
+Test-Note 'sandbox-m5-6-real-gate.md' 'M5_6_REAL_GATE_DOC'
+Test-Note 'sandbox-m5-4-real-probes.md' 'M5_4_REAL_PROBES_DOC'
+Test-Note 'sandbox-m5-2b-real-probe.md' 'M5_2B_REAL_PROBE_DOC'
+Test-Note 'sandbox-m5-3-authenticode.md' 'M5_3_AUTHENTICODE_DOC'
+Test-Note 'sandbox-m5-3-installer.md' 'M5_3_INSTALLER_DOC'
+
+Write-Kv 'M5_6_REAL_GATE_STATUS' 'passed_fshelper_acl_secretdeny_only_not_installer_daemon_controlpipe'
+Write-Kv 'M5_4_REAL_PROBES_STATUS' 'explicit_gate_10_of_10_supporting_evidence_only_not_prod_enabled'
+Write-Kv 'M5_3_AUTHENTICODE_STATUS' 'verifier_readonly_implemented_cert_blocked_m5_0a'
+Write-Kv 'M5_3_INSTALLER_STATUS' 'prep_fake_dryrun_only_real_elevated_install_not_executed'
+Write-Kv 'G7_STATUS' 'partial_real_gate_passed_daemon_controlpipe_installer_e2e_not_closed'
+Write-Kv 'G11_STATUS' 'partial_prod_wiring_injected_install_post_doctor_real_start_not_closed'
+Write-Kv 'G12_STATUS' 'partial_reaper_reconcile_fake_dryrun_real_crash_reconcile_not_closed'
+Write-Kv 'M3_6_W2_STATUS' 'partial_best_effort_layout_c'
+Write-Kv 'M5_0A_STATUS' 'open_blocked_external_certificate_signing_pipeline'
 
 $cfg = $ConfigPath
 if ([string]::IsNullOrEmpty($cfg)) {
@@ -119,7 +160,7 @@ if (Test-Path -LiteralPath $cfg -PathType Leaf) {
 }
 
 Write-Kv 'MISSING_DOC_COUNT' $missingDocs.ToString()
-Write-Kv 'BLOCKING_ITEMS' 'M5-0A,M5-3,real_elevated_drill,G7_final,G11_final,G12_final,G3-B1_formal_probe,G3-C_authorization'
+Write-Kv 'BLOCKING_ITEMS' 'M5-0A,M5-3_real_elevated_install,M5-6_real_elevated_drill,G7_sandboxd_daemon_controlpipe_installer_e2e,G11_G12_prod_init_post_install_doctor_reaper_crash_reconcile,G3-C_authorization'
 Write-Kv 'G3C_STATUS' 'blocked_pending_user_authorization'
 Write-Kv 'G3B_STATUS' 'not_closed_as_structured_event'
 Write-Kv 'NETWORK_ACCESS' 'none'

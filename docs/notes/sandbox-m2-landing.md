@@ -323,3 +323,10 @@
 
 - 详见 `docs/notes/sandbox-test-stability.md`：修复两处并行/全套负载下的 flaky——（1）`sandboxd/doctor` `TestControlPlaneReachable_DefaultDialTempServer`：临时 server 启动后增加就绪轮询、正向探针超时放宽到 2s，`controlpipe.Dial` 超时错误包装 `context.DeadlineExceeded` 使移除 pipe 后确定性归类 `controlplane_timeout`（fail-closed 不变）；（2）`internal/core` `TestResolveRestartHandoff_WaitsForLateJournal`：`readRestartJournal` 对 Windows 瞬时共享占用做有限重试而非误判损坏并删除交接单，等待窗口内遇瞬时占用继续重试，测试不再忽略写入错误并将窗口放宽到 3s。
 - 验证：doctor 目标 `-count=200`、doctor `-count=20`、`sandboxd/... -count=1`、controlpipe `-count=20`、core 目标 `-count=100`、core 重启相关 `-count=10` 与 `internal/core -count=1` 全绿；仅本地 commit，不 push/tag；`sandbox.enabled` 默认仍 `false`。
+
+## M3-7 总门禁状态复核更新补充（2026-12-16）
+
+- 详见 `docs/notes/sandbox-m3-7-gate-status.md`（2026-12-16 复核更新，工作树 `D:\code\go\pieqi-v5-m3-7-status2`，分支 `m3-7-status2`，基线 `05fc57c`）：纳入 G3-B1 正式探针关闭、M5-6 真实 srt-win/fs-helper/ACL/SecretDeny 端到端门、M5-4 真实 doctor 探针显式门 10/10、M5-2b 真实控制面拒绝探针与 controlpipe selftest、M5-3 Authenticode 只读验证器/安装器前置、M5-6 生产 auto-lease/secret-policy/provider/doctor 配置接线等证据；**M3-7 总体仍 NOT PASSED / 不得签通过**，`sandbox.enabled` 与 `sandbox.g3c_audit.enabled` 默认仍为 `false`。
+- 真实门/探针证据链接：`docs/notes/sandbox-m5-6-real-gate.md`、`scripts/windows/m56-real-gate.ps1`、`docs/notes/sandbox-m5-4-real-probes.md`、`docs/notes/sandbox-m5-2b-real-probe.md`、`docs/notes/sandbox-m5-2b-control-pipe.md` §9（controlpipe selftest）、`docs/notes/sandbox-m5-3-authenticode.md`、`docs/notes/sandbox-m5-3-installer.md`、`docs/notes/sandbox-m5-6-auto-lease.md`、`docs/notes/sandbox-m5-6-secret-deny-policy.md`、`docs/notes/sandbox-m5-6-provider-wiring.md`、`docs/notes/sandbox-m5-6-doctor-wiring.md`。
+- 边界口径：M5-6 真实门覆盖 fs-helper/ACL/SecretDeny，不替代安装器/daemon/控制面门；M5-4 显式门 10/10 不等于生产 `enabled=true` 可运行（daemon 未启动/控制面 pipe 未配置 fail-closed/selftest 宿主边界）；Authenticode 验证器已实现但无 M5-0A 证书签名正例与真实提权安装；仍阻塞项为 M5-0A 证书与发布流水线、M5-3 真实提权安装 + M5-6 真实演练、G7 sandboxd daemon/控制面/安装器端到端真机门、G11/G12 完整生产初始化/安装后 doctor/Reaper/崩溃对账真机闭环、G3-C 真实 opt-in 授权运行与覆盖率记录。
+- 只读状态脚本 `scripts/windows/m3-7-gate-status.ps1` 已同步更新证据存在检查与阻塞项输出，保持 `M37_OVERALL=NOT_PASSED`、`CHANGES_APPLIED=none`；本补充未改测试/生产代码、未启用沙箱。
