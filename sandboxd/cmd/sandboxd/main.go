@@ -1,7 +1,7 @@
-// Command sandboxd provides the minimal version/capability queries and a
-// foreground local control-pipe host (run). It does not install anything,
-// does not register login autostart, does not control system services and
-// does not elevate.
+// Command sandboxd provides the minimal version/capability queries, a
+// configuration validator and a foreground local control-pipe host (run). It
+// does not install anything, does not register login autostart, does not
+// control system services and does not elevate.
 package main
 
 import (
@@ -15,8 +15,8 @@ import (
 	"strings"
 	"syscall"
 
+	sandboxconfig "github.com/chenys101/pieqi/sandboxd/config"
 	"github.com/chenys101/pieqi/sandboxd/contract"
-	"github.com/chenys101/pieqi/sandboxd/controlpipe"
 	"github.com/chenys101/pieqi/sandboxd/daemon"
 	"github.com/chenys101/pieqi/sandboxd/version"
 )
@@ -49,8 +49,17 @@ func main() {
 }
 
 func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if len(args) > 0 && args[0] == "run" {
-		return runDaemonCommand(ctx, args[1:], stdout, stderr)
+	if len(args) > 0 {
+		switch args[0] {
+		case "run":
+			return runDaemonCommand(ctx, args[1:], stdout, stderr)
+		case "config":
+			if len(args) > 1 && args[1] == "validate" {
+				return runConfigValidateCommand(args[2:], stdout, stderr)
+			}
+			fmt.Fprintln(stderr, "sandboxd config: subcommand must be 'validate'")
+			return 2
+		}
 	}
 	return runQueryCommand(args, stdout, stderr)
 }
@@ -61,7 +70,7 @@ func runQueryCommand(args []string, stdout, stderr io.Writer) int {
 	showVersion := fs.Bool("version", false, "print sandboxd version")
 	showCapabilities := fs.Bool("capabilities", false, "print versioned contract capability profile as JSON")
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "usage: sandboxd [-version] [-capabilities] | sandboxd run [flags]")
+		fmt.Fprintln(stderr, "usage: sandboxd [-version] [-capabilities] | sandboxd run [flags] | sandboxd config validate --config FILE")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -104,8 +113,11 @@ func runQueryCommand(args []string, stdout, stderr io.Writer) int {
 func runDaemonCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("sandboxd run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	configPath := fs.String("config", "", "configuration JSON file (CLI flags override config values)")
+	doctorConfigPath := fs.String("doctor-config", "", "doctor configuration JSON file (overrides doctor section)")
 	stateDir := fs.String("state-dir", "", "isolated state directory (required; never a real user home by default)")
 	pipeName := fs.String("pipe-name", "", "local control pipe name (required unless --user-sid is set)")
+	fs.StringVar(pipeName, "pipe", "", "alias for --pipe-name")
 	userSID := fs.String("user-sid", "", "current user SID (optional on Windows; resolved from process token when empty)")
 	selfTestTimeout := fs.Duration("self-test-timeout", 0, "maximum selftest duration (0 uses the control-plane default)")
 	var sandboxSIDs stringListFlag
@@ -113,7 +125,7 @@ func runDaemonCommand(ctx context.Context, args []string, stdout, stderr io.Writ
 	fs.Var(&sandboxSIDs, "sandbox-sid", "sandbox SID denied on the pipe DACL (repeatable)")
 	fs.Var(&sandboxAccounts, "sandbox-account", "sandbox account denied on the pipe DACL (repeatable)")
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "usage: sandboxd run --state-dir DIR --pipe-name NAME --sandbox-sid SID ...")
+		fmt.Fprintln(stderr, "usage: sandboxd run [--config FILE] [--doctor-config FILE] [--state-dir DIR] [--pipe-name NAME] [--user-sid SID] [--sandbox-sid SID ...] [--sandbox-account NAME ...] [--self-test-timeout DURATION]")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -124,29 +136,63 @@ func runDaemonCommand(ctx context.Context, args []string, stdout, stderr io.Writ
 		fs.Usage()
 		return 2
 	}
-	if strings.TrimSpace(*stateDir) == "" {
-		fmt.Fprintln(stderr, "sandboxd run: --state-dir is required")
+	setFlags := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+
+	var opts sandboxconfig.ResolveOptions
+	if setFlags["config"] {
+		if strings.TrimSpace(*configPath) == "" {
+			fmt.Fprintln(stderr, "sandboxd run: --config requires a file path")
+			return 2
+		}
+		f, err := sandboxconfig.LoadFile(*configPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "sandboxd run: %v\n", err)
+			return 2
+		}
+		opts.File = f
+	}
+	if setFlags["doctor-config"] {
+		if strings.TrimSpace(*doctorConfigPath) == "" {
+			fmt.Fprintln(stderr, "sandboxd run: --doctor-config requires a file path")
+			return 2
+		}
+		df, err := sandboxconfig.LoadDoctorFile(*doctorConfigPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "sandboxd run: %v\n", err)
+			return 2
+		}
+		opts.Overrides.Doctor = df
+	}
+	if setFlags["state-dir"] {
+		v := *stateDir
+		opts.Overrides.StateDir = &v
+	}
+	if setFlags["pipe-name"] || setFlags["pipe"] {
+		v := *pipeName
+		opts.Overrides.PipeName = &v
+	}
+	if setFlags["user-sid"] {
+		v := *userSID
+		opts.Overrides.UserSID = &v
+	}
+	if setFlags["sandbox-sid"] {
+		opts.Overrides.SandboxSIDs = append([]string(nil), sandboxSIDs...)
+	}
+	if setFlags["sandbox-account"] {
+		opts.Overrides.SandboxAccounts = append([]string(nil), sandboxAccounts...)
+	}
+	if setFlags["self-test-timeout"] {
+		v := *selfTestTimeout
+		opts.Overrides.SelfTestTimeout = &v
+	}
+
+	resolved, err := sandboxconfig.Resolve(opts)
+	if err != nil {
+		fmt.Fprintf(stderr, "sandboxd run: %v\n", err)
 		return 2
 	}
-	if len(sandboxSIDs) == 0 && len(sandboxAccounts) == 0 {
-		fmt.Fprintln(stderr, "sandboxd run: at least one --sandbox-sid or --sandbox-account is required")
-		return 2
-	}
-	if *selfTestTimeout < 0 {
-		fmt.Fprintln(stderr, "sandboxd run: --self-test-timeout must not be negative")
-		return 2
-	}
-	cfg := daemon.Config{
-		StateDir: *stateDir,
-		PipeName: *pipeName,
-		Security: controlpipe.SecurityConfig{
-			UserSID:         *userSID,
-			SandboxSIDs:     []string(sandboxSIDs),
-			SandboxAccounts: []string(sandboxAccounts),
-		},
-		SelfTestTimeout: *selfTestTimeout,
-	}
-	d, err := daemon.New(cfg)
+	d, err := daemon.New(resolved.DaemonConfig())
 	if err != nil {
 		fmt.Fprintf(stderr, "sandboxd run: %v\n", err)
 		if daemon.CodeOf(err) == daemon.CodeInvalidConfig {
@@ -159,6 +205,61 @@ func runDaemonCommand(ctx context.Context, args []string, stdout, stderr io.Writ
 		if daemon.CodeOf(err) == daemon.CodeInvalidConfig {
 			return 2
 		}
+		return 1
+	}
+	return 0
+}
+
+func runConfigValidateCommand(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("sandboxd config validate", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	configPath := fs.String("config", "", "configuration JSON file to validate (required)")
+	doctorConfigPath := fs.String("doctor-config", "", "doctor configuration JSON file (overrides doctor section)")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "usage: sandboxd config validate --config FILE [--doctor-config FILE]")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "sandboxd config validate: unexpected arguments %v\n", fs.Args())
+		fs.Usage()
+		return 2
+	}
+	setFlags := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+	if strings.TrimSpace(*configPath) == "" {
+		fmt.Fprintln(stderr, "sandboxd config validate: --config is required")
+		return 2
+	}
+	file, err := sandboxconfig.LoadFile(*configPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "sandboxd config validate: %v\n", err)
+		return 2
+	}
+	opts := sandboxconfig.ResolveOptions{File: file}
+	if setFlags["doctor-config"] {
+		if strings.TrimSpace(*doctorConfigPath) == "" {
+			fmt.Fprintln(stderr, "sandboxd config validate: --doctor-config requires a file path")
+			return 2
+		}
+		df, err := sandboxconfig.LoadDoctorFile(*doctorConfigPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "sandboxd config validate: %v\n", err)
+			return 2
+		}
+		opts.Overrides.Doctor = df
+	}
+	resolved, err := sandboxconfig.Resolve(opts)
+	if err != nil {
+		fmt.Fprintf(stderr, "sandboxd config validate: %v\n", err)
+		return 2
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(resolved.Summary()); err != nil {
+		fmt.Fprintf(stderr, "sandboxd config validate: encode summary: %v\n", err)
 		return 1
 	}
 	return 0
