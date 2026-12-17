@@ -4,6 +4,7 @@
 - 工作位置：仅 worktree `D:\code\go\pieqi-v5-authenticode`。
 - 依据：`docs/notes/sandbox-m5-3-installer.md`、`docs/notes/sandbox-v5-impl-plan.md`（M5-0A 签名前置 / M5-3）、`docs/notes/sandbox-v5-plan.md`（发布者校验/离线 bundle 签名/哈希/fail-closed）、`sandboxd/installer/signature.go`、`bundle.go`、`engine.go`。
 - 范围：把 `RealAuthenticodeVerifier` 从纯占位升级为 Windows 原生只读实现；非 Windows 保持 fail-closed stub；不改变 `AuthenticodeVerifier` 接口、`FakeAuthenticodeVerifier` 行为、`VerifySignature`/`ValidatePublisherPin`/`VerifyBundle` 调用链与策略语义。
+- **2026-12-17 个人自用策略更新**：用户决策「个人自用，不做强制 Authenticode 签名」。安装器默认 `SigningPolicy.RequireSignature=false`：未签名允许（manifest SHA-256 + 显式确认），默认 `NewEngine` 不注入/不调用 `RealAuthenticodeVerifier`；若显式注入 verifier 且报告 signed，坏签名/过期/撤销/已配置 pin 冲突仍 fail-closed。`RequireSignature=true` 严格模式继续使用本只读 WinVerifyTrust 验证器与原策略（保留给未来对外分发）。详见 `docs/notes/sandbox-m5-0a-personal-scope.md`。
 
 ## 1. 实现方式
 
@@ -132,7 +133,7 @@ LINUX_BUILD_OK
 
 ## 4. 未决 / 后续
 
-- **M5-0A 证书与发布流水线**：仍无真实发布证书，无法对自产 `sandboxd`/安装器 exe 做真实签名正例验证；需 M5-0A 落地后校验真实 subject/thumbprint pin 字符串与当前 `CertNameToStrW` 输出格式一致，并纳入发布哈希/签名工件。
+- **M5-0A（2026-12-17 个人自用 N/A / deferred）**：用户决策个人自用不做强制 Authenticode 签名；严格模式（`RequireSignature=true`）与只读 WinVerifyTrust 验证器保留为可选/未来对外分发能力。重新启用 M5-0A 时仍需真实发布证书、真实自产签名 payload 正例、真实 subject/thumbprint pin 与发布哈希/签名工件的验证（详见 `docs/notes/sandbox-m5-0a-personal-scope.md`）。
 - **真实提权安装演练**：仍阻塞于 M5-0A + M5-3 真实提权 installer + M5-2a/2b/M5-6；本票不执行任何 UAC/安装/服务/注册表/计划任务/ACL/SID 操作。
 - **在线吊销策略**：当前固定离线 cache-only（无网络）、失败即拒；若后续发布要求支持在线吊销或指定代理/超时，需要另立策略项与参数，不能静默放开网络。
 - **catalog 签名**：不验证 catalog-only 文件（按 unsigned fail-closed）；若 M5-0A 产物需要 catalog，另行设计 read-only catalog 校验。

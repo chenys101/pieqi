@@ -87,17 +87,31 @@ func TestInstallerScriptParserAndDryRun(t *testing.T) {
 	}
 
 	outText := run()
-	for _, want := range []string{"M53_INSTALLER_DRY_RUN=1", "MODE=read-only-preflight-and-plan", "CHANGES_APPLIED=none", "REAL_ELEVATED_INSTALL_STATUS=NOT_EXECUTED"} {
+	for _, want := range []string{
+		"M53_INSTALLER_DRY_RUN=1",
+		"MODE=read-only-preflight-and-plan",
+		"CHANGES_APPLIED=none",
+		"REAL_ELEVATED_INSTALL_STATUS=NOT_EXECUTED",
+		"SIGNING_POLICY=personal_use_unsigned_allowed_sha256_manifest_explicit_confirmation",
+		"SIGNATURE_REQUIRED_DEFAULT=False",
+		"UNSIGNED_ALLOWED_DEFAULT=True",
+		"UNSIGNED_EXPLICIT_CONFIRMATION_REQUIRED=True",
+		"AUTHENTICODE_OPTIONAL=True",
+		"PRECONDITION_M5_0A=na_personal_use_unsigned_scope_decision_20261217_certificate_deferred_not_blocking",
+	} {
 		if !strings.Contains(outText, want) {
 			t.Fatalf("dry-run output missing %q:\n%s", want, outText)
 		}
+	}
+	if strings.Contains(outText, "M5-0A Authenticode signed installer") {
+		t.Fatalf("dry-run output still contains blocking M5-0A certificate requirement:\n%s", outText)
 	}
 	if strings.Contains(outText, "M53_INSTALLER_COMMANDS_ONLY=1") {
 		t.Fatal("default dry-run unexpectedly ran commands-only branch")
 	}
 
 	cmdOut := run("-PrintCommands")
-	if !strings.Contains(cmdOut, "M53_INSTALLER_COMMANDS_ONLY=1") || !strings.Contains(cmdOut, "CMD_INSTALL=") {
+	if !strings.Contains(cmdOut, "M53_INSTALLER_COMMANDS_ONLY=1") || !strings.Contains(cmdOut, "CMD_INSTALL=") || !strings.Contains(cmdOut, "--confirm-unsigned") {
 		t.Fatalf("PrintCommands output unexpected:\n%s", cmdOut)
 	}
 	if strings.Contains(cmdOut, "CHANGES_APPLIED=none") {

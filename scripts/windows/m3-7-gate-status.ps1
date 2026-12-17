@@ -58,6 +58,7 @@ $docs = @(
     'sandbox-m2-11-hardlink-fix.md',
     'sandbox-m5-2b-control-pipe.md',
     'sandbox-m5-2b-real-probe.md',
+    'sandbox-m5-0a-personal-scope.md',
     'sandbox-m5-3-installer.md',
     'sandbox-m5-3-authenticode.md',
     'sandbox-m5-4-doctor.md',
@@ -132,6 +133,7 @@ function Test-Note {
 Test-Note 'sandbox-m5-6-real-gate.md' 'M5_6_REAL_GATE_DOC'
 Test-Note 'sandbox-m5-4-real-probes.md' 'M5_4_REAL_PROBES_DOC'
 Test-Note 'sandbox-m5-2b-real-probe.md' 'M5_2B_REAL_PROBE_DOC'
+Test-Note 'sandbox-m5-0a-personal-scope.md' 'M5_0A_PERSONAL_SCOPE_DOC'
 Test-Note 'sandbox-m5-3-authenticode.md' 'M5_3_AUTHENTICODE_DOC'
 Test-Note 'sandbox-m5-3-installer.md' 'M5_3_INSTALLER_DOC'
 Test-Note 'sandbox-m5-6-prod-real-gate.md' 'M5_6_PROD_REAL_GATE_DOC'
@@ -150,13 +152,14 @@ Write-Kv 'M5_2A_AUTOSTART_STATUS' 'adapter_skeleton_fake_default_gate_rejects_re
 Write-Kv 'M6_LAYOUT_D_DECISION_STATUS' 'decision_memo_only_not_implemented_w2_strong_isolation_not_closed'
 Write-Kv 'USER_INTERVENTION_PACK_STATUS' 'pending_user_decisions_and_authorizations'
 Write-Kv 'M5_4_REAL_PROBES_STATUS' 'explicit_gate_10_of_10_and_prod_enabled_temp_layout_passed_not_installer_uac_service_real_pieqi_home'
-Write-Kv 'M5_3_AUTHENTICODE_STATUS' 'verifier_readonly_implemented_cert_blocked_m5_0a'
-Write-Kv 'M5_3_INSTALLER_STATUS' 'prep_fake_dryrun_only_real_elevated_install_not_executed'
+Write-Kv 'M5_3_AUTHENTICODE_STATUS' 'verifier_readonly_optional_personal_use_unsigned_allowed_strict_mode_available'
+Write-Kv 'M5_3_INSTALLER_STATUS' 'prep_fake_dryrun_only_personal_use_default_unsigned_allowed_hash_manifest_explicit_confirm_real_elevated_install_not_executed'
+Write-Kv 'M5_0A_SIGNATURE_POLICY' 'personal_use_unsigned_allowed_sha256_manifest_explicit_confirmation_strict_mode_available'
 Write-Kv 'G7_STATUS' 'partial_prod_enabled_foreground_daemon_pipe_passed_installer_uac_autostart_real_pieqi_home_not_closed'
 Write-Kv 'G11_STATUS' 'partial_prod_real_startup_temp_passed_installer_uac_service_autostart_real_pieqi_home_not_closed'
 Write-Kv 'G12_STATUS' 'partial_prod_real_cleanup_temp_passed_real_crash_reconcile_drill_installer_not_closed'
 Write-Kv 'M3_6_W2_STATUS' 'partial_best_effort_layout_c'
-Write-Kv 'M5_0A_STATUS' 'open_blocked_external_certificate_signing_pipeline'
+Write-Kv 'M5_0A_STATUS' 'na_personal_use_unsigned_scope_decision_20261217_cert_deferred'
 
 $cfg = $ConfigPath
 if ([string]::IsNullOrEmpty($cfg)) {
@@ -183,7 +186,7 @@ if (Test-Path -LiteralPath $cfg -PathType Leaf) {
 }
 
 Write-Kv 'MISSING_DOC_COUNT' $missingDocs.ToString()
-Write-Kv 'BLOCKING_ITEMS' 'M5-0A_cert_signing_pipeline,M5-3_real_elevated_install,M5-6_real_elevated_drill,installer_system_service_login_autostart_real_pieqi_home_deploy,G7_G11_G12_installer_post_install_doctor_reaper_crash_reconcile,M6_layout_D_decision'
+Write-Kv 'BLOCKING_ITEMS' 'M5-3_real_elevated_install,M5-6_real_elevated_drill,installer_system_service_login_autostart_real_pieqi_home_deploy,G7_G11_G12_installer_post_install_doctor_reaper_crash_reconcile,M6_layout_D_decision'
 Write-Kv 'G3C_STATUS' 'optin_coverage_real_run_done_20261217_RESULT_DONE_rollback_verified'
 Write-Kv 'G3C_EVIDENCE' 'docs/notes/sandbox-g3c-optin-wiring.md'
 Write-Kv 'G3B_STATUS' 'not_closed_as_structured_event'

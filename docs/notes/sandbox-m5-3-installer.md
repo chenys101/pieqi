@@ -5,6 +5,7 @@
 - 依据：`docs/notes/sandbox-v5-impl-plan.md`（M5-3 定义）、`docs/notes/sandbox-v5-plan.md`（安装/升级/回滚/repair/签名/发布者校验/离线 bundle/ACL-SID reaper）、`docs/notes/sandbox-m5-2a-lifecycle.md`、`docs/notes/sandbox-m5-6-prod-wiring.md`、`docs/notes/sandbox-m5-5-meta-version.md`、`sandboxd/lifecycle`、`sandboxd/version`。
 - 范围：新增 `sandboxd/installer`——离线 bundle manifest 与 SHA-256 校验、`AuthenticodeVerifier` 接口/fake/真实占位、发布者 pin/证书链/过期/撤销/未知发布者/篡改/缺签名/版本降级 fail-closed；安装器计划/状态机（一次性提权 UAC 仅外部确认，本票不调用）、per-user 布局/ACL 计划、安装/升级 drain/超时 abort/禁止静默自动升级/回滚/repair/卸载/重装幂等、ACL-SID reaper、审计脱敏；新增 `scripts/windows/m5-3-installer.ps1` 只读 dry-run 脚本。
 - **不做**：不实际提权/UAC/安装/卸载/升级/repair/启动/停止任何服务或后台进程；不写注册表/计划任务/启动项/账户/防火墙/ACL/SID/审计策略；不执行真实 srt-win/MCP/机器级命令；不调用 WinVerifyTrust 验证真实签名；`sandbox.enabled` 默认仍 `false`。
+- **2026-12-17 个人自用策略更新（优先于下文严格签名口径）**：用户决策「个人自用，不做强制 Authenticode 签名」。安装器默认 `SigningPolicy.RequireSignature=false`：未签名 bundle 允许但必须通过 manifest SHA-256 校验与显式未签名确认门（`UnsignedConfirmation`；默认 `DisabledUnsignedConfirmation` fail-closed，`Install`/`Upgrade`/`Repair` 带 bundle 未确认 → `ErrUnsignedConfirmationRequired`/`unsigned_confirmation_required`）；带签名但无效/verifier 错误/pin 冲突仍 fail-closed；默认 `NewEngine` 不注入/不调用真实 `WinVerifyTrust`；`RequireSignature=true` 保留原严格 Authenticode/publisher pin 语义（未来对外分发）。详见 `docs/notes/sandbox-m5-0a-personal-scope.md`。
 
 ## 1. 边界与架构
 
@@ -23,9 +24,9 @@
 
 ## 2. 签名前置（M5-0A 证书阻塞）与 fail-closed 矩阵
 
-**M5-0A 证书/发布流程仍是外部阻塞项**：本票不采购证书、不产真实签名。`RealAuthenticodeVerifier` 现为真实只读 Windows `WinVerifyTrust` 实现（离线 cache-only 吊销策略、证书链/过期/撤销/发布者 subject/SHA-1 缩略图提取，非 Windows stub fail-closed）；真实 M5-0A 证书签名正例、真实 subject/thumbprint pin 与发布流水线待 M5-0A 落地后验证（见 `docs/notes/sandbox-m5-3-authenticode.md`）。fake/engine/bundle 测试仍使用 `FakeAuthenticodeVerifier`。
+**2026-12-17 个人自用策略更新**：M5-0A 对个人自用标记 N/A / deferred，不再阻断默认安装路径。`SigningPolicy.RequireSignature=false` 为默认：`VerifyBundle` 仍先执行完整 manifest/SHA-256 fail-closed 校验；未签名（或默认 nil verifier 不调用真实 WinVerifyTrust）返回 `SignatureStatus=unsigned_allowed`、`SignatureRequired=false`，并要求显式未签名确认门；显式注入 verifier 若报告 signed，则签名状态/有效期/撤销/已配置 pin 冲突仍按 fail-closed 校验。`RequireSignature=true` 为原严格模式（`VerifySignature` + `ValidatePublisherPin` 不变，需 `RealAuthenticodeVerifier` 与真实证书/发布流水线），保留给未来对外分发。详见 `docs/notes/sandbox-m5-0a-personal-scope.md`。
 
-`VerifySignature` / `VerifyBundle` 全部 fail-closed：
+`VerifySignature` / `VerifyBundle` 严格模式 fail-closed 矩阵（个人自用默认仅放宽“未签名允许 + 不强制 pin”，不放松 manifest 哈希与坏签名/pin 冲突拒绝）：
 
 | 场景 | 错误（errors.Is） | code |
 |---|---|---|
@@ -95,7 +96,8 @@
 - 纯 ASCII（无 BOM）、兼容 PS 5.1 语法；默认仅只读 preflight/plan：提权状态（只读查询）、当前用户/系统账户判断、签名文件/证书/哈希（`Get-AuthenticodeSignature`/`Get-FileHash`，只读）、bundle manifest/SHA-256/发布者匹配、现有 installer/lifecycle 状态、当前/目标版本与跨 major/降级提示、rollback 可用性、健康检查计划、配置 `sandbox.enabled` 只读摘要、计划步骤与人工授权步骤。
 - 不提供任何 apply/install/commit 开关；脚本不触发 UAC、不改任何系统状态、不访问真实 `~/.pieqi`（除非显式传 `-InstallRoot/-StateRoot/-ConfigPath` 且仍只读）。
 - `-PrintCommands` 仅展示 `CMD_*` 形态（`M53_INSTALLER_COMMANDS_ONLY=1`）并 exit 0，不执行任何命令。
-- 实际运行（非提权，本 worktree，2026-12-16，exit 0）：
+- **2026-12-17 个人自用默认更新**：默认 dry-run 输出中的签名策略字段已改为 `SIGNING_POLICY=personal_use_unsigned_allowed_sha256_manifest_explicit_confirmation`、`SIGNATURE_REQUIRED_DEFAULT=False`、`UNSIGNED_ALLOWED_DEFAULT=True`、`UNSIGNED_EXPLICIT_CONFIRMATION_REQUIRED=True`、`AUTHENTICODE_OPTIONAL=True`、`STRICT_REQUIRE_SIGNATURE_MODE=available_when_explicitly_enabled_future_public_distribution`、`PRECONDITION_M5_0A=na_personal_use_unsigned_scope_decision_20261217_certificate_deferred_not_blocking`；`-PrintCommands` 的 `CMD_INSTALL`/`CMD_UPGRADE`/`CMD_REPAIR` 含 `--confirm-unsigned`。下列 2026-12-16 样例中的 `SIGNING_REQUIREMENT`/`PRECONDITION_M5_0A` 为历史严格口径，按新策略字段为准。
+- 实际运行（非提权，2026-12-16 历史样例；2026-12-17 个人自用字段见上，exit 0）：
 
 ```text
 M53_INSTALLER_DRY_RUN=1
@@ -186,7 +188,7 @@ $ cd sandboxd && go vet ./...
 
 ## 8. 未决 / 后续票
 
-- **M5-0A 真实证书签名正例/发布流水线**：`RealAuthenticodeVerifier` 只读 WinVerifyTrust 已实现并测试（未签/非 PE/截断/缺失/系统内嵌签名 PE 只读正例/错误发布者 pin 拒绝），但无自产真实 certificated 签名 payload 可验；待 M5-0A 证书采购与签名/发布流水线落地（详见 `docs/notes/sandbox-m5-3-authenticode.md`）。
+- **M5-0A（2026-12-17 个人自用 N/A / deferred）**：用户决策个人自用不做强制 Authenticode 签名；默认安装器允许未签名（manifest SHA-256 + 显式确认），不采购证书/不强制 pin/时间戳/吊销检查；`RealAuthenticodeVerifier` 只读 WinVerifyTrust 保留为可选/严格模式（`RequireSignature=true`）使用，未来对外分发/公共下载/多机部署再重新启用 M5-0A 证书与签名发布流水线（详见 `docs/notes/sandbox-m5-0a-personal-scope.md`、`docs/notes/sandbox-m5-3-authenticode.md`）。
 - **真实提权安装演练**：需 M5-0A + M5-3 真实提权 installer + M5-2a/2b 控制面/真实自启/进程控制 + M5-6 用户 UAC 在场；本票不执行 `install/upgrade/rollback/repair/uninstall` 真实操作，真实自启 provider/进程控制仍为禁用占位。
 - **真实 OSAdapter**：真实 ACL/SID 物化（icacls/Windows API/账户清理）、服务/注册表/计划任务适配未实现（v1 设计本身不设 LocalSystem 守护）；当前只有 fake 与禁用占位，需在真实安装器票中实现并复核 M5-0A 签名与 UAC 流程。
 - **真实 doctor 活探/安装后接线**：安装/回滚/repair 后的 live doctor 正反探针与 `fshelper.reachable`/`controlplane.reachable`/`network.outbound_denied` 真实适配仍未接线（沿用 M5-4/M5-6 未决）；本票 dry-run 仅打印计划，不伪造健康。

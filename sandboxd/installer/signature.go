@@ -21,8 +21,23 @@ type SignatureInfo struct {
 	Detail            string    `json:"detail,omitempty"`
 }
 
-// SigningPolicy freezes the fail-closed publisher/certificate/revocation pin.
+const (
+	// SignatureStatusUnsignedAllowed marks a bundle accepted under the
+	// personal-use policy without an Authenticode signature.
+	SignatureStatusUnsignedAllowed = "unsigned_allowed"
+	// SignatureStatusSignedValid marks a bundle whose signature passed policy.
+	SignatureStatusSignedValid = "signed_valid"
+)
+
+// SigningPolicy freezes the signature/publisher policy.
+//
+// RequireSignature=false is the personal-use default: an unsigned bundle is
+// allowed after the manifest SHA-256 verification and an explicit user
+// confirmation, while a bundle that carries a bad/mismatched signature is
+// still rejected fail-closed. RequireSignature=true restores the strict
+// fail-closed Authenticode + publisher pin semantics for public distribution.
 type SigningPolicy struct {
+	RequireSignature       bool
 	PinnedPublishers       []string
 	PinnedThumbprints      []string
 	RequireChainTrust      bool

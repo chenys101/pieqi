@@ -11,9 +11,15 @@ Safety:
   executes srt-win/MCP or machine-level commands.
 - Change commands are printed only with -PrintCommands; they are NOT executed.
   There is no apply/install/commit switch in this script.
-- Real elevated install/upgrade/rollback/repair/uninstall requires M5-0A signed
-  payload (Authenticode publisher + SHA256 pin), M5-3 elevated installer,
-  explicit user authorization, and a human present at UAC.
+- Default policy is personal self-use: unsigned bundles are allowed after the
+  installer verifies the SHA-256 manifest and the user explicitly confirms the
+  install; no Authenticode certificate is required. Authenticode verification
+  stays available as an optional check (bad/mismatched signed bundle is
+  rejected fail-closed; strict RequireSignature=true mode is reserved for
+  future public distribution).
+- Real elevated install/upgrade/rollback/repair/uninstall still requires M5-3
+  elevated installer, explicit user authorization, an explicit unsigned
+  acknowledgement when the bundle is unsigned, and a human present at UAC.
 - Does not require elevation; denied read-only queries are reported and the
   dry-run continues.
 - Pure ASCII, compatible with Windows PowerShell 5.1.
@@ -309,14 +315,14 @@ function Show-ConfigSummary {
 
 if ($PrintCommands) {
     Write-Output 'M53_INSTALLER_COMMANDS_ONLY=1'
-    Write-Output 'NOTE=NOT EXECUTED; each change requires explicit user authorization, M5-0A signed payload, M5-3 elevated installer and a human at UAC'
-    Write-Output 'CMD_VERIFY_SIGNATURE=Get-AuthenticodeSignature -LiteralPath <INSTALLER>; Get-FileHash -LiteralPath <INSTALLER> -Algorithm SHA256'
-    Write-Output 'CMD_INSTALL=<SIGNED-INSTALLER>.exe --install --publisher <PUBLISHER> --sha256 <HASH> (user confirms UAC)'
-    Write-Output 'CMD_UPGRADE=<SIGNED-INSTALLER>.exe --upgrade --bundle <DIR> --explicit --publisher <PUBLISHER> --sha256 <HASH> --drain-timeout 30s (user confirms UAC; timeout aborts)'
-    Write-Output 'CMD_ROLLBACK=<SIGNED-INSTALLER>.exe --rollback --explicit --drain-timeout 30s (user confirms UAC; timeout aborts)'
-    Write-Output 'CMD_REPAIR=<SIGNED-INSTALLER>.exe --repair --bundle <SAME-VERSION-BUNDLE-DIR> (user confirms UAC)'
-    Write-Output 'CMD_UNINSTALL=<SIGNED-INSTALLER>.exe --uninstall --drain-timeout 30s (user confirms UAC; timeout aborts)'
-    Write-Output 'CMD_REAPER=<SIGNED-INSTALLER>.exe --reaper --active <TASK:ATTEMPT,...> (orphan attempt ACL/SID/secret holders only)'
+    Write-Output 'NOTE=NOT EXECUTED; each change requires explicit user authorization, M5-3 elevated installer, explicit confirmation for unsigned bundles, and a human at UAC'
+    Write-Output 'CMD_VERIFY_SIGNATURE=Get-FileHash -LiteralPath <BUNDLE-OR-INSTALLER> -Algorithm SHA256; Get-AuthenticodeSignature is optional preflight info only (unsigned allowed under personal-use policy; bad signature still rejected)'
+    Write-Output 'CMD_INSTALL=<INSTALLER>.exe --install --bundle <DIR> --confirm-unsigned (SHA256 manifest verified; unsigned allowed with explicit confirmation; UAC confirmed by user)'
+    Write-Output 'CMD_UPGRADE=<INSTALLER>.exe --upgrade --bundle <DIR> --explicit --confirm-unsigned --drain-timeout 30s (user confirms UAC; timeout aborts)'
+    Write-Output 'CMD_ROLLBACK=<INSTALLER>.exe --rollback --explicit --drain-timeout 30s (user confirms UAC; timeout aborts)'
+    Write-Output 'CMD_REPAIR=<INSTALLER>.exe --repair --bundle <SAME-VERSION-BUNDLE-DIR> --confirm-unsigned (user confirms UAC)'
+    Write-Output 'CMD_UNINSTALL=<INSTALLER>.exe --uninstall --drain-timeout 30s (user confirms UAC; timeout aborts)'
+    Write-Output 'CMD_REAPER=<INSTALLER>.exe --reaper --active <TASK:ATTEMPT,...> (orphan attempt ACL/SID/secret holders only)'
     Write-Output 'CMD_DOCTOR_LIVE=<INSTALL_ROOT>\versions\<VERSION>\sandboxd.exe doctor --live --json (required positive/negative probes)'
     Write-Output 'CMD_ENABLE_CONFIG=set sandbox.enabled=true in host config only after doctor healthy (default stays false)'
     Write-Output 'SCOPE_LIMIT=Dry-run/commands only. This script never applies changes, never elevates, never writes registry/scheduled tasks/services/ACL/SID/accounts, never starts/stops processes, never runs srt-win/MCP.'
@@ -346,7 +352,13 @@ try {
     Write-Kv 'SANDBOXD_VERSION_PLACEHOLDER' '0.1.0-dev'
     Write-Kv 'NO_LOCALSYSTEM_SERVICE' 'True (per-user background process only; no LocalSystem service/daemon)'
     Write-Kv 'NO_SILENT_AUTO_UPGRADE' 'True (explicit authorization required for upgrade/rollback)'
-    Write-Kv 'SIGNING_REQUIREMENT' 'M5-0A Authenticode signed installer + publisher pin + SHA256 pin; unsigned/mismatched/expired/revoked/unknown publisher rejected fail-closed'
+    Write-Kv 'SIGNING_POLICY' 'personal_use_unsigned_allowed_sha256_manifest_explicit_confirmation'
+    Write-Kv 'SIGNATURE_REQUIRED_DEFAULT' 'False'
+    Write-Kv 'UNSIGNED_ALLOWED_DEFAULT' 'True'
+    Write-Kv 'UNSIGNED_EXPLICIT_CONFIRMATION_REQUIRED' 'True'
+    Write-Kv 'AUTHENTICODE_OPTIONAL' 'True'
+    Write-Kv 'STRICT_REQUIRE_SIGNATURE_MODE' 'available_when_explicitly_enabled_future_public_distribution'
+    Write-Kv 'SIGNING_REQUIREMENT' 'Personal-use default: unsigned bundle allowed after SHA256 manifest verification + explicit user confirmation; no Authenticode certificate required; bad/mismatched signed bundle still rejected fail-closed'
 
     if ([string]::IsNullOrWhiteSpace($ExpectedPublisher)) { Write-Kv 'EXPECTED_PUBLISHER' 'NOT_PROVIDED' } else { Write-Kv 'EXPECTED_PUBLISHER' $ExpectedPublisher }
     if ([string]::IsNullOrWhiteSpace($ExpectedSha256)) { Write-Kv 'EXPECTED_SHA256' 'NOT_PROVIDED' } else { Write-Kv 'EXPECTED_SHA256' $ExpectedSha256 }
@@ -376,8 +388,8 @@ try {
     Write-Kv 'VERSION_POLICY' 'install contract=1 and bundle version matches sandboxd; upgrade same major and target>=current; downgrade rejected (explicit rollback only); cross-major rejected; rollback requires recorded previous version and verified payload; explicit only'
     Write-Kv 'REAPER_POLICY' 'reclaim only non-active attempt:* ACL/SID/secret holders; active attempts and non-attempt principals (installer SID/host) untouched; idempotent'
 
-    Write-Kv 'PLAN_STEP[0]' 'preflight: elevation status, bundle manifest/signature/publisher/hash, existing install/version/health/rollback availability, explicit user authorization'
-    Write-Kv 'PLAN_STEP[1]' 'install: signed elevated installer verifies bundle fail-closed -> per-user versions/<version> layout + ACL plan (user full, sandbox SID deny) -> lifecycle install -> consent_required; no autostart/start/consent; no LocalSystem service'
+    Write-Kv 'PLAN_STEP[0]' 'preflight: elevation status, bundle SHA256 manifest/hash, optional Authenticode info (bad signature still fail-closed), existing install/version/health/rollback availability, explicit user authorization'
+    Write-Kv 'PLAN_STEP[1]' 'install: elevated installer verifies SHA256 manifest fail-closed (unsigned allowed under personal-use policy with explicit unsigned confirmation; no certificate required) -> per-user versions/<version> layout + ACL plan (user full, sandbox SID deny) -> lifecycle install -> consent_required; no autostart/start/consent; no LocalSystem service'
     Write-Kv 'PLAN_STEP[2]' 'upgrade: explicit authorization only (no silent auto upgrade); contract/same-major/no-downgrade gate; stage new payload; drain active tasks; timeout abort keeps old version/process; retain previous payload'
     Write-Kv 'PLAN_STEP[3]' 'rollback: explicit; verify previous payload hashes; drain timeout abort keeps current version; restore previous payload/state; reaper orphan attempt ACL/SID/secret holders'
     Write-Kv 'PLAN_STEP[4]' 'repair: idempotent; intact payload reapplies ACL plan; missing/corrupt payload requires verified same-version bundle; refused while running/draining/not_installed'
@@ -385,15 +397,16 @@ try {
     Write-Kv 'PLAN_STEP[6]' 'reaper: old/orphan attempt:* ACL/SID/secret holders reclaimed; active/non-attempt untouched; repeated idempotent'
     Write-Kv 'PLAN_STEP[7]' 'audit/log: installer audit records sanitized (token/secret/home redacted); no plaintext credentials'
 
-    Write-Kv 'MANUAL_AUTHORIZATION_STEP[1]' 'verify Authenticode signature, publisher pin and SHA256 of installer/bundle out of band'
+    Write-Kv 'MANUAL_AUTHORIZATION_STEP[1]' 'verify SHA256 manifest/hash of installer/bundle out of band; Authenticode signature check is optional under personal-use policy'
+    Write-Kv 'MANUAL_AUTHORIZATION_STEP[1A]' 'explicitly confirm unsigned bundle when signature_status=unsigned_allowed; default fails closed without explicit confirmation'
     Write-Kv 'MANUAL_AUTHORIZATION_STEP[2]' 'user must be present and confirm one-time UAC; no unattended elevation'
     Write-Kv 'MANUAL_AUTHORIZATION_STEP[3]' 'explicit user authorization for upgrade/rollback/repair/uninstall (never silent/automatic)'
     Write-Kv 'MANUAL_AUTHORIZATION_STEP[4]' 'after install, run live doctor positive/negative probes before enabling sandbox.enabled (default stays false)'
     Write-Kv 'MANUAL_AUTHORIZATION_STEP[5]' 'after rollback/repair, re-run live doctor and ACL-SID reaper before resuming tasks'
 
-    Write-Kv 'ROLLBACK_PLAN' 'abort on drain timeout/health fail/version mismatch/signature mismatch; keep previous payload and running old process; explicit rollback + doctor revalidate + ACL/SID reaper; never silent fallback'
-    Write-Kv 'PRECONDITION_M5_0A' 'signed native installer with Authenticode publisher + SHA256 pin required (blocking; cert procurement external)'
-    Write-Kv 'PRECONDITION_M5_3' 'elevated installer with UAC user confirmation required (blocking real drill)'
+    Write-Kv 'ROLLBACK_PLAN' 'abort on drain timeout/health fail/version mismatch/manifest hash mismatch/bad signature; keep previous payload and running old process; explicit rollback + doctor revalidate + ACL/SID reaper; never silent fallback'
+    Write-Kv 'PRECONDITION_M5_0A' 'na_personal_use_unsigned_scope_decision_20261217_certificate_deferred_not_blocking'
+    Write-Kv 'PRECONDITION_M5_3' 'elevated installer with UAC user confirmation and explicit unsigned confirmation when unsigned required (blocking real drill)'
     Write-Kv 'PRECONDITION_USER' 'explicit user authorization and user present for UAC; no unattended elevation'
     Write-Kv 'PRECONDITION_FAKE_TESTS' 'cd sandboxd && go test ./installer -count=1 covers fake OS/verifier/elevation/reaper/dry-run script'
     Write-Kv 'REAL_ELEVATED_INSTALL_STATUS' 'NOT_EXECUTED (dry-run/fake only in this ticket)'

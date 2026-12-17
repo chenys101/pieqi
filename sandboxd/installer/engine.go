@@ -20,32 +20,34 @@ const SandboxAccountName = "pieqi-sandbox"
 // through OSAdapter/ElevationChecker; production defaults are fail-closed
 // disabled placeholders.
 type Options struct {
-	Lifecycle     *lifecycle.Manager
-	OS            OSAdapter
-	Elevation     ElevationChecker
-	Verifier      AuthenticodeVerifier
-	SigningPolicy SigningPolicy
-	VersionPolicy *lifecycle.VersionPolicy
-	InstallRoot   string
-	User          string
-	Now           func() time.Time
-	Audit         AuditSink
+	Lifecycle       *lifecycle.Manager
+	OS              OSAdapter
+	Elevation       ElevationChecker
+	Verifier        AuthenticodeVerifier
+	SigningPolicy   SigningPolicy
+	UnsignedConfirm UnsignedConfirmation
+	VersionPolicy   *lifecycle.VersionPolicy
+	InstallRoot     string
+	User            string
+	Now             func() time.Time
+	Audit           AuditSink
 }
 
 // Engine implements the one-time elevated installer plan/state machine on top
 // of injected OS/verifier/elevation adapters. It never calls UAC or real OS
 // mutation APIs itself.
 type Engine struct {
-	lifecycle     *lifecycle.Manager
-	os            OSAdapter
-	elevation     ElevationChecker
-	verifier      AuthenticodeVerifier
-	signingPolicy SigningPolicy
-	versionPolicy lifecycle.VersionPolicy
-	installRoot   string
-	user          string
-	now           func() time.Time
-	auditSink     AuditSink
+	lifecycle       *lifecycle.Manager
+	os              OSAdapter
+	elevation       ElevationChecker
+	verifier        AuthenticodeVerifier
+	signingPolicy   SigningPolicy
+	unsignedConfirm UnsignedConfirmation
+	versionPolicy   lifecycle.VersionPolicy
+	installRoot     string
+	user            string
+	now             func() time.Time
+	auditSink       AuditSink
 }
 
 func NewEngine(opts Options) (*Engine, error) {
@@ -66,8 +68,12 @@ func NewEngine(opts Options) (*Engine, error) {
 	if elevation == nil {
 		elevation = DisabledElevationChecker{}
 	}
+	// Personal-use default (RequireSignature=false) leaves the verifier nil so
+	// the real WinVerifyTrust verifier is never called unless explicitly
+	// injected. Strict mode (RequireSignature=true) uses the real verifier by
+	// default, preserving the original fail-closed behavior.
 	verifier := opts.Verifier
-	if verifier == nil {
+	if verifier == nil && opts.SigningPolicy.RequireSignature {
 		verifier = RealAuthenticodeVerifier{}
 	}
 	policy := lifecycle.DefaultVersionPolicy()
@@ -82,17 +88,22 @@ func NewEngine(opts Options) (*Engine, error) {
 	if signing.Now == nil {
 		signing.Now = now
 	}
+	unsignedConfirm := opts.UnsignedConfirm
+	if unsignedConfirm == nil {
+		unsignedConfirm = DisabledUnsignedConfirmation{}
+	}
 	return &Engine{
-		lifecycle:     opts.Lifecycle,
-		os:            osAdapter,
-		elevation:     elevation,
-		verifier:      verifier,
-		signingPolicy: signing,
-		versionPolicy: policy,
-		installRoot:   opts.InstallRoot,
-		user:          opts.User,
-		now:           now,
-		auditSink:     opts.Audit,
+		lifecycle:       opts.Lifecycle,
+		os:              osAdapter,
+		elevation:       elevation,
+		verifier:        verifier,
+		signingPolicy:   signing,
+		unsignedConfirm: unsignedConfirm,
+		versionPolicy:   policy,
+		installRoot:     opts.InstallRoot,
+		user:            opts.User,
+		now:             now,
+		auditSink:       opts.Audit,
 	}, nil
 }
 
@@ -119,6 +130,29 @@ func (e *Engine) requireElevation(ctx context.Context) error {
 		return coded(ErrUserConfirmationRequired, "user_confirmation_required", "", status.Reason, nil)
 	}
 	return nil
+}
+
+func (e *Engine) requireUnsignedConfirmation(ctx context.Context, action string, vb *VerifiedBundle) error {
+	if vb == nil || vb.SignatureStatus != SignatureStatusUnsignedAllowed {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := e.unsignedConfirm.ConfirmUnsigned(ctx, action, vb.Manifest.Version); err != nil {
+		if CodeOf(err) != "" {
+			return err
+		}
+		return coded(ErrUnsignedConfirmationRequired, "unsigned_confirmation_required", "", "explicit user confirmation required for unsigned bundle", err)
+	}
+	return nil
+}
+
+func (e *Engine) auditSuccessDetail(vb *VerifiedBundle, detail string) string {
+	if vb == nil {
+		return detail
+	}
+	return fmt.Sprintf("%s signature_status=%s signature_required=%t", detail, vb.SignatureStatus, vb.SignatureRequired)
 }
 
 func (e *Engine) auditErr(action, versionStr string, err error) {
@@ -153,6 +187,9 @@ type ActionPlan struct {
 	RequiresElevation             bool       `json:"requires_elevation"`
 	RequiresUACConfirmation       bool       `json:"requires_uac_confirmation"`
 	RequiresExplicitAuthorization bool       `json:"requires_explicit_authorization"`
+	RequiresUnsignedConfirmation  bool       `json:"requires_unsigned_confirmation"`
+	SignatureStatus               string     `json:"signature_status"`
+	SignatureRequired             bool       `json:"signature_required"`
 	NoSilentAutoUpgrade           bool       `json:"no_silent_auto_upgrade"`
 	NoLocalSystemService          bool       `json:"no_local_system_service"`
 	CurrentVersion                string     `json:"current_version,omitempty"`
@@ -164,7 +201,7 @@ type ActionPlan struct {
 
 func baseSteps(operation string) []PlanStep {
 	steps := []PlanStep{
-		{Name: "verify_bundle", Description: "verify manifest schema, file SHA-256/size, Authenticode signature, publisher pin, expiry/revocation"},
+		{Name: "verify_bundle", Description: "verify manifest schema, file SHA-256/size, signature policy (personal-use default allows unsigned with explicit confirmation; bad/mismatched signed bundle still fails closed)"},
 		{Name: "require_uac", Description: "one-time UAC elevation confirmed by a human in the external launcher; installer never triggers UAC", Manual: true},
 		{Name: "ensure_sandbox_sid", Description: "ensure the sandbox account SID via OS adapter (fake in tests)", Privileged: true},
 		{Name: "apply_acl", Description: "apply per-user ACL plan: current user full control, sandbox SID deny on host-private tree", Privileged: true},
@@ -207,8 +244,8 @@ func baseSteps(operation string) []PlanStep {
 	return steps
 }
 
-func (e *Engine) planFor(operation, current, target, previous, sandboxSID string, manifest Manifest) (ActionPlan, error) {
-	layout, err := BuildLayoutPlan(e.installRoot, target, e.user, sandboxSID, manifest)
+func (e *Engine) planFor(operation, current, target, previous, sandboxSID string, vb *VerifiedBundle) (ActionPlan, error) {
+	layout, err := BuildLayoutPlan(e.installRoot, target, e.user, sandboxSID, vb.Manifest)
 	if err != nil {
 		return ActionPlan{}, err
 	}
@@ -217,6 +254,9 @@ func (e *Engine) planFor(operation, current, target, previous, sandboxSID string
 		RequiresElevation:             true,
 		RequiresUACConfirmation:       true,
 		RequiresExplicitAuthorization: operation == "upgrade" || operation == "rollback",
+		RequiresUnsignedConfirmation:  vb.SignatureStatus == SignatureStatusUnsignedAllowed,
+		SignatureStatus:               vb.SignatureStatus,
+		SignatureRequired:             vb.SignatureRequired,
 		NoSilentAutoUpgrade:           true,
 		NoLocalSystemService:          true,
 		CurrentVersion:                current,
@@ -236,7 +276,7 @@ func (e *Engine) PlanInstall(ctx context.Context, bundleDir string) (ActionPlan,
 	if err := e.checkInstallVersion(vb); err != nil {
 		return ActionPlan{}, err
 	}
-	return e.planFor("install", "", vb.Manifest.Version, "", "<pending-sandbox-sid>", vb.Manifest)
+	return e.planFor("install", "", vb.Manifest.Version, "", "<pending-sandbox-sid>", vb)
 }
 
 // PlanUpgrade verifies the target bundle and version gate, returning a dry plan.
@@ -257,7 +297,7 @@ func (e *Engine) PlanUpgrade(ctx context.Context, bundleDir string) (ActionPlan,
 	if err := e.versionPolicy.CheckUpgrade(current, target); err != nil {
 		return ActionPlan{}, err
 	}
-	return e.planFor("upgrade", st.Current.Version, vb.Manifest.Version, st.Current.Version, st.SandboxSID, vb.Manifest)
+	return e.planFor("upgrade", st.Current.Version, vb.Manifest.Version, st.Current.Version, st.SandboxSID, vb)
 }
 
 func (e *Engine) checkInstallVersion(vb *VerifiedBundle) error {
@@ -444,6 +484,10 @@ func (e *Engine) Install(ctx context.Context, bundleDir string) error {
 		e.auditErr("install", vb.Manifest.Version, err)
 		return err
 	}
+	if err := e.requireUnsignedConfirmation(ctx, "install", vb); err != nil {
+		e.auditErr("install", vb.Manifest.Version, err)
+		return err
+	}
 	st, err := loadState(e.os, e.installRoot)
 	if err != nil {
 		e.auditErr("install", vb.Manifest.Version, err)
@@ -471,7 +515,7 @@ func (e *Engine) Install(ctx context.Context, bundleDir string) error {
 			e.auditErr("install", vb.Manifest.Version, err)
 			return err
 		}
-		e.audit("install", "ok", "idempotent", vb.Manifest.Version, "same version already installed and intact")
+		e.audit("install", "ok", "idempotent", vb.Manifest.Version, e.auditSuccessDetail(vb, "same version already installed and intact"))
 		return nil
 	}
 	lc := e.lifecycle.State()
@@ -516,7 +560,7 @@ func (e *Engine) Install(ctx context.Context, bundleDir string) error {
 		e.auditErr("install", vb.Manifest.Version, err)
 		return err
 	}
-	e.audit("install", "ok", "", vb.Manifest.Version, "installed to consent_required")
+	e.audit("install", "ok", "", vb.Manifest.Version, e.auditSuccessDetail(vb, "installed to consent_required"))
 	return nil
 }
 
@@ -544,6 +588,10 @@ func (e *Engine) Upgrade(ctx context.Context, req UpgradeRequest) error {
 	vb, err := e.verifyBundle(ctx, req.BundleDir)
 	if err != nil {
 		e.auditErr("upgrade", "", err)
+		return err
+	}
+	if err := e.requireUnsignedConfirmation(ctx, "upgrade", vb); err != nil {
+		e.auditErr("upgrade", vb.Manifest.Version, err)
 		return err
 	}
 	st, err := loadState(e.os, e.installRoot)
@@ -574,7 +622,7 @@ func (e *Engine) Upgrade(ctx context.Context, req UpgradeRequest) error {
 		return err
 	}
 	if cmp == 0 {
-		e.audit("upgrade", "ok", "idempotent", vb.Manifest.Version, "same version already installed")
+		e.audit("upgrade", "ok", "idempotent", vb.Manifest.Version, e.auditSuccessDetail(vb, "same version already installed"))
 		return nil
 	}
 	sid := st.SandboxSID
@@ -620,7 +668,7 @@ func (e *Engine) Upgrade(ctx context.Context, req UpgradeRequest) error {
 		e.auditErr("upgrade", vb.Manifest.Version, fmt.Errorf("%w (lifecycle rollback compensation: %v)", err, rbErr))
 		return err
 	}
-	e.audit("upgrade", "ok", "", vb.Manifest.Version, "upgraded; previous version retained for rollback")
+	e.audit("upgrade", "ok", "", vb.Manifest.Version, e.auditSuccessDetail(vb, "upgraded; previous version retained for rollback"))
 	return nil
 }
 
@@ -759,6 +807,10 @@ func (e *Engine) Repair(ctx context.Context, bundleDir string) error {
 			e.auditErr("repair", st.Current.Version, err)
 			return err
 		}
+		if err := e.requireUnsignedConfirmation(ctx, "repair", vb); err != nil {
+			e.auditErr("repair", st.Current.Version, err)
+			return err
+		}
 		if err := bundleMatchesRecord(vb, st.Current); err != nil {
 			e.auditErr("repair", st.Current.Version, err)
 			return err
@@ -809,7 +861,7 @@ func (e *Engine) Repair(ctx context.Context, bundleDir string) error {
 		e.auditErr("repair", st.Current.Version, err)
 		return err
 	}
-	e.audit("repair", "ok", "", st.Current.Version, "repair completed idempotently")
+	e.audit("repair", "ok", "", st.Current.Version, e.auditSuccessDetail(vb, "repair completed idempotently"))
 	return nil
 }
 

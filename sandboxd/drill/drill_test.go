@@ -437,26 +437,53 @@ func TestDrill_CrashRecoveryAndCorruption(t *testing.T) {
 }
 
 func TestDrill_SignaturePreflightFailClosed(t *testing.T) {
+	// Personal-use default (RequireSignature=false): unsigned requires explicit
+	// confirmation, and a nil verifier is treated as unsigned (no real trust
+	// call). Strict mode keeps the original ErrSignatureRequired/ErrUnsigned.
 	h0 := newDrill(t, Config{})
-	if _, err := h0.CheckSignature(); !errors.Is(err, ErrSignatureRequired) {
-		t.Fatalf("no verifier err=%v", err)
+	if _, err := h0.CheckSignature(); !errors.Is(err, ErrUnsignedConfirmationRequired) {
+		t.Fatalf("personal no verifier err=%v", err)
 	}
-	if err := h0.InstallGuarded(); !errors.Is(err, ErrSignatureRequired) {
-		t.Fatalf("InstallGuarded no verifier err=%v", err)
+	if err := h0.InstallGuarded(); !errors.Is(err, ErrUnsignedConfirmationRequired) {
+		t.Fatalf("InstallGuarded personal no confirmation err=%v", err)
 	}
 	if h0.State().State != lifecycle.StateNotInstalled || h0.PayloadExists() {
 		t.Fatalf("failed signature preflight mutated state=%+v payload=%v", h0.State(), h0.PayloadExists())
 	}
 
-	h1 := newDrill(t, Config{VerifySignature: func(string) (SignatureStatus, error) {
+	hStrict := newDrill(t, Config{RequireSignature: true})
+	if _, err := hStrict.CheckSignature(); !errors.Is(err, ErrSignatureRequired) {
+		t.Fatalf("strict no verifier err=%v", err)
+	}
+	if err := hStrict.InstallGuarded(); !errors.Is(err, ErrSignatureRequired) {
+		t.Fatalf("strict InstallGuarded no verifier err=%v", err)
+	}
+
+	hPersonalConfirmed := newDrill(t, Config{UnsignedConfirmed: true})
+	must(t, hPersonalConfirmed.InstallGuarded(), "InstallGuarded personal unsigned confirmed")
+	if hPersonalConfirmed.State().State != lifecycle.StateConsentRequired {
+		t.Fatalf("personal unsigned install state=%+v", hPersonalConfirmed.State())
+	}
+
+	h1 := newDrill(t, Config{RequireSignature: true, VerifySignature: func(string) (SignatureStatus, error) {
 		return SignatureStatus{Signed: false}, nil
 	}})
 	if err := h1.InstallGuarded(); !errors.Is(err, ErrUnsigned) {
-		t.Fatalf("unsigned err=%v", err)
+		t.Fatalf("strict unsigned err=%v", err)
 	}
 	if h1.State().State != lifecycle.StateNotInstalled {
-		t.Fatalf("unsigned install state=%+v", h1.State())
+		t.Fatalf("strict unsigned install state=%+v", h1.State())
 	}
+	h1Personal := newDrill(t, Config{VerifySignature: func(string) (SignatureStatus, error) {
+		return SignatureStatus{Signed: false}, nil
+	}})
+	if err := h1Personal.InstallGuarded(); !errors.Is(err, ErrUnsignedConfirmationRequired) {
+		t.Fatalf("personal unsigned unconfirmed err=%v", err)
+	}
+	h1PersonalConfirmed := newDrill(t, Config{UnsignedConfirmed: true, VerifySignature: func(string) (SignatureStatus, error) {
+		return SignatureStatus{Signed: false}, nil
+	}})
+	must(t, h1PersonalConfirmed.InstallGuarded(), "InstallGuarded personal unsigned verified-unconfirmed gate")
 
 	h2 := newDrill(t, Config{
 		VerifySignature: func(string) (SignatureStatus, error) {
@@ -480,6 +507,7 @@ func TestDrill_SignaturePreflightFailClosed(t *testing.T) {
 	}
 
 	h4 := newDrill(t, Config{
+		RequireSignature: true,
 		VerifySignature: func(string) (SignatureStatus, error) {
 			return SignatureStatus{Signed: true, Publisher: "CN=Pieqi", Hash: "sha256:good"}, nil
 		},

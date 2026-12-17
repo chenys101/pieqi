@@ -38,11 +38,19 @@ func validSignatureInfo() SignatureInfo {
 
 func defaultSigningPolicy() SigningPolicy {
 	return SigningPolicy{
+		RequireSignature:       true,
 		PinnedPublishers:       []string{testPublisher},
 		PinnedThumbprints:      []string{testThumb},
 		RequireChainTrust:      true,
 		RequireRevocationCheck: true,
 		Now:                    func() time.Time { return fixedNow },
+	}
+}
+
+func personalSigningPolicy() SigningPolicy {
+	return SigningPolicy{
+		RequireSignature: false,
+		Now:              func() time.Time { return fixedNow },
 	}
 }
 
@@ -145,6 +153,33 @@ func newHarness(t *testing.T) *harness {
 	}
 	h.engine = eng
 	return h
+}
+
+func newHarnessWithSigning(t *testing.T, policy SigningPolicy, verifier AuthenticodeVerifier, confirm UnsignedConfirmation) *harness {
+	t.Helper()
+	h := newHarness(t)
+	eng, err := NewEngine(Options{
+		Lifecycle:       h.manager,
+		OS:              h.os,
+		Elevation:       h.elevation,
+		Verifier:        verifier,
+		SigningPolicy:   policy,
+		UnsignedConfirm: confirm,
+		InstallRoot:     h.installRoot,
+		User:            testUser,
+		Now:             func() time.Time { return fixedNow },
+		Audit:           h.audit,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	h.engine = eng
+	return h
+}
+
+func newPersonalHarness(t *testing.T, verifier AuthenticodeVerifier, confirm UnsignedConfirmation) *harness {
+	t.Helper()
+	return newHarnessWithSigning(t, personalSigningPolicy(), verifier, confirm)
 }
 
 func (h *harness) grantConsent(t *testing.T) {

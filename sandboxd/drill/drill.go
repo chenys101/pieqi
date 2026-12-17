@@ -34,12 +34,13 @@ const (
 )
 
 var (
-	ErrUnhealthy              = errors.New("drill: doctor is not healthy; start refused")
-	ErrSignatureRequired      = errors.New("drill: signature verifier required")
-	ErrUnsigned               = errors.New("drill: installer/payload is not signed")
-	ErrPublisherMismatch      = errors.New("drill: signature publisher mismatch")
-	ErrHashMismatch           = errors.New("drill: payload hash mismatch")
-	ErrReconcileNotConfigured = errors.New("drill: reconcile hook not configured")
+	ErrUnhealthy                    = errors.New("drill: doctor is not healthy; start refused")
+	ErrSignatureRequired            = errors.New("drill: signature verifier required")
+	ErrUnsigned                     = errors.New("drill: installer/payload is not signed")
+	ErrUnsignedConfirmationRequired = errors.New("drill: explicit confirmation required for unsigned payload")
+	ErrPublisherMismatch            = errors.New("drill: signature publisher mismatch")
+	ErrHashMismatch                 = errors.New("drill: payload hash mismatch")
+	ErrReconcileNotConfigured       = errors.New("drill: reconcile hook not configured")
 )
 
 type AttemptRef struct {
@@ -75,6 +76,8 @@ type Config struct {
 	ParserVersion     string
 	ExpectedPublisher string
 	ExpectedHash      string
+	RequireSignature  bool
+	UnsignedConfirmed bool
 	VerifySignature   SignatureVerifier
 	Reconcile         ReconcileFunc
 }
@@ -289,14 +292,26 @@ func (h *Harness) InstallAndConsent() error {
 
 func (h *Harness) CheckSignature() (SignatureStatus, error) {
 	if h.cfg.VerifySignature == nil {
-		return SignatureStatus{}, ErrSignatureRequired
+		if h.cfg.RequireSignature {
+			return SignatureStatus{}, ErrSignatureRequired
+		}
+		if !h.cfg.UnsignedConfirmed {
+			return SignatureStatus{}, ErrUnsignedConfirmationRequired
+		}
+		return SignatureStatus{Signed: false}, nil
 	}
 	st, err := h.cfg.VerifySignature(h.exe)
 	if err != nil {
 		return st, err
 	}
 	if !st.Signed {
-		return st, ErrUnsigned
+		if h.cfg.RequireSignature {
+			return st, ErrUnsigned
+		}
+		if !h.cfg.UnsignedConfirmed {
+			return st, ErrUnsignedConfirmationRequired
+		}
+		return st, nil
 	}
 	if h.cfg.ExpectedPublisher != "" && st.Publisher != h.cfg.ExpectedPublisher {
 		return st, fmt.Errorf("%w: got %q want %q", ErrPublisherMismatch, st.Publisher, h.cfg.ExpectedPublisher)

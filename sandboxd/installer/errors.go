@@ -19,6 +19,7 @@ var (
 	ErrAuthenticodeUnavailable       = errors.New("installer: real Authenticode verifier unavailable")
 	ErrElevationRequired             = errors.New("installer: elevation required (one-time UAC)")
 	ErrUserConfirmationRequired      = errors.New("installer: explicit user confirmation required")
+	ErrUnsignedConfirmationRequired  = errors.New("installer: explicit user confirmation required for unsigned bundle")
 	ErrExplicitAuthorizationRequired = errors.New("installer: explicit user authorization required")
 	ErrStateCorrupt                  = errors.New("installer: persisted installer state corrupt")
 	ErrStateInconsistent             = errors.New("installer: installer state inconsistent with lifecycle state")

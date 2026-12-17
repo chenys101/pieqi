@@ -40,11 +40,13 @@ type Manifest struct {
 // VerifiedBundle is a fully verified bundle whose file bytes have been read
 // and hashed from the (unprivileged) bundle directory.
 type VerifiedBundle struct {
-	Dir            string
-	Manifest       Manifest
-	EntryPointPath string
-	Files          map[string][]byte
-	Signature      SignatureInfo
+	Dir               string
+	Manifest          Manifest
+	EntryPointPath    string
+	Files             map[string][]byte
+	Signature         SignatureInfo
+	SignatureStatus   string
+	SignatureRequired bool
 }
 
 // LoadManifest reads and structurally validates manifest.json in bundleDir.
@@ -146,8 +148,15 @@ func normalizeSHA256(s string) (string, error) {
 }
 
 // VerifyBundle performs the offline fail-closed preflight: manifest schema,
-// file list SHA-256/size verification, Authenticode signature verification on
-// the entry point, and publisher pin/signer match.
+// file list SHA-256/size verification, then signature policy.
+//
+// Personal-use default (policy.RequireSignature=false): an unsigned bundle is
+// accepted with SignatureStatus=unsigned_allowed (the SHA-256 manifest checks
+// are still fail-closed), and a nil verifier means the real WinVerifyTrust
+// verifier is not called. If a verifier is supplied and reports a signed
+// bundle, invalid/expired/revoked signatures or configured publisher pin
+// conflicts still fail closed. RequireSignature=true keeps the strict
+// fail-closed Authenticode + publisher pin semantics unchanged.
 func VerifyBundle(ctx context.Context, bundleDir string, verifier AuthenticodeVerifier, policy SigningPolicy) (*VerifiedBundle, error) {
 	if strings.TrimSpace(bundleDir) == "" {
 		return nil, coded(ErrBundleInvalid, "bundle_invalid", "", "bundle dir required", nil)
@@ -178,18 +187,97 @@ func VerifyBundle(ctx context.Context, bundleDir string, verifier AuthenticodeVe
 		files[entry.Path] = data
 	}
 	entryPath := filepath.Join(bundleDir, filepath.FromSlash(m.EntryPoint))
-	info, err := VerifySignature(ctx, verifier, entryPath, policy)
+	info, status, err := verifyBundleSignature(ctx, entryPath, verifier, policy)
 	if err != nil {
 		return nil, err
 	}
-	if err := ValidatePublisherPin(m.Publisher, info.Publisher, policy); err != nil {
-		return nil, err
+	if status == SignatureStatusSignedValid {
+		if len(policy.PinnedPublishers) > 0 {
+			if err := ValidatePublisherPin(m.Publisher, info.Publisher, policy); err != nil {
+				return nil, err
+			}
+		} else if len(policy.PinnedThumbprints) > 0 && !strings.EqualFold(strings.TrimSpace(m.Publisher), strings.TrimSpace(info.Publisher)) {
+			return nil, coded(ErrPublisherMismatch, "publisher_mismatch", "", "manifest publisher != signer publisher", nil)
+		}
 	}
 	return &VerifiedBundle{
-		Dir:            bundleDir,
-		Manifest:       m,
-		EntryPointPath: entryPath,
-		Files:          files,
-		Signature:      info,
+		Dir:               bundleDir,
+		Manifest:          m,
+		EntryPointPath:    entryPath,
+		Files:             files,
+		Signature:         info,
+		SignatureStatus:   status,
+		SignatureRequired: policy.RequireSignature,
 	}, nil
+}
+
+func verifyBundleSignature(ctx context.Context, entryPath string, verifier AuthenticodeVerifier, policy SigningPolicy) (SignatureInfo, string, error) {
+	if policy.RequireSignature {
+		info, err := VerifySignature(ctx, verifier, entryPath, policy)
+		if err != nil {
+			return SignatureInfo{}, "", err
+		}
+		return info, SignatureStatusSignedValid, nil
+	}
+	if verifier == nil {
+		// Personal-use default: do not invoke the real Authenticode verifier.
+		return SignatureInfo{Signed: false, Status: "NotSigned"}, SignatureStatusUnsignedAllowed, nil
+	}
+	info, err := verifier.Verify(ctx, entryPath)
+	if err != nil {
+		if CodeOf(err) != "" {
+			return SignatureInfo{}, "", err
+		}
+		return SignatureInfo{}, "", coded(ErrInvalidSignature, "invalid_signature", entryPath, "verifier error", err)
+	}
+	if !info.Signed {
+		return info, SignatureStatusUnsignedAllowed, nil
+	}
+	if err := validateOptionalSignedInfo(info, policy, entryPath); err != nil {
+		return SignatureInfo{}, "", err
+	}
+	return info, SignatureStatusSignedValid, nil
+}
+
+func validateOptionalSignedInfo(info SignatureInfo, policy SigningPolicy, path string) error {
+	if !strings.EqualFold(strings.TrimSpace(info.Status), "Valid") {
+		reason := "status=" + sanitizeReason(info.Status)
+		if info.Detail != "" {
+			reason += " detail=" + sanitizeReason(info.Detail)
+		}
+		return coded(ErrInvalidSignature, "invalid_signature", path, reason, nil)
+	}
+	if policy.RequireChainTrust && !info.ChainTrusted {
+		return coded(ErrInvalidSignature, "invalid_signature", path, "certificate chain not trusted", nil)
+	}
+	if info.Revoked {
+		return coded(ErrInvalidSignature, "invalid_signature", path, "certificate revoked", nil)
+	}
+	if policy.RequireRevocationCheck && !info.RevocationChecked {
+		return coded(ErrInvalidSignature, "invalid_signature", path, "revocation status not checked", nil)
+	}
+	now := policy.now()
+	if info.NotBefore.IsZero() || info.NotAfter.IsZero() {
+		return coded(ErrInvalidSignature, "invalid_signature", path, "certificate validity window missing", nil)
+	}
+	if now.Before(info.NotBefore) {
+		return coded(ErrInvalidSignature, "invalid_signature", path, "certificate not yet valid", nil)
+	}
+	if now.After(info.NotAfter) {
+		return coded(ErrInvalidSignature, "invalid_signature", path, "certificate expired", nil)
+	}
+	publisher := strings.TrimSpace(info.Publisher)
+	if publisher == "" {
+		return coded(ErrPublisherMismatch, "publisher_mismatch", path, "unknown publisher (empty)", nil)
+	}
+	if len(policy.PinnedPublishers) > 0 && !matchesAnyFold(publisher, policy.PinnedPublishers) {
+		return coded(ErrPublisherMismatch, "publisher_mismatch", path, "publisher not pinned", nil)
+	}
+	if len(policy.PinnedThumbprints) > 0 {
+		thumb := strings.TrimSpace(info.Thumbprint)
+		if thumb == "" || !matchesAnyFold(thumb, policy.PinnedThumbprints) {
+			return coded(ErrPublisherMismatch, "publisher_mismatch", path, "signer thumbprint not pinned", nil)
+		}
+	}
+	return nil
 }

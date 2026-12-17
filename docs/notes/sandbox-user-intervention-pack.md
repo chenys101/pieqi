@@ -1,26 +1,29 @@
 # 沙箱 v5：用户/外部介入清单（需授权 / 决策 / 证书 / UAC 在场）
 
-- 日期：2026-12-16
+- 日期：2026-12-16（2026-12-17 更新：M5-0A 已决策个人自用不做强制 Authenticode，移出待介入项）
 - 工作树/分支：`D:\code\go\pieqi-v5-gate-adr`（分支 `gate-adr`，基线 `59f5731`；本地提交，未 push、未打 tag）
 - 文档性质：**只汇总需用户/外部介入的事项与现状/引用，不执行任何授权、系统变更、提权、安装、证书操作或真实 srt-win/MCP**；不伪造任何完成状态。
-- **总口径（不可违反）**：以下事项未完成前，**M3-7 总门禁不得签通过**，`sandbox.enabled` 保持 `false`、`sandbox.g3c_audit.enabled` 保持 `false`（`internal/config/config.go` 默认值、`config.example.yaml` 同）；已完成的自动化/临时目录/隔离证据不替代真实授权、证书、提权安装、系统服务/登录自启、真实 `~/.pieqi` 部署与用户签收。详见 `docs/notes/sandbox-m3-7-gate-status.md`（仍 **NOT PASSED / 不得签通过**）。
+- **总口径（不可违反）**：以下事项未完成前，**M3-7 总门禁不得签通过**，`sandbox.enabled` 保持 `false`、`sandbox.g3c_audit.enabled` 保持 `false`（`internal/config/config.go` 默认值、`config.example.yaml` 同）；已完成的自动化/临时目录/隔离证据不替代真实授权、提权安装、系统服务/登录自启、真实 `~/.pieqi` 部署与用户签收。M5-0A 证书/强制签名已由用户决策按个人自用豁免（N/A/deferred，2026-12-17），不再是待介入项；详见 `docs/notes/sandbox-m5-0a-personal-scope.md` 与 `docs/notes/sandbox-m3-7-gate-status.md`（仍 **NOT PASSED / 不得签通过**）。
 - 最新复核证据入口：`docs/notes/sandbox-m5-6-prod-real-gate.md`（生产 enabled=true 装配在临时目录 + 前台 daemon/pipe + 真实 srt-win/fs-helper/ACL/SecretDeny + doctor 10/10 下真实启动通过，但**不替代** M5-3 安装器/UAC/系统服务/登录自启/真实 `~/.pieqi` 部署）、`docs/notes/sandbox-m5-6-daemon-host.md`、`docs/notes/sandbox-m5-6-daemon-config.md`、`docs/notes/sandbox-m5-2a-windows-autostart.md`、`docs/notes/sandbox-m6-layout-d-decision.md`。 G3-C 2026-12-17 授权预检阻断记录见 `docs/notes/sandbox-g3c-optin-run.md`（未提权，前置阶段停止，无系统变更）；同日 10:00 真机 opt-in 运行完成 `RESULT=DONE`（`covered` 3/3、回滚验证通过），证据与记录见 `docs/notes/sandbox-g3c-optin-wiring.md` §3 与 `docs/notes/sandbox-m3-7-gate-status.md` §1/§3。
 
 ## 0. 优先级总览
 
 | 优先级 | 事项 | 需要谁介入 | 当前状态（不得高估） |
 |---|---|---|---|
-| **P0** | 1. M5-0A 证书采购 / 发布者身份 / 签名与发布流水线 | 用户/组织（证书采购、发布者身份与 pin 决策、签名流水线/CI 负责人） | Authenticode 只读 `WinVerifyTrust` 验证器已实现；无真实证书、无自产签名 payload 正例、无发布哈希/签名流水线（open/blocked） |
-| **P0** | 2. M5-3/M5-6 真实提权安装/升级/回滚/repair/崩溃对账演练 | 用户授权 + 用户在场确认 UAC + 目标机/回滚方案 | 安装器核心/fake/dry-run、前台 daemon/配置面、临时布局生产装配真实启动门已过；真实 OSAdapter/ElevationChecker/installer CLI 未实现；真实提权演练**未执行** |
-| **P0** | 3. 系统服务 / 登录自启真实注册与真实 `~/.pieqi` 部署验证 | 用户授权 + 目标机 + 本地登录会话/UAC/在场（按机制） | 前台 daemon/CLI 配置面通过；登录自启适配器仅 fake/默认 gate 拒绝真实 schtasks/注册表/服务/Startup；真实注册、真实 `~/.pieqi` 部署**未执行** |
-| **P1** | 4. M6 布局 D 决策拍板 | 用户决策（产品/安全/成本取舍） | 仅决策备忘 `sandbox-m6-layout-d-decision.md`；未改代码、未实施；W2 仍 best_effort/not_provided |
-| **P1** | 5. 旧审批按钮 v2 产品决策 | 用户产品决策 | v1 `approve_turn`/`approve_session` 保留；OutOfLease scoped session 语义；v2 待定 |
-| **P1** | 6. scoped session TTL 是否进配置 | 用户产品/配置决策 | 当前代码常量 `30m` 未进配置；精确 scope + Attempt 绑定；未改默认 |
-| **P2** | 7. 其他：多用户/非 Windows 支持范围、独立长存活 `DenyHolderPID` 架构 | 用户范围/架构决策 | v1 单用户本机边界；非 Windows 仅 stub/交叉编译；独立长存活 deny holder 未接线（缺省复用 holder PID 并 warn） |
+| **P0** | 1. M5-3/M5-6 真实提权安装/升级/回滚/repair/崩溃对账演练 | 用户授权 + 用户在场确认 UAC + 目标机/回滚方案 | 安装器核心/fake/dry-run、前台 daemon/配置面、临时布局生产装配真实启动门已过；真实 OSAdapter/ElevationChecker/installer CLI 未实现；真实提权演练**未执行** |
+| **P0** | 2. 系统服务 / 登录自启真实注册与真实 `~/.pieqi` 部署验证 | 用户授权 + 目标机 + 本地登录会话/UAC/在场（按机制） | 前台 daemon/CLI 配置面通过；登录自启适配器仅 fake/默认 gate 拒绝真实 schtasks/注册表/服务/Startup；真实注册、真实 `~/.pieqi` 部署**未执行** |
+| **P1** | 3. M6 布局 D 决策拍板 | 用户决策（产品/安全/成本取舍） | 仅决策备忘 `sandbox-m6-layout-d-decision.md`；未改代码、未实施；W2 仍 best_effort/not_provided |
+| **P1** | 4. 旧审批按钮 v2 产品决策 | 用户产品决策 | v1 `approve_turn`/`approve_session` 保留；OutOfLease scoped session 语义；v2 待定 |
+| **P1** | 5. scoped session TTL 是否进配置 | 用户产品/配置决策 | 当前代码常量 `30m` 未进配置；精确 scope + Attempt 绑定；未改默认 |
+| **P2** | 6. 其他：多用户/非 Windows 支持范围、独立长存活 `DenyHolderPID` 架构 | 用户范围/架构决策 | v1 单用户本机边界；非 Windows 仅 stub/交叉编译；独立长存活 deny holder 未接线（缺省复用 holder PID 并 warn） |
 
-> 说明：当前 P0 项（M5-0A、M5-3/M5-6 真实提权演练、系统服务/登录自启部署等）直接阻断 M3-7 签通过与生产启用；P1 项是产品/架构方向决策，未拍板前保持现状/不宣称加强；P2 项需明确范围与架构后再安排实现。**本清单本身不构成任何授权或批准。**
+> 说明：当前 P0 项（M5-3/M5-6 真实提权演练、系统服务/登录自启部署等）直接阻断 M3-7 签通过与生产启用；P1 项是产品/架构方向决策，未拍板前保持现状/不宣称加强；P2 项需明确范围与架构后再安排实现。**本清单本身不构成任何授权或批准。**
 
-> **已完成（不再列为待用户介入）**：G3-C 真实 opt-in 运行与覆盖率记录——已于 2026-12-17 10:00 完成（`RESULT=DONE`、`covered` 3/3、1 条 `g3c_coverage`、回滚验证通过；证据/记录见 `docs/notes/sandbox-g3c-optin-wiring.md` §3 与 `docs/notes/sandbox-m3-7-gate-status.md` §1/§3）。其余待办（M5-0A 证书/发布流水线、M5-3/M5-6 真实提权演练、系统服务/登录自启真实注册与真实 `~/.pieqi` 部署、M6 布局 D 决策等）仍待用户介入；**M3-7 仍不得签通过**。
+> **已完成/已决策（不再列为待用户介入）**：
+> - G3-C 真实 opt-in 运行与覆盖率记录——已于 2026-12-17 10:00 完成（`RESULT=DONE`、`covered` 3/3、1 条 `g3c_coverage`、回滚验证通过；证据/记录见 `docs/notes/sandbox-g3c-optin-wiring.md` §3 与 `docs/notes/sandbox-m3-7-gate-status.md` §1/§3）。
+> - **个人自用不做强制 Authenticode 签名（2026-12-17 用户决策）**：M5-0A 标记 N/A / deferred，移出 P0 阻断与待介入清单；安装器默认允许未签名 bundle，但必须通过 SHA-256 manifest 完整性校验与显式未签名确认；不采购/管理证书、不强制 publisher pin/时间戳/吊销检查；Authenticode 验证器与严格模式保留为可选（未来对外分发再启用）。风险接受：Windows 会显示“未知发布者”且需手动确认；不声称防篡改/防本机被攻破；仍不得用 fake/dry-run 冒充真实提权安装。详见 `docs/notes/sandbox-m5-0a-personal-scope.md`。
+>
+> 其余待办（M5-3/M5-6 真实提权演练、系统服务/登录自启真实注册与真实 `~/.pieqi` 部署、M6 布局 D 决策、旧审批按钮 v2、TTL、多用户/非 Windows/DenyHolderPID）仍待用户介入；**M3-7 仍不得签通过**。
 
 ---
 
@@ -43,31 +46,25 @@
 - **验收标准（2026-12-17 已满足，证据见 `docs/notes/sandbox-g3c-optin-wiring.md` §3）**：授权与基线留存；提权串行执行成功；隔离目录触发后观察到 4656 Failure 计数/元数据；隔离配置 `g3c_audit.enabled=true` 时 `sandbox_audit_events` 出现 `g3c_coverage` 记录（`g3c_status`/`g3c_sample_count`/`g3c_covered_count`/`g3c_skip_reason`/时间戳/`g3c_coverage_version`，`denial_source=policy`、`g3c_authoritative_os=false`，无敏感明文/原始 4656）；`G3CCoverageStats` 汇总正确；回滚后策略/SACL/配置/临时目录复核干净；记录覆盖率与局限并更新 M3-7 状态文档。
 - **不做的后果（历史说明；G3-C 已完成，不再适用）**：G3-C 已不再保持 `blocked` 并已记录覆盖率（`covered` 3/3）；残余边界（仅覆盖率诊断、非 100% 覆盖、无 `TaskID` 归属、非权威 OS 事件、不替代 G3-A/G3-B1）仍须声明，不得把诊断记录当作权威 OS 拒绝事件。
 
-## 2. M5-0A 证书采购 / 发布者身份 / 签名与发布流水线
+## 2. M5-0A（已决策：个人自用不做强制 Authenticode，2026-12-17；N/A / deferred）
 
-- **现状**：`docs/notes/sandbox-m5-0a*` 不存在；`RealAuthenticodeVerifier` 已实现为 Windows 原生只读 `WinVerifyTrust`（离线 cache-only 吊销、subject/SHA-1 thumbprint/有效期提取、过期/链/撤销/哈希/未知码 fail-closed、非 Windows stub fail-closed，见 `docs/notes/sandbox-m5-3-authenticode.md`）；安装器核心模型/离线 bundle manifest/SHA-256/publisher pin 策略/fake 测试/dry-run 脚本已落（`docs/notes/sandbox-m5-3-installer.md`）；**无真实发布证书、无自产已签名 payload 正例、无真实 subject/thumbprint pin 字符串确认、无发布/离线 bundle 签名与哈希签发流水线**；阻塞 M5-3 真实提权安装与 M5-6 真实演练。
-- **为什么需要用户介入**：Authenticode 证书采购/组织发布者身份、证书存储与离线签名流程、发布者 Subject/Thumbprint pin、离线 bundle 签名/发布哈希流水线属于外部组织/发布决策与采购；代码侧无法也不应自签冒充发布者或修改证书库/信任根。
-- **需要谁做什么**：
-  - 用户/组织：决定是否采购 Authenticode 代码签名证书（发布者主体、证书有效期/续期、密钥保管/HSM/CI 流程、离线签名与发布审批人）；
-  - 用户/发布负责人：确定 `SigningPolicy` 的 `PinnedPublishers` 与 `PinnedThumbprints`（真实 `CertNameToStrW` subject 输出格式需用真实证书核对）、`RequireChainTrust`/`RequireRevocationCheck` 口径、证书过期/撤销/轮换与降级策略；
-  - 发布/构建负责人：准备自产 `sandboxd`/安装器/bundle 的签名与 SHA-256 发布流水线（离线 bundle 内嵌 payload/本地镜像，不运行期静默下载）、发布哈希工件与可复核签名记录。
-- **前置条件**：合法 Authenticode 证书（受信链）/签名环境；明确发布者身份与 pin 决策；离线 bundle manifest schema/签名/哈希工件规范；真实自产 payload 可被只读 `WinVerifyTrust` 验证为正例；验证器保持只读（不修改证书库/不联网/不提权）；与 M5-3 `VerifyBundle`/`VerifySignature`/`ValidatePublisherPin` 策略一致。
-- **精确命令或引用文档**：
-  - 只读验证器与策略/测试：`docs/notes/sandbox-m5-3-authenticode.md`（`sandboxd/installer/authenticode_windows.go`；实跑 `cd sandboxd && go test ./installer -run 'TestRealAuthenticode|TestClassify|TestFiletime|TestWindowsNative' -count=1 -v`）；
-  - 安装器前置与 dry-run：`docs/notes/sandbox-m5-3-installer.md`、`scripts/windows/m5-3-installer.ps1`（只读；无 apply/install/commit 开关）；
-  - M5-6 演练前置引用：`docs/notes/sandbox-m5-6-drill-runbook.md` §2/§3.2（M5-0A 签名/publisher+SHA-256 pin 为阻塞前置）；
-  - 说明：证书采购/签名/发布流水线命令取决于最终选定方案（本仓当前**无**自产签名可执行文件，不能给出可执行签名命令并宣称已可用）。
-- **风险与回滚**：证书/密钥泄露或使用不当、发布者 pin 过宽/过窄、证书轮换/过期、撤销检查离线失败（当前固定 cache-only fail-closed，不联网）；pin 字符串与 `CertNameToStrW` 格式不一致会导致误拒/误放；回滚策略：保留旧签名发布物与发布哈希、显式证书吊销/轮换流程、离线 bundle 保留上一版；本清单不执行证书导入/修改/签名。
-- **验收标准**：真实证书与发布者身份落地；自产 `sandboxd`/安装器 payload 真实签名正例通过 `RealAuthenticodeVerifier`；正确/错误 publisher Subject 与 thumbprint pin 分别通过/拒绝；过期/链/撤销/篡改/未签/发布者不符/bundle 哈希不符 fail-closed 回归；离线 bundle 签名与发布哈希工件可复核；验证不在线、不改证书库；更新 M5-0A 文档（若新增）并在 M5-3/M5-6 复跑。
-- **不做的后果**：M5-0A 保持 `open/blocked`；M5-3 真实提权安装与 M5-6 真实演练无法开工；M3-7 不能签通过；不得用 fake verifier 或系统已有签名 PE 冒充自产发布正例。
-
+- **决策状态**：用户原文「个人自用，不做强制 Authenticode 签名」；M5-0A 已从个人自用 P0 阻断/待用户介入清单移除，标记 **N/A / deferred**，未来对外分发再启用。详见 `docs/notes/sandbox-m5-0a-personal-scope.md`。
+- **已完成/已决策内容**：
+  - 安装器默认 `SigningPolicy.RequireSignature=false`：未签名 bundle 允许，但必须先通过 manifest SHA-256 完整性校验（缺文件/篡改/`hash_mismatch` fail-closed）并通过显式未签名确认门（`UnsignedConfirmation`；默认 `DisabledUnsignedConfirmation` fail-closed，`ErrUnsignedConfirmationRequired`/`unsigned_confirmation_required`）；既有 `ElevationChecker`（`Elevated && UserConfirmed`）保持。
+  - 带签名 bundle 若签名无效/过期/撤销/verifier 报错/已配置 publisher pin 冲突仍 fail-closed（不能静默忽略坏签名）；未配置 pin 时不强制 publisher pin；默认 `NewEngine` 不注入/不调用真实 `WinVerifyTrust`。
+  - `RealAuthenticodeVerifier`（只读 WinVerifyTrust）与 `RequireSignature=true` 严格模式保留为可选，供未来对外分发启用；脚本 `scripts/windows/m5-3-installer.ps1` 默认只读 dry-run/`-PrintCommands` 输出个人自用策略字段。
+- **风险接受（明确记录）**：Windows 会显示“未知发布者”，用户需手动确认；**不声称**防篡改/防本机被攻破——SHA-256 manifest 只能校验 bundle 与 manifest 一致，不能防御同时替换 manifest+payload 的攻击者或已攻破本机/同权限恶意进程；不采购/管理证书，不强制 publisher pin/时间戳/吊销检查。
+- **不做的事项**：证书采购/导入/管理、证书库/信任根修改、真实签名正例/发布流水线、真实 UAC/提权安装/服务/注册表/计划任务/ACL/SID/真实 `~/.pieqi` 操作。
+- **何时重新启用**：对外分发/公共下载/多机部署/组织合规或用户改变决策时，采购证书、确定发布者/缩略图 pin 与发布哈希/签名流水线，显式 `RequireSignature=true` 并用真实自产签名 payload 复跑严格模式与真实提权演练。
+- **精确命令或引用文档**：`docs/notes/sandbox-m5-0a-personal-scope.md`、`docs/notes/sandbox-m5-3-installer.md`、`docs/notes/sandbox-m5-3-authenticode.md`、`scripts/windows/m5-3-installer.ps1`、`sandboxd/installer/personal_scope_test.go`、`docs/notes/sandbox-m3-7-gate-status.md`。
+- **边界/后果**：M5-0A 不再阻断个人自用；但 **M3-7 总体仍 NOT PASSED / 不得签通过**（其余 P0 阻断如 M5-3/M5-6 真实提权演练、系统服务/登录自启/真实 `~/.pieqi` 部署、G7/G11/G12 真机闭环等未闭）；`sandbox.enabled=false` 默认保持。
 ## 3. M5-3 / M5-6 真实提权安装 / 升级 / 回滚 / repair / 崩溃对账演练
 
 - **现状**：安装器前置模型（bundle manifest/SHA-256、Authenticode 验证器、发布者 pin/链/过期/撤销/降级 fail-closed、安装/升级 drain 超时 abort/显式回滚/repair/卸载幂等、per-user 布局/ACL 计划、ACL-SID/secret-holder reaper、脱敏审计）与只读 dry-run 脚本通过（`docs/notes/sandbox-m5-3-installer.md`）；前台 `sandboxd run --config`/`config validate`、`sandboxd/daemon`+controlpipe 与 pieqi `control_plane_pipe` 联调通过；生产 `enabled=true` 装配真实启动门在**临时目录** + 前台 in-process daemon/pipe + 真实 srt-win/fs-helper/ACL/SecretDeny + doctor 10/10 下通过（`docs/notes/sandbox-m5-6-prod-real-gate.md`）；Windows 登录自启适配器仅 fake/默认 gate（`docs/notes/sandbox-m5-2a-windows-autostart.md`）。**真实提权演练未执行**：真实 `OSAdapter`/`ElevationChecker`/自启/进程控制仍 fake/禁用占位，无 installer/lifecycle CLI 接线；真实 `install/upgrade/rollback/repair/uninstall` 与真实 ACL/SID/账户/服务/计划任务物化未实现/未执行；M5-6 drill 仅 fake harness + dry-run。
-- **为什么需要用户介入**：真实一次性 UAC 提权必须由**用户在场亲手确认**（禁止无人值守提权/持久化改执行策略）；需指定目标机/隔离环境与维护窗口、备份/回滚方案，并明确授权执行会修改本机安装布局、ACL/SID、进程/自启与状态文件的操作；同时真实演练还依赖 M5-0A 证书/签名流水线与 M5-3 真实实现（工程阻断）。
-- **需要谁做什么**：用户授权真实演练范围/时间窗/目标机并确认回滚方案；用户在 UAC 弹窗现场确认一次性提权；发布/构建负责人提供经 M5-0A 签名的安装器/bundle 与 SHA-256/publisher pin；工程侧先完成真实 `OSAdapter`/`ElevationChecker`/installer/lifecycle CLI 接线与真实自启 provider/进程控制、状态文件 ACL 收紧；执行者按 runbook 串行执行并留存证据/清理。
+- **为什么需要用户介入**：真实一次性 UAC 提权必须由**用户在场亲手确认**（禁止无人值守提权/持久化改执行策略）；需指定目标机/隔离环境与维护窗口、备份/回滚方案，并明确授权执行会修改本机安装布局、ACL/SID、进程/自启与状态文件的操作；真实演练还依赖 M5-3 真实实现与 CLI 接线（工程阻断）；个人自用默认允许未签名 bundle（SHA-256 manifest + 显式确认），不再依赖 M5-0A 证书/签名流水线（严格模式可选，见 §2）。
+- **需要谁做什么**：用户授权真实演练范围/时间窗/目标机并确认回滚方案；用户在 UAC 弹窗现场确认一次性提权；发布/构建负责人提供个人自用未签名 bundle 的 SHA-256 manifest 与显式未签名确认流程（若显式启用严格模式则提供 M5-0A 签名产物与 publisher/SHA-256 pin）；工程侧先完成真实 `OSAdapter`/`ElevationChecker`/installer/lifecycle CLI 接线与真实自启 provider/进程控制、状态文件 ACL 收紧；执行者按 runbook 串行执行并留存证据/清理。
 - **前置条件**：
-  - M5-0A 已落地：签名安装器/bundle 通过 Authenticode + publisher/SHA-256 pin 校验（未满足前禁止进入真实安装）；
+  - 签名策略按个人自用默认：未签名 bundle 通过 SHA-256 manifest 校验 + 显式未签名确认（无需证书）；若显式 `RequireSignature=true` 严格模式则需通过 Authenticode + publisher/SHA-256 pin 校验（M5-0A 未来对外分发再启用）；
   - M5-3 真实实现接线完成（真实 OSAdapter/ElevationChecker/只读 self-check/真实 installer CLI 子命令；禁止静默自动升级；保留旧 payload 供显式回滚）；
   - 目标机：当前登录用户非系统/服务/机器账户；无其他 lifecycle 实例持锁；`sandbox.enabled=false` 默认；备份现有状态与配置；记录当前版本/契约/自启状态；
   - 回滚准备：保留上一版 payload、显式 rollback + doctor 活探重验 + ACL/SID reaper；drain 超时 abort 保留旧进程/版本/自启；准备目标机卸载/恢复步骤；
@@ -82,8 +79,8 @@
     ```
   - 真实提权步骤矩阵/命令形态/预期/回滚：`docs/notes/sandbox-m5-6-drill-runbook.md` §1（13 场景）、§3.2（step 0 preflight → install → consent → autostart → health → enable/start → upgrade → rollback → repair → uninstall → crash reconcile → G13 复跑）与 `docs/notes/sandbox-m5-3-installer.md` §3/§6。**注意**：§3.2 的 `sandboxd-lifecycle ...`/`sandboxd doctor`/`sandboxd reconcile` 与安装器 CLI 当前仍是计划命令形态（未接线），**不得把占位命令当已可用 CLI 执行**；真实执行前须完成 M5-3 接线并以实际 CLI/安装器为准。
   - 升级/重装后必须复跑 G13 负探针（`scripts/windows/g13-negative-probe.ps1`，见 `docs/notes/sandbox-m3-7-gate-status.md` §5.2 与 `docs/notes/sandbox-g13-negative-probe.md`）。
-- **风险与回滚**：真实提权/ACL/SID/账户/计划任务/状态文件变更风险；drain 超时/健康失败/版本或签名不符必须 abort 且保留旧版本/进程/自启；回滚 = 保留旧 payload + 显式 rollback + doctor 重验 + ACL/SID reaper；卸载需注销自启/删除 payload/状态/SID 并回收孤儿 attempt ACL/SID/secret holder；状态文件损坏隔离、陈旧 PID/锁恢复；失败不得推进状态/静默降级；结束确认 `persistent_grants.state=none`/`profile_grant.state=none`、无残留计划任务/服务/临时目录。禁止伪造演练结果。
-- **验收标准**：M5-0A 签名校验通过；真实安装后 `consent_required`、显式同意 `installed`、每用户自启无 LocalSystem/无密码；doctor 10 项必需探针全 pass 且审计版本一致；升级显式且 drain 超时可 abort；回滚/repair/卸载/重装幂等且清理干净；崩溃重启后 stale PID/损坏状态/stale lock/孤儿 ACL-SID-lease 对账不误伤活跃任务；升级/重装后 G13 负探针复跑仍关闭；全程 `sandbox.enabled` 默认仍为 `false` 直到所有门完成且用户明确签收；留存命令/输出/清理复核证据并更新 M3-7 状态。
+- **风险与回滚**：真实提权/ACL/SID/账户/计划任务/状态文件变更风险；drain 超时/健康失败/版本、manifest 哈希或坏签名不符必须 abort 且保留旧版本/进程/自启；回滚 = 保留旧 payload + 显式 rollback + doctor 重验 + ACL/SID reaper；卸载需注销自启/删除 payload/状态/SID 并回收孤儿 attempt ACL/SID/secret holder；状态文件损坏隔离、陈旧 PID/锁恢复；失败不得推进状态/静默降级；结束确认 `persistent_grants.state=none`/`profile_grant.state=none`、无残留计划任务/服务/临时目录。禁止伪造演练结果。
+- **验收标准**：签名策略按配置通过（个人自用：SHA-256 manifest + 显式未签名确认；严格模式：Authenticode + publisher/SHA-256 pin）；真实安装后 `consent_required`、显式同意 `installed`、每用户自启无 LocalSystem/无密码；doctor 10 项必需探针全 pass 且审计版本一致；升级显式且 drain 超时可 abort；回滚/repair/卸载/重装幂等且清理干净；崩溃重启后 stale PID/损坏状态/stale lock/孤儿 ACL-SID-lease 对账不误伤活跃任务；升级/重装后 G13 负探针复跑仍关闭；全程 `sandbox.enabled` 默认仍为 `false` 直到所有门完成且用户明确签收；留存命令/输出/清理复核证据并更新 M3-7 状态。
 - **不做的后果**：M5-3 真实提权安装/回滚/repair 与 M5-6 真实演练保持未执行；M3-7 P0 阻断不闭；无法验证真实安装布局、真实 ACL/SID/计划任务/状态文件 ACL、真实崩溃对账；不得用临时目录真实启动门（`m5-6-prod-real-gate.md`）或 fake/dry-run 冒充真实提权演练通过。
 
 ## 4. 系统服务 / 登录自启真实注册与真实 `~/.pieqi` 部署验证
@@ -92,7 +89,7 @@
 - **为什么需要用户介入**：真实注册登录自启（计划任务/Startup/服务）会修改用户/系统持久启动状态，属影响系统的变更，需用户授权、指定目标机与用户、确认机制与回滚；真实 `~/.pieqi` 是生产运行数据根，写入/变更涉及现有服务与数据，必须由用户批准维护窗口/备份/回滚，不能在运行中 pieqi 上热改或由自动票擅自写入；若用户需要「系统服务」形态，需先确认是否超出 v1「无 LocalSystem 守护」设计（范围决策，见 §8）。
 - **需要谁做什么**：用户授权真实自启注册/注销与 `~/.pieqi` 部署验证的范围/目标机/维护窗口；用户确认自启机制（默认建议每用户 `scheduled_task` ONLOGON `/RL LIMITED`，Startup 文件夹仅显式回退且需确认）；用户在场/必要时确认 UAC；工程侧需先完成 M5-3 安装器对 `OSAdapter`/自启适配器的真实接线与真实 runner gate 显式启用、`sandboxd` 后台/自启入口与 pipe 名注入；执行者备份 `~/.pieqi`、记录当前启动项/计划任务、串行执行并回滚复核。
 - **前置条件**：
-  - M5-3 真实安装器/接线完成并能以签名产物安装（见 §2/§3）；适配器双重 gate 仅在授权安装器流程显式打开；不得在测试/默认路径开启；
+  - M5-3 真实安装器/接线完成并能按个人自用策略安装未签名 bundle（SHA-256 manifest + 显式确认；或显式 `RequireSignature=true` 签名产物）（见 §2/§3）；适配器双重 gate 仅在授权安装器流程显式打开；不得在测试/默认路径开启；
   - 目标机/用户：当前登录用户非系统/服务/机器账户；无其他 lifecycle 实例持锁；drain 零活跃沙箱任务；`sandbox.enabled=false` 默认；备份真实 `~/.pieqi`（含 tasks/pieqi.db、sandbox 审计/租约、config.yaml、secrets 等）与现有计划任务/Startup 目录；
   - 明确自启机制与回滚命令（计划任务名称 `\Pieqi\Sandboxd-<sanitized user>-<session>-<hash12>`；回滚含 `schtasks /Delete /TN <task> /F` 或等价适配器接口、清理 Startup `.lnk`、停止/卸载后台进程、恢复配置/状态）；注意任务查询输出本地化限制（未识别非零查询 fail-closed）与 XML/CLI 参数一致性问题（电池/延迟设置尚未由 CLI 注册路径应用，需 M5-3 定 XML 写入流程）；
   - 真实 `~/.pieqi` 部署验证需在用户授权窗口进行；确认 `PIEQI_SANDBOX_USER_SID`/`PIEQI_SANDBOX_SRTWIN_PATH`/`PIEQI_SANDBOX_FSHELPER_PATH`/`PIEQI_SANDBOX_HOLDER_PID`/`PIEQI_SANDBOX_DENY_HOLDER_PID`/`sandbox.control_plane_pipe`（或 `PIEQI_SANDBOX_CONTROL_PIPE_NAME`）由安装器/启动点生成并注入（随机默认 pipe 名无法被 pieqi 预知）；配置与状态文件权限/ACL 收紧；真实 doctor 10 项活探（含 `fshelper.reachable`/`controlplane.reachable`/`network.outbound_denied`）与真实 `cmd/pieqi` 入口启动/失败分类验证。
@@ -102,7 +99,7 @@
   - 真实安装/演练命令形态与回滚：`docs/notes/sandbox-m5-6-drill-runbook.md` §3.2 step 3（自启）/step 4（doctor live）/step 5（启用启动）/step 10（崩溃对账）/step 11（G13 复跑），以及 `docs/notes/sandbox-m5-3-installer.md` §3/§6；只读 dry-run：`scripts/windows/m5-6-drill.ps1`、`scripts/windows/m56-prod-real-gate.ps1`（`powershell -NoProfile -ExecutionPolicy Bypass -File ...`，只读不执行安装/注册）；
   - 说明：真实 `schtasks`/服务/注册表/Startup 变更命令本清单**不执行**、也不提供可直接运行的提权脚本；应在 M5-3 接线完成后经用户批准按实际安装器/适配器 CLI 执行并记录。
 - **风险与回滚**：残留计划任务/Startup 项、后台进程/pipe 残留、状态文件损坏、配置/凭据权限过宽、真实 `~/.pieqi` 数据被改动、pipe 名称与 pieqi 配置不一致导致 fail-closed/不可拨号、日志/审计内容敏感；回滚：注销删除计划任务/Startup 快捷方式、停止后台进程、卸载/清理状态与临时目录、恢复 `~/.pieqi` 备份、恢复 `sandbox.enabled=false`、复核 `srt-win status persistent_grants.state=none profile_grant.state=none`、无残留 pipe/进程/任务、doctor 恢复预期状态；失败按 fail-closed 不启用/不启动，不得静默降级。
-- **验收标准**：真实授权与备份记录；M5-3 签名安装后真实注册每用户自启（无 LocalSystem/无存储密码，命令/XML/Startup 状态符合设计，注销幂等干净）；后台/前台启动与 `control_plane_pipe` 注入使 pieqi doctor `controlplane.reachable`/`fshelper.reachable`/`network.outbound_denied` 等 10 项真实活探在真实安装布局下 10/10 pass 并写入 `doctor_check` 审计；真实 `~/.pieqi` 下 `cmd/pieqi` 生产入口 `sandbox.enabled=true` 启动成功（或按失败分类 fail-closed 证据）且真实任务隔离/清理/崩溃对账复验；真实 daemon 自身真实探针配置运行验证；结束清理并复核无残留；更新状态文档；全程默认 `sandbox.enabled` 仍 `false` 直至用户签收。
+- **验收标准**：真实授权与备份记录；M5-3 安装后真实注册每用户自启（无 LocalSystem/无存储密码，命令/XML/Startup 状态符合设计，注销幂等干净）；后台/前台启动与 `control_plane_pipe` 注入使 pieqi doctor `controlplane.reachable`/`fshelper.reachable`/`network.outbound_denied` 等 10 项真实活探在真实安装布局下 10/10 pass 并写入 `doctor_check` 审计；真实 `~/.pieqi` 下 `cmd/pieqi` 生产入口 `sandbox.enabled=true` 启动成功（或按失败分类 fail-closed 证据）且真实任务隔离/清理/崩溃对账复验；真实 daemon 自身真实探针配置运行验证；结束清理并复核无残留；更新状态文档；全程默认 `sandbox.enabled` 仍 `false` 直至用户签收。
 - **不做的后果**：G7/G11/G12 仍只能停留在临时布局 `partial`；真实安装布局/系统服务或登录自启/真实 `~/.pieqi` 部署未验证；M3-7 P0 阻断不闭、不得签通过；不得用前台 in-process daemon 或临时目录 gate 冒充真实部署通过。
 
 ## 5. M6 布局 D 决策拍板
@@ -167,5 +164,5 @@
 ## 9. 本清单边界与红线声明
 
 - 本清单仅汇总与引用，**不授予任何授权、不执行任何系统变更/提权/安装/证书操作/真实审计策略变更/真实 schtasks/服务/注册表/Startup 写入/真实 `~/.pieqi` 写入**；不重启/停止/杀死 pieqi、不调 `/api/admin/restart`、不访问运行中 pieqi/3000、不绑 3000、不跑 e2e、不执行真实 srt-win/MCP/机器级命令；`sandbox.enabled=false`、`sandbox.g3c_audit.enabled=false` 默认保持；临时目录 `.tmp-gate-adr` 结束删除。
-- 上述尚未完成事项（尤其 §2–§4 P0；§1 G3-C 已于 2026-12-17 完成，不再列为待办）未完成并通过证据复核前，**M3-7 不得签通过**、`sandbox.enabled` 保持 `false`；不得伪造完成状态或用临时目录/fake/dry-run/占位命令冒充真实授权/证书/提权/系统服务/登录自启/`~/.pieqi` 部署/真机演练结果。任何签收须由用户在全部阻断项关闭并复核证据后另行确认。
+- 上述尚未完成事项（尤其 §3–§4 P0；§1 G3-C 与 §2 M5-0A 个人自用豁免已于 2026-12-17 完成/决策，不再列为待办）未完成并通过证据复核前，**M3-7 不得签通过**、`sandbox.enabled` 保持 `false`；不得伪造完成状态或用临时目录/fake/dry-run/占位命令冒充真实授权/证书/提权/系统服务/登录自启/`~/.pieqi` 部署/真机演练结果。任何签收须由用户在全部阻断项关闭并复核证据后另行确认。
 - 本清单只更新文档（新增本文件、`docs/notes/sandbox-m6-layout-d-decision.md`，更新 `docs/notes/sandbox-m3-7-gate-status.md`、`docs/notes/sandbox-m2-landing.md` 与只读脚本），未修改生产/测试代码；仅本地 commit，未 push、未打 tag。
