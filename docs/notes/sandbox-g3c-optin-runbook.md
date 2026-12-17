@@ -3,7 +3,8 @@
 - 日期：2026-12-16
 - 范围：G3-C opt-in 覆盖率代码缺口最小补齐 + 安全 dry-run 脚本 + 本 runbook。
 - **本票未执行真实审计策略变更**：未修改 Advanced Audit/auditpol、SACL、注册表、服务、账户、防火墙；未访问运行中 pieqi/3000；未写真实 `~/.pieqi`；未重启/停止服务；未绑定 3000；未跑 e2e；未 push。`sandbox.enabled` 与 `sandbox.g3c_audit.enabled` 默认仍为 `false`。
-- **M3-7 仍需串行真机 opt-in 运行**：本票只准备配置/审计记录语义/安全 dry-run 检查与命令清单；真实启用审计策略、SACL 与 4656 Failure 采集必须在用户明确授权后，由提权会话串行真机执行并留存证据。
+- **M3-7 真机 opt-in 运行已按本清单执行并通过（2026-12-17 10:00，`RESULT=DONE`）**：本清单准备配置/审计记录语义/安全 dry-run 检查与命令清单；真实启用审计策略、SACL 与 4656 Failure 采集已由用户授权并在管理员/提权会话串行执行通过并回滚复核（见下条与 §9）。**后续如需重跑，仍需用户明确授权、提权串行执行与回滚/证据留存。**
+- **2026-12-17 更新（已执行完成）**：诊断入口已接线（`pieqi sandbox g3c diagnose`），提权串行 runner `scripts/windows/g3c-m3-7-optin-run.ps1` 同日 10:00 在管理员会话执行得到 `RESULT=DONE`（`covered` 3/3、1 条 `g3c_coverage`、策略/SACL 回滚复核一致）；详见 `docs/notes/sandbox-g3c-optin-wiring.md` §3 与 §9 勾选项。默认 `sandbox.enabled=false`、`sandbox.g3c_audit.enabled=false` 未变。以下 §6.2 示例中的手工命令为历史草案（其中 `FileSystemAuditRule` 4 参/`None` 继承写法不可直接照搬到探针文件），实际执行以 runner 为准。
 
 ## 1. 目标与非目标
 
@@ -41,7 +42,7 @@
   - `G3CCoverageRecorder`：默认 `enabled=false` 时不产生任何审计；启用时非阻断写入（`Record` 不返回错误），失败计入 `Health()`（`attempts/recorded/failures/degraded/last_error/last_failure_at`）并打脱敏 warn 日志；`AuditStore` 的 `Dropped/WriteFailures/Health` 继续覆盖异步队列失败。
   - `SummarizeG3CCoverage` 与 `(*AuditStore).G3CCoverageStats(taskID)`：按状态与样本数汇总。
 - 脱敏白名单（`audit_redact.go`）加入 `g3c_*` 键；路径样短码（含 `/`、`\`、`://`）只保存 `sha256:` 摘要；不保存敏感路径明文、不保存原始 4656 事件内容；`resource` 为空。
-- 生产接线未在本票完成：`main` 尚未自动打开/注入 `AuditStore`，也未自动采集 4656；本票只提供 helper/API + 单测，默认 `false` 时无额外审计。
+- 生产接线（准备票时未完成；2026-12-17 追加见 `docs/notes/sandbox-g3c-optin-wiring.md`）：新增 `pieqi sandbox g3c diagnose` 作为 `sandbox.g3c_audit.enabled` 的唯一生产消费方——`enabled=false` 零副作用；`enabled=true` 在显式隔离 `--data-root` 下打开 `AuditStore`，只读观测策略/SACL、对隔离探针文件发起预期被拒写打开、计数时间窗内 4656 Failure（只计数不落内容），经 `G3CCoverageRecorder` 写入并回读 `G3CCoverageStats`。服务启动路径仍不自动采集 4656，默认 `false` 时无额外审计。
 
 ## 3. 覆盖率字段映射与脱敏
 
@@ -98,9 +99,9 @@ sandbox:
 
 - 仅诊断/验收时在隔离配置中把 `sandbox.g3c_audit.enabled` 设为 `true`；回滚时恢复 `false`。
 - 未知字段/类型错误会在加载期告警并按 `false` 处理，不使整个配置加载失败。
-- `sandbox.enabled` 当前仍受加载期门禁强制关闭且生产 `AuditStore` 未自动接线；真实 M3-7 opt-in 运行需先完成/确认对应接线与授权，不得在运行中服务上热改。
+- `sandbox.enabled` 默认仍 `false`（M5-6 起加载期不再强制关闭）；服务启动路径不自动采集 4656。M3-7 opt-in 运行已于 2026-12-17 按本清单完成；后续重跑仍需先在隔离配置/隔离 data-root 下完成授权变更，再以 `pieqi sandbox g3c diagnose` 运行诊断（见 §6.3 与 `docs/notes/sandbox-g3c-optin-wiring.md`），不得在运行中服务上热改。
 
-## 5. 前置条件（真实 opt-in 运行前）
+## 5. 前置条件（真实 opt-in 运行前 / 后续重跑仍需满足）
 
 1. **用户明确授权**：修改系统审计策略（Advanced Audit/auditpol）与 SACL 属系统级变更，必须逐项获得用户明确授权；提权串行真机执行，不并发、不在运行中 pieqi 上直接改。
 2. **提权**：管理员/提权会话（`auditpol /set`、SACL 读取/写入、Security 日志读取通常需提权/SeSecurityPrivilege）。
@@ -113,7 +114,7 @@ sandbox:
 
 > 标注说明：
 > - **[只读]**：不修改系统状态；脚本默认模式/查询命令。
-> - **[需用户明确授权 + 提权串行真机执行]**：会修改系统审计策略或 SACL；本票**未执行**，脚本也不会自动执行。
+> - **[需用户明确授权 + 提权串行真机执行]**：会修改系统审计策略或 SACL；2026-12-17 已按授权执行一次并回滚复核，**后续重跑仍须用户明确授权与提权串行执行**，脚本不会自动执行。
 
 ### 6.1 安全 dry-run（只读；无需提权，不触碰真实 `~/.pieqi`）
 
@@ -157,9 +158,15 @@ auditpol /get /subcategory:"Handle Manipulation"
 # 触发已知失败的句柄打开后，只读检查 4656 Failure 事件（仅看计数/元数据，不落原始敏感内容）
 Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4656; StartTime=(Get-Date).AddMinutes(-10)} -MaxEvents 20
 
-# 隔离配置中把 sandbox.g3c_audit.enabled 设为 true 后运行 opt-in 诊断（需完成生产接线与授权）
+# 隔离配置中把 sandbox.g3c_audit.enabled 设为 true 后运行 opt-in 诊断（2026-12-17 已完成接线与授权执行；后续重跑仍需授权）
 # 覆盖率核对：查询 sandbox_audit_events 中 event_type='g3c_coverage' 的记录/统计
 # 代码层 API：AuditStore.G3CCoverageStats(taskID) / SummarizeG3CCoverage(events)
+
+# 诊断入口（2026-12-17 接线）：在隔离 data-root / 隔离探针目录下运行，输出 JSON 并回读统计
+go build -o build\pieqi-g3c.exe .\cmd\pieqi
+build\pieqi-g3c.exe sandbox g3c diagnose --config <isolated-config.yaml> --data-root <isolated-data-dir> --probe-dir <isolated-probe-dir> --samples 3 --settle 3s --task-id g3c-m3-7-optin --json
+# 或使用已授权提权 runner（自动完成 6.2 启用 + 诊断 + 6.4 回滚并留存 evidence）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\g3c-m3-7-optin-run.ps1 -Execute
 ```
 
 覆盖率核对字段：`g3c_status` 分布、`g3c_sample_count` / `g3c_covered_count`、`g3c_skip_reason`、时间戳、`g3c_coverage_version`；确认无敏感路径明文/原始 4656 内容入库。
@@ -189,11 +196,11 @@ Set-Acl -LiteralPath '<PROBE_DIR>' -AclObject $acl
 
 ## 8. 审批与风险接受
 
-- **系统变更审批**：启用 Advanced Audit 子类、写 SACL、修改日志容量等均需用户明确授权 + 提权串行真机执行；本票与脚本均未执行这些变更。
+- **系统变更审批**：启用 Advanced Audit 子类、写 SACL、修改日志容量等均需用户明确授权 + 提权串行真机执行；准备票未执行这些变更；2026-12-17 10:00 由已授权 runner 在管理员会话执行并已回滚复核（见 §9 与 `docs/notes/sandbox-g3c-optin-wiring.md` §3）。
 - **风险接受**：
   - 覆盖率非 100%，仅作 opt-in 诊断参考；
   - 4656 无任务归属，不能作为权威 OS 拒绝事件或 G3-A/G3-B1 替代；
-  - 生产 `AuditStore` 接线与真实采集未在本票完成，M3-7 真机 opt-in 运行仍需单独授权与串行执行；
+  - 生产 `AuditStore`/诊断接线（`pieqi sandbox g3c diagnose`）与真机采集已于 2026-12-17 完成并回滚复核；后续重跑仍需单独授权、提权串行执行与回滚；
   - 记录失败不阻断业务，但需监控 `G3CCoverageRecorder.Health()` 与 `AuditStore.Health()` 告警。
 
 ## 9. 验收标准
@@ -204,8 +211,13 @@ Set-Acl -LiteralPath '<PROBE_DIR>' -AclObject $acl
 - [x] `g3c_coverage` 记录类型/字段/脱敏/非阻断健康告警/查询统计有代码与单测。
 - [x] 默认 `false` 时不产生额外审计；不伪造 `windows_wfp_audit`/`windows_audit`/`network_proxy`。
 - [x] `scripts/windows/g3c-optin-audit.ps1` 纯 ASCII、PowerShell Parser 无错误、默认 dry-run 可在无提权/无权限情况运行并输出检查结果；变更命令仅在 `-PrintCommands`/文档展示。
-- [x] 本 runbook 明确本票未执行真实审计策略变更；M3-7 仍需串行真机 opt-in 运行。
+- [x] 本 runbook 明确准备票未执行真实审计策略变更；M3-7 真机 opt-in 运行已于 2026-12-17 执行完成（`RESULT=DONE`，见 §9 与 `docs/notes/sandbox-g3c-optin-wiring.md` §3）。
 
-M3-7 真机 opt-in 运行验收（**待用户授权后串行执行，本票未做**）：
+M3-7 真机 opt-in 运行验收（**2026-12-17 10:00 已由管理员 PowerShell 执行 `scripts/windows/g3c-m3-7-optin-run.ps1 -Execute` 完成：`RESULT=DONE`**；证据与逐项核对见 `docs/notes/sandbox-g3c-optin-wiring.md` §3）：
 
-- 提权会话捕获基线 → 启用目标子类 Failure 审计与隔离探针目录 SACL → 触发已知失败句柄打开 → 验证 4656 Failure 事件出现/计数 → 启用 `sandbox.g3c_audit.enabled=true` 运行诊断 → `sandbox_audit_events` 出现 `g3c_coverage` 记录（含状态/样本数/时间戳/版本/跳过原因），且无敏感路径明文/原始事件内容 → `G3CCoverageStats` 汇总正确 → 回滚并复核策略/SACL 恢复基线、配置恢复 `false`、临时目录清理。
+- [x] 提权会话捕获基线（`auditpol /backup`，FS/HM 基线 Setting Value 均为 0；Security 日志 20971520/30290/Circular/Enabled）。
+- [x] 启用目标子类 Failure 审计（FS/HM 均变为 2，`/backup` 复核 `POLICY_ENABLE_VERIFIED=True`）与隔离探针目录可继承（`ContainerInherit,ObjectInherit`）Failure SACL（规则数 0→1）。
+- [x] 触发已知失败句柄打开（3 次预期被拒写打开）并只计数时间窗内 4656 Failure（`OBSERVED_4656_FAILURE=3`，不落原始事件内容）。
+- [x] 隔离配置 `sandbox.g3c_audit.enabled=true` 运行诊断：`DIAGNOSE_STATUS=covered`、`RECORDED=true`、`STATS_TOTAL=1/COVERED=1/SAMPLE=3/COVERED_SAMPLE=3`。
+- [x] `sandbox_audit_events` 出现 1 条 `g3c_coverage` 记录（`denial_source=policy`、`g3c_authoritative_os=false`、`g3c_coverage_version=g3c-coverage-v1`、状态/样本数/时间戳齐全），无敏感路径明文/原始 4656 内容。
+- [x] 回滚复核：`auditpol /restore` 后 FS/HM 均回 0（基线与回滚备份 CSV 字节级一致）、SACL 规则数回 0、探针目录已清理、隔离配置恢复 `enabled=false`、`sandbox.enabled=false` 默认未变。

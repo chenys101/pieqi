@@ -53,6 +53,7 @@ $docs = @(
     'sandbox-m3-6-mixed-git-w2.md',
     'sandbox-m3-7-gate-status.md',
     'sandbox-g3c-optin-runbook.md',
+    'sandbox-g3c-optin-wiring.md',
     'sandbox-g3b1-network-deny-probe.md',
     'sandbox-m2-11-hardlink-fix.md',
     'sandbox-m5-2b-control-pipe.md',
@@ -89,6 +90,7 @@ foreach ($d in $docs) {
 
 $scriptsList = @(
     'g3c-optin-audit.ps1',
+    'g3c-m3-7-optin-run.ps1',
     'g13-negative-probe.ps1',
     'g10-revoke-probe.ps1',
     'g4-cross-task-probe.ps1',
@@ -181,8 +183,9 @@ if (Test-Path -LiteralPath $cfg -PathType Leaf) {
 }
 
 Write-Kv 'MISSING_DOC_COUNT' $missingDocs.ToString()
-Write-Kv 'BLOCKING_ITEMS' 'M5-0A_cert_signing_pipeline,M5-3_real_elevated_install,M5-6_real_elevated_drill,installer_system_service_login_autostart_real_pieqi_home_deploy,G7_G11_G12_installer_post_install_doctor_reaper_crash_reconcile,G3-C_authorization,M6_layout_D_decision'
-Write-Kv 'G3C_STATUS' 'blocked_pending_user_authorization'
+Write-Kv 'BLOCKING_ITEMS' 'M5-0A_cert_signing_pipeline,M5-3_real_elevated_install,M5-6_real_elevated_drill,installer_system_service_login_autostart_real_pieqi_home_deploy,G7_G11_G12_installer_post_install_doctor_reaper_crash_reconcile,M6_layout_D_decision'
+Write-Kv 'G3C_STATUS' 'optin_coverage_real_run_done_20261217_RESULT_DONE_rollback_verified'
+Write-Kv 'G3C_EVIDENCE' 'docs/notes/sandbox-g3c-optin-wiring.md'
 Write-Kv 'G3B_STATUS' 'not_closed_as_structured_event'
 Write-Kv 'NETWORK_ACCESS' 'none'
 Write-Kv 'SERVICE_ACCESS' 'none'

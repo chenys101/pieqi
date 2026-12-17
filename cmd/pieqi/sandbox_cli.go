@@ -20,13 +20,19 @@ func runSandbox(args []string) int {
 	return runSandboxWith(args, os.Stdout, os.Stderr)
 }
 
+// runSandboxWith 是 `pieqi sandbox ...` 子命令入口：
+//   - `sandbox paths discover|plan|apply|check|explain`（M2-1 只读/计划）；
+//   - `sandbox g3c diagnose`（M3-7 G3-C opt-in 覆盖率诊断，默认 enabled=false 时零副作用）。
 func runSandboxWith(args []string, out, errOut io.Writer) int {
+	if len(args) >= 1 && args[0] == "g3c" {
+		return runSandboxG3C(args[1:], out, errOut)
+	}
 	if len(args) < 1 || args[0] != "paths" {
-		fmt.Fprintln(errOut, "usage: pieqi sandbox paths discover|plan|apply|check|explain [flags]")
+		fmt.Fprintln(errOut, "usage: pieqi sandbox paths discover|plan|apply|check|explain [flags] | pieqi sandbox g3c diagnose [flags]")
 		return 2
 	}
 	if len(args) < 2 {
-		fmt.Fprintln(errOut, "usage: pieqi sandbox paths discover|plan|apply|check|explain [flags]")
+		fmt.Fprintln(errOut, "usage: pieqi sandbox paths discover|plan|apply|check|explain [flags] | pieqi sandbox g3c diagnose [flags]")
 		return 2
 	}
 	action := args[1]
