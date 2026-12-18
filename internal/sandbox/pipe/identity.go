@@ -112,7 +112,11 @@ func VerifyClient(snap ProcessSnapshot, policy IdentityPolicy, clientPID uint32)
 			}
 		}
 		if _, isRoot := roots[pid]; isRoot {
-			if expected, ok := policy.RootCreationTimes[pid]; ok && !expected.IsZero() && !node.CreationTime.IsZero() {
+			if expected, ok := policy.RootCreationTimes[pid]; ok && !expected.IsZero() {
+				if node.CreationTime.IsZero() {
+					return fmt.Errorf("pipe: root pid %d creation time unavailable (cannot verify against expected %s)",
+						pid, expected.Format(time.RFC3339Nano))
+				}
 				diff := node.CreationTime.Sub(expected)
 				if diff < 0 {
 					diff = -diff

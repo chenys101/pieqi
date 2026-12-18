@@ -187,3 +187,20 @@ func TestServer_IdentityRejectDisconnectsAndAcceptsNext(t *testing.T) {
 		t.Fatalf("disconnectN=%d connectN=%d want 1/2", fb.disconnectN, fb.connectN)
 	}
 }
+
+func TestVerifyClient_RootCreationTimeMissingFailsClosed(t *testing.T) {
+	t0 := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	snap := fakeSnapshot{
+		200: {PID: 200, PPID: 1}, // zero creation time
+		300: {PID: 300, PPID: 200, CreationTime: t0.Add(time.Second)},
+	}
+	// No BrokerStart configured, but RootCreationTimes is set: missing node
+	// creation time must fail closed rather than skipping PID-reuse check.
+	policy := IdentityPolicy{
+		RootPIDs:          []uint32{200},
+		RootCreationTimes: map[uint32]time.Time{200: t0},
+	}
+	if err := VerifyClient(snap, policy, 300); err == nil {
+		t.Fatal("missing root creation time accepted with RootCreationTimes configured")
+	}
+}

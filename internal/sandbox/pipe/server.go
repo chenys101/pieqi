@@ -24,6 +24,9 @@ var ErrUnsupported = errors.New("pipe: named pipe server is only supported on Wi
 // ErrClosed is returned when operations are attempted on a closed server.
 var ErrClosed = errors.New("pipe: server closed")
 
+// ErrNotConnected is returned when writing before a verified client connected.
+var ErrNotConnected = errors.New("pipe: no verified client connected")
+
 // Config describes the pipe security principals and optional fixed name.
 type Config struct {
 	// UserSID is the current host user SID (full access ACE).
@@ -63,6 +66,7 @@ type Server struct {
 	mu        sync.Mutex
 	connected bool
 	closed    bool
+	ioMu      sync.Mutex // serializes writes vs Close/Disconnect
 }
 
 func newServerWithBackend(name string, cfg Config, b backend) *Server {
@@ -141,8 +145,17 @@ func (s *Server) WriteContext(ctx context.Context, p []byte) (int, error) {
 	}
 	s.mu.Lock()
 	closed := s.closed
+	connected := s.connected
 	s.mu.Unlock()
 	if closed {
+		return 0, ErrClosed
+	}
+	if !connected {
+		return 0, ErrNotConnected
+	}
+	s.ioMu.Lock()
+	defer s.ioMu.Unlock()
+	if s.closed {
 		return 0, ErrClosed
 	}
 	return s.b.Write(ctx, p)
@@ -163,6 +176,8 @@ func (s *Server) Close() error {
 	s.closed = true
 	s.connected = false
 	s.mu.Unlock()
+	s.ioMu.Lock()
+	defer s.ioMu.Unlock()
 	return s.b.Close()
 }
 
