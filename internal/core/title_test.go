@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"os/exec"
 	"strings"
 	"testing"
@@ -352,7 +353,6 @@ func TestGenerateTitle_FallsBackWhenAgentPathFails(t *testing.T) {
 	}
 }
 
-
 // TestTitleClaudeFallbackTimeoutBudget 钉住兜底上限：60s → 5s 是刻意取舍
 // （cursor 失败后不让标题链路再白等一分钟），有人改回 60s 时这里先响。
 func TestTitleClaudeFallbackTimeoutBudget(t *testing.T) {
@@ -398,5 +398,48 @@ func TestTitleOpenParamsEmptyModelStaysEmpty(t *testing.T) {
 func TestTitleOpenParamsNoWorkDir(t *testing.T) {
 	if _, err := titleOpenParams(&model.Task{Agent: "codebuddy"}); err == nil {
 		t.Fatal("没有工作目录时应当报错，而不是拿空 cwd 去 Open")
+	}
+}
+
+func TestSandboxTask_SkipsTitleGeneration(t *testing.T) {
+	tr, store, logs := observedRunner(t)
+	dir := t.TempDir()
+	sb, err := store.Create(&model.Task{
+		ProjectID: "p-sb-title", Prompt: "沙箱任务不应生成标题", ProjectPath: dir,
+		WorktreePath: dir, SandboxMode: model.SandboxModeSandbox,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if backends := tr.titleBackends(sb); len(backends) != 0 {
+		t.Fatalf("sandbox title backends=%d want 0", len(backends))
+	}
+	if _, err := tr.generateTitle(sb); !errors.Is(err, errTitleSandboxSkipped) {
+		t.Fatalf("generateTitle sandbox err=%v want errTitleSandboxSkipped", err)
+	}
+	tr.titleClaudeBinary = "pieqi-nonexistent-binary-for-sandbox-title-test"
+	tr.GenerateTitleAsync(sb.ID)
+	if got, _ := store.Get(sb.ID); got == nil || got.Title != "" {
+		t.Fatalf("sandbox task title=%q want empty", got.Title)
+	}
+	if n := tr.BackfillTitles(false); n != 0 {
+		t.Fatalf("BackfillTitles sandbox count=%d want 0", n)
+	}
+	// 非沙箱任务仍正常进入 Backfill，确认跳过仅限沙箱。
+	normal, err := store.Create(&model.Task{ProjectID: "p-title", Prompt: "普通任务", ProjectPath: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := tr.BackfillTitles(true); n != 1 {
+		t.Fatalf("BackfillTitles mixed count=%d want 1 (normal only)", n)
+	}
+	waitFor(t, 5*time.Second, "normal title failure warn", func() bool {
+		return logs.FilterMessage("generate title failed; task keeps the heuristic title").Len() >= 1
+	})
+	if got, _ := store.Get(sb.ID); got == nil || got.Title != "" {
+		t.Fatalf("sandbox title mutated after backfill: %q", got.Title)
+	}
+	if got, _ := store.Get(normal.ID); got == nil || got.Title != "" {
+		t.Fatalf("normal title should remain heuristic on failure: %q", got.Title)
 	}
 }
