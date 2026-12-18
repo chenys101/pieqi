@@ -4,7 +4,7 @@
 - 工作分支：`sandbox-mvp/mvp`（自 `sandbox-mvp/cleanup-order-fix` 切出，保留 `9934fcb`）
 - 基线：`9934fcb fix(sandbox): 终态清理前先同步关闭 ACP 会话并保证清理幂等`
 - 监督机制：每任务提交后由独立 `supervisor` subagent（新上下文、只读审计，不写业务代码、不运行 git 写操作）复核证据并给出 PASS/REJECT/BLOCKED；协调者将裁决原文落盘到 `docs/notes/sandbox-mvp-supervision.md` 并更新本台账。
-- 当前进度：Phase 1（1.1–1.4）已完成并审计通过；2.1+2.2/2.3 已 PASS；2.4 已按用户确认方案实现并提交审计（`138e0cf`）；2.5/2.6 未开始
+- 当前进度：Phase 1（1.1–1.4）已完成并审计通过；2.1+2.2/2.3 已 PASS；2.4 首审 REJECT（F1/F2/F3+D1），修复提交 `741166c` 待复审；2.5/2.6 未开始
 - 最近更新：2026-12-18
 
 ## 任务表
@@ -22,7 +22,7 @@
 | 2.1 写根/deny overlay/占位 | PASS | `673c491` + `a2df109` | 修复 `a2df109` + supervisor 独立复跑；CheckGrant overlay 祖先允许/等值或子路径拒绝+引用计数+释放；真实 `.git` 项目根/worktree Materialize/Cleanup（8/5 deny、占位不覆盖、共享根 ledger 不重复 grant、清理不 forget/不入 claim）；sandbox 全绿/core 定向/api 全绿 | PASS（2026-12-18 复审） | 项目根 8 项 / worktree 5 项 deny-write；共享根每仓首次持久 GrantWrite + JSON ledger，不入 LeasePlan；真机写越界/工作流/共享根顺序留 3.2 |
 | 2.2 布局规则 | PASS | `673c491` + `a2df109` | 修复 `a2df109` + supervisor 独立复跑；Attempt+1 复制 `Worktree`/重置路径；git-backed `WorktreePath!=ProjectPath` 判 worktree；project_root overlay 锚定 ProjectPath；ensureTaskWorktree 已存在目录校验指针；API worktree=true 落库、EnsureTaskReady 预检、Attempt+1 单测全绿 | PASS（2026-12-18 复审） | 两布局真机端到端留 3.2 |
 | 2.3 同仓单会话锁 | PASS | `9b4bd91` + `f122b33` + `681b9be` + `46f1948` + `ec12840` + `52222c2` | 六审 supervisor 独立复跑：sandbox 16.719s/pipe 2.820s；context -count=20 20/20 PASS；core 定向 132 PASS/0 FAIL（46.498s）；vet 无输出；合并锁内核（canonical common-dir/跨进程文件锁/排队 busy/ctx 语义/释放）+ EnsureTaskReady 提前拿锁/自有 provisioning 放行/新建 worktree 第二会话排队+宿主 git 分类 fail-closed（branch/config/symbolic-ref/tag/stash/merge-tree/--output） | PASS（2026-12-18 六审） | 真机第二会话/宿主 git 工作流/清理留 3.2；非阻塞：config 其余 scope/tag --list pattern 补表、--attr-source、--ext-diff/--textconv/grep -O 边角、onAgentSessionClosed 非终态释放留 2.4 |
-| 2.4 生命周期与取消 | submitted | `138e0cf` | 实现：`sandbox_lifecycle.go` 状态机（running/cancelling/settling/idle/destroyed）；终态 completed/failed/cancelled 只回 idle（不 Close/不 revoke ACL/lease/secret/fs-helper/worktree/同仓锁）；取消只取消当前轮并保留资源，settle 有界可配置（默认 5s，options/env 覆盖），超时强制关会话不清理；销毁触发=显式删除/CloseAgentSession(delete)、空闲 TTL（默认 15m 对齐 ACP idle reaper；runtime reaper + onAgentSessionClosed reaper）、重启孤儿对账（含孤儿私有根清理）、环境/provider 失效；销毁严格 0.1 顺序 Close/确认退出→释放锁→cleanup(revoke/ACL/secret/fs-helper/reap/retire)→私有根/worktree，幂等串行；复用快路径 `IsPlanMaterialized`+`SecretDenyManager.HolderMatches` 不重复 Grant/Deny 后端调用；Resume 复用原 ACP 会话/租约；Attempt+1 API 销毁旧资源。自测：core 全量 179.418s、sandbox/pipe 全绿、api 全量 36.453s、config example PASS、vet 无输出、改动文件 gofmt 干净 | pending（待 supervisor 审计） | 真机多轮续问/TTL/孤儿/取消 settle 留 3.2；说明：TTL/重启孤儿销毁后同任务 Resume 按 fail-closed 提示需新建 Attempt+1/任务重建（`ResumeRich` 返回 `errSandboxDestroyed`）；若产品要求终态已完成/取消任务 TTL 后同任务自动重建需另定 Attempt 世代语义 |
+| 2.4 生命周期与取消 | submitted（修复后待复审） | `138e0cf` + `741166c` | 首审修复 `741166c`：F1 非销毁会话关闭不再释放同仓锁（仅销毁路径释放；取消超时/dead-adapter 重开保持锁+宿主 git 写拦截，补测）；F2 快路径/秘密策略收敛（Materialize 无条件 HolderMatches、空 specs 拒绝残留 holder、新增 SecretDenyManager.SyncHolder 撤销/收敛与失败回滚、applySecrets 同步、sandbox 直接单测 + core 策略 A→B→空失效/后端调用计数）；F3 AgentManager.CloseWithReason 在 adapter.Close 后摘表并阻塞并发 Close、回调重入 no-op、销毁无条件 CloseWithReason；orderRecordingRunner 镜像语义+并发阻塞 Close/cleanup 顺序测试、真实 AgentManager 并发 Close 单测。另：销毁私有根改用 runtime dataRoot、后台 reaper stop 等待退出、后台 tick 销毁/完成 TTL fail-closed+新任务重建/重启孤儿 fail-closed+新任务重建/Attempt+1 API 销毁旧私有根/cmd wiring TTL/settle 配置与非法回退测试。自测：core 全量 189.460s、api 全量 36.869s、sandbox/agent 全量全绿、cmd wiring 定向 PASS、vet 无输出、改动文件 gofmt 干净 | 2.4 首审 REJECT（2026-12-18，F1/F2/F3+D1）；修复后待复审 | 真机多轮/TTL/孤儿/取消 settle 留 3.2；D1 按选项 B（fail-closed，不绕过 M4-2 retired 不可重放）记录口径；若需同任务 TTL 后自动无缝重建需另立 ADR |
 | 2.5 ACP 回调沙箱化 | pending | — | — | — | — |
 | 2.6 标题生成/doctor | pending | — | — | — | — |
 | 3.1 单测/race/契约 | pending | — | — | — | — |
@@ -64,6 +64,8 @@
 - 2026-12-18 2.3 六审 PASS（commit `52222c2`）：五审 2 项阻塞（merge-tree 默认写模式/缩写、tag `--` 分隔符写绕过）已修并有分类表断言；独立复跑 sandbox 全量/context -count=20/core 定向 132 项/vet 全绿；允许进入 2.4。详见 supervision。
 - 2026-12-18 2.4 BLOCKED（待架构裁决，无代码提交）：计划行「completed/failed/cancelled 只回 idle 不清理；销毁=显式/TTL/重启孤儿/环境失效」与冻结 §0.5/0.1「终态必须 Close→Cleanup」及 0.1 测试（`TestSandboxCleanupOrder_*` 当前 PASS）直接冲突；且当前终态 cleanup `RetireByTask` + EnsureTaskReady `Activate` 拒绝 retired 使「取消后续问复用」不可达；详见任务表/待裁决节。
 - 2026-12-18 2.4 用户裁决：采用「保留 0.1 清理顺序、清理移到真正销毁」方案（终态只回 idle 复用；销毁=显式删除/TTL 15m/重启孤儿/环境失效；取消 settle 状态机可配置等待；0.1 测试改为销毁路径触发）。实现提交 `138e0cf`；自测 core 全量/sandbox/api/config/vet 全绿，待 supervisor 审计。
+- 2026-12-18 2.4 首审 REJECT（commit `138e0cf`）：主体实现与独立复跑全绿，但 F1 非销毁关闭释放同仓锁（dead-adapter/SessionNotFound 重开/取消超时无锁）、F2 快路径对 spec 清空/变更失效且 AddHolder 纯增量不撤销旧 deny、F3 销毁与并发 Close 顺序缺口（AgentManager 先摘表再 adapter.Close，destroy 跳过确认）；另 D1 TTL/孤儿销毁后同任务 Resume 被拒（completed/cancelled 无 Attempt+1 路径）需产品裁决/口径统一；必须修复提交 `741166c` 并补测。
+- 2026-12-18 2.4 裁决口径（D1）：按选项 **B fail-closed** 执行——不绕过 M4-2 retired Attempt 不可重放/不复用 lease ID；completed/failed/cancelled 超过空闲 TTL 或重启孤儿对账销毁后，同任务 Resume 明确返回 `errSandboxDestroyed`（重启后在 EnsureTaskReady 命中 retired Attempt → `sandbox_attempt_activate_failed`）；failed 任务通过 Attempt+1（API 同时销毁旧资源）重建，completed/cancelled 任务新建任务重建；错误文案与台账一致并有测试覆盖。若产品后续要求同任务 TTL 后透明自动重建，需另立 ADR/代际语义，不在 2.4 静默放宽。
 - 2026-12-18 2.3 五审 REJECT（`ec12840`）：四审 branch/stash 已修；新阻塞——`merge-tree` 默认现代模式即 `--write-tree` 且接受缩写（`--write-tre/--write/--std`）仍判只读，`tag` 忽略 `--` 分隔符（`tag -- -l HEAD` 写被当只读）；已在 `52222c2` 修复（merge-tree 整体判写；tag 只解析 `--` 前选项且仅精确 -l/--list 放行，`--` 后位置参数判写；config 放行只读 scope 选项）并补分类表断言待六审。
 - 2026-12-18 2.1+2.2 修复提交 `a2df109`（Attempt+1/Worktree、布局/overlay 根一致、已有 worktree 指针校验、CheckGrant 三分支+引用计数、真实 git 集成/API/预检测试）；supervisor 复审 PASS。
 
@@ -85,3 +87,4 @@
   3. 取消状态机：RUNNING→CANCELLING→SETTLING→IDLE，可配置有界等待（默认 5s，不硬编码仅 2s）；取消后资源保留供续问，仅显式删除/TTL 等销毁。
   4. 0.1 测试调整：`TestSandboxCleanupOrder_*` 从每次终态触发改为销毁路径触发。
 - **实现落点（commit `138e0cf`）**：`internal/core/sandbox_lifecycle.go`、`task_runner.go`、`sandbox_prod_wiring.go`、`internal/sandbox/lease_apply.go`、`secret.go`、`internal/api/task_attempts.go`、`cmd/pieqi/sandbox_wiring.go` 及测试；详见任务表与 supervision 待审。
+- **裁决落地（2026-12-18 复审修复 `741166c`）**：D1 采用选项 B（fail-closed，见审计记录）；F1/F2/F3 已按复审要求修复并补测（锁仅在销毁释放、SyncHolder/HolderMatches 收敛、AgentManager.CloseWithReason 同步与销毁等待、runtime dataRoot 私有根清理、后台 reaper wait 等）；待 supervisor 复审。

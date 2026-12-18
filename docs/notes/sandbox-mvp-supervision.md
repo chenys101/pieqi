@@ -936,3 +936,191 @@ VET_EXIT=0  # 输出 0 字节
 
 六、结论
 - 结论：**PASS**；五审 `merge-tree`、`tag` 两项阻塞及额外 `config` scope 收紧均已正确落地并有分类表断言；独立复跑 sandbox 全量、context 20/20、core 定向 132/132、`go vet` 无输出全部通过；无 push、无配置/服务/前端改动、无无关文件入库、台账与实际提交一致。允许进入 **2.4**；真机门与上述边角非阻塞项挂账。
+
+## 2026-12-18 任务 2.4（commit 138e0cf）
+
+裁决：**REJECT**（主体实现与测试大面积到位、独立复跑全绿，但存在 3 项必须在 2.4 修复的语义/并发缺陷 + 1 项需产品裁决的「TTL 销毁重建」验收缺口；另有必须补测与非阻塞风险。修复并复审前不进入 2.5。）
+
+本轮只读审计：未写业务代码/测试、未运行 git 写操作、未启停服务、未改 D:\pieqi 配置、未杀进程；唯一写入为本监督记录追加（未 commit）。审计前/测试后 `git status --short` 均仅 `?? .tmp-g3c-optin-run/`。
+
+一、提交范围、红线、格式与台账
+1. 提交范围：`git show --stat 138e0cf`：
+```
+138e0cf feat(sandbox): 实现 2.4 多轮生命周期与取消 settle（终态回 idle、销毁触发、复用快路径）
+ cmd/pieqi/sandbox_wiring.go                     |  10 +
+ internal/api/task_attempts.go                   |   5 +
+ internal/core/sandbox_auto_lease_test.go        | 114 +++--
+ internal/core/sandbox_cleanup_order_test.go     | 118 +++++-
+ internal/core/sandbox_lifecycle.go              | 524 +++++++++++++++++++++++
+ internal/core/sandbox_lifecycle_test.go         | 542 ++++++++++++++++++++++++
+ internal/core/sandbox_prod_wiring.go            | 108 ++++-
+ internal/core/sandbox_prod_wiring_test.go       |  38 +-
+ internal/core/sandbox_provider_m3_4_test.go     |  18 +-
+ internal/core/sandbox_repo_session_lock_test.go |  44 +-
+ internal/core/task_runner.go                    |  91 +++-
+ internal/sandbox/lease_apply.go                 |  39 +-
+ internal/sandbox/secret.go                      |  68 +++
+ 13 files changed, 1628 insertions(+), 91 deletions(-)
+```
+`943582c` 仅 `docs/notes/sandbox-mvp-progress.md | 15 +++++++++++----`。父链：`943582c` ← `138e0cf` ← `7f47052`；HEAD=`943582c166ada164d1126601a9889317b0f41d79`，分支 `sandbox-mvp/mvp`。
+2. 红线：
+```
+$ git diff --name-only 943582c^..943582c -- internal/config config.yaml config.example.yaml cmd/pieqi services web | wc -l
+0
+$ git diff --name-only 138e0cf^..138e0cf -- internal/config config.yaml config.example.yaml services web | wc -l
+0
+$ git diff --name-only 138e0cf^..138e0cf -- cmd
+cmd/pieqi/sandbox_wiring.go
+```
+仅允许的 `cmd/pieqi/sandbox_wiring.go` 接线 + `internal/api/task_attempts.go`（Attempt+1 接替销毁旧资源触发）；无 config 模板/服务/前端改动。
+3. 工作区/探针/上游：
+```
+$ git status --short
+?? .tmp-g3c-optin-run/
+$ git ls-files | grep -E 'tmp-g3c|mvp-probe' || echo none
+none
+$ git cat-file -e 138e0cf:.tmp-g3c-optin-run
+fatal: path '.tmp-g3c-optin-run' exists on disk, but not in '138e0cf'   # rc=128
+$ ls -ld .mvp-probe /d/pieqi/data/.mvp-probe
+No such file or directory / No such file or directory
+$ git rev-parse --abbrev-ref --symbolic-full-name @{u}
+fatal: no upstream configured for branch 'sandbox-mvp/mvp'              # rc=128
+$ git branch -r --contains 138e0cf
+（空，rc=0）
+$ https_proxy=socks5h://127.0.0.1:1080 http_proxy=socks5h://127.0.0.1:1080 git ls-remote --heads origin sandbox-mvp/mvp
+（空，rc=0）  # 远端无该分支，无 push 证据
+```
+4. 格式：
+```
+$ git show 138e0cf --format= --check | wc -c
+0
+$ git show 943582c --format= --check | wc -c
+0
+$ for f in $(git diff-tree --no-commit-id --name-only -r 138e0cf); do git show 138e0cf:$f | tr -d '\r' | gofmt -d | wc -c; done
+（13 个改动文件全部为 0）
+```
+5. 台账：`docs/notes/sandbox-mvp-progress.md` 2.4 行 `submitted`、commit `138e0cf`、裁决 `pending`；但台账声称「只能新建 Attempt+1/新任务重建」对 completed/cancelled 不成立（见 D1），且「ResumeRich 返回 errSandboxDestroyed」对重启孤儿不成立（见 D1）。
+
+二、实现语义（只读代码 + 文件:行号）
+
+已确认满足的部分：
+1. 终态只回 idle、不 Close/不 cleanup/不 revoke：
+   - `transition` 终态分支对沙箱任务只调 `onSandboxTerminal`，非沙箱才走 `finalizeSandboxTaskResources`（`internal/core/task_runner.go:3020-3035`）。
+   - `forceFailTask` 沙箱只 `onSandboxTerminal`（`task_runner.go:2938-2942`）。
+   - `Cancel` 对沙箱在 `isACPPath`/杀进程分支前直接 `cancelSandboxTask`（`task_runner.go:2460-2464`）；`cancelSandboxTask` happy path 不 Close/不清理，仅 transition cancelled + settle + phase idle（`internal/core/sandbox_lifecycle.go:260-325`）；`onSandboxTerminal` 在 `phase==destroyed` 不回退、在 `cancelling` 且目标 cancelled 时让出所有权（`sandbox_lifecycle.go:219-238`）。
+   - `onAgentSessionClosed` 沙箱分支只处理锁/销毁（问题见 F1），无 releaseFS/cleanup（`task_runner.go:2079-2091`）；`run` 末尾 worktree cleanup 加了 `!task.IsSandbox()` 守卫（`task_runner.go:1475`）；`runACPTurn` cancelled 分支仅非沙箱 Close（`task_runner.go:1843-1849`）。
+   - `finalizeSandboxTaskResources` 仍只被非沙箱分支、非沙箱 Cancel 与 `forceFailTask` 非沙箱分支调用；生产 cleanup 唯一入口为 `runSandboxTaskCleanup`（`internal/core/sandbox_task_hooks.go:182-210`）← `destroySandboxTask`（`sandbox_lifecycle.go:452`）。
+2. 销毁顺序：`destroySandboxTask` 按 `destroyMu` 串行 + `phase==destroyed` 幂等，顺序为 beginPreCleanupClose → Cancel/CloseWithReason（确认进程退出）→ print lp cancel+wait → end guard → `releaseSandboxRepoSessionLock` → `releaseSandboxFS` + `runSandboxTaskCleanup`（revoke/ACL/secret/fs-helper/reap/retire）→ `destroySandboxPrivateRoot` → `cleanupSandboxWorktreeOnDestroy`（`sandbox_lifecycle.go:408-463`、`:465-509`）。`CleanupTask` 内 provider.CloseTask/RevokeTask/ReapAttempt/RetireByTask（`sandbox_prod_wiring.go:1162-1201`）。0.1 测试已改为销毁路径触发并断言顺序/幂等（`sandbox_cleanup_order_test.go:244-376, 378-428, 518-...`）。
+3. 销毁触发：
+   - 显式删除：`CloseAgentSession` 沙箱直接 `DestroySandboxTask(delete)`（`task_runner.go:2123-2129`）；API `deleteTask` 先 `CloseAgentSession` 后 `DestroySandboxTaskPrivateConfig` 再 `store.Delete`（`internal/api/tasks.go:687-707`）。私有根删除在 `destroySandboxPrivateRoot`（需 store 仍存在，API 顺序满足）。
+   - 空闲 TTL：默认 15m（`sandbox_lifecycle.go:44`）；`ReapIdleSandboxTasks` 只挑 `phase==idle && hasSnap && now-last>=ttl`（`:329-369`）；runtime 后台 reaper interval=ttl/3（`sandbox_prod_wiring.go:705-739`），`Close` 时 stop（`:612`）；`onAgentSessionClosed` 对 `reason==SessionCloseReaper && terminal` 触发 destroy（`task_runner.go:2085-2089`）；waiting_input/非终态不会因 reaper 销毁（条件 terminal；TTL 只挑 idle）。
+   - 重启孤儿：`ReconcileLeasesOnStartup` 后遍历 `OrphanAttempts` 删除私有根（`sandbox_prod_wiring.go:471-481`）；`ActiveSandboxAttempts` 只保留 running/waiting_input（`:1203-1218`），不误删活跃 Attempt 的租约/私有根（测试覆盖）。
+   - 环境/provider 失效：run/runACP 各 gate（sandboxGate/mixedMode/preStart/providerConfigured/hygienePreWorktree/worktree/hygiene/materialize/init/W2/hook settings）失败均调 `destroyOnStartError`（`task_runner.go:1227-1330, 1507-1568`）；`handleSandboxStartFailure` 仅 `HasTaskResources`（PlanForTask 成功或 secrets.HasHolder，`sandbox_prod_wiring.go:692-703`）为真才销毁，首次无资源失败不误销毁（`:498-509`）。注意：对保留资源的 idle 任务，任何 gate 失败（含混合模式冲突/doctor 临时不健康/git hygiene）都会销毁其 lease/ACL/worktree，属激进 fail-closed，见非阻塞风险。
+   - Attempt+1 API 接替：`createTaskAttempt` 非幂等时对 `res.Previous` 调 `DestroySandboxTask(delete)`（`internal/api/task_attempts.go:119-124`），新 Attempt worktree 为空后由 Start 建新 worktree（`attempt.go:265-271`），不继承旧 lease；但该 API 接线无测试（见三）。
+4. 复用快路径：`MaterializeTaskLease` 已有 plan 分支 `IsPlanMaterialized` + `HolderMatches` 全真才跳过 `ApplyPlanWithSecrets`（`sandbox_prod_wiring.go:1029-1043`）；`IsPlanMaterialized` 校验 failClosed/revision/applied/manager revision/逐 grant sameGrant（`internal/sandbox/lease_apply.go:335-358`）；`ensureSharedRoots` 有 ledger 时跳过 backend（`shared_roots.go:113-136`）。未变更场景实测 0 次 backend 调用（见三）。`EnsureTaskReady` 重入：同 Attempt `Activate` 幂等返回 nil（`attempt_binding.go:123-126`）；已持有锁同 task 再获取返回 false（`sandbox_prod_wiring.go:840-844`）；Resume 复用 ACP 会话由测试断言 openCount==1、adapter 指针不变。但 spec/policy 变更失效有缺陷，见 F2。
+
+必须修复项（阻塞）：
+
+**F1（同仓锁在非销毁会话关闭时被释放，且重开路径不重新拿锁）**
+- `task_runner.go:2082-2090`：沙箱分支**无条件** `tr.releaseSandboxRepoSessionLock(taskID)`，然后 return；仅 `reason==Reaper && terminal` 才 Destroy。相较 2.3 仅「终态」释放，2.4 扩大为所有沙箱会话关闭都释放。
+- 后果 A（复用/安全边界）：`runACP` 发现旧保活 adapter 已死会 `agentMgr.Close` 后走 `ensureACPSession` 重开新会话（`task_runner.go:1585-1591`）；`runACPTurn` 收到 SessionNotFound 也会 Close 后开全新会话递归重跑（`:1864-1878`）。Close 触发 `onAgentSessionClosed` 释放同仓锁；而 `EnsureTaskReady` 本轮早已在入口 gate 跑过，重开路径不再获取锁 → **运行中的新沙箱会话在无同仓锁状态下跑**，宿主 git 写守卫与第二会话都会放行，违反 2.3 锁不变式及 2.4「保留同仓锁」。
+- 后果 B（取消超时）：`cancelSandboxTask` 超时强制 `CloseWithReason(Cancel)`（`sandbox_lifecycle.go:297-302`）→ 释放锁，但资源按设计保留且 phase 回 idle，违反「取消保留资源/同仓锁」口径（现有测试只覆盖 happy cancel 未关会话，未覆盖超时后锁仍持有）。
+- 修复要求：非销毁关闭不应释放同仓锁（把释放只留在 `destroySandboxTask` 步骤 2；或为强制关闭/重开路径确保重新 acquire）；补测取消超时后锁仍持有、dead-adapter / SessionNotFound 重开后锁与宿主 git 写守卫仍生效。
+
+**F2（复用快路径的 policy/spec 变更不能正确失效/收敛）**
+- `sandbox_prod_wiring.go:1031-1034`：`if fastPath && len(secretsMap[holder]) > 0 { fastPath = HolderMatches(...) }`。当 spec 变更/移除到**空集**（len==0）时完全不检查 holder，fastPath 直接保持 true；同时 `secret.go:1096-1098` 的 `HolderMatches` 对 len(specs)==0 直接 `return true`，不校验 holder 是否仍持有旧 deny。旧 secret deny holder/ACL 永久残留，变更不失效。
+- 即使 spec 变为另一个非空集合：`HolderMatches` 返回 false 触发 `ApplyPlanWithSecrets`，但 `SecretDenyManager.AddHolder` 是纯增量（`secret.go:429-433` 已持有则不 add，不会删旧 holder/旧 target），`applySecretsLocked` 只 AddHolder（`lease_apply.go:747-777`），所以被移除的旧 deny 目标不会撤销；`HolderMatches` 后续又因「额外 holder」恒 false。缺少策略变更后的 reconcile/RemoveHolder 路径。
+- 此外 `IsPlanMaterialized`/`HolderMatches` 无任何直接单测（`grep -rn "IsPlanMaterialized\|HolderMatches" internal --include='*_test.go'` 为空）；需补正/负例（revision 不一致/failClosed/grant 变化；spec 增加、修改、缩小、清空）及 backend 调用计数。
+
+**F3（并发 Close 已移除 session 时 Destroy 跳过等待，cleanup 可能早于进程退出确认）**
+- 真实 `AgentManager.CloseWithReason` 在进入 `closeOnce.Do`/`adapter.Close` **之前**就把 session 从 map 删除（`internal/agent/manager.go:492-498`），adapter.Close 完成后才回调（`:502-520`）。
+- `destroySandboxTask` 以 `tr.agentMgr.Adapter(task.ID) != nil` 决定是否 Close/等待（`sandbox_lifecycle.go:431-437`）。若 ACP idle reaper（或并发 Close）已先把 session 从 map 删除、仍在 `adapter.Close` 中，Destroy 看到 Adapter()==nil 直接跳过 Close/确认退出，随即释放锁并 `runSandboxTaskCleanup` 撤销 ACL/secret —— 违反「Close/确认进程退出 → 释放锁 → cleanup」严格 0.1 顺序；reaper 回调随后到达时仅因 phase 已 destroyed 被幂等忽略。
+- 修复要求：销毁路径必须能等待/确认该 task 的在途 Close 完成（或 AgentManager 提供 Close-in-progress/同步 wait，或改用不会被提前摘除的确认点）；补并发测试（阻塞 adapter.Close 同时 Destroy，断言 cleanup 只在 close_done 后发生）。
+
+需产品裁决的验收缺口（阻塞 2.4「TTL 销毁重建」口径，不一定是代码 bug）：
+**D1（TTL 销毁后同任务 Resume 被拒，completed/cancelled 无 Attempt+1 重建路径）**
+- 事实 1：TTL reaper 对所有 `phase==idle` 且 hasSnap 的任务生效（`sandbox_lifecycle.go:329-369`）；completed/failed/cancelled 终态都会进 idle（`onSandboxTerminal`，`:219-238`；cancel 结束也置 idle `:320-323`），所以 completed 与 cancelled 任务空闲 15m 也会被销毁。
+- 事实 2：销毁后 `phase=destroyed`；`ResumeRich` 对所有沙箱任务直接返回 `errSandboxDestroyed`（`task_runner.go:932-934`），且**无测试**断言该拒绝。
+- 事实 3：`CreateNextAttempt` 仅接受 `src.Status == model.TaskFailed`（`attempt.go:209-226`；API 测试 `internal/api/task_attempts_test.go:141` 明确 completed→409 `attempt_source_not_failed`）。现有 TTL 测试（`sandbox_lifecycle_test.go:278-369`）只对 failed 任务 `CreateNextAttempt` 重建，并手工改 `WorktreePath=work2` 再 `EnsureTaskReady`。
+- 事实 4：重启孤儿对账只 retire attempt/清理资源/私有根（`sandbox_prod_wiring.go:471-481`、`lease_reconcile.go:71-80`），不把 destroyed 状态写入 runner；新进程 lifecycle map 为空，`ResumeRich` 不会返回 `errSandboxDestroyed`；续问进入 EnsureTaskReady `Activate` 命中已 retire attempt（`attempt_binding.go:119-121`）失败，且 `failTaskWithFailureClass` 对终态任务的 `transition` 被终态守卫拦截（`task_runner.go:2993-2996`）只追加事件、不改状态/Error，completed/cancelled 任务仍无法 Attempt+1。
+- 影响：正常「completed 后 15m 内续问」可复用；超过 15m 后用户点续问 → 409 `errSandboxDestroyed` 提示「create next attempt」，但 completed/cancelled 任务 POST `/attempts` 必 409，只能新建任务；failed 任务可 Attempt+1。台账写「只能新建 Attempt+1/新任务重建」只在 failed 成立；「ResumeRich 返回 errSandboxDestroyed」只在同进程 TTL/显式销毁成立。
+- 选项：
+  - A（产品要求同任务续问透明重建）：TTL/孤儿销毁后 Resume 需自动生成新 Attempt（新 TaskID/worktree/lease）或放宽身份语义；这会改动 M4-2 retired Attempt 不可重放约束，需新的设计/ADR 与测试；当前实现不满足「TTL 销毁重建」无缝续问。
+  - B（产品接受 fail-closed）：completed/cancelled 被 TTL 销毁后仅能新建任务，failed 可 Attempt+1；则需修正错误提示与台账口径、明确 UI 路径，并补 `ResumeRich` 拒绝测试及重启孤儿场景测试；同时在验收记录中写明 15m 后原会话不可续。
+- 建议：在 2.4 复审前给出 D1 的明确裁决；若选 A 属阻塞缺陷，若选 B 需补文档/测试/文案并保持 fail-closed 一致。
+
+三、测试真实性与覆盖
+已有强断言/有效覆盖（复跑全绿，非空断言）：
+- `TestSandboxLifecycle_TerminalRetainsAndACPResumeReusesWithoutRegrant`（`sandbox_lifecycle_test.go:39-150`）：终态后 adapter 存在/openCount=1、plan grants=3、ACL principals/secrets 保留；`EnsureTaskReady`+`MaterializeTaskLease` 与 Resume 后 backend.Op 计数为 0、entries/secrets 不变、revision 不变、adapter 指针/sessionID 不变、prompt 送达、无 re-open；显式 destroy 后清空。真实有效。
+- `TestSandboxLifecycle_CancelThenResumeReusesSandbox`（`:152-233`）：取消后 adapter/资源保留、续问 runCount=2/promptCount=2、openCount=1、backend 调用 0；二次取消与 destroy 清理。真实有效。
+- `TestSandboxLifecycle_CancelSettleTimeoutStateMachine`（`:235-276`）：配置 150ms，断言 elapsed>=120ms 且 <2s、观察 settling、超时 closeCount=1、cleanup=0、phase=idle。有效但用手动 `beginSandboxTurn`，未观察 cancelling 显式阶段、未测 print 超时、未测默认 5s。
+- `TestSandboxLifecycle_IdleTTLDestroyAndRebuildNextAttempt`（`:278-369`）：未满 TTL 不回收；超 TTL 后 phase=destroyed、grants/ACL/secret 清空、attempt inactive、repo lock 释放；failed→Attempt+1 重建 plan/principal/holder。有效，但未测 completed/cancelled TTL、未测 ResumeRich 拒绝、未测后台 tick。
+- `TestSandboxLifecycle_EnvProviderInvalidDestroyOnResume`（`:371-417`）：provider=nil 后 run 失败并销毁保留资源、phase destroyed、锁释放。有效；但未验证私有根删除（且该测试未设 PIEQI_HOME，`DestroySandboxTaskPrivateConfig` 走 `config.DefaultDataRoot()`，碰巧随机 taskID no-op）。
+- `TestSandboxLifecycle_ExplicitDeleteDestroysResourcesWorktreeAndPrivateRoot`（`:419-497`）：真实 git worktree+branch、auth 私有副本；CloseAgentSession 后断言 lock/lease/ACL/secret/attempt/私有根/worktree/branch 全清且重复删除幂等。强。
+- `TestSandboxLifecycle_ACPSessionReaperClosesThenDestroys`（`:499-542`）：fake reaper 关闭后自动 Destroy，资源/锁清空。有效（非真实 timer）。
+- 0.1 顺序与幂等：`TestSandboxCleanupOrder_*`（`sandbox_cleanup_order_test.go`）终态保留→Destroy 才 Close→cleanup 顺序、Close 阻塞时不提前 cleanup、Close 错误仍只清一次、非沙箱不强制关闭、waiting_input 不清理、并发 Destroy/cleanup 只执行一次、print cancel 超时可配置；断言事件顺序/计数真实。`sandbox_auto_lease_test.go` 终态保留/销毁、Attempt+1 拒绝旧身份/根、重启孤儿私有根不误删活跃；`sandbox_prod_wiring_test.go` 取消保留、销毁回收、回收失败事件+脱敏；`sandbox_provider_m3_4_test.go` helper 保留→销毁释放；`sandbox_repo_session_lock_test.go` 终态锁保留+宿主 git 写仍拒→销毁释放、Close 先释锁再 worktree cleanup。均有效。
+
+必须补测（除 F1/F2/F3/D1 对应测试外）：
+1. `internal/api/task_attempts.go:119-124` 新分支（Attempt+1 接替旧沙箱 Attempt 销毁旧 lease/ACL/secret/锁/私有根/worktree）：现有 api 测试无 `DestroySandboxTask` 断言。
+2. `cmd/pieqi/sandbox_wiring.go:326-336`：未测 `SandboxIdleTTL` 默认/config 传递、`PIEQI_SANDBOX_CANCEL_SETTLE_TIMEOUT` 合法/非法/默认回退；未测 runtime 后台 reaper tick 与 `Close` 停止（现测试全用手动 `ReapIdleSandboxTasks`/fake reaper）。
+3. `DestroySandboxTaskPrivateConfig` 依赖 `config.DefaultDataRoot()`（`task_runner.go:2139-2151`）：测试未统一设 PIEQI_HOME 时可能指向真实 `~/.pieqi` 路径；应改用 runtime dataRoot 并有测试隔离（建议修）。
+4. 非沙箱 G0：`reaper_worktree_cleanup_test.go` 在本次 full core 中通过，未回归；代码上 `isSandboxLifecycleTask` 仅沙箱创建，`onAgentSessionClosed` 新条件不污染非沙箱。
+
+非阻塞风险（单列）：
+- cleanup 失败不重试：`runSandboxTaskCleanup` 在调用 hook 前就写入 `sandboxCleaned[key]`（`sandbox_task_hooks.go:198`），失败仅日志+事件（`:199-209`）；`destroySandboxTask` 仍继续删私有根/置 destroyed（`sandbox_lifecycle.go:454-460`），`DestroySandboxTask` 始终返回 nil。残留 grant/ACL/secret 在进程内无重试路径（只能等重启孤儿对账）。失败可见与脱敏已测，但「无残留」在失败场景无重试。
+- 任何 gate 失败对保留资源 idle 任务都触发 EnvInvalid 销毁（包括 mixed-mode 冲突、doctor 瞬时失败、repo busy 等非持久环境失效），可能销毁仍可用的 worktree/资源；建议区分持久环境失效与瞬时冲突（需确认产品预期）。
+- `DestroySandboxTask` 在 store 任务已被删除时用 snapshot 继续 cleanup，但 `destroySandboxPrivateRoot` 要求 store.Get 成功（`sandbox_lifecycle.go:469-471`），若未来调用顺序先删任务再销毁会漏删私有根；当前 API 顺序先 CloseAgentSession 后 store.Delete 所以未触发。
+- `onAgentSessionClosed` reaper 触发 Destroy 时若 phase 非 idle（事件先于状态机回 idle）会因 `(reason==IdleTTL && phase!=idle)` 直接 return nil（`sandbox_lifecycle.go:417-421`），锁已释放而无后续销毁，只能等 runtime TTL reaper 下一轮（最多 ttl）。
+- `startIdleReaper` 的 goroutine 在 `stopIdleReaper` 只 close(stop) 不等待退出（`sandbox_prod_wiring.go:705-753`），`Close` 可能与正在执行的 `ReapIdleSandboxTasks` 并发。
+- `run`/`runACP` 在 `beginSandboxTurn` 返回 false 时直接 return，不写失败/事件（`task_runner.go:1222-1224, 1500-1502`）；并发 Resume 与销毁竞态下 API 已 202 但一轮静默消失。
+- ACP PrintAgent 回退路径（fellBack、keepAlive=false）轮末 Close（`task_runner.go:1914-1916`）会经 onAgentSessionClosed 释放锁（F1）；对沙箱终态资源仍保留，但锁短暂丢失。
+- 取消超时 force-close 后立即置 phase idle 返回（`sandbox_lifecycle.go:297-323`），旧轮 goroutine 可能仍在跑；turn 队列串行避免同轮并发，但 `endSandboxTurn` 按 task 取当前 `st.turnDone`（`:196-215`）在非队列直调场景有代际串扰风险。
+- 环境限制：本机 `gcc` 不可用（`gcc --version` → `command not found`），无法跑 `-race`；并发/数据竞争验证留待有 cgo 环境或 3.1。
+
+四、独立复跑（未设 GOTMPDIR，cwd `/d/code/go/pieqi-v5`，`go version go1.27.3 windows/amd64`，`GOTMPDIR=[]`）
+```
+$ go test ./internal/sandbox/... -count=1
+ok  	pieqi/internal/sandbox	16.837s
+ok  	pieqi/internal/sandbox/pipe	1.442s
+SANDBOX_EXIT=0
+
+$ go test ./internal/core -run "TestSandboxLifecycle_|TestSandboxCleanupOrder|TestSandboxAutoLease|TestSandboxWiring_|TestTaskRunner_ReleasesSandboxHelper|TestSandboxRepoSessionLock_" -count=1 -v
+--- PASS: TestSandboxLifecycle_TerminalRetainsAndACPResumeReusesWithoutRegrant (1.88s)
+--- PASS: TestSandboxLifecycle_CancelThenResumeReusesSandbox (1.35s)
+--- PASS: TestSandboxLifecycle_CancelSettleTimeoutStateMachine (0.20s)
+--- PASS: TestSandboxLifecycle_IdleTTLDestroyAndRebuildNextAttempt (0.47s)
+--- PASS: TestSandboxLifecycle_EnvProviderInvalidDestroyOnResume (0.13s)
+--- PASS: TestSandboxLifecycle_ExplicitDeleteDestroysResourcesWorktreeAndPrivateRoot (1.27s)
+--- PASS: TestSandboxLifecycle_ACPSessionReaperClosesThenDestroys (1.31s)
+--- PASS: TestSandboxCleanupOrder_*（10 项全部 PASS）
+--- PASS: TestSandboxAutoLease_* / TestSandboxWiring_* / TestTaskRunner_ReleasesSandboxHelperOnDestroy / TestSandboxRepoSessionLock_* 全部 PASS
+PASS
+ok  	pieqi/internal/core	20.975s
+CORE_TARGET_EXIT=0
+
+$ go test ./internal/api -count=1
+ok  	pieqi/internal/api	36.211s
+API_EXIT=0        # 本次未触发 TestAPI_P1_ChecksListAndRerun 偶发超时
+
+$ go test ./internal/core -count=1
+ok  	pieqi/internal/core	183.890s
+CORE_FULL_EXIT=0
+
+$ go vet ./internal/core/... ./internal/sandbox/... ./internal/api/...
+VET_EXIT=0        # 输出 0 字节
+
+$ go test ./internal/config -run TestConfig_Example -count=1
+ok  	pieqi/internal/config	2.631s
+CONFIG_EXIT=0
+```
+全绿，但绿色测试只覆盖现有断言；F1/F2/F3 与 D1 场景未被覆盖，不抵消上述代码缺陷。
+
+五、结论与复审条件
+- 结论：**REJECT**；不得进入 2.5。
+- 必须修复：
+  1. F1 同仓锁：非销毁关闭不释放锁（或强制关闭/重开路径确保仍持有/重新获取）；补超时取消、dead-adapter、SessionNotFound 重开测试。
+  2. F2 fastpath 失效：empty spec 也校验 holder、spec 缩小/清空时实际撤销/收敛旧 secret deny（不要仅增量 AddHolder）；补 `IsPlanMaterialized`/`HolderMatches` 正负单测与 MaterializeTaskLease backend 计数测试。
+  3. F3 销毁顺序并发：Destroy 必须等待/确认在途 Close 完成后再 release lock/cleanup；补并发 reaper/Close vs Destroy 阻塞测试。
+  4. 补齐测试：Attempt+1 API 销毁旧资源、cmd wiring env/默认 TTL、后台 reaper tick；私有根 dataRoot 统一。
+- 需产品裁决：D1「TTL/孤儿销毁后 completed/cancelled 任务如何重建」——事实见二 D1；A=自动新 Attempt 透明续问（需设计/可能改动 M4-2 语义），B=fail-closed 仅新建任务（需修正错误文案/台账并补测试）。复审前请给出选择并同步台账；在裁决前 `docs/notes/sandbox-mvp-progress.md` 中「Attempt+1 重建」表述应限定为 failed 源任务。
+- 修复后复审要求：新 commit（仅代码/测试，message 写 WHY，不混无关改动）；按本记录第三节补齐断言并独立复跑 sandbox 全量、core 定向+全量、api 全量、vet、config example；确认无 push/无 config/services/web 改动、无 scratch 入库、`git show --check` 与 blob gofmt 干净；有 gcc 时补 `-race` 目标用例。
