@@ -4,7 +4,7 @@
 - 工作分支：`sandbox-mvp/mvp`（自 `sandbox-mvp/cleanup-order-fix` 切出，保留 `9934fcb`）
 - 基线：`9934fcb fix(sandbox): 终态清理前先同步关闭 ACP 会话并保证清理幂等`
 - 监督机制：每任务提交后由独立 `supervisor` subagent（新上下文、只读审计，不写业务代码、不运行 git 写操作）复核证据并给出 PASS/REJECT/BLOCKED；协调者将裁决原文落盘到 `docs/notes/sandbox-mvp-supervision.md` 并更新本台账。
-- 当前进度：Phase 1（1.1–1.4）已完成并审计通过；2.1+2.2/2.3 已 PASS；2.4 首审/复审 REJECT，修复提交 `741166c` + `5ae4845` 待三审；2.5/2.6 未开始
+- 当前进度：Phase 1（1.1–1.4）已完成并审计通过；2.1+2.2/2.3 已 PASS；2.4 三审 PASS（`138e0cf`+`741166c`+`5ae4845`）；2.5/2.6 未开始
 - 最近更新：2026-12-18
 
 ## 任务表
@@ -22,7 +22,7 @@
 | 2.1 写根/deny overlay/占位 | PASS | `673c491` + `a2df109` | 修复 `a2df109` + supervisor 独立复跑；CheckGrant overlay 祖先允许/等值或子路径拒绝+引用计数+释放；真实 `.git` 项目根/worktree Materialize/Cleanup（8/5 deny、占位不覆盖、共享根 ledger 不重复 grant、清理不 forget/不入 claim）；sandbox 全绿/core 定向/api 全绿 | PASS（2026-12-18 复审） | 项目根 8 项 / worktree 5 项 deny-write；共享根每仓首次持久 GrantWrite + JSON ledger，不入 LeasePlan；真机写越界/工作流/共享根顺序留 3.2 |
 | 2.2 布局规则 | PASS | `673c491` + `a2df109` | 修复 `a2df109` + supervisor 独立复跑；Attempt+1 复制 `Worktree`/重置路径；git-backed `WorktreePath!=ProjectPath` 判 worktree；project_root overlay 锚定 ProjectPath；ensureTaskWorktree 已存在目录校验指针；API worktree=true 落库、EnsureTaskReady 预检、Attempt+1 单测全绿 | PASS（2026-12-18 复审） | 两布局真机端到端留 3.2 |
 | 2.3 同仓单会话锁 | PASS | `9b4bd91` + `f122b33` + `681b9be` + `46f1948` + `ec12840` + `52222c2` | 六审 supervisor 独立复跑：sandbox 16.719s/pipe 2.820s；context -count=20 20/20 PASS；core 定向 132 PASS/0 FAIL（46.498s）；vet 无输出；合并锁内核（canonical common-dir/跨进程文件锁/排队 busy/ctx 语义/释放）+ EnsureTaskReady 提前拿锁/自有 provisioning 放行/新建 worktree 第二会话排队+宿主 git 分类 fail-closed（branch/config/symbolic-ref/tag/stash/merge-tree/--output） | PASS（2026-12-18 六审） | 真机第二会话/宿主 git 工作流/清理留 3.2；非阻塞：config 其余 scope/tag --list pattern 补表、--attr-source、--ext-diff/--textconv/grep -O 边角、onAgentSessionClosed 非终态释放留 2.4 |
-| 2.4 生命周期与取消 | submitted（二修后待复审） | `138e0cf` + `741166c` + `5ae4845` | 复审修复 `5ae4845`：AttemptRegistry.IsRetired + SandboxRuntime.IsTaskAttemptRetired + TaskRunner 同步前置（ResumeRich 对同进程 destroyed 或重启孤儿/接替后已退休 Attempt 直接返回 `errSandboxDestroyed`，不再 202 后仅异步 `sandbox_attempt_activate_failed`；restart 测试覆盖 failed/completed/cancelled 真实 Resume 入口）；cancel 阶段写回加 destroyed 守卫；取消超时测试注册真实 adapter（超时 Close 真触发 onClosed、断言 closeCount==1/adapter 关闭/锁与宿主 git 写拦截保持/Resume 重开仍持锁且零后端调用）；API Attempt+1 测试接入真实 SandboxRuntime 断言旧 lease/ACL principal/同仓锁/私有根全清；cmd wiring 补 `0s` 回退默认；SyncHolder 回滚断言后端 ACE 集恢复 + 多 holder 共享 target 不提前撤销/最后 holder 释放才撤销。自测：core 全量 189.568s、api 全量 37.412s、sandbox/agent 全绿、cmd wiring 定向 PASS、vet 无输出、改动文件 gofmt 干净 | 首审/复审 REJECT（复审 F1/F2/F3 功能已修；补测有效性/D1 重启入口/零值用例已补，待三审） | 真机多轮/TTL/孤儿/取消 settle 留 3.2；D1 选项 B fail-closed（重启同步 `errSandboxDestroyed`/底层 AttemptActivate 兜底）；若需同任务 TTL 后无缝自动重建另立 ADR |
+| 2.4 生命周期与取消 | PASS | `138e0cf` + `741166c` + `5ae4845` | 三审 supervisor 独立复跑：sandbox 17.232s/pipe 3.019s、agent 14.072s、core 定向 56 PASS/0 FAIL（26.452s）、core 全量 185.311s、api 定向 3.740s、api 全量 37.187s、vet 无输出、config Example/cmd wiring 定向 PASS；F1 取消超时真实 adapter 触发 onClosed+锁保持/Resume 重开仍持锁，F2 SyncHolder 收敛/回滚/多 holder，F3 AgentManager 并发 Close 同步+销毁等待，D1 IsRetired 同步 `errSandboxDestroyed` 覆盖 failed/completed/cancelled 重启真实 Resume；API Attempt+1 真实 runtime 清除 lease/ACL/锁/私有根 | PASS（2026-12-18 三审） | 真机多轮/TTL/孤儿/取消 settle 留 3.2；非阻塞：cancel destroyed 入口早退、SyncHolder 非原子/rollback 重授失败忽略、API 测试未覆盖 worktree/secret/fs-helper、buildSandboxTaskEnv 用 DefaultDataRoot、cleanup 失败不重试、-race 无 gcc |
 | 2.5 ACP 回调沙箱化 | pending | — | — | — | — |
 | 2.6 标题生成/doctor | pending | — | — | — | — |
 | 3.1 单测/race/契约 | pending | — | — | — | — |
@@ -39,7 +39,7 @@
 | G2 沙箱管道 | PASS（2026-12-18） | OUTBOUND 实际 DACL FR 实测、单实例/抢占拒绝、overlapped connect+CancelIoEx 超时取消、复用、身份链+内核创建时间写前校验、拒绝后合法重连；真实 srt-win echo/Kill 探针通过 |
 | G3 ACP 全流程 | PARTIAL / blocked-to-3.2 | 真实 srt-win echo/Kill 已过；真实 CodeBuddy initialize/session/new/prompt 与 request_permission/fs 回调、大输出背压待 3.2 真机端到端 |
 | G4 安全边界 | PARTIAL / PENDING | 已关闭管道 DACL/身份校验；越界写/deny overlay/SecretDeny/外连/同仓锁/PID 抢占等留 Phase 2/3 |
-| G5 生命周期 | PARTIAL（待 supervisor/3.2 真机） | 2.4 实现与单测：终态只回 idle 保留资源/取消后续问复用/取消 settle 状态机可配置/TTL 销毁重建 Attempt+1/重启孤儿（含私有根）/环境失效销毁/0.1 销毁顺序/cleanup 幂等；真机多轮取消/TTL/孤儿无残留留 3.2 |
+| G5 生命周期 | PARTIAL（2.4 三审 PASS；真机留 3.2） | 2.4 三审通过：终态 idle 复用/取消 settle/0.1 销毁顺序/幂等/TTL/孤儿/环境失效/Attempt+1 销毁/同步 fail-closed；真机多轮/TTL/孤儿无残留留 3.2 |
 | G6 布局 | PARTIAL | 2.1/2.2 单测与布局规则 PASS（项目根/worktree/需求强制 worktree/元任务不误拦/Attempt+1）；真机两布局端到端待 3.2 |
 | G7 清理 | pending | 每个真机门后核对 |
 
@@ -66,6 +66,7 @@
 - 2026-12-18 2.4 用户裁决：采用「保留 0.1 清理顺序、清理移到真正销毁」方案（终态只回 idle 复用；销毁=显式删除/TTL 15m/重启孤儿/环境失效；取消 settle 状态机可配置等待；0.1 测试改为销毁路径触发）。实现提交 `138e0cf`；自测 core 全量/sandbox/api/config/vet 全绿，待 supervisor 审计。
 - 2026-12-18 2.4 首审 REJECT（commit `138e0cf`）：主体实现与独立复跑全绿，但 F1 非销毁关闭释放同仓锁（dead-adapter/SessionNotFound 重开/取消超时无锁）、F2 快路径对 spec 清空/变更失效且 AddHolder 纯增量不撤销旧 deny、F3 销毁与并发 Close 顺序缺口（AgentManager 先摘表再 adapter.Close，destroy 跳过确认）；另 D1 TTL/孤儿销毁后同任务 Resume 被拒（completed/cancelled 无 Attempt+1 路径）需产品裁决/口径统一；必须修复提交 `741166c` 并补测。
 - 2026-12-18 2.4 复审 REJECT（commit `741166c`）：F1/F2/F3 功能修复核验通过、独立复跑全绿；阻塞为测试有效性/D1 口径：取消超时测试未注册 adapter 不触发 onClosed（旧代码也会过）、缺 SessionNotFound/直关重开锁断言；D1 台账称重启后 ResumeRich 同步返回 errSandboxDestroyed 不实（新进程 lifecycle map 空，实际 202 后异步 AttemptActivate 且终态守卫不改状态）；缺重启真实 Resume 入口（failed/completed/cancelled）测试、cmd `0s` 用例、API Attempt+1 仅测私有根偏弱。修复 `5ae4845`：加 IsRetired 同步前置、强化取消超时/重启/API/cmd/多 holder 回滚测试与 cancel destroyed 守卫。
+- 2026-12-18 2.4 三审 PASS（commit `5ae4845`）：复审必须项全部闭环——取消超时真实 adapter 触发 onClosed 且锁保持、D1 `IsRetired` 同步 `errSandboxDestroyed` 覆盖 failed/completed/cancelled 重启真实 Resume、cmd `0s` 回退、API Attempt+1 真实 runtime 清 lease/ACL/锁/私有根、F2 回滚 ACE 集+多 holder/停止不提前撤、F3 并发 Close 测试；独立复跑全绿；允许进入 2.5；真机与非阻塞项挂账 3.2/后续。详见 supervision。
 - 2026-12-18 2.4 裁决口径（D1）：按选项 **B fail-closed** 执行——不绕过 M4-2 retired Attempt 不可重放/不复用 lease ID；completed/failed/cancelled 超过空闲 TTL 或重启孤儿对账销毁后，同任务 Resume 明确返回 `errSandboxDestroyed`（重启后在 EnsureTaskReady 命中 retired Attempt → `sandbox_attempt_activate_failed`）；failed 任务通过 Attempt+1（API 同时销毁旧资源）重建，completed/cancelled 任务新建任务重建；错误文案与台账一致并有测试覆盖。若产品后续要求同任务 TTL 后透明自动重建，需另立 ADR/代际语义，不在 2.4 静默放宽。
 - 2026-12-18 2.3 五审 REJECT（`ec12840`）：四审 branch/stash 已修；新阻塞——`merge-tree` 默认现代模式即 `--write-tree` 且接受缩写（`--write-tre/--write/--std`）仍判只读，`tag` 忽略 `--` 分隔符（`tag -- -l HEAD` 写被当只读）；已在 `52222c2` 修复（merge-tree 整体判写；tag 只解析 `--` 前选项且仅精确 -l/--list 放行，`--` 后位置参数判写；config 放行只读 scope 选项）并补分类表断言待六审。
 - 2026-12-18 2.1+2.2 修复提交 `a2df109`（Attempt+1/Worktree、布局/overlay 根一致、已有 worktree 指针校验、CheckGrant 三分支+引用计数、真实 git 集成/API/预检测试）；supervisor 复审 PASS。
