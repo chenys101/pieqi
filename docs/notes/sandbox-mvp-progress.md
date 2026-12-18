@@ -16,7 +16,7 @@
 | 0.4 注入 seam（Attempt/Factory） | PASS | `ccc0f76` | supervisor 独立复跑 agent/core/sandbox 全绿、vet 无输出；新增 transport_seam_test 6 项 | PASS（2026-12-18） | 前置小修 `a4cf147`；非阻塞风险见 supervision |
 | 1.1 Named Pipe server（Win32） | PASS | `71a7886` + `a4fb3cc` | supervisor 独立复跑 `go test ./internal/sandbox/pipe -count=3 -v` 全绿；vet 无输出 | PASS（2026-12-18，附缺口：真实沙箱令牌 GR 连通待 1.3/3.2） | 实际 DACL 中 GR 归一为 FR（只读）；Close 并发竞态、跨平台 stub 等非阻塞风险见 supervision |
 | 1.2 客户端身份校验 | submitted | `70ddd11` | `go test ./internal/sandbox/pipe -count=3 -timeout 60s` 全绿；新增 identity 单测 9 项（后代/非后代/PID 复用/早于 broker/缺时间/环/深度/无效输入/新鲜快照）与 Windows 真机 2 项（attacker 拒绝+holder 存活、合法子进程接受） | pending | 使用 Toolhelp32 + GetProcessTimes 内核创建时间（等价 CIM Win32_Process.CreationDate）；拒绝仅 Disconnect 不杀进程 |
-| 1.3 SandboxPipeTransport | pending | — | — | — | — |
+| 1.3 SandboxPipeTransport | submitted | `16c2697` | `go test ./internal/agent ./internal/sandbox/pipe -count=1` 全绿；`go vet` 无输出；新增 transport fake 单测 12 项（启动参数/写前校验/失败清理/Close 打断阻塞读写/Kill 幂等/已退出跳过 Kill/Wait 缓存/CloseWrite/行界）+ 门控真实 srt-win 探针 2 项（echo 往返、Kill 树确认）已通过；scratch 已清理、srt-win status persistent/profile=none | pending | 修复 identity RootCreationTimes fail-open；NtQuerySystemInformation 获取沙箱进程创建时间（OpenProcess 对沙箱进程拒绝）；真实探针临时文件已删除 |
 | 1.4 私有配置与 env 预置 | pending | — | — | — | — |
 | 2.1 写根/deny overlay/占位 | pending | — | — | — | — |
 | 2.2 布局规则 | pending | — | — | — | — |
