@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -329,6 +330,9 @@ func TestSandboxLifecycle_IdleTTLDestroyAndRebuildNextAttempt(t *testing.T) {
 	if holder, err := sandbox.RepoSessionActive(dataRoot, work1); err != nil || holder != nil {
 		t.Fatalf("TTL destroy leaked repo session lock: holder=%+v err=%v", holder, err)
 	}
+	if err := runner.Resume(task.ID, "after ttl", ""); !errors.Is(err, errSandboxDestroyed) {
+		t.Fatalf("Resume after TTL destroy err=%v want errSandboxDestroyed (fail-closed)", err)
+	}
 	// TTL 销毁后重建：Attempt+1（新 worktree/新 lease/新 principal）可干净物化。
 	res, err := CreateNextAttempt(context.Background(), store, nil, task.ID, AttemptCreateOptions{})
 	if err != nil {
@@ -538,5 +542,419 @@ func TestSandboxLifecycle_ACPSessionReaperClosesThenDestroys(t *testing.T) {
 	}
 	if holder, err := sandbox.RepoSessionActive(dataRoot, work); err != nil || holder != nil {
 		t.Fatalf("reaper destroy leaked lock: holder=%+v err=%v", holder, err)
+	}
+}
+
+func TestSandboxLifecycle_CancelTimeoutKeepsLockAndResources(t *testing.T) {
+	requireGit(t)
+	store, dataRoot := newWiringTestStore(t)
+	t.Setenv("PIEQI_HOME", dataRoot)
+	oldHostRoot := hostGitDataRoot()
+	SetHostGitDataRoot(dataRoot)
+	t.Cleanup(func() { SetHostGitDataRoot(oldHostRoot) })
+	repo := initRepo(t, t.TempDir(), "main")
+	_, spec := newAutoLeaseSecretDir(t)
+	backend := sandbox.NewFakeACLBackend()
+	rt, err := AssembleSandboxRuntime(context.Background(), autoLeaseWiringOpts(store, dataRoot, backend, autoLeaseTestPolicy(spec)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	fake := newFakeAgentRunner(fakeScript{}, false)
+	runner := newLifecycleACPRunner(t, store, rt, fake)
+	runner.ConfigureSandboxLifecycle(time.Minute, 100*time.Millisecond)
+
+	task, err := store.Create(&model.Task{
+		ProjectID: "p-lifecycle-cancel-timeout", ProjectPath: repo, WorktreePath: repo,
+		Prompt: "p", Agent: agent.AgentClaude, SandboxMode: model.SandboxModeSandbox, Status: model.TaskRunning,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.EnsureTaskReady(context.Background(), task); err != nil {
+		t.Fatalf("EnsureTaskReady: %v", err)
+	}
+	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder == nil || holder.TaskID != task.ID {
+		t.Fatalf("precondition lock missing: holder=%+v err=%v", holder, err)
+	}
+	if !runner.beginSandboxTurn(task) {
+		t.Fatal("beginSandboxTurn rejected fresh task")
+	}
+	start := time.Now()
+	if err := runner.Cancel(task.ID); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+	elapsed := time.Since(start)
+	if elapsed < 80*time.Millisecond {
+		t.Fatalf("cancel timeout wait too short: %s", elapsed)
+	}
+	// 取消 settle 超时强制关会话/打断当前轮，但必须保留沙箱资源与同仓锁（idle 可复用）。
+	if ph := runner.SandboxLifecyclePhase(task.ID); ph != string(sandboxPhaseIdle) {
+		t.Fatalf("phase=%q want idle after timeout", ph)
+	}
+	if len(rt.leases.Plan().Grants) != 3 || !backend.HasPrincipal(sandbox.AttemptPrincipal(task.ID, 1)) {
+		t.Fatalf("cancel timeout dropped resources: plan=%+v entries=%+v", rt.leases.Plan(), backend.Entries())
+	}
+	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder == nil || holder.TaskID != task.ID {
+		t.Fatalf("cancel timeout released repo lock: holder=%+v err=%v", holder, err)
+	}
+	if _, err := runGit(context.Background(), repo, "branch", "after-cancel-timeout"); sandbox.RepoSessionErrorCode(err) != sandbox.RepoSessionCodeHostGitBlocked {
+		t.Fatalf("host git write not blocked after cancel timeout: err=%v", err)
+	}
+	if err := runner.DestroySandboxTask(task.ID, SandboxDestroyReasonDelete); err != nil {
+		t.Fatalf("destroy: %v", err)
+	}
+	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder != nil {
+		t.Fatalf("destroy did not release lock: holder=%+v err=%v", holder, err)
+	}
+}
+
+func TestSandboxLifecycle_DeadAdapterReopenKeepsLock(t *testing.T) {
+	requireGit(t)
+	store, dataRoot := newWiringTestStore(t)
+	t.Setenv("PIEQI_HOME", dataRoot)
+	oldHostRoot := hostGitDataRoot()
+	SetHostGitDataRoot(dataRoot)
+	t.Cleanup(func() { SetHostGitDataRoot(oldHostRoot) })
+	repo := initRepo(t, t.TempDir(), "main")
+	_, spec := newAutoLeaseSecretDir(t)
+	backend := sandbox.NewFakeACLBackend()
+	rt, err := AssembleSandboxRuntime(context.Background(), autoLeaseWiringOpts(store, dataRoot, backend, autoLeaseTestPolicy(spec)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	fake := newFakeAgentRunner(fakeScript{deltaText: "ok"}, false)
+	runner := newLifecycleACPRunner(t, store, rt, fake)
+
+	task, err := store.Create(&model.Task{
+		ProjectID: "p-lifecycle-dead", ProjectPath: repo, WorktreePath: repo,
+		Prompt: "p", Agent: agent.AgentClaude, SandboxMode: model.SandboxModeSandbox,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.Start(context.Background(), task)
+	waitFor(t, 3*time.Second, "first completed idle", func() bool {
+		cur, ok := store.Get(task.ID)
+		return ok && cur != nil && cur.Status == model.TaskCompleted &&
+			runner.SandboxLifecyclePhase(task.ID) == string(sandboxPhaseIdle)
+	})
+	first := fake.adapter(task.ID)
+	if first == nil {
+		t.Fatal("first adapter missing")
+	}
+	callsBefore := len(backend.Calls())
+	// 模拟保活 adapter 进程死亡（done 关闭）；Resume 时 runACP 关闭死适配器并重开新会话。
+	if err := first.Close(context.Background()); err != nil {
+		t.Fatalf("close dead adapter: %v", err)
+	}
+	if err := runner.Resume(task.ID, "continue after dead adapter", ""); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	waitFor(t, 3*time.Second, "reopened session completed idle", func() bool {
+		a := fake.adapter(task.ID)
+		cur, ok := store.Get(task.ID)
+		return a != nil && a != first && fake.runCount() >= 2 && ok && cur != nil &&
+			cur.Status == model.TaskCompleted && runner.SandboxLifecyclePhase(task.ID) == string(sandboxPhaseIdle)
+	})
+	if fake.openCount() != 2 {
+		t.Fatalf("dead adapter reopen opens=%d want 2", fake.openCount())
+	}
+	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder == nil || holder.TaskID != task.ID {
+		t.Fatalf("reopen dropped repo lock: holder=%+v err=%v", holder, err)
+	}
+	if _, err := runGit(context.Background(), repo, "branch", "after-dead-reopen"); sandbox.RepoSessionErrorCode(err) != sandbox.RepoSessionCodeHostGitBlocked {
+		t.Fatalf("host git write not blocked after dead-adapter reopen: err=%v", err)
+	}
+	if ops := backendCallOpsSince(backend, callsBefore); len(ops) != 0 {
+		t.Fatalf("reopen re-issued ACL/secret backend calls: %v", ops)
+	}
+	if len(rt.leases.Plan().Grants) != 3 {
+		t.Fatalf("reopen dropped lease plan: %+v", rt.leases.Plan())
+	}
+	if err := runner.DestroySandboxTask(task.ID, SandboxDestroyReasonDelete); err != nil {
+		t.Fatalf("destroy: %v", err)
+	}
+}
+
+func makePolicySecretDir(t *testing.T, base, name string) string {
+	t.Helper()
+	dir := filepath.Join(base, name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "secret.txt"), []byte("s"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestSandboxLifecycle_SecretPolicyChangeInvalidatesFastPath(t *testing.T) {
+	store, dataRoot := newWiringTestStore(t)
+	work := t.TempDir()
+	base := t.TempDir()
+	dirA := makePolicySecretDir(t, base, "a")
+	dirB := makePolicySecretDir(t, base, "b")
+	specA := sandbox.DenySpec{Path: dirA, DenyRead: true, DenyWrite: true, Reason: "a"}
+	specB := sandbox.DenySpec{Path: dirB, DenyWrite: true, Reason: "b"}
+	current := []sandbox.DenySpec{specA}
+	backend := sandbox.NewFakeACLBackend()
+	opts := autoLeaseWiringOpts(store, dataRoot, backend, func(*model.Task) ([]sandbox.DenySpec, error) {
+		return append([]sandbox.DenySpec(nil), current...), nil
+	})
+	rt, err := AssembleSandboxRuntime(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	runner := newWiringRunner(store)
+	rt.AttachTaskRunner(runner)
+	task := makeAutoLeaseTask(t, store, work)
+	if _, err := store.Update(task.ID, func(x *model.Task) bool {
+		x.Status = model.TaskRunning
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.EnsureTaskReady(context.Background(), task); err != nil {
+		t.Fatalf("EnsureTaskReady: %v", err)
+	}
+	holder := sandbox.SecretHolder(task.ID, 1)
+	if !rt.secrets.HolderMatches(holder, specA) || rt.secrets.HolderMatches(holder) {
+		t.Fatalf("initial secret deny not materialized: %+v", rt.secrets.Snapshot())
+	}
+	calls := len(backend.Calls())
+	cur, _ := store.Get(task.ID)
+	if err := rt.MaterializeTaskLease(context.Background(), cur); err != nil {
+		t.Fatalf("unchanged MaterializeTaskLease: %v", err)
+	}
+	if err := rt.EnsureTaskReady(context.Background(), cur); err != nil {
+		t.Fatalf("unchanged EnsureTaskReady: %v", err)
+	}
+	if ops := backendCallOpsSince(backend, calls); len(ops) != 0 {
+		t.Fatalf("unchanged spec did not use fast path; backend calls: %v", ops)
+	}
+
+	// Policy change A -> B must invalidate fast path and converge holder to exactly B.
+	current = []sandbox.DenySpec{specB}
+	if err := rt.MaterializeTaskLease(context.Background(), cur); err != nil {
+		t.Fatalf("MaterializeTaskLease after policy change: %v", err)
+	}
+	if ops := backendCallOpsSince(backend, calls); len(ops) == 0 {
+		t.Fatal("policy change A->B skipped backend sync (fast path did not invalidate)")
+	}
+	if !rt.secrets.HolderMatches(holder, specB) || rt.secrets.HolderMatches(holder, specA) {
+		t.Fatalf("secret holder not converged to B: %+v", rt.secrets.Snapshot())
+	}
+	if snap := rt.secrets.Snapshot(); len(snap) != 1 || snap[0].Path != dirB {
+		t.Fatalf("snapshot after A->B=%+v want only %s", snap, dirB)
+	}
+	calls = len(backend.Calls())
+	if err := rt.MaterializeTaskLease(context.Background(), cur); err != nil {
+		t.Fatalf("re-materialize after B: %v", err)
+	}
+	if ops := backendCallOpsSince(backend, calls); len(ops) != 0 {
+		t.Fatalf("converged B re-issued backend calls: %v", ops)
+	}
+
+	// Policy shrink B -> empty must release stale deny instead of fast-pathing.
+	current = nil
+	if err := rt.MaterializeTaskLease(context.Background(), cur); err != nil {
+		t.Fatalf("MaterializeTaskLease after shrink empty: %v", err)
+	}
+	if ops := backendCallOpsSince(backend, calls); len(ops) == 0 {
+		t.Fatal("policy shrink to empty skipped backend revoke (fast path did not invalidate)")
+	}
+	if !rt.secrets.HolderMatches(holder) || len(rt.secrets.Snapshot()) != 0 {
+		t.Fatalf("empty policy did not release secret deny: %+v", rt.secrets.Snapshot())
+	}
+	calls = len(backend.Calls())
+	if err := rt.MaterializeTaskLease(context.Background(), cur); err != nil {
+		t.Fatalf("re-materialize after empty: %v", err)
+	}
+	if ops := backendCallOpsSince(backend, calls); len(ops) != 0 {
+		t.Fatalf("empty converged policy re-issued backend calls: %v", ops)
+	}
+	if err := runner.DestroySandboxTask(task.ID, SandboxDestroyReasonDelete); err != nil {
+		t.Fatalf("destroy: %v", err)
+	}
+}
+
+func TestSandboxLifecycle_TTLDestroyedCompletedTaskFailClosedAndNewTaskRebuild(t *testing.T) {
+	store, dataRoot := newWiringTestStore(t)
+	t.Setenv("PIEQI_HOME", dataRoot)
+	work1, work2 := t.TempDir(), t.TempDir()
+	_, spec := newAutoLeaseSecretDir(t)
+	backend := sandbox.NewFakeACLBackend()
+	opts := autoLeaseWiringOpts(store, dataRoot, backend, autoLeaseTestPolicy(spec))
+	opts.SandboxIdleTTL = time.Hour
+	rt, err := AssembleSandboxRuntime(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	runner := newWiringRunner(store)
+	rt.AttachTaskRunner(runner)
+
+	task := makeAutoLeaseTask(t, store, work1)
+	if _, err := store.Update(task.ID, func(x *model.Task) bool {
+		x.Status = model.TaskRunning
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.EnsureTaskReady(context.Background(), task); err != nil {
+		t.Fatalf("EnsureTaskReady: %v", err)
+	}
+	runner.completeTask(task.ID, "done")
+	if len(rt.leases.Plan().Grants) != 3 {
+		t.Fatalf("completed terminal must retain resources before TTL: %+v", rt.leases.Plan())
+	}
+	if n := runner.ReapIdleSandboxTasks(time.Now().Add(2 * time.Hour)); n != 1 {
+		t.Fatalf("TTL reaped=%d want 1 for completed idle task", n)
+	}
+	if len(rt.leases.Plan().Grants) != 0 || backend.HasPrincipal(sandbox.AttemptPrincipal(task.ID, 1)) {
+		t.Fatalf("completed TTL destroy left resources: plan=%+v entries=%+v", rt.leases.Plan(), backend.Entries())
+	}
+	// 选项 B fail-closed：completed 任务 TTL 销毁后不可 Resume、不可 Attempt+1（源非 failed），只能新建任务。
+	if err := runner.Resume(task.ID, "after ttl completed", ""); !errors.Is(err, errSandboxDestroyed) {
+		t.Fatalf("completed Resume after TTL err=%v want errSandboxDestroyed", err)
+	}
+	if _, err := CreateNextAttempt(context.Background(), store, nil, task.ID, AttemptCreateOptions{}); err == nil {
+		t.Fatal("completed task must not create Attempt+1 (source must be failed)")
+	} else {
+		var ae *AttemptError
+		if !errors.As(err, &ae) || ae.Code != AttemptCodeSourceNotFailed {
+			t.Fatalf("CreateNextAttempt completed err=%v want %s", err, AttemptCodeSourceNotFailed)
+		}
+	}
+	fresh := makeAutoLeaseTask(t, store, work2)
+	if _, err := store.Update(fresh.ID, func(x *model.Task) bool {
+		x.Status = model.TaskRunning
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.EnsureTaskReady(context.Background(), fresh); err != nil {
+		t.Fatalf("fresh sandbox task after TTL destroy: %v", err)
+	}
+	if plan, err := rt.PlanForTask(fresh); err != nil || len(plan.Grants) != 3 {
+		t.Fatalf("fresh rebuild plan=%+v err=%v", plan, err)
+	}
+	if err := runner.DestroySandboxTask(fresh.ID, SandboxDestroyReasonDelete); err != nil {
+		t.Fatalf("destroy fresh: %v", err)
+	}
+}
+
+func TestSandboxLifecycle_RestartOrphanReconcileFailsClosedAndRebuildsFresh(t *testing.T) {
+	store, dataRoot := newWiringTestStore(t)
+	work1, work2 := t.TempDir(), t.TempDir()
+	_, spec := newAutoLeaseSecretDir(t)
+	backend := sandbox.NewFakeACLBackend()
+	opts := autoLeaseWiringOpts(store, dataRoot, backend, autoLeaseTestPolicy(spec))
+	rt1, err := AssembleSandboxRuntime(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner1 := newWiringRunner(store)
+	rt1.AttachTaskRunner(runner1)
+	task := makeAutoLeaseTask(t, store, work1)
+	if _, err := store.Update(task.ID, func(x *model.Task) bool {
+		x.Status = model.TaskRunning
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt1.EnsureTaskReady(context.Background(), task); err != nil {
+		t.Fatal(err)
+	}
+	root := sandbox.TaskPrivateRoot(dataRoot, task.ID, 1)
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt1.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Update(task.ID, func(x *model.Task) bool {
+		x.Status = model.TaskFailed
+		x.Error = "进程被重启打断"
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	backend2 := sandbox.NewFakeACLBackend()
+	opts2 := autoLeaseWiringOpts(store, dataRoot, backend2, autoLeaseTestPolicy(spec))
+	opts2.ActiveAttempts = nil
+	rt2, err := AssembleSandboxRuntime(context.Background(), opts2)
+	if err != nil {
+		t.Fatalf("reassemble: %v", err)
+	}
+	defer rt2.Close()
+	runner2 := newWiringRunner(store)
+	rt2.AttachTaskRunner(runner2)
+	if _, err := rt2.PlanForTask(task); SandboxWiringErrorCode(err) != SandboxWiringCodeLeaseMissing {
+		t.Fatalf("orphan lease still active after restart reconcile: err=%v code=%q", err, SandboxWiringErrorCode(err))
+	}
+	if rt2.attempts.IsActive(sandbox.NewAttemptIdentity(task.EffectiveLogicalTaskID(), task.ID, 1)) {
+		t.Fatal("orphan attempt not retired by restart reconcile")
+	}
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatalf("orphan private root not cleaned on restart reconcile: %v", err)
+	}
+	if err := rt2.EnsureTaskReady(context.Background(), task); SandboxWiringErrorCode(err) != SandboxWiringCodeAttemptActivate {
+		t.Fatalf("orphan EnsureTaskReady err=%v code=%q want %s", err, SandboxWiringErrorCode(err), SandboxWiringCodeAttemptActivate)
+	}
+	fresh := makeAutoLeaseTask(t, store, work2)
+	if _, err := store.Update(fresh.ID, func(x *model.Task) bool {
+		x.Status = model.TaskRunning
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt2.EnsureTaskReady(context.Background(), fresh); err != nil {
+		t.Fatalf("fresh task rebuild after orphan reconcile: %v", err)
+	}
+	if !backend2.HasPrincipal(sandbox.AttemptPrincipal(fresh.ID, 1)) {
+		t.Fatal("fresh task principal missing after rebuild")
+	}
+}
+
+func TestSandboxLifecycle_BackgroundIdleReaperTickDestroys(t *testing.T) {
+	store, dataRoot := newWiringTestStore(t)
+	t.Setenv("PIEQI_HOME", dataRoot)
+	work := t.TempDir()
+	_, spec := newAutoLeaseSecretDir(t)
+	backend := sandbox.NewFakeACLBackend()
+	opts := autoLeaseWiringOpts(store, dataRoot, backend, autoLeaseTestPolicy(spec))
+	opts.SandboxIdleTTL = 30 * time.Millisecond
+	rt, err := AssembleSandboxRuntime(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := newWiringRunner(store)
+	rt.AttachTaskRunner(runner)
+	task := makeAutoLeaseTask(t, store, work)
+	if _, err := store.Update(task.ID, func(x *model.Task) bool {
+		x.Status = model.TaskRunning
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.EnsureTaskReady(context.Background(), task); err != nil {
+		t.Fatalf("EnsureTaskReady: %v", err)
+	}
+	runner.failTask(task.ID, "boom")
+	waitFor(t, 3*time.Second, "background idle reaper destroy", func() bool {
+		return runner.SandboxLifecyclePhase(task.ID) == string(sandboxPhaseDestroyed)
+	})
+	if len(rt.leases.Plan().Grants) != 0 || backend.HasPrincipal(sandbox.AttemptPrincipal(task.ID, 1)) {
+		t.Fatalf("background reaper left resources: plan=%+v entries=%+v", rt.leases.Plan(), backend.Entries())
+	}
+	if err := rt.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := rt.Close(); err != nil {
+		t.Fatalf("Close idempotent: %v", err)
 	}
 }

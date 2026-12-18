@@ -10,9 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"pieqi/internal/agent"
 	"pieqi/internal/auth"
 	"pieqi/internal/core"
 	"pieqi/internal/model"
+	"pieqi/internal/sandbox"
 )
 
 type attemptRespDTO struct {
@@ -245,5 +247,52 @@ func TestAPI_CreateAttempt_RequirementCopiesNodeAndSandboxGate(t *testing.T) {
 		if tk.EffectiveLogicalTaskID() == src.ID && tk.ID != src.ID {
 			t.Fatalf("sandbox gate rejected request must not create attempt: %+v", tk)
 		}
+	}
+}
+
+func TestAPI_CreateAttempt_DestroysPreviousSandboxResources(t *testing.T) {
+	env := newG5G6APITestEnv(t, 5*time.Second)
+	admin := env.hostHeader(t, auth.HostRoleAdmin)
+	// 沙箱任务准入需要 claude print transport（与生产 capability 矩阵一致）。
+	env.srv.runner.SetClaudeTransport(agent.TransportPrint)
+	if _, err := env.srv.settings.Patch(core.SettingsPatch{Agents: &core.AgentSelection{ClaudeTransport: agent.TransportPrint}}); err != nil {
+		t.Fatalf("patch settings transport: %v", err)
+	}
+	work := filepath.Join(env.home, "work-sb")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src, err := env.store.Create(&model.Task{
+		Source: model.SourceHTTP, Agent: "claude", ProjectID: "p-sb",
+		ProjectPath: work, WorktreePath: work, Prompt: "retry sandbox",
+		Status: model.TaskFailed, Attempt: 1, Error: "boom",
+		SandboxMode: model.SandboxModeSandbox,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 旧 Attempt 私有配置根（auth 副本等）在 Attempt+1 接替时销毁。
+	root := sandbox.TaskPrivateRoot(env.home, src.ID, 1)
+	authCopy := filepath.Join(root, "home", "auth-copy")
+	if err := os.MkdirAll(filepath.Dir(authCopy), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(authCopy, []byte("copy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, body := env.do(t, "POST", "/api/tasks/"+src.ID+"/attempts", `{"start":false}`, admin)
+	if code != http.StatusCreated {
+		t.Fatalf("create sandbox attempt status=%d body=%s", code, body)
+	}
+	var resp attemptRespDTO
+	if err := json.Unmarshal([]byte(body), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Task == nil || resp.Task.Attempt != 2 || resp.Task.ID == src.ID ||
+		!resp.Task.SandboxMode.IsSandbox() {
+		t.Fatalf("sandbox Attempt+1 identity/mode wrong: %+v", resp.Task)
+	}
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatalf("Attempt+1 did not destroy previous sandbox private root: %v", err)
 	}
 }

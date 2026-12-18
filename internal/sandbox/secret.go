@@ -521,6 +521,125 @@ type denyRevokePlanItem struct {
 	nextWrite   secretHolderSet
 }
 
+// SyncHolder reconciles holder's explicit secret deny specs to exactly specs:
+// adds missing targets first (AddHolder), then revokes holder from targets/modes no
+// longer desired (revoking backend deny when the last holder leaves). Empty specs
+// releases all of holder's deny targets. Fail-closed; backend prune failure rolls
+// back the backend revocations (newly added targets remain denied).
+func (m *SecretDenyManager) SyncHolder(holder string, specs ...DenySpec) (uint64, error) {
+	if m == nil || m.Backend == nil {
+		return 0, &ACLError{Code: ACLCodeInvalidRequest, Detail: "secret deny manager requires acl backend"}
+	}
+	holder = strings.TrimSpace(holder)
+	if holder == "" {
+		return 0, &ACLError{Code: ACLCodeInvalidRequest, Detail: "secret deny holder required"}
+	}
+	policy := &SecretPolicy{Specs: append([]DenySpec(nil), specs...), ResolveOptions: m.ResolveOptions}
+	resolved, err := policy.ResolveTargets()
+	if err != nil {
+		return 0, err
+	}
+	if len(specs) > 0 {
+		if _, aerr := m.AddHolder(holder, specs...); aerr != nil {
+			return 0, aerr
+		}
+	}
+	type desiredModes struct {
+		read  bool
+		write bool
+	}
+	desired := make(map[string]desiredModes, len(resolved))
+	for _, t := range resolved {
+		key := pathCompareKey(t.Path)
+		w := desired[key]
+		if t.DenyRead {
+			w.read = true
+		}
+		if t.DenyWrite {
+			w.write = true
+		}
+		desired[key] = w
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var plans []denyRevokePlanItem
+	for key, t := range m.targets {
+		w := desired[key]
+		nextRead := holderSetFrom(t.readHolders)
+		nextWrite := holderSetFrom(t.writeHolders)
+		changed := false
+		if _, held := nextRead[holder]; held && !w.read {
+			delete(nextRead, holder)
+			changed = true
+		}
+		if _, held := nextWrite[holder]; held && !w.write {
+			delete(nextWrite, holder)
+			changed = true
+		}
+		if !changed {
+			continue
+		}
+		plans = append(plans, denyRevokePlanItem{
+			key:         key,
+			target:      t,
+			revokeRead:  len(t.readHolders) > 0 && len(nextRead) == 0,
+			revokeWrite: len(t.writeHolders) > 0 && len(nextWrite) == 0,
+			remove:      len(nextRead) == 0 && len(nextWrite) == 0,
+			nextRead:    nextRead,
+			nextWrite:   nextWrite,
+		})
+	}
+	if len(plans) == 0 {
+		return m.revision, nil
+	}
+	sort.Slice(plans, func(i, j int) bool { return plans[i].key < plans[j].key })
+	principal := m.backendPrincipal()
+	type revokedOp struct {
+		path string
+		read bool
+	}
+	var revoked []revokedOp
+	rollback := func() {
+		for i := len(revoked) - 1; i >= 0; i-- {
+			op := revoked[i]
+			if op.read {
+				_ = m.Backend.GrantDenyRead(principal, op.path)
+			} else {
+				_ = m.Backend.GrantDenyWrite(principal, op.path)
+			}
+		}
+	}
+	for _, plan := range plans {
+		if plan.revokeRead {
+			if err := m.Backend.RevokeDenyRead(principal, plan.target.path); err != nil {
+				rollback()
+				return 0, &ACLError{Code: ACLCodeApplyFailed, Op: ACLOpRevokeDeny, Principal: principal, Path: plan.target.path, Detail: "deny-read revoke failed (fail-closed)", Err: err}
+			}
+			revoked = append(revoked, revokedOp{path: plan.target.path, read: true})
+		}
+		if plan.revokeWrite {
+			if err := m.Backend.RevokeDenyWrite(principal, plan.target.path); err != nil {
+				rollback()
+				return 0, &ACLError{Code: ACLCodeApplyFailed, Op: ACLOpRevokeDenyWrite, Principal: principal, Path: plan.target.path, Detail: "deny-write revoke failed (fail-closed)", Err: err}
+			}
+			revoked = append(revoked, revokedOp{path: plan.target.path, read: false})
+		}
+	}
+	m.revision++
+	rev := m.revision
+	for _, plan := range plans {
+		if plan.remove {
+			m.indexRemoveLocked(plan.key, plan.target)
+			delete(m.targets, plan.key)
+			continue
+		}
+		plan.target.readHolders = map[string]struct{}(plan.nextRead)
+		plan.target.writeHolders = map[string]struct{}(plan.nextWrite)
+		plan.target.revision = rev
+	}
+	return rev, nil
+}
+
 // RemoveHolder 释放 holder 的全部显式拒绝；仅当某路径/模式最后一个 holder 释放时撤销 backend deny。
 // 幂等；backend 失败回滚并保持状态不变（fail-closed）。
 func (m *SecretDenyManager) RemoveHolder(holder string) (uint64, error) {
@@ -1092,9 +1211,6 @@ func (m *SecretDenyManager) HolderMatches(holder string, specs ...DenySpec) bool
 	holder = strings.TrimSpace(holder)
 	if holder == "" {
 		return false
-	}
-	if len(specs) == 0 {
-		return true
 	}
 	policy := &SecretPolicy{Specs: append([]DenySpec(nil), specs...), ResolveOptions: m.ResolveOptions}
 	resolved, err := policy.ResolveTargets()

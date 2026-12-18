@@ -79,6 +79,7 @@ type orderRecordingRunner struct {
 	mu           sync.Mutex
 	rec          *cleanupOrderRecorder
 	adapters     map[string]agent.AgentAdapter
+	closing      map[string]chan struct{}
 	onClosed     func(taskID, reason string)
 	cancelN      int
 	closeN       int
@@ -91,6 +92,7 @@ func newOrderRecordingRunner(rec *cleanupOrderRecorder) *orderRecordingRunner {
 	return &orderRecordingRunner{
 		rec:      rec,
 		adapters: make(map[string]agent.AgentAdapter),
+		closing:  make(map[string]chan struct{}),
 	}
 }
 
@@ -148,12 +150,19 @@ func (r *orderRecordingRunner) Close(taskID string) error {
 }
 func (r *orderRecordingRunner) CloseWithReason(taskID, reason string) error {
 	r.mu.Lock()
+	if done, ok := r.closing[taskID]; ok {
+		// 镜像生产 AgentManager：并发 CloseWithReason 等待在途 Close 完成后返回。
+		r.mu.Unlock()
+		<-done
+		return nil
+	}
 	a := r.adapters[taskID]
 	if a == nil {
 		r.mu.Unlock()
 		return nil
 	}
-	delete(r.adapters, taskID)
+	done := make(chan struct{})
+	r.closing[taskID] = done
 	r.closeN++
 	onClosed := r.onClosed
 	entered := r.closeEntered
@@ -172,12 +181,16 @@ func (r *orderRecordingRunner) CloseWithReason(taskID, reason string) error {
 	}
 	closeErr := a.Close(context.Background())
 	r.rec.add("close_done")
+	// 先完成 adapter.Close 再摘表并回调；有并发 Close 等待时在回调/清理后释放。
+	r.mu.Lock()
+	delete(r.adapters, taskID)
+	delete(r.closing, taskID)
+	err := r.closeErr
+	r.mu.Unlock()
 	if onClosed != nil {
 		onClosed(taskID, reason)
 	}
-	r.mu.Lock()
-	err := r.closeErr
-	r.mu.Unlock()
+	close(done)
 	if err != nil {
 		return err
 	}
@@ -573,5 +586,55 @@ func TestSandboxCleanupOrder_PrintCancelWaitsForProcessExit(t *testing.T) {
 	}
 	if n := rec.count("cleanup"); n != 1 {
 		t.Fatalf("cleanup calls=%d want 1 after destroy, events=%v", n, rec.list())
+	}
+}
+
+func TestSandboxCleanupOrder_ConcurrentCloseWaitsBeforeCleanup(t *testing.T) {
+	rec := &cleanupOrderRecorder{}
+	tr, store, mgr := newCleanupOrderRunner(t, rec)
+	task := newCleanupOrderTask(t, store, true, model.TaskCompleted)
+	mgr.registerAdapter(task.ID, rec)
+	mgr.closeEntered = make(chan struct{}, 1)
+	mgr.closeBlock = make(chan struct{})
+
+	// 外部（ACP idle reaper）已摘除/正在关闭会话但 adapter.Close 未返回。
+	externalDone := make(chan struct{})
+	go func() {
+		_ = mgr.CloseWithReason(task.ID, agent.SessionCloseReaper)
+		close(externalDone)
+	}()
+	select {
+	case <-mgr.closeEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("external close did not enter adapter.Close")
+	}
+	// 并发 Destroy 必须等待在途 Close 确认退出完成，不能抢先 cleanup。
+	destroyDone := make(chan error, 1)
+	go func() { destroyDone <- tr.DestroySandboxTask(task.ID, SandboxDestroyReasonDelete) }()
+	time.Sleep(60 * time.Millisecond)
+	if n := rec.count("cleanup"); n != 0 {
+		t.Fatalf("cleanup ran while adapter.Close still in flight: events=%v", rec.list())
+	}
+	close(mgr.closeBlock)
+	select {
+	case <-externalDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("external close did not finish")
+	}
+	select {
+	case err := <-destroyDone:
+		if err != nil {
+			t.Fatalf("DestroySandboxTask: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("DestroySandboxTask did not finish after close")
+	}
+	assertEventOrder(t, rec, "adapter_close_done", "close_done")
+	assertEventOrder(t, rec, "close_done", "cleanup")
+	if n := rec.count("cleanup"); n != 1 {
+		t.Fatalf("cleanup calls=%d want 1, events=%v", n, rec.list())
+	}
+	if ph := tr.SandboxLifecyclePhase(task.ID); ph != string(sandboxPhaseDestroyed) {
+		t.Fatalf("phase=%q want destroyed", ph)
 	}
 }

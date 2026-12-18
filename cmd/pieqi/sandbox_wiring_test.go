@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"pieqi/internal/config"
 	"pieqi/internal/core"
@@ -144,5 +145,58 @@ func TestAssembleSandboxRuntimeForServer_BuildsSecretPolicyFromConfig(t *testing
 	}
 	if _, err := os.Stat(filepath.Join(dataRoot, "sandbox")); !os.IsNotExist(err) {
 		t.Fatalf("policy builder failure still created sandbox dir: %v", err)
+	}
+}
+
+func TestAssembleSandboxRuntimeForServer_LifecycleTimingsFromConfigAndEnv(t *testing.T) {
+	cases := []struct {
+		name       string
+		envVal     string
+		idleCfg    time.Duration
+		wantIdle   time.Duration
+		wantSettle time.Duration
+	}{
+		{"default-settle", "", 7 * time.Minute, 7 * time.Minute, core.DefaultSandboxCancelSettleTimeout},
+		{"env-valid-settle", "250ms", 7 * time.Minute, 7 * time.Minute, 250 * time.Millisecond},
+		{"env-invalid-falls-back", "not-a-duration", 7 * time.Minute, 7 * time.Minute, core.DefaultSandboxCancelSettleTimeout},
+		{"cfg-zero-idle-uses-default", "", 0, core.DefaultSandboxIdleTTL, core.DefaultSandboxCancelSettleTimeout},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store, dataRoot := newCmdWiringStore(t)
+			tmp := t.TempDir()
+			srtWin := writeCmdDoctorExecutable(t, tmp, "srt-win.exe")
+			fsHelper := writeCmdDoctorExecutable(t, tmp, "pieqi-helper.exe")
+			secretDir := filepath.Join(tmp, "secret-vault")
+			if err := os.MkdirAll(secretDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			cfg := cmdWiringConfig(secretDir)
+			cfg.Pieqi.ACP.IdleTimeout = tc.idleCfg
+			env := map[string]string{
+				sandboxEnvUserSID:                     cmdDoctorTestSID,
+				sandboxEnvSrtWinPath:                  srtWin,
+				sandboxEnvFSHelperPath:                fsHelper,
+				sandboxEnvHolderPID:                   "4242",
+				"PIEQI_SANDBOX_CANCEL_SETTLE_TIMEOUT": tc.envVal,
+			}
+			deps := sandboxWiringDeps{
+				Getenv:    mapGetenv(env),
+				ACLRunner: &sandboxFakeACLRunner{},
+				DoctorProbeBuilder: func(_ context.Context, opts core.SandboxWiringOptions) ([]doctor.Probe, error) {
+					return cmdDoctorProbeSpecsHealthy("", nil), nil
+				},
+				Now: time.Now,
+			}
+			rt, err := assembleSandboxRuntimeForServerWithDeps(context.Background(), cfg, dataRoot, zap.NewNop(), store, fsHelper, deps)
+			if err != nil || rt == nil {
+				t.Fatalf("assemble rt=%v err=%v", rt, err)
+			}
+			defer func() { _ = rt.Close() }()
+			idle, settle := rt.SandboxLifecycleTimings()
+			if idle != tc.wantIdle || settle != tc.wantSettle {
+				t.Fatalf("timings=(%s,%s) want (%s,%s)", idle, settle, tc.wantIdle, tc.wantSettle)
+			}
+		})
 	}
 }

@@ -491,9 +491,6 @@ func (m *AgentManager) CloseWithReason(taskID, reason string) error {
 	}
 	m.mu.Lock()
 	sess, ok := m.sessions[taskID]
-	if ok {
-		delete(m.sessions, taskID)
-	}
 	m.mu.Unlock()
 	if !ok {
 		return nil
@@ -511,8 +508,13 @@ func (m *AgentManager) CloseWithReason(taskID, reason string) error {
 				zap.String("task", taskID), zap.String("reason", reason), zap.Error(err))
 		}
 		sess.sem.release()
-		// 通知外部清理会话级资源（wires）；在 closeOnce 内触发，恰好一次
+		// 先结束 adapter.Close 再从登记表摘除并通知外部：并发 CloseWithReason 在 closeOnce
+		// 上等待直到进程退出确认完成；回调内再 Close 同 task 已是 no-op（避免重入死锁），
+		// 销毁路径也不会因「已摘表但 Close 仍在途」跳过退出确认（2.4 F3）。
 		m.mu.Lock()
+		if m.sessions[taskID] == sess {
+			delete(m.sessions, taskID)
+		}
 		fn := m.onSessionClosed
 		m.mu.Unlock()
 		if fn != nil {

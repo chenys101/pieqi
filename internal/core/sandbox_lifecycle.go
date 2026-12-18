@@ -11,6 +11,7 @@ import (
 
 	"pieqi/internal/agent"
 	"pieqi/internal/model"
+	"pieqi/internal/sandbox"
 
 	"go.uber.org/zap"
 )
@@ -120,6 +121,15 @@ func (tr *TaskRunner) SetSandboxHasResources(fn func(*model.Task) bool) {
 		return
 	}
 	tr.sandboxHasResources = fn
+}
+
+// SetSandboxDataRoot configures the sandbox runtime data root used to remove task
+// private config roots on destroy (isolated from host default data root in tests/custom wiring).
+func (tr *TaskRunner) SetSandboxDataRoot(dir string) {
+	if tr == nil {
+		return
+	}
+	tr.sandboxDataRoot = strings.TrimSpace(dir)
 }
 
 func (tr *TaskRunner) sandboxTaskHasResources(task *model.Task) bool {
@@ -428,7 +438,10 @@ func (tr *TaskRunner) destroySandboxTask(task *model.Task, reason string) error 
 	// 1) Close ACP session / confirm process exit. Guard prevents onAgentSessionClosed
 	// from running cleanup before Close returns (preserves 0.1 strict order).
 	tr.beginSandboxPreCleanupClose(task.ID)
-	if tr.agentMgr != nil && tr.agentMgr.Adapter(task.ID) != nil {
+	if tr.agentMgr != nil {
+		// Unconditional CloseWithReason: when another close is in flight (or the
+		// session was already removed from the map), the manager contract must block
+		// until adapter.Close/process exit is confirmed so cleanup never races it.
 		_ = tr.agentMgr.Cancel(context.Background(), task.ID)
 		if err := tr.agentMgr.CloseWithReason(task.ID, closeReason); err != nil && tr.logger != nil {
 			tr.logger.Warn("sandbox task: close agent session for destroy failed",
@@ -464,6 +477,15 @@ func (tr *TaskRunner) destroySandboxTask(task *model.Task, reason string) error 
 
 func (tr *TaskRunner) destroySandboxPrivateRoot(task *model.Task) {
 	if tr == nil || task == nil || !task.IsSandbox() {
+		return
+	}
+	if root := strings.TrimSpace(tr.sandboxDataRoot); root != "" {
+		// Use the assembled runtime data root (not host default) so destroy works even
+		// if the task row is already gone and stays isolated from ~/.pieqi in tests.
+		if err := sandbox.RemoveTaskPrivateRoot(root, task.ID, task.EffectiveAttempt()); err != nil && tr.logger != nil {
+			tr.logger.Warn("sandbox task: remove private config root failed",
+				zap.String("task", task.ID), zap.Error(err))
+		}
 		return
 	}
 	if _, ok := tr.store.Get(task.ID); ok {

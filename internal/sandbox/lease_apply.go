@@ -756,22 +756,29 @@ func (s *LeaseApplyService) applySecretsLocked(secrets map[string][]DenySpec) ([
 	var added []string
 	for _, holder := range holders {
 		specs := secrets[holder]
-		if len(specs) == 0 {
-			continue
-		}
 		holder = strings.TrimSpace(holder)
 		if holder == "" {
 			s.rollbackAddedSecretsLocked(added)
 			return nil, &ACLError{Code: ACLCodeInvalidRequest, Detail: "secret deny holder required"}
 		}
-		existed := s.Secrets.HasHolder(holder)
+		if s.Secrets.HasHolder(holder) {
+			// Policy/spec changes must converge: prune stale targets/modes and add new ones.
+			if !s.Secrets.HolderMatches(holder, specs...) {
+				if _, err := s.Secrets.SyncHolder(holder, specs...); err != nil {
+					s.rollbackAddedSecretsLocked(added)
+					return nil, err
+				}
+			}
+			continue
+		}
+		if len(specs) == 0 {
+			continue
+		}
 		if _, err := s.Secrets.AddHolder(holder, specs...); err != nil {
 			s.rollbackAddedSecretsLocked(added)
 			return nil, err
 		}
-		if !existed {
-			added = append(added, holder)
-		}
+		added = append(added, holder)
 	}
 	return added, nil
 }

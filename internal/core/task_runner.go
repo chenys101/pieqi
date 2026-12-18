@@ -100,6 +100,7 @@ type TaskRunner struct {
 	sandboxIdleTTL             time.Duration
 	sandboxCancelSettleTimeout time.Duration
 	sandboxHasResources        func(*model.Task) bool
+	sandboxDataRoot            string
 
 	// requirements 协作平面回流钩子（Fix→重验→Resolve）；nil = 短路径 / 未接线。
 	requirements *RequirementStore
@@ -930,7 +931,7 @@ func (tr *TaskRunner) ResumeRich(taskID, text, turnModel string, images []agent.
 		return fmt.Errorf("task not found: %s", taskID)
 	}
 	if t.IsSandbox() && tr.SandboxLifecyclePhase(taskID) == string(sandboxPhaseDestroyed) {
-		return fmt.Errorf("%w: task %s sandbox resources were destroyed (idle TTL/explicit); create the next attempt to rebuild", errSandboxDestroyed, taskID)
+		return fmt.Errorf("%w: task %s sandbox resources were destroyed (idle TTL/explicit delete); cannot resume this task — create a new task (completed/cancelled) or the next attempt (failed)", errSandboxDestroyed, taskID)
 	}
 	// per-turn 没指定就回落到会话当前路由 —— 否则会话级切换（model_switch.go 改了
 	// t.Model）对续问这一轮完全没有作用：空串一路传到 ACP 就是"什么都不设"，
@@ -2081,7 +2082,8 @@ func (tr *TaskRunner) onAgentSessionClosed(taskID, reason string) {
 	// 销毁路径在 preCleanupClose 守护内自行按 0.1 顺序清理，onAgentSessionClosed 不抢先做。
 	t, ok := tr.store.Get(taskID)
 	if (ok && t != nil && t.IsSandbox()) || tr.isSandboxLifecycleTask(taskID) {
-		tr.releaseSandboxRepoSessionLock(taskID)
+		// 2.4：非销毁的会话关闭（dead adapter/SessionNotFound 重开、强制关会话等）不释放
+		// 同仓单会话锁：锁只在真正销毁路径（Close 确认退出后）释放，资源仍保留供复用。
 		if !tr.inSandboxPreCleanupClose(taskID) && reason == agent.SessionCloseReaper &&
 			t != nil && isTerminalTaskStatus(t.Status) {
 			// ACP 空闲回收（idle_timeout）与沙箱空闲 TTL 对齐：触发销毁。

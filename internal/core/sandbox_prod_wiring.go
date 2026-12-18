@@ -181,6 +181,7 @@ type SandboxRuntime struct {
 	cancelSettleTO   time.Duration
 	idleReaperMu     sync.Mutex
 	idleReaperStop   chan struct{}
+	idleReaperWG     sync.WaitGroup
 	mu               sync.Mutex
 	closed           bool
 }
@@ -668,6 +669,7 @@ func (rt *SandboxRuntime) AttachTaskRunner(tr *TaskRunner) {
 	tr.SetSandboxRepoSessionRelease(rt.ReleaseTaskRepoSessionLock)
 	tr.ConfigureSandboxLifecycle(rt.idleTTL, rt.cancelSettleTO)
 	tr.SetSandboxHasResources(rt.HasTaskResources)
+	tr.SetSandboxDataRoot(rt.dataRoot)
 	rt.startIdleReaper(tr)
 }
 
@@ -685,6 +687,15 @@ func (rt *SandboxRuntime) AttachRequirementStore(rs *RequirementStore) {
 		return
 	}
 	rs.SetSandboxFSProvider(rt.provider)
+}
+
+// SandboxLifecycleTimings returns the effective idle TTL and cancel settle timeout
+// configured on this runtime (diagnostics/tests).
+func (rt *SandboxRuntime) SandboxLifecycleTimings() (idleTTL, cancelSettleTimeout time.Duration) {
+	if rt == nil {
+		return 0, 0
+	}
+	return rt.idleTTL, rt.cancelSettleTO
 }
 
 // HasTaskResources reports whether the task currently has active lease or secret deny
@@ -724,7 +735,9 @@ func (rt *SandboxRuntime) startIdleReaper(tr *TaskRunner) {
 	if interval < 10*time.Millisecond {
 		interval = 10 * time.Millisecond
 	}
+	rt.idleReaperWG.Add(1)
 	go func() {
+		defer rt.idleReaperWG.Done()
 		t := time.NewTicker(interval)
 		defer t.Stop()
 		for {
@@ -749,6 +762,7 @@ func (rt *SandboxRuntime) stopIdleReaper() {
 	if stop != nil {
 		close(stop)
 	}
+	rt.idleReaperWG.Wait()
 }
 
 // PlanForTask 返回任务当前 Attempt 的活跃 LeasePlan（按任务/Attempt/LogicalTaskID 过滤）。
@@ -1022,15 +1036,21 @@ func (rt *SandboxRuntime) MaterializeTaskLease(ctx context.Context, task *model.
 		specs = append(specs, overlay.DenySpecs()...)
 	}
 	attempt := task.EffectiveAttempt()
+	holder := sandbox.SecretHolder(task.ID, attempt)
 	secretsMap := map[string][]sandbox.DenySpec{}
-	if len(specs) > 0 {
-		secretsMap[sandbox.SecretHolder(task.ID, attempt)] = append([]sandbox.DenySpec(nil), specs...)
+	if len(specs) > 0 || secrets != nil {
+		// Always include the holder (even empty specs) so policy/spec shrink to empty
+		// reconciles and releases stale secret deny targets instead of fast-pathing.
+		secretsMap[holder] = append([]sandbox.DenySpec(nil), specs...)
 	}
 	if existing, perr := rt.PlanForTask(task); perr == nil {
-		holder := sandbox.SecretHolder(task.ID, attempt)
 		fastPath := apply.IsPlanMaterialized(existing)
-		if fastPath && len(secretsMap[holder]) > 0 {
-			fastPath = secrets != nil && secrets.HolderMatches(holder, secretsMap[holder]...)
+		if fastPath {
+			if secrets != nil {
+				fastPath = secrets.HolderMatches(holder, secretsMap[holder]...)
+			} else if len(secretsMap[holder]) > 0 {
+				fastPath = false
+			}
 		}
 		if !fastPath {
 			if _, aerr := apply.ApplyPlanWithSecrets(existing, secretsMap); aerr != nil {
