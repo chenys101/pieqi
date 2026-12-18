@@ -235,3 +235,24 @@ exit=0。
 五、结论
 - 2.1/2.2 的代码骨架、8/5 deny 项、占位不覆盖、共享根 ledger + 不纳入 LeasePlan、布局预检与指纹校验主逻辑方向符合计划，且现有/新增单测均绿；但上述问题 1（布局字段/overlay 根不一致，真实可由 worktree=true 单任务 Attempt+1 触发）与问题 2（安全分支与生产集成路径零单测）不满足本任务验收门与「默认不信」复核要求。
 - 裁决维持 **REJECT**；必须修复问题 1、补齐问题 2 的断言并重跑 `go test ./internal/sandbox/... ./internal/core/...` 相关集合与 `go vet`，提交新 commit 后重新审计；通过前不进入 2.3。真机门（G4/G6 及共享根/ACL 顺序/清理）继续挂账 3.2，不得在台账标 PASS。
+
+## 2026-12-18 任务 2.1+2.2 复审（commit a2df109）
+
+裁决：**PASS**（首审两项必须修复问题均已真实修复并有有效断言；允许进入 2.3。真机门 G4/G6、共享根/ACL 顺序/清理继续挂账 3.2，不得据此在台账把真机项标 PASS）
+
+已复核证据（命令 + 关键原始输出摘录 + 文件:行号）
+
+一、提交范围与红线
+1. 历史：`git log --oneline --decorate --graph -8` → `* 02145d3 (HEAD -> sandbox-mvp/mvp) docs(sandbox): 记录 2.1/2.2 修复提交待复审` / `* a2df109 fix(sandbox): 修复 Attempt+1 Worktree 传播与 overlay 根一致性并补集成测试` / `* 1a7cd6c docs(sandbox): 记录 2.1/2.2 首审 REJECT 与必须修复项` / `* d1f3e29` / `* 673c491`。`git rev-list --parents -n 1 a2df109` → `a2df1098c6a9ec2b6abcbe18882054ec2c63bfec 1a7cd6c88183ffdae6cb044615c75ca055d4e327`（实际父提交为 1a7cd6c；02145d3 是其后的仅台账文档提交，`git show --stat --oneline 02145d3` 仅 `docs/notes/sandbox-mvp-progress.md | 5 +++--`，无代码改动）。`git diff --name-only 673c491 a2df109` 相对首审 commit 仅新增/改动：监督/台账 2 文档 + 本修复的 10 个 Go 文件。
+2. `git show --stat a2df109`：`10 files changed, 641 insertions(+), 8 deletions(-)`；`git show --numstat a2df109` 逐项：`internal/api/tasks_worktree_test.go 72/0`、`internal/core/attempt.go 1/0`、`internal/core/attempt_test.go 48/0`、`internal/core/sandbox_layout.go 20/3`、`internal/core/sandbox_layout_test.go 39/0`、`internal/core/sandbox_overlay_integration_test.go 351/0`、`internal/core/task_runner.go 5/0`、`internal/sandbox/lease_plan.go 5/2`、`internal/sandbox/write_overlay.go 5/3`、`internal/sandbox/write_overlay_test.go 95/0`。
+3. 无配置/服务改动：`git diff --name-only a2df109^ a2df109 -- internal/config config.yaml config.example.yaml cmd services web | wc -c` → `0`。
+4. 无无关文件入库：`git status --porcelain=v1` → 仅 `?? .tmp-g3c-optin-run/`；`git cat-file -e a2df109:.tmp-g3c-optin-run` → `fatal: path '.tmp-g3c-optin-run' exists on disk, but not in 'a2df109'`（rc=128）。`test -e /d/pieqi/data/.mvp-probe` → `absent`。
+5. 无 push：`git branch -vv | grep '^\*'` → `* sandbox-mvp/mvp 02145d3 ...`（无 upstream）；`git rev-parse --abbrev-ref --symbolic-full-name '@{u}'` → `fatal: no upstream configured for branch 'sandbox-mvp/mvp'`（rc=128）；`git branch -r --contains a2df109` 空、rc=0；`git ls-remote --heads origin sandbox-mvp/mvp` 空、rc=0（`origin https://github.com/chenys101/pieqi.git`）。
+6. `git show --check a2df109` → 无输出、CHECK_RC=0。本次复审只读业务代码/测试，未运行 git 写操作，未启停/访问服务，未改 `D:\pieqi` 配置，未杀进程；唯一写入为本监督记录追加。
+
+二、上轮必须修复项逐条核对
+1) 问题 1（Attempt+1 Worktree 字段/use_worktrees=false fail-closed/overlay 根一致性）——**已修复**
+   - `internal/core/attempt.go:286-287`：`WorktreePath: worktreePath` 后新增 `Worktree: src.Worktree`；`worktreePath` 仅在源路径等于 ProjectPath 时保留（`:266-270`），worktree 源路径重置为 `""` 交新 Attempt 重建。检查全部非测试 `model.Task{` 构造点（`bot_flow.go:220`、`plan_materialize.go:96`、`requirement_acceptance_draft.go:102`、`requirement_confirm.go:400`、`requirement_issue.go:512/641`、`requirement_plan_session.go:193`、`requirement_suggest.go:109`、`api/tasks.go:149`）：唯一从既有任务复制/派生的是 `buildNextAttemptTask`；其余均为新建（需求票带 `RequirementID`，由 `sandboxRequiresWorktree` 强制 worktree；bot 路径非沙箱/项目内 cwd），不会丢失既有 `Worktree` 语义。API 新建 `internal/api/tasks.go:138-160` 按 `req.Worktree` 留空路径并落 `Worktree: req.Worktree`。
+   - `Worktree=true` 在 `use_worktrees=false` 不再静默降级：`ensureTaskWorktree` 以 `sandboxRequiresWorktree`（`internal/core/sandbox_layout.go:26-34`，单任务取 `task.Worktree`）计算 `forceWorktree`，`internal/core/task_runner.go:380-390` 在 `!tr.useWorktrees` 时返回 `sandbox_worktree_required`、等于项目根也拒绝；传播后 `task.Worktree=true` 让该门在 Attempt+1 同样生效。
+   - 布局与 overlay 根统一：`sandboxTaskLayout`（`internal/core/sandbox_layout.go:42-83`）将 `WorktreePath!=ProjectPath` 且项目根或 worktree 含 `.git` 的沙箱任务判为 `LayoutWorktree`（`:52-62`），非 git 临时目录保持 `LayoutProjectRoot`（既有非 git 测试不回归）；`OverlayForTask` 的 project_root 分支固定锚定 `ProjectPath`（空时回退 `WorktreePath`，`internal/sandbox/write_overlay.go:241-247`）；两处 `applyOverlay` 启用判据都以 `ProjectPath` 为根（空回退 `WorktreePath`）检查 `.git` 目录（`internal/sandbox/lease_plan.go:198-207`、`internal/core/sandbox_prod_wiring.go:768-777`）；`PlanLeaseForTask` 无 `policy.Layout` 的回退也在 `WorktreePath!=ProjectPath` 时选 worktree 布局（`internal/sandbox/lease_plan.go:188-193`），生产调用始终注入 `sandboxTaskLayout(task,false)`（`sandbox_prod_wiring.go:697-699`）。
+   - 已存在 worktree 目录校验：`internal/core/task_runner.go:391-398` 在 `worktreeDirPresent` 提前返回前，对沙箱任务非项目根路径执行 `sandbox.ValidateWorktreeGitDirPointer`，不再依赖后续物化兜底。
