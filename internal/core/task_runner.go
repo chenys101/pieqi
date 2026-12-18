@@ -82,6 +82,8 @@ type TaskRunner struct {
 	sandboxLeaseMaterialize func(context.Context, *model.Task) error
 	// sandboxCleanup 沙箱任务终态/取消/失败回收钩子（M5-6）；nil = 不改变现状。
 	sandboxCleanup func(*model.Task) error
+	// sandboxRepoSessionRelease 沙箱会话进程退出后释放同仓单会话锁（2.3）。
+	sandboxRepoSessionRelease func(taskID string)
 	// sandboxCleanupMu/sandboxCleaned 守护沙箱终态回收幂等：key = taskID + attempt，
 	// 同一 Attempt 的终态路径与会话关闭回调并发/重复触发时只执行一次有效清理。
 	sandboxCleanupMu sync.Mutex
@@ -2033,10 +2035,14 @@ func (tr *TaskRunner) onAgentSessionClosed(taskID, reason string) {
 	}
 	// 沙箱终态兜底：会话关闭回调与终态路径可能并发/重入；runSandboxTaskCleanup 按
 	// (taskID, attempt) 幂等，保证有效清理恰好一次。非终态（如 waiting_input）不触发。
-	if t, ok := tr.store.Get(taskID); ok && t != nil && t.IsSandbox() && isTerminalTaskStatus(t.Status) &&
-		!tr.inSandboxPreCleanupClose(taskID) {
-		tr.releaseSandboxFS(taskID)
-		tr.runSandboxTaskCleanup(t)
+	if t, ok := tr.store.Get(taskID); ok && t != nil && t.IsSandbox() && isTerminalTaskStatus(t.Status) {
+		// 会话进程已确认退出（CloseWithReason 在 adapter.Close 返回后回调）：
+		// 先释放同仓单会话锁，再允许终态清理的宿主 git 写（如 worktree remove）通过检查。
+		tr.releaseSandboxRepoSessionLock(taskID)
+		if !tr.inSandboxPreCleanupClose(taskID) {
+			tr.releaseSandboxFS(taskID)
+			tr.runSandboxTaskCleanup(t)
+		}
 	}
 	// 非 worktree 任务（WorktreePath==ProjectPath，如生产直接跑原目录）不清理，避免误删原项目目录。
 	if !tr.cleanupWorktrees || tr.wm == nil {

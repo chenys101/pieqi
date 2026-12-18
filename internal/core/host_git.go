@@ -79,6 +79,11 @@ func hostGitGuardArgs(hooksDir string) []string {
 // hostGitCommand 构造带硬化参数（及 merge/checkout 隔离配置）的 git 命令。
 // 调用方必须执行返回的 cleanup（隔离配置临时目录清理）。
 func hostGitCommand(ctx context.Context, dir string, args ...string) (*exec.Cmd, func(), error) {
+	if gitArgsMutateRepo(args) {
+		if err := ensureNoActiveSandboxSessionForHostGit(dir); err != nil {
+			return nil, nil, err
+		}
+	}
 	hooksDir, err := HostGitHooksDir()
 	if err != nil {
 		return nil, nil, err

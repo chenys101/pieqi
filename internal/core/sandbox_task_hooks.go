@@ -42,6 +42,21 @@ func (tr *TaskRunner) runSandboxLeaseMaterialize(ctx context.Context, task *mode
 	return tr.sandboxLeaseMaterialize(ctx, task)
 }
 
+// SetSandboxRepoSessionRelease 注入同仓单会话锁释放钩子（2.3）：会话进程确认退出后调用。
+func (tr *TaskRunner) SetSandboxRepoSessionRelease(fn func(string)) {
+	if tr == nil {
+		return
+	}
+	tr.sandboxRepoSessionRelease = fn
+}
+
+func (tr *TaskRunner) releaseSandboxRepoSessionLock(taskID string) {
+	if tr == nil || tr.sandboxRepoSessionRelease == nil {
+		return
+	}
+	tr.sandboxRepoSessionRelease(taskID)
+}
+
 // SetSandboxTaskCleanup 注入沙箱任务终态/取消/失败回收钩子（M5-6）。
 func (tr *TaskRunner) SetSandboxTaskCleanup(fn func(*model.Task) error) {
 	if tr == nil {
