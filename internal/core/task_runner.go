@@ -1553,10 +1553,11 @@ func (tr *TaskRunner) buildSandboxTaskEnv(task *model.Task) ([]string, error) {
 	dataRoot := config.DefaultDataRoot()
 	attempt := task.EffectiveAttempt()
 	te, err := sandbox.BuildTaskEnv(sandbox.TaskEnvOptions{
-		TaskID:   task.ID,
-		Attempt:  attempt,
-		WorkDir:  task.WorktreePath,
-		DataRoot: dataRoot, // M2-9g：私有根只由宿主按 DataRoot+TaskID+Attempt 派生
+		TaskID:                  task.ID,
+		Attempt:                 attempt,
+		WorkDir:                 task.WorktreePath,
+		DataRoot:                dataRoot, // M2-9g：私有根只由宿主按 DataRoot+TaskID+Attempt 派生
+		CopyHostCodeBuddyConfig: true,     // 1.4：只读拷贝 auth/models/settings 到任务私有目录
 	})
 	if err != nil {
 		return nil, err
@@ -2049,6 +2050,23 @@ func (tr *TaskRunner) CloseAgentSession(taskID string) {
 		return
 	}
 	_ = tr.agentMgr.CloseWithReason(taskID, agent.SessionCloseDelete)
+}
+
+// DestroySandboxTaskPrivateConfig removes a sandbox task's private root (auth
+// copy, private HOME/config) on explicit task destruction. Non-sandbox tasks
+// and missing tasks are no-ops; errors are logged without credential values.
+func (tr *TaskRunner) DestroySandboxTaskPrivateConfig(taskID string) {
+	if tr == nil || tr.store == nil {
+		return
+	}
+	task, ok := tr.store.Get(taskID)
+	if !ok || task == nil || !task.IsSandbox() {
+		return
+	}
+	if err := sandbox.RemoveTaskPrivateRoot(config.DefaultDataRoot(), task.ID, task.EffectiveAttempt()); err != nil && tr.logger != nil {
+		tr.logger.Warn("sandbox task: remove private config root failed",
+			zap.String("task", task.ID), zap.Error(err))
+	}
 }
 
 // ApplyLiveMode 若该任务有活着的 ACP 会话且实现 ModeSetter，立刻 session/set_mode。

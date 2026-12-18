@@ -174,3 +174,18 @@ func TestAuthenticateAfterInit_CursorPreserved(t *testing.T) {
 		t.Fatalf("cursor empty authMethods must not call: %v", conn2.authCalls)
 	}
 }
+
+func TestAuthenticateAfterInit_SandboxSkipsIOA(t *testing.T) {
+	conn := &fakeModelConn{}
+	a := newAuthTestAgent("codebuddy", conn)
+	a.sandbox = true
+	methods := []acp.AuthMethod{
+		{Agent: &acp.AuthMethodAgent{Id: "iOA", Name: "iOA"}},
+	}
+	if err := a.authenticateAfterInit(context.Background(), acp.InitializeResponse{AuthMethods: methods}); err != nil {
+		t.Fatalf("sandbox iOA skip: %v", err)
+	}
+	if len(conn.authCalls) != 0 {
+		t.Fatalf("sandbox must skip iOA authenticate, got calls=%v", conn.authCalls)
+	}
+}

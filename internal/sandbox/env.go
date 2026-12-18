@@ -39,7 +39,7 @@ var sandboxCredentialEnvKeys = []string{
 
 // 运行 Windows 工具链需要的最小系统环境（非秘密、非用户路径）。
 var sandboxSystemEnvKeys = []string{
-	"SystemRoot", "windir", "ComSpec", "PATHEXT", "OS",
+	"SystemRoot", "windir", "COMSPEC", "PATHEXT", "OS",
 	"NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
 }
 
@@ -58,6 +58,10 @@ type TaskEnvOptions struct {
 	PrivateRoot string
 	// HostEnv 宿主环境快照；nil 时取 os.Environ()（测试可注入）。
 	HostEnv []string
+	// CopyHostCodeBuddyConfig 为 true 时把宿主 CodeBuddy 认证文件与
+	// models.json/settings.json 只读拷贝到任务私有目录（值不落日志）。
+	// 核心生产路径传 true；测试可注入临时 HostEnv 避免读取真实用户凭据。
+	CopyHostCodeBuddyConfig bool
 }
 
 // TaskEnv 构造结果（含路径与完整 env 切片）。
@@ -68,6 +72,12 @@ type TaskEnv struct {
 	ClaudeConfigDir    string
 	CodebuddyConfigDir string
 	TmpDir             string
+	AppData            string
+	LocalAppData       string
+	AuthFile           string
+	AuthCopied         bool
+	ModelsCopied       bool
+	SettingsCopied     bool
 	GitConfigGlobal    string
 	GitConfigSystem    string
 	SafeDirectory      string
@@ -266,6 +276,7 @@ func BuildTaskEnv(opts TaskEnvOptions) (*TaskEnv, error) {
 	add("TMP", tmpDir)
 	add("TEMP", tmpDir)
 	add("TMPDIR", tmpDir)
+	add("PIEQI_TASK_ID", taskID)
 
 	// 固定 GIT_CONFIG_GLOBAL/SYSTEM/COUNT；safe.directory 精确到该任务 worktree。
 	add("GIT_CONFIG_GLOBAL", gitGlobal)
@@ -278,6 +289,35 @@ func BuildTaskEnv(opts TaskEnvOptions) (*TaskEnv, error) {
 	add("GIT_COMMITTER_NAME", "pieqi")
 	add("GIT_COMMITTER_EMAIL", "pieqi@localhost")
 
+	authFile := filepath.Join(localAppData, "CodeBuddyExtension", "Data", "Public", "auth", "Tencent-Cloud.coding-copilot.info")
+	authCopied, modelsCopied, settingsCopied := false, false, false
+	if opts.CopyHostCodeBuddyConfig {
+		var err error
+		if authCopied, err = copyHostFileIfExists(hostEnv, []string{"LOCALAPPDATA"},
+			[]string{"CodeBuddyExtension", "Data", "Public", "auth", "Tencent-Cloud.coding-copilot.info"},
+			authFile); err != nil {
+			return nil, fmt.Errorf("sandbox env: copy auth file: %w", err)
+		}
+		hostConfigDir := ""
+		if v, ok := envLookup(hostEnv, "CODEBUDDY_CONFIG_DIR"); ok && strings.TrimSpace(v) != "" {
+			hostConfigDir = strings.TrimSpace(v)
+		} else if v, ok := envLookup(hostEnv, "USERPROFILE"); ok && strings.TrimSpace(v) != "" {
+			hostConfigDir = filepath.Join(strings.TrimSpace(v), ".codebuddy")
+		} else if v, ok := envLookup(hostEnv, "HOME"); ok && strings.TrimSpace(v) != "" {
+			hostConfigDir = filepath.Join(strings.TrimSpace(v), ".codebuddy")
+		}
+		if hostConfigDir != "" {
+			if modelsCopied, err = copyPlainFileIfExists(filepath.Join(hostConfigDir, "models.json"),
+				filepath.Join(codebuddyDir, "models.json")); err != nil {
+				return nil, fmt.Errorf("sandbox env: copy models.json: %w", err)
+			}
+			if settingsCopied, err = copyPlainFileIfExists(filepath.Join(hostConfigDir, "settings.json"),
+				filepath.Join(codebuddyDir, "settings.json")); err != nil {
+				return nil, fmt.Errorf("sandbox env: copy settings.json: %w", err)
+			}
+		}
+	}
+
 	return &TaskEnv{
 		Env:                env,
 		PrivateRoot:        privateRoot,
@@ -285,8 +325,77 @@ func BuildTaskEnv(opts TaskEnvOptions) (*TaskEnv, error) {
 		ClaudeConfigDir:    claudeDir,
 		CodebuddyConfigDir: codebuddyDir,
 		TmpDir:             tmpDir,
+		AppData:            appData,
+		LocalAppData:       localAppData,
+		AuthFile:           authFile,
+		AuthCopied:         authCopied,
+		ModelsCopied:       modelsCopied,
+		SettingsCopied:     settingsCopied,
 		GitConfigGlobal:    gitGlobal,
 		GitConfigSystem:    gitSystem,
 		SafeDirectory:      workDir,
 	}, nil
+}
+
+// copyHostFileIfExists copies <hostBaseDir>/<rel...> to dst if the source exists.
+// Values are never logged; permissions are restricted to the current user (0600).
+func copyHostFileIfExists(hostEnv []string, baseKeys []string, rel []string, dst string) (bool, error) {
+	var base string
+	for _, k := range baseKeys {
+		if v, ok := envLookup(hostEnv, k); ok && strings.TrimSpace(v) != "" {
+			base = strings.TrimSpace(v)
+			break
+		}
+	}
+	if base == "" {
+		return false, nil
+	}
+	src := filepath.Join(append([]string{base}, rel...)...)
+	return copyPlainFileIfExists(src, dst)
+}
+
+func copyPlainFileIfExists(src, dst string) (bool, error) {
+	st, err := os.Stat(src)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if st.IsDir() {
+		return false, nil
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return false, err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return false, err
+	}
+	if err := os.WriteFile(dst, data, 0o600); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// RemoveTaskPrivateRoot deletes the per-task private root (including the copied
+// auth file and private HOME/config). Idempotent: a missing root returns nil.
+func RemoveTaskPrivateRoot(dataRoot, taskID string, attempt int) error {
+	if strings.TrimSpace(dataRoot) == "" || strings.TrimSpace(taskID) == "" {
+		return errors.New("sandbox env: data root and task id are required")
+	}
+	root := TaskPrivateRoot(dataRoot, taskID, attempt)
+	if err := os.RemoveAll(root); err != nil {
+		return fmt.Errorf("sandbox env: remove private root %s: %w", root, err)
+	}
+	return nil
+}
+
+// RemoveAuthCopy deletes only the copied CodeBuddy auth file inside privateRoot.
+func RemoveAuthCopy(privateRoot string) error {
+	auth := filepath.Join(privateRoot, "home", "AppData", "Local", "CodeBuddyExtension", "Data", "Public", "auth", "Tencent-Cloud.coding-copilot.info")
+	if err := os.Remove(auth); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }
