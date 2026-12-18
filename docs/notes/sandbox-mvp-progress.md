@@ -4,7 +4,7 @@
 - 工作分支：`sandbox-mvp/mvp`（自 `sandbox-mvp/cleanup-order-fix` 切出，保留 `9934fcb`）
 - 基线：`9934fcb fix(sandbox): 终态清理前先同步关闭 ACP 会话并保证清理幂等`
 - 监督机制：每任务提交后由独立 `supervisor` subagent（新上下文、只读审计，不写业务代码、不运行 git 写操作）复核证据并给出 PASS/REJECT/BLOCKED；协调者将裁决原文落盘到 `docs/notes/sandbox-mvp-supervision.md` 并更新本台账。
-- 当前进度：Phase 1（1.1–1.4）已完成并审计通过；准备进入 Phase 2
+- 当前进度：Phase 1（1.1–1.4）已完成并审计通过；Phase 2 进行中（2.1+2.2 首审 REJECT，修复中；2.3–2.6 未开始）
 - 最近更新：2026-12-18
 
 ## 任务表
@@ -19,8 +19,8 @@
 | 1.2 客户端身份校验 | PASS | `70ddd11` | supervisor 独立复跑 `go test ./internal/sandbox/pipe -count=3 -timeout 60s` 全绿；9 项 identity 单测 + 2 项 Windows 真机测试 PASS | PASS（2026-12-18） | 使用 Toolhelp32 + 内核创建时间；fail-open 与沙箱进程时间获取已在 1.3 修复 |
 | 1.3 SandboxPipeTransport | PASS | `16c2697` | supervisor 独立复跑 agent/pipe count=3 全绿、vet/gofmt 无输出；真实 srt-win echo 与 Kill 树门控探针通过；清理核验通过 | PASS（2026-12-18，附非阻塞风险） | 修复 identity fail-open 与沙箱进程创建时间；KillTree PID 复用窗口等风险见 supervision |
 | 1.4 私有配置与 env 预置 | PASS | `82f5c93` + `f42c7d6` | supervisor 独立复跑 sandbox/agent/core 定向全绿、vet 无输出；新增 env 单测 3 项、core 销毁与 agent 门控测试、iOA 跳过测试 | PASS（2026-12-18，附真机缺口） | 仅 codebuddy 任务拷贝 auth/models/settings；真实 CodeBuddy 缺 auth/完整预置→initialize/session/new/prompt 留待 3.2 强制门；终态保留 auth 副本至显式删除 |
-| 2.1 写根/deny overlay/占位 | submitted | `673c491` | 与 2.2 合并提交；`go test ./internal/sandbox` 全绿（overlay 8/5 项、占位不覆盖、共享根 ledger 幂等且任务清理不 forget、PlanLeaseForTask 附加 overlay）；core 沙箱相关测试全绿 | pending | 项目根 8 项 / worktree 5 项 deny-write；共享根每仓首次持久 GrantWrite + JSON ledger，不入 LeasePlan；真实 ACL 写越界/工作流/共享根 forget 真机门未跑，留 3.2 |
-| 2.2 布局规则 | submitted | `673c491` | 与 2.1 合并提交；`TestSandboxTaskLayout_*`、`TestBuildSandboxTaskEnv_*`、`TestSandboxAutoLease*` 通过；model.Task/API 增 worktree 字段，需求交付/`worktree=true` 强制有效 gitdir 指针，元任务不误拦 | pending | API worktree=true 端到端真机两布局未跑；3.2 复验 |
+| 2.1 写根/deny overlay/占位 | REJECT（待修复重审） | `673c491` | 与 2.2 合并提交；`go test ./internal/sandbox/... ./internal/core ./internal/api` 相关全绿；supervisor 独立复跑 sandbox 14.424s/pipe 2.631s、core 定向 3.839s、api 0.874s 全绿 | REJECT（2026-12-18，问题 1/2 必须修复） | 项目根 8 项 / worktree 5 项 deny-write；共享根每仓首次持久 GrantWrite + JSON ledger，不入 LeasePlan；待修：Attempt+1 Worktree 传播/overlay 根一致性 + CheckGrant/带 `.git` Materialize 集成/API worktree/EnsureTaskReady 单测；真机门留 3.2 |
+| 2.2 布局规则 | REJECT（待修复重审） | `673c491` | 与 2.1 合并提交；`TestSandboxTaskLayout_*`、`TestBuildSandboxTaskEnv_*`、`TestSandboxAutoLease*` 通过；model.Task/API 增 worktree 字段，需求交付/`worktree=true` 强制有效 gitdir 指针，元任务不误拦 | REJECT（2026-12-18，与 2.1 合并修复） | 待修：Attempt+1 复制 `Worktree`、布局/overlay 根一致、ensureTaskWorktree 已存在目录也校验指针、补 API worktree=true 与核心集成断言；真机两布局端到端留 3.2 |
 | 2.3 同仓单会话锁 | pending | — | — | — | — |
 | 2.4 生命周期与取消 | pending | — | — | — | — |
 | 2.5 ACP 回调沙箱化 | pending | — | — | — | — |
@@ -52,8 +52,10 @@
 - 2026-12-18 1.3 审计 PASS（commit `16c2697`）：SandboxPipeTransport fake 单测 + 真实 srt-win echo/Kill 树探针通过；真实沙箱 GR 连通已由真实探针验证；CodeBuddy ACP initialize 留 3.2。
 - 2026-12-18 1.2 审计 PASS（commit `70ddd11`）：PPID 链/创建时间/PID 复用/拒绝仅 Disconnect/合法子进程接受单测与真机通过。
 - 2026-12-18 1.4 终态 + Phase 1 门禁审计 PASS（commit `f42c7d6`）：仅 codebuddy 拷贝配置；G1/G2 PASS，G3 PARTIAL、G4 PARTIAL/PENDING，允许进入 Phase 2。
+- 2026-12-18 2.1+2.2 首审 REJECT（commit `673c491` + `d1f3e29`）：范围/红线/主路径通过，但存在 Attempt+1 丢失 Worktree 字段与 overlay 根不一致的阻塞缺陷，且 CheckGrant overlay 分支/带 `.git` 的 Materialize 集成/API worktree=true/布局校验关键测试缺失；必须修复并重新提交审计，通过前不进入 2.3。详见 supervision。
 
 ## 待裁决/风险清单
 
 - 3.2 强制真机项：CodeBuddy 缺 auth→Authentication required；完整预置→initialize/session/new/prompt OK（若实测必须 authenticate(iOA) 需回头修正 1.4/ADR）；销毁后 auth 副本消失且日志无凭据。
 - 1.4 非阻塞风险：终态任务保留 auth 副本至显式删除；env.go 注释陈旧；core 新单测未覆盖 USERPROFILE/CODEBUODY_CONFIG_DIR。
+- 2.1+2.2 审计挂账（非阻塞，3.2/后续处理）：WorktreeOverlay `repoRoot` 未使用/空 repoRoot 放行；PlanLeaseForTask 规划阶段创建占位副作用；SharedRootLedger 并发读写无跨实例锁、key 未含 SID、grant 中途失败未持久化；真实 ACL 顺序（persistent grant 不削弱 `.git/objects/info` deny）留 3.2 真机。

@@ -165,3 +165,73 @@ exit=0
 3. iOA 跳过测试名偏强（通用 env_var 规则）；
 4. auth 副本仅在显式 DELETE 任务时删除，终态保留至任务删除；
 5. 真实探针本轮因 gate 环境变量未设 SKIP，依据 1.3 监督记录。
+
+## 2026-12-18 任务 2.1+2.2（commit `673c491`，含台账提交 `d1f3e29`）
+
+裁决：**REJECT**（2.1/2.2 主路径大体落地，但存在可复现的布局字段/overlay 根不一致边界缺陷与关键安全分支零单测；修复并补齐断言后需复验 2.1+2.2，暂不允许进入 2.3）
+
+已复核证据（命令 + 关键原始输出摘录 + 文件:行号）
+
+一、提交范围与红线
+1. `git show --stat 673c491`：12 files changed, 990 insertions(+), 3 deletions(-)；`git diff --name-only 43d8cc4 673c491` 输出与 12 个文件一致：`internal/api/tasks.go`、`internal/core/{sandbox_layout.go,sandbox_layout_test.go,sandbox_prod_wiring.go,task_runner.go}`、`internal/model/task.go`、`internal/sandbox/{lease_plan.go,runtime_os.go,secret.go,shared_roots.go,write_overlay.go,write_overlay_test.go}`。
+2. `git show --name-only d1f3e29` 仅 `docs/notes/sandbox-mvp-progress.md`；`git rev-list --parents -n 1 673c491` → `673c491... 43d8cc4...`（单父提交）；`d1f3e29` 父提交 `673c491`。
+3. 无 push：`git branch -vv | grep "^\*"` → `* sandbox-mvp/mvp d1f3e29 docs(sandbox): 记录 2.1+2.2 提交待审`（无 upstream）；`git branch -r --contains 673c491` 空、`rc=0`；`git ls-remote --heads origin sandbox-mvp/mvp` 空、`rc=0`。
+4. 无配置/服务改动：`git diff 43d8cc4 673c491 -- internal/config config.yaml config.example.yaml cmd/ services/ web/ | wc -c` → `0`。
+5. 无无关文件入库：`git status --porcelain=v1` → 仅 `?? .tmp-g3c-optin-run/`；`git cat-file -e 673c491:.tmp-g3c-optin-run` → `fatal: path '.tmp-g3c-optin-run' exists on disk, but not in '673c491'`（`rc=128`）；本次审计未动业务代码/测试、未运行 git 写操作、未启停/访问 3000/3001、未改 `D:\pieqi` 配置；`test -e /d/pieqi/data/.mvp-probe` → `absent`；审计结束后 `git status --porcelain=v1` 仅新增本监督文档修改（不提交）。
+6. `git show --check 673c491` → `check_rc=0`；`gofmt -l`（12 个改动 Go 文件）无输出、`gofmt_rc=0`。
+
+二、2.1 语义复核
+通过项：
+1. 项目根 overlay 8 项与计划一致：`internal/sandbox/write_overlay.go:65-86`（`.git/config`、`hooks`、`info`、`objects/info`、`modules`、`worktrees`、`config.worktree`、`<repo>/.worktrees`）；`DenySpecs` 仅 `DenyWrite=true`（`:225-231`）。
+2. worktree overlay 5 项与计划一致：`write_overlay.go:91-123`（`wt/.git`、`commonDir/objects/info`、`gitdir/commondir`、`gitdir/gitdir`、`gitdir/config.worktree`），`commondir` 解析 `:100-110`；有效指针解析/结构校验 `:127-184`。
+3. 占位预建不覆盖已有文件：`EnsurePlaceholders` 对已存在路径只校验类型不写入（`write_overlay.go:189-222`）；单测 `TestProjectRootOverlay_*`/`TestWorktreeOverlay_*` 断言已有 `.git/config` 与 `wt/.git` 指针内容不变，`PASS`。
+4. `PlanLeaseForTask` 自动附加 overlay 且只对 git 仓库项目根/worktree 布局应用（`lease_plan.go:182-211`），策略 `Layout` 回调 `sandbox_prod_wiring.go:697-699`；`MaterializeTaskLease` 同步叠加（`sandbox_prod_wiring.go:756-783`）。
+5. `CheckGrant` 对 overlay deny-write 增加例外：祖先授权放行、等于/位于 deny 路径仍拒绝（`secret.go:788-807`，`pathWithin(child, root)` 见 `resolve.go:377-389`）；非 overlay secret deny 仍走 `resolvedIntersectsDenyTarget`（`:809-816`）。
+6. 共享根：`SharedRootsForRepo` 返回 `.git/objects`、`.git/refs/heads/task`（任务分支 `refs/heads/task/<id>` 父目录，见 `internal/core/host_git.go:147-160,194-204`）、`.git/logs/refs/heads/task`（`shared_roots.go:19-30`）；ledger 读写与原子 rename（`:44-86`）；repo 首次每根 `GrantWrite` 后记 ledger、失败可重试（`:91-143`）；真实后端 `GrantWrite` 走 `srt-win acl grant --persistent`（`acl.go:511-518`）。`ensureSharedRoots` 在物化/重放后调用（`sandbox_prod_wiring.go:793-795,807-809`），不进入 `LeasePlan.Grants`（由 `WriteRoots` 决定 grants；单测断言 3 个 grant 不含共享根）；任务清理 `RevokeTask` 只按租约 principal/path 回收（`lease_apply.go:383-455`），共享根 principal `shared-root:<repo>` 不在其中（单测 `TestSharedRootLedger_GrantsOnceAndNotForgottenByTaskCleanup` 验证）。
+7. `runtime_os.go:1-5` 仅 Windows 小写 key 辅助；无平台破坏。
+
+三、2.2 语义复核
+通过项：
+1. model/API：`model/task.go:464` 新增 `Worktree bool`；`api/tasks.go:42-43` 请求字段，`:138-141` 默认 `WorktreePath=ProjectPath`、`worktree=true` 留空交 runner 创建，`:160` 落库；持久化整任务 JSON（`internal/store/sqlite/tasks.go:16,113`），字段可落库。
+2. 布局判定：`sandboxRequiresWorktree`（`sandbox_layout.go:26-34`）= 沙箱 &&（非元需求交付任务 || `task.Worktree`）；`sandboxTaskLayout` 预检允许 pre-worktree 空路径、worktree 存在时要求非项目根且有效 gitdir 指针（`:41-65`）。
+3. 双门调用存在：`EnsureTaskReady` 先跑 `sandboxTaskLayout(task, true)`（`sandbox_prod_wiring.go:886-892`）；`ensureTaskWorktree` 开头强制 worktree/`use_worktrees=false` fail-closed、等于项目根拒绝（`task_runner.go:380-390`），创建/更新后再 `sameLayoutPath` + `ValidateWorktreeGitDirPointer`（`:445-453`）；`sandbox_worktree_required` 错误码贯穿 `LayoutError`。
+4. 元任务判定 `IsMetaRequirementTask`（`requirement_suggest.go:387-389`，覆盖 `[split]`/`[ac]`/`[plan]`）不误拦；非沙箱任务 `IsSandbox()` 为 false 直接跳过布局/物化（`sandbox_prod_wiring.go:717-718,844-845`）。
+5. 单测 `TestSandboxTaskLayout_*`、`TestSandboxAutoLease_*` 通过。
+
+发现的问题/必须修复：
+
+1) **（阻塞）`worktree=true` 单任务在 Attempt+1 丢失 Worktree 字段，并与 overlay 根选择冲突**
+   - `internal/core/attempt.go:267-272`：当源任务 `WorktreePath != ProjectPath` 时新 Attempt 将 `WorktreePath` 置空；`:277-304` 构造 `model.Task` 时未复制 `Worktree: src.Worktree`。
+   - 结果 A：`use_worktrees=true` 时 runner 仍为单任务新建 worktree（新 `WorktreePath` 与 `ProjectPath` 不同），但 `sandboxTaskLayout` 因 `task.Worktree==false` 返回 `LayoutProjectRoot`（`sandbox_layout.go:45-65`）；`MaterializeTaskLease` 以 `ProjectPath/.git` 判断启用 overlay（`sandbox_prod_wiring.go:768-777`、`lease_plan.go:195-205`），而 `OverlayForTask` 在 `LayoutProjectRoot` 下优先取 `task.WorktreePath` 作为 overlay 根（`write_overlay.go:241-245`）→ 对 `wt/.git`（文件）生成 `wt/.git/config` 等占位，`EnsurePlaceholders` 对 `wt/.git` 下路径 stat/MkdirAll 失败（`write_overlay.go:191-212`），任务 fail-closed 但合法重试路径被破坏；更严重的是若该路径下恰好存在同名占位，deny overlay 会落到错误目录而非仓库 `.git`。
+   - 结果 B：`use_worktrees=false` 时新 Attempt 回落 `WorktreePath=ProjectPath`（`task_runner.go:408-415`），`worktree=true` 要求被静默降级为项目根布局（相对请求 fail-open）。
+   - 必须：在 `buildNextAttemptTask` 传播 `Worktree`（并检查其它 Task 复制/派生点）；同时统一 `OverlayForTask` 与 `applyOverlay` 的根来源：`LayoutProjectRoot` 必须使用 `ProjectPath`（或在 `sandboxTaskLayout` 将 `WorktreePath` 与 `ProjectPath` 不同的沙箱任务判为 worktree/拒绝），避免 overlay 与实际写根/检测目录不一致；补 Attempt+1 与 `WorktreePath != ProjectPath` 单测。
+
+2) **（阻塞）关键安全分支与生产接入路径零单测**
+   - `secret.go:788-807` 新增的 overlay `CheckGrant` 放行分支无任何测试：`grep -rn "overlayDenyReason\|sandbox_overlay_deny" internal/sandbox/*_test.go internal/core/*_test.go internal/api/*_test.go` 仅命中 `write_overlay_test.go:218`（检查 DenySpecs 的 Reason 字段），未覆盖 CheckGrant 的「祖先授权允许 / 等值或子路径授权拒绝 / 非 overlay deny 祖先仍拒绝」。
+   - 现有 `internal/core/sandbox_auto_lease_test.go`（如 `:50-53`、`:542-546`、`:600-604`）及 wiring 系列测试使用无 `.git` 的 `t.TempDir()`，`grep -rn "\.git" internal/core/sandbox_auto_lease_test.go internal/core/sandbox_prod_wiring_test.go ...` 无命中；因此 `MaterializeTaskLease` 的 overlay 物化、占位、共享根 ledger/核销在 `SandboxRuntime` 集成层完全未被单测执行。
+   - 2.2 的 API `worktree=true` 落库（`api/tasks.go:138-160`）无测试；`EnsureTaskReady` 布局预检、`ensureTaskWorktree` 有效/非法 gitdir 指针与「WorktreePath 已存在目录」分支无测试（新测试仅覆盖 `sandboxTaskLayout` 直调与 `use_worktrees=false` 拒绝，`sandbox_layout_test.go:83-85`）。
+   - 必须补：CheckGrant overlay 三分支（含真实 SecretDenyManager 引用计数/撤销路径）；带 `.git` 仓库的 `MaterializeTaskLease` 单测（8/5 deny specs 落地、占位创建且既有文件不覆盖、共享根不在 `PlanForTask`/`AttemptRegistry` claims、`CleanupTask` 后共享根 principal/claim 不被 forget）；API create `worktree=true` 断言 `WorktreePath==""` 且 `Worktree=true`；`EnsureTaskReady`/`ensureTaskWorktree` 的拒绝与通过路径断言；Attempt+1 传播 `Worktree` 断言。
+
+3) 非阻塞风险/缺口（修复项一并处理或明确挂账）
+   - `ensureTaskWorktree` 对已存在 WorktreePath 目录提前 `return task,nil`（`task_runner.go:391-394`），跳过 `ValidateWorktreeGitDirPointer`（`:445-453`）；当前依赖后续 `MaterializeTaskLease` 的 `sandboxTaskLayout(task,false)` 兜底，建议在提前返回前也校验，避免依赖调用顺序/单测遗漏。
+   - `WorktreeOverlay(worktreePath, repoRoot)` 的 `repoRoot` 参数未使用（`write_overlay.go:91`），包含性校验只在独立 `ValidateWorktreeGitDirPointer` 中；`PlanLeaseForTask` 未传 `policy.Layout` 的 fallback 路径（`lease_plan.go:188-190`）可能绕过 gitdir 归属校验；`ValidateWorktreeGitDirPointer` 在 `repoRoot==""` 时直接放行（`write_overlay.go:170-172`），依赖调用方非空 ProjectPath。
+   - `PlanLeaseForTask` 在规划阶段调用 `EnsurePlaceholders` 产生宿主机目录/文件副作用（`lease_plan.go:206-210`），且发生在 `ResolveTargets` 校验之前；校验失败会遗留占位。
+   - `SharedRootLedger` 每次 Materialize 重新 `OpenSharedRootLedger` 读写同路径 `.tmp`（`shared_roots.go:69-85`），并发任务同仓物化时无跨实例锁/文件锁，存在 `.tmp` 竞争与重复 grant（fail-closed 但可能间歇失败）；ledger key 仅 repo 不含 sandbox SID，SID 变更后旧 ledger 会跳过重新授权；grant 中途失败时未持久化前面已成功项（内存记录不回写）。
+   - 真实 OS ACL 顺序未验证：`MaterializeTaskLease` 先 `ApplyPlanWithSecrets`（deny 盖章）再 `ensureSharedRoots` 对 `.git/objects` 等执行 persistent `acl grant`（`sandbox_prod_wiring.go:789-809`），必须由 3.2 真机门确认父目录 persistent grant 不会覆盖/削弱 `.git/objects/info` 的 deny ACE，并确认越界写/`.git` 保护/共享根 git 工作流与 `acl forget` 行为。
+   - 真机验收缺口（按冻结计划允许留 3.2）：项目根/worktree 两布局真实 ACL 写越界拒、git 工作流、共享根首次持久 grant 与清理不 forget、需求交付任务无 worktree 端到端拒、API worktree=true 两布局端到端；本任务现仅为单测与代码复核，G4/G6 真机项仍未关闭。
+
+四、测试独立复跑（未设置 GOTMPDIR；在 `/d/code/go/pieqi-v5` 内）
+1. `go test ./internal/sandbox/... -count=1`：
+```
+ok  	pieqi/internal/sandbox	14.424s
+ok  	pieqi/internal/sandbox/pipe	2.631s
+```
+exit=0。
+2. 新单测 verbose：`go test ./internal/sandbox -run "TestProjectRootOverlay|TestWorktreeOverlay|TestSharedRootLedger|TestPlanLeaseForTask_AppliesProjectOverlay" -count=1 -v` → 4 项全部 PASS（`ok pieqi/internal/sandbox 0.562s`，exit=0）。
+3. `go test ./internal/core -run "TestSandboxTaskLayout|TestSandboxAutoLease" -count=1 -v` → 8 项（含子测试）全部 PASS（`ok pieqi/internal/core 3.839s`，exit=0）。
+4. `go test ./internal/api -run "TestAPI_CreateTask|TestCreateTask" -count=1 -v` → 全部 PASS（`ok pieqi/internal/api 0.874s`，exit=0）。
+5. `go vet ./internal/sandbox/... ./internal/core/... ./internal/api/... ./internal/model/...` 无输出；`gofmt -l` 改动文件无输出。
+
+五、结论
+- 2.1/2.2 的代码骨架、8/5 deny 项、占位不覆盖、共享根 ledger + 不纳入 LeasePlan、布局预检与指纹校验主逻辑方向符合计划，且现有/新增单测均绿；但上述问题 1（布局字段/overlay 根不一致，真实可由 worktree=true 单任务 Attempt+1 触发）与问题 2（安全分支与生产集成路径零单测）不满足本任务验收门与「默认不信」复核要求。
+- 裁决维持 **REJECT**；必须修复问题 1、补齐问题 2 的断言并重跑 `go test ./internal/sandbox/... ./internal/core/...` 相关集合与 `go vet`，提交新 commit 后重新审计；通过前不进入 2.3。真机门（G4/G6 及共享根/ACL 顺序/清理）继续挂账 3.2，不得在台账标 PASS。
