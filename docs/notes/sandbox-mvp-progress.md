@@ -12,7 +12,7 @@
 |---|---|---|---|---|---|
 | 0.1 清理顺序 bug + 单测 | PASS | `9934fcb` | 已有提交：10 项 `TestSandboxCleanupOrder*` 全绿；全量回归 EXIT 0 | 前置已完成（本轮未重审） | 父提交保留 |
 | 0.2 Transport 接口 + LocalStdioTransport 零行为迁移 | PASS | `a3fddc3` | `go test ./internal/agent/... -count=1` 全绿；supervisor 独立复跑 exit=0，详见 supervision 文档 | PASS（2026-12-18） | 新增 `internal/agent/transport`；`acp.go` 迁移 spawn/pipes；改写 `TestClose_GracefulStdinEOF` 使用 transport；非阻塞风险见 supervision |
-| 0.3 ACPAgent.Close 限界化 | pending | — | — | — | — |
+| 0.3 ACPAgent.Close 限界化 | submitted | `1fd23b3` | `go test ./internal/agent/... -count=1` 全绿；新增 `TestClose_BoundedWhenWriteBlocked`（3.02s）、`TestClose_ConcurrentIdempotent`、`TestStart_InitFailureReleasesTransport` | pending | -race 因本机无 gcc/cgo 无法运行（`CGO_ENABLED=1 go test -race` 报 cgo: C compiler gcc not found）；以并发单测 + `go vet` 替代，待有编译器环境补跑 |
 | 0.4 注入 seam（Attempt/Factory） | pending | — | — | — | — |
 | 1.1 Named Pipe server | pending | — | — | — | — |
 | 1.2 客户端身份校验 | pending | — | — | — | — |
