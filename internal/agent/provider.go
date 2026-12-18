@@ -400,7 +400,7 @@ func AvailableAgents(rt AgentRuntimeConfig) []AgentInfo {
 // cfg.AgentType 由 acpConfigFor 保证非空，这里不再猜测具体厂商。
 func openACPSession(ctx context.Context, cfg config.ACPConfig, p OpenParams) (AgentSession, error) {
 	adapter := NewACPAgent(cfg, acpLogger(), p.TransportFactory)
-	sid, err := adapter.NewSession(ctx, SessionConfig{Cwd: p.Cwd, ResumeFrom: p.ResumeFrom, TaskID: p.TaskID, Model: p.Model, Sandbox: p.Sandbox, SandboxEnv: p.SandboxEnv, Attempt: p.Attempt})
+	sid, err := adapter.NewSession(ctx, SessionConfig{Cwd: p.Cwd, ResumeFrom: p.ResumeFrom, TaskID: p.TaskID, Model: p.Model, Sandbox: p.Sandbox, SandboxEnv: p.SandboxEnv, SandboxFS: p.SandboxFS, Attempt: p.Attempt})
 	if err != nil {
 		return nil, err
 	}

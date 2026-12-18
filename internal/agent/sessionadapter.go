@@ -88,7 +88,7 @@ func (a *sessionBackedAdapter) NewSession(ctx context.Context, cfg SessionConfig
 	}
 	a.mu.Unlock()
 
-	sess, err := a.open(ctx, OpenParams{Agent: a.name, Cwd: cfg.Cwd, ResumeFrom: cfg.ResumeFrom, TaskID: cfg.TaskID, Model: cfg.Model, Sandbox: cfg.Sandbox, SandboxEnv: cfg.SandboxEnv, TransportFactory: a.transportFactory, Attempt: cfg.Attempt})
+	sess, err := a.open(ctx, OpenParams{Agent: a.name, Cwd: cfg.Cwd, ResumeFrom: cfg.ResumeFrom, TaskID: cfg.TaskID, Model: cfg.Model, Sandbox: cfg.Sandbox, SandboxEnv: cfg.SandboxEnv, SandboxFS: cfg.SandboxFS, TransportFactory: a.transportFactory, Attempt: cfg.Attempt})
 	if err != nil {
 		return "", err
 	}

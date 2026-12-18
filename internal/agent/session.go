@@ -157,6 +157,8 @@ type OpenParams struct {
 	// Sandbox / SandboxEnv 透传给 SessionConfig（M2-2 沙箱 env 隔离）。
 	Sandbox    bool
 	SandboxEnv []string
+	// SandboxFS 透传给 SessionConfig.SandboxFS（2.5：默认多 agent 链路全链透传）。
+	SandboxFS SandboxFileSystem
 	// TransportFactory 可选：ACP 传输工厂（沙箱注入 SandboxPipeTransport）。
 	TransportFactory transport.Factory
 	// Attempt 透传给 SessionConfig.Attempt（执行身份 Attempt 分量）。
