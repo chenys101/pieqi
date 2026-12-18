@@ -100,6 +100,7 @@ type TaskRunner struct {
 	sandboxIdleTTL             time.Duration
 	sandboxCancelSettleTimeout time.Duration
 	sandboxHasResources        func(*model.Task) bool
+	sandboxAttemptRetired      func(*model.Task) bool
 	sandboxDataRoot            string
 
 	// requirements 协作平面回流钩子（Fix→重验→Resolve）；nil = 短路径 / 未接线。
@@ -930,8 +931,11 @@ func (tr *TaskRunner) ResumeRich(taskID, text, turnModel string, images []agent.
 	if !ok {
 		return fmt.Errorf("task not found: %s", taskID)
 	}
-	if t.IsSandbox() && tr.SandboxLifecyclePhase(taskID) == string(sandboxPhaseDestroyed) {
-		return fmt.Errorf("%w: task %s sandbox resources were destroyed (idle TTL/explicit delete); cannot resume this task — create a new task (completed/cancelled) or the next attempt (failed)", errSandboxDestroyed, taskID)
+	if t.IsSandbox() && (tr.SandboxLifecyclePhase(taskID) == string(sandboxPhaseDestroyed) ||
+		(tr.sandboxAttemptRetired != nil && tr.sandboxAttemptRetired(t))) {
+		// 同步前置判定：同进程 TTL/显式销毁（lifecycle destroyed）或重启孤儿对账/Attempt+1
+		// 已退休当前 Attempt（lifecycle map 重启为空）都在入队前 fail-closed，避免 API 202 后静默失败。
+		return fmt.Errorf("%w: task %s sandbox attempt is destroyed or retired (idle TTL, restart orphan reconcile, explicit delete, or superseded attempt); cannot resume this task — create a new task (completed/cancelled) or the next attempt (failed)", errSandboxDestroyed, taskID)
 	}
 	// per-turn 没指定就回落到会话当前路由 —— 否则会话级切换（model_switch.go 改了
 	// t.Model）对续问这一轮完全没有作用：空串一路传到 ACP 就是"什么都不设"，

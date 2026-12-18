@@ -669,6 +669,7 @@ func (rt *SandboxRuntime) AttachTaskRunner(tr *TaskRunner) {
 	tr.SetSandboxRepoSessionRelease(rt.ReleaseTaskRepoSessionLock)
 	tr.ConfigureSandboxLifecycle(rt.idleTTL, rt.cancelSettleTO)
 	tr.SetSandboxHasResources(rt.HasTaskResources)
+	tr.SetSandboxAttemptRetired(rt.IsTaskAttemptRetired)
 	tr.SetSandboxDataRoot(rt.dataRoot)
 	rt.startIdleReaper(tr)
 }
@@ -696,6 +697,16 @@ func (rt *SandboxRuntime) SandboxLifecycleTimings() (idleTTL, cancelSettleTimeou
 		return 0, 0
 	}
 	return rt.idleTTL, rt.cancelSettleTO
+}
+
+// IsTaskAttemptRetired reports whether task's current attempt identity is retired
+// (idle TTL/delete/env destroy, superseded Attempt+1, or restart orphan reconcile).
+func (rt *SandboxRuntime) IsTaskAttemptRetired(task *model.Task) bool {
+	if rt == nil || task == nil || !task.IsSandbox() || rt.attempts == nil {
+		return false
+	}
+	id := sandbox.NewAttemptIdentity(task.EffectiveLogicalTaskID(), task.ID, task.EffectiveAttempt())
+	return rt.attempts.IsRetired(id)
 }
 
 // HasTaskResources reports whether the task currently has active lease or secret deny

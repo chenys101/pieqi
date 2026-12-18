@@ -80,6 +80,8 @@ func TestSecretDenyManager_SyncHolderAndHolderMatches(t *testing.T) {
 	if _, err := mgr.SyncHolder(holder, specA); err != nil {
 		t.Fatalf("resync A: %v", err)
 	}
+	entriesBefore := append([]ACLEntry(nil), backend.Entries()...)
+	snapBefore := mgr.Snapshot()
 	backend.SetFailure(func(op, principal, path string) error {
 		if op == ACLOpRevokeDenyWrite {
 			return errors.New("revoke deny-write failed")
@@ -93,6 +95,55 @@ func TestSecretDenyManager_SyncHolderAndHolderMatches(t *testing.T) {
 	if !mgr.HolderMatches(holder, specA) {
 		t.Fatalf("failed sync changed holder state: %+v entries=%+v", mgr.Snapshot(), backend.Entries())
 	}
+	if !sameACLEntries(entriesBefore, backend.Entries()) {
+		t.Fatalf("failed sync did not roll back backend entries: before=%+v after=%+v", entriesBefore, backend.Entries())
+	}
+	if len(snapBefore) != len(mgr.Snapshot()) || snapBefore[0].Path != mgr.Snapshot()[0].Path || snapBefore[0].DenyRead != mgr.Snapshot()[0].DenyRead || snapBefore[0].DenyWrite != mgr.Snapshot()[0].DenyWrite {
+		t.Fatalf("failed sync changed snapshot: before=%+v after=%+v", snapBefore, mgr.Snapshot())
+	}
+
+	// 多 holder 共享同一 target：一个 holder 清空不得撤销其他 holder 仍持有的 backend deny。
+	holder2 := "task:t-sync:2"
+	if _, err := mgr.SyncHolder(holder2, specA); err != nil {
+		t.Fatalf("second holder sync A: %v", err)
+	}
+	if _, err := mgr.SyncHolder(holder); err != nil {
+		t.Fatalf("first holder sync empty with second sharing: %v", err)
+	}
+	if mgr.HolderMatches(holder, specA) || !mgr.HolderMatches(holder2, specA) {
+		t.Fatalf("multi-holder convergence wrong: %+v", mgr.Snapshot())
+	}
+	if !sameACLEntries(entriesBefore, backend.Entries()) {
+		t.Fatalf("shared target backend deny dropped while second holder active: before=%+v after=%+v", entriesBefore, backend.Entries())
+	}
+	if _, err := mgr.SyncHolder(holder2); err != nil {
+		t.Fatalf("second holder sync empty: %v", err)
+	}
+	if len(mgr.Snapshot()) != 0 || len(backend.Entries()) != 0 {
+		t.Fatalf("last holder release left state: snap=%+v entries=%+v", mgr.Snapshot(), backend.Entries())
+	}
+}
+
+func sameACLEntries(a, b []ACLEntry) bool {
+	// FakeACLBackend.Entries 按历史 order 遍历，撤销后重授同一 ACE 可能重复列出同一
+	// 逻辑键；这里按 Key 去重比较实际生效 ACE 集合。
+	set := func(in []ACLEntry) map[string]ACLEntry {
+		m := make(map[string]ACLEntry, len(in))
+		for _, e := range in {
+			m[e.Key()] = e
+		}
+		return m
+	}
+	ma, mb := set(a), set(b)
+	if len(ma) != len(mb) {
+		return false
+	}
+	for k, ea := range ma {
+		if eb, ok := mb[k]; !ok || ea != eb {
+			return false
+		}
+	}
+	return true
 }
 
 func TestLeaseApplyService_IsPlanMaterializedAndSecretSpecSync(t *testing.T) {

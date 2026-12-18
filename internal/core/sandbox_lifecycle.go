@@ -123,6 +123,15 @@ func (tr *TaskRunner) SetSandboxHasResources(fn func(*model.Task) bool) {
 	tr.sandboxHasResources = fn
 }
 
+// SetSandboxAttemptRetired injects a synchronous probe for retired/non-reusable
+// sandbox attempt identities (used by ResumeRich fail-closed precheck across restart).
+func (tr *TaskRunner) SetSandboxAttemptRetired(fn func(*model.Task) bool) {
+	if tr == nil {
+		return
+	}
+	tr.sandboxAttemptRetired = fn
+}
+
 // SetSandboxDataRoot configures the sandbox runtime data root used to remove task
 // private config roots on destroy (isolated from host default data root in tests/custom wiring).
 func (tr *TaskRunner) SetSandboxDataRoot(dir string) {
@@ -288,7 +297,9 @@ func (tr *TaskRunner) cancelSandboxTask(task *model.Task) error {
 	})
 	if updated == nil {
 		tr.sandboxLifecycleMu.Lock()
-		st.phase = prevPhase
+		if st.phase != sandboxPhaseDestroyed {
+			st.phase = prevPhase
+		}
 		tr.sandboxLifecycleMu.Unlock()
 		return fmt.Errorf("task not cancellable: %s", task.ID)
 	}
@@ -328,8 +339,10 @@ func (tr *TaskRunner) cancelSandboxTask(task *model.Task) error {
 	}
 
 	tr.sandboxLifecycleMu.Lock()
-	st.phase = sandboxPhaseIdle
-	st.last = time.Now()
+	if st.phase != sandboxPhaseDestroyed {
+		st.phase = sandboxPhaseIdle
+		st.last = time.Now()
+	}
 	tr.sandboxLifecycleMu.Unlock()
 	return nil
 }

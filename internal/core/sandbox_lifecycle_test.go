@@ -560,7 +560,7 @@ func TestSandboxLifecycle_CancelTimeoutKeepsLockAndResources(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer rt.Close()
-	fake := newFakeAgentRunner(fakeScript{}, false)
+	fake := newFakeAgentRunner(fakeScript{deltaText: "ok"}, false)
 	runner := newLifecycleACPRunner(t, store, rt, fake)
 	runner.ConfigureSandboxLifecycle(time.Minute, 100*time.Millisecond)
 
@@ -577,6 +577,15 @@ func TestSandboxLifecycle_CancelTimeoutKeepsLockAndResources(t *testing.T) {
 	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder == nil || holder.TaskID != task.ID {
 		t.Fatalf("precondition lock missing: holder=%+v err=%v", holder, err)
 	}
+	// 注册真实 fake adapter：超时强制 CloseWithReason 必须真正触发 onAgentSessionClosed，
+	// 旧实现会在该回调释放同仓锁，本断言用于捕获该回归。
+	if _, _, err := fake.Open(context.Background(), task.ID, task.ProjectID,
+		agent.SessionConfig{TaskID: task.ID, Cwd: repo, Sandbox: true}); err != nil {
+		t.Fatalf("register fake adapter: %v", err)
+	}
+	if fake.Adapter(task.ID) == nil {
+		t.Fatal("fake adapter not registered")
+	}
 	if !runner.beginSandboxTurn(task) {
 		t.Fatal("beginSandboxTurn rejected fresh task")
 	}
@@ -588,7 +597,10 @@ func TestSandboxLifecycle_CancelTimeoutKeepsLockAndResources(t *testing.T) {
 	if elapsed < 80*time.Millisecond {
 		t.Fatalf("cancel timeout wait too short: %s", elapsed)
 	}
-	// 取消 settle 超时强制关会话/打断当前轮，但必须保留沙箱资源与同仓锁（idle 可复用）。
+	// 取消 settle 超时强制关会话/打断当前轮（触发 onClosed），但必须保留沙箱资源与同仓锁。
+	if fake.closeCount() != 1 || fake.Adapter(task.ID) != nil {
+		t.Fatalf("force close not observed: closeCount=%d adapter=%v", fake.closeCount(), fake.Adapter(task.ID))
+	}
 	if ph := runner.SandboxLifecyclePhase(task.ID); ph != string(sandboxPhaseIdle) {
 		t.Fatalf("phase=%q want idle after timeout", ph)
 	}
@@ -600,6 +612,26 @@ func TestSandboxLifecycle_CancelTimeoutKeepsLockAndResources(t *testing.T) {
 	}
 	if _, err := runGit(context.Background(), repo, "branch", "after-cancel-timeout"); sandbox.RepoSessionErrorCode(err) != sandbox.RepoSessionCodeHostGitBlocked {
 		t.Fatalf("host git write not blocked after cancel timeout: err=%v", err)
+	}
+	// 强制关闭后 Resume（重开新会话）仍必须持有同仓锁且不重新 Grant/Deny。
+	calls := len(backend.Calls())
+	if err := runner.Resume(task.ID, "resume after timeout close", ""); err != nil {
+		t.Fatalf("Resume after cancel-timeout close: %v", err)
+	}
+	waitFor(t, 2*time.Second, "reopen after timeout close completed idle", func() bool {
+		cur, ok := store.Get(task.ID)
+		return ok && cur != nil && cur.Status == model.TaskCompleted &&
+			fake.openCount() >= 2 && fake.Adapter(task.ID) != nil &&
+			runner.SandboxLifecyclePhase(task.ID) == string(sandboxPhaseIdle)
+	})
+	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder == nil || holder.TaskID != task.ID {
+		t.Fatalf("reopen after cancel-timeout close dropped repo lock: holder=%+v err=%v", holder, err)
+	}
+	if _, err := runGit(context.Background(), repo, "branch", "after-cancel-reopen"); sandbox.RepoSessionErrorCode(err) != sandbox.RepoSessionCodeHostGitBlocked {
+		t.Fatalf("host git write not blocked after cancel-timeout reopen: err=%v", err)
+	}
+	if ops := backendCallOpsSince(backend, calls); len(ops) != 0 {
+		t.Fatalf("reopen after cancel-timeout close re-issued backend calls: %v", ops)
 	}
 	if err := runner.DestroySandboxTask(task.ID, SandboxDestroyReasonDelete); err != nil {
 		t.Fatalf("destroy: %v", err)
@@ -850,6 +882,7 @@ func TestSandboxLifecycle_TTLDestroyedCompletedTaskFailClosedAndNewTaskRebuild(t
 func TestSandboxLifecycle_RestartOrphanReconcileFailsClosedAndRebuildsFresh(t *testing.T) {
 	store, dataRoot := newWiringTestStore(t)
 	work1, work2 := t.TempDir(), t.TempDir()
+	workCompleted, workCancelled := t.TempDir(), t.TempDir()
 	_, spec := newAutoLeaseSecretDir(t)
 	backend := sandbox.NewFakeACLBackend()
 	opts := autoLeaseWiringOpts(store, dataRoot, backend, autoLeaseTestPolicy(spec))
@@ -872,6 +905,25 @@ func TestSandboxLifecycle_RestartOrphanReconcileFailsClosedAndRebuildsFresh(t *t
 	root := sandbox.TaskPrivateRoot(dataRoot, task.ID, 1)
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		t.Fatal(err)
+	}
+	mkRunning := func(work string) *model.Task {
+		tk := makeAutoLeaseTask(t, store, work)
+		if _, err := store.Update(tk.ID, func(x *model.Task) bool {
+			x.Status = model.TaskRunning
+			return true
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt1.EnsureTaskReady(context.Background(), tk); err != nil {
+			t.Fatalf("EnsureTaskReady extra: %v", err)
+		}
+		return tk
+	}
+	taskCompleted := mkRunning(workCompleted)
+	runner1.completeTask(taskCompleted.ID, "done")
+	taskCancelled := mkRunning(workCancelled)
+	if err := runner1.Cancel(taskCancelled.ID); err != nil {
+		t.Fatalf("Cancel extra: %v", err)
 	}
 	if err := rt1.Close(); err != nil {
 		t.Fatal(err)
@@ -901,6 +953,11 @@ func TestSandboxLifecycle_RestartOrphanReconcileFailsClosedAndRebuildsFresh(t *t
 	}
 	if _, err := os.Stat(root); !os.IsNotExist(err) {
 		t.Fatalf("orphan private root not cleaned on restart reconcile: %v", err)
+	}
+	for _, tk := range []*model.Task{task, taskCompleted, taskCancelled} {
+		if err := runner2.Resume(tk.ID, "resume after restart orphan", ""); !errors.Is(err, errSandboxDestroyed) {
+			t.Fatalf("restart orphan Resume(%s) err=%v want errSandboxDestroyed (sync fail-closed)", tk.ID, err)
+		}
 	}
 	if err := rt2.EnsureTaskReady(context.Background(), task); SandboxWiringErrorCode(err) != SandboxWiringCodeAttemptActivate {
 		t.Fatalf("orphan EnsureTaskReady err=%v code=%q want %s", err, SandboxWiringErrorCode(err), SandboxWiringCodeAttemptActivate)

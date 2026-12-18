@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -15,6 +16,8 @@ import (
 	"pieqi/internal/core"
 	"pieqi/internal/model"
 	"pieqi/internal/sandbox"
+
+	"github.com/chenys101/pieqi/sandboxd/doctor"
 )
 
 type attemptRespDTO struct {
@@ -250,6 +253,23 @@ func TestAPI_CreateAttempt_RequirementCopiesNodeAndSandboxGate(t *testing.T) {
 	}
 }
 
+func apiWiringHealthyProbes() []doctor.Probe {
+	specs := doctor.StandardProbeSpecs()
+	out := make([]doctor.Probe, 0, len(specs))
+	for _, spec := range specs {
+		s := spec
+		out = append(out, doctor.NewFuncProbe(s, func(context.Context) doctor.Outcome {
+			return doctor.Outcome{
+				Status:       doctor.StatusPass,
+				Evidence:     "fake pass",
+				DenialSource: s.DenialSource,
+				Samples:      []doctor.SampleSummary{{Name: s.Name, Expected: "ok", Observed: "ok", Count: 1, OK: true}},
+			}
+		}))
+	}
+	return out
+}
+
 func TestAPI_CreateAttempt_DestroysPreviousSandboxResources(t *testing.T) {
 	env := newG5G6APITestEnv(t, 5*time.Second)
 	admin := env.hostHeader(t, auth.HostRoleAdmin)
@@ -258,10 +278,35 @@ func TestAPI_CreateAttempt_DestroysPreviousSandboxResources(t *testing.T) {
 	if _, err := env.srv.settings.Patch(core.SettingsPatch{Agents: &core.AgentSelection{ClaudeTransport: agent.TransportPrint}}); err != nil {
 		t.Fatalf("patch settings transport: %v", err)
 	}
+	dataRoot := filepath.Join(env.home, "sandbox-data")
+	if err := os.MkdirAll(dataRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	work := filepath.Join(env.home, "work-sb")
 	if err := os.MkdirAll(work, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	backend := sandbox.NewFakeACLBackend()
+	rt, err := core.AssembleSandboxRuntime(context.Background(), core.SandboxWiringOptions{
+		Enabled:          true,
+		DataRoot:         dataRoot,
+		LeaseRepo:        env.store.SandboxLeaseRepo(),
+		ACLBackend:       backend,
+		DoctorProbes:     apiWiringHealthyProbes(),
+		SecretDenyPolicy: func(*model.Task) ([]sandbox.DenySpec, error) { return nil, nil },
+		ProviderFactory: func(ctx context.Context, r *core.SandboxRuntime) (*core.SandboxFSProvider, error) {
+			return core.NewSandboxFSProvider(ctx, core.SandboxFSProviderConfig{
+				HelperExe: os.Args[0],
+				PlanFor:   r.PlanForTask,
+			}), nil
+		},
+	})
+	if err != nil || rt == nil {
+		t.Fatalf("assemble sandbox runtime rt=%v err=%v", rt, err)
+	}
+	defer func() { _ = rt.Close() }()
+	rt.AttachTaskRunner(env.srv.runner)
+
 	src, err := env.store.Create(&model.Task{
 		Source: model.SourceHTTP, Agent: "claude", ProjectID: "p-sb",
 		ProjectPath: work, WorktreePath: work, Prompt: "retry sandbox",
@@ -271,8 +316,20 @@ func TestAPI_CreateAttempt_DestroysPreviousSandboxResources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := rt.EnsureTaskReady(context.Background(), src); err != nil {
+		t.Fatalf("EnsureTaskReady source: %v", err)
+	}
+	if plan, err := rt.PlanForTask(src); err != nil || len(plan.Grants) != 3 {
+		t.Fatalf("source sandbox lease plan=%+v err=%v", plan, err)
+	}
+	if !backend.HasPrincipal(sandbox.AttemptPrincipal(src.ID, 1)) {
+		t.Fatal("source sandbox principal missing before Attempt+1")
+	}
+	if holder, err := sandbox.RepoSessionActive(dataRoot, work); err != nil || holder == nil || holder.TaskID != src.ID {
+		t.Fatalf("source sandbox repo lock missing: holder=%+v err=%v", holder, err)
+	}
 	// 旧 Attempt 私有配置根（auth 副本等）在 Attempt+1 接替时销毁。
-	root := sandbox.TaskPrivateRoot(env.home, src.ID, 1)
+	root := sandbox.TaskPrivateRoot(dataRoot, src.ID, 1)
 	authCopy := filepath.Join(root, "home", "auth-copy")
 	if err := os.MkdirAll(filepath.Dir(authCopy), 0o700); err != nil {
 		t.Fatal(err)
@@ -291,6 +348,16 @@ func TestAPI_CreateAttempt_DestroysPreviousSandboxResources(t *testing.T) {
 	if resp.Task == nil || resp.Task.Attempt != 2 || resp.Task.ID == src.ID ||
 		!resp.Task.SandboxMode.IsSandbox() {
 		t.Fatalf("sandbox Attempt+1 identity/mode wrong: %+v", resp.Task)
+	}
+	// Attempt+1 接替必须销毁旧沙箱资源：lease/ACL principal/同仓锁/私有根。
+	if _, err := rt.PlanForTask(src); core.SandboxWiringErrorCode(err) != core.SandboxWiringCodeLeaseMissing {
+		t.Fatalf("old sandbox lease not revoked: err=%v code=%q", err, core.SandboxWiringErrorCode(err))
+	}
+	if backend.HasPrincipal(sandbox.AttemptPrincipal(src.ID, 1)) {
+		t.Fatal("Attempt+1 did not reclaim old sandbox principal")
+	}
+	if holder, err := sandbox.RepoSessionActive(dataRoot, work); err != nil || holder != nil {
+		t.Fatalf("Attempt+1 did not release old sandbox repo lock: holder=%+v err=%v", holder, err)
 	}
 	if _, err := os.Stat(root); !os.IsNotExist(err) {
 		t.Fatalf("Attempt+1 did not destroy previous sandbox private root: %v", err)

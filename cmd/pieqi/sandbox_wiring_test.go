@@ -158,6 +158,7 @@ func TestAssembleSandboxRuntimeForServer_LifecycleTimingsFromConfigAndEnv(t *tes
 	}{
 		{"default-settle", "", 7 * time.Minute, 7 * time.Minute, core.DefaultSandboxCancelSettleTimeout},
 		{"env-valid-settle", "250ms", 7 * time.Minute, 7 * time.Minute, 250 * time.Millisecond},
+		{"env-zero-falls-back", "0s", 7 * time.Minute, 7 * time.Minute, core.DefaultSandboxCancelSettleTimeout},
 		{"env-invalid-falls-back", "not-a-duration", 7 * time.Minute, 7 * time.Minute, core.DefaultSandboxCancelSettleTimeout},
 		{"cfg-zero-idle-uses-default", "", 0, core.DefaultSandboxIdleTTL, core.DefaultSandboxCancelSettleTimeout},
 	}

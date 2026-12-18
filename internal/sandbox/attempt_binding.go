@@ -199,6 +199,22 @@ func (r *AttemptRegistry) RetireByTask(taskID string, attempt int) {
 	}
 }
 
+// IsRetired reports whether id has been retired (old/superseded/reconciled orphan
+// Attempt; retired identities can never be re-activated or reused).
+func (r *AttemptRegistry) IsRetired(id AttemptIdentity) bool {
+	if r == nil {
+		return false
+	}
+	id = id.Normalize()
+	if !id.Valid() {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.retired[id.key()]
+	return ok
+}
+
 // CheckActive 校验身份必须恰好是同一 LogicalTaskID 的当前活跃 Attempt；旧/伪造/未知身份拒绝。
 func (r *AttemptRegistry) CheckActive(id AttemptIdentity) error {
 	if r == nil {
