@@ -16,7 +16,7 @@
 | 0.4 注入 seam（Attempt/Factory） | PASS | `ccc0f76` | supervisor 独立复跑 agent/core/sandbox 全绿、vet 无输出；新增 transport_seam_test 6 项 | PASS（2026-12-18） | 前置小修 `a4cf147`；非阻塞风险见 supervision |
 | 1.1 Named Pipe server（Win32） | PASS | `71a7886` + `a4fb3cc` | supervisor 独立复跑 `go test ./internal/sandbox/pipe -count=3 -v` 全绿；vet 无输出 | PASS（2026-12-18，附缺口：真实沙箱令牌 GR 连通待 1.3/3.2） | 实际 DACL 中 GR 归一为 FR（只读）；Close 并发竞态、跨平台 stub 等非阻塞风险见 supervision |
 | 1.2 客户端身份校验 | submitted | `70ddd11` | `go test ./internal/sandbox/pipe -count=3 -timeout 60s` 全绿；新增 identity 单测 9 项（后代/非后代/PID 复用/早于 broker/缺时间/环/深度/无效输入/新鲜快照）与 Windows 真机 2 项（attacker 拒绝+holder 存活、合法子进程接受） | pending | 使用 Toolhelp32 + GetProcessTimes 内核创建时间（等价 CIM Win32_Process.CreationDate）；拒绝仅 Disconnect 不杀进程 |
-| 1.3 SandboxPipeTransport | submitted | `16c2697` | `go test ./internal/agent ./internal/sandbox/pipe -count=1` 全绿；`go vet` 无输出；新增 transport fake 单测 12 项（启动参数/写前校验/失败清理/Close 打断阻塞读写/Kill 幂等/已退出跳过 Kill/Wait 缓存/CloseWrite/行界）+ 门控真实 srt-win 探针 2 项（echo 往返、Kill 树确认）已通过；scratch 已清理、srt-win status persistent/profile=none | pending | 修复 identity RootCreationTimes fail-open；NtQuerySystemInformation 获取沙箱进程创建时间（OpenProcess 对沙箱进程拒绝）；真实探针临时文件已删除 |
+| 1.3 SandboxPipeTransport | PASS | `16c2697` | supervisor 独立复跑 agent/pipe count=3 全绿、vet/gofmt 无输出；真实 srt-win echo 与 Kill 树门控探针通过；清理核验通过 | PASS（2026-12-18，附非阻塞风险） | 修复 identity fail-open 与沙箱进程创建时间；KillTree PID 复用窗口等风险见 supervision |
 | 1.4 私有配置与 env 预置 | pending | — | — | — | — |
 | 2.1 写根/deny overlay/占位 | pending | — | — | — | — |
 | 2.2 布局规则 | pending | — | — | — | — |
@@ -48,6 +48,7 @@
 - 2026-12-18 0.3 审计 PASS（commit `1fd23b3`）：CloseSession 3s 有界、阻塞 Write 测试 3.02s、init 失败释放 transport；-race 因本机无 gcc 无法运行，已核实列为遗留验证项。
 - 2026-12-18 0.4 + Phase 0 G0 审计 PASS（commit `ccc0f76`）：seam/Attempt/Factory 链路完整；沙箱失败不回退；独立复跑 agent/core/sandbox 全绿。
 - 2026-12-18 1.1 审计 PASS（commit `71a7886` + `a4fb3cc`）：outbound 连通/超时取消/复用/抢占拒绝/实际 DACL 实测通过；真实沙箱 GR 客户端连通列为 1.3/3.2 强制复验项。
+- 2026-12-18 1.3 审计 PASS（commit `16c2697`）：SandboxPipeTransport fake 单测 + 真实 srt-win echo/Kill 树探针通过；真实沙箱 GR 连通已由真实探针验证；CodeBuddy ACP initialize 留 3.2。
 
 ## 待裁决/风险清单
 

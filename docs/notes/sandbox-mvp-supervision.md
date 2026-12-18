@@ -103,3 +103,23 @@ exit=0
 4. 抢占拒绝测试对错误类别仅 log；ActualPipeDACL 断言偏宽；WriteContext 真机取消未覆盖阻塞写；
 5. PIPE_REJECT_REMOTE_CLIENTS/未授权 SID 仅间接覆盖；
 6. BuildSDDL 未拒绝沙箱 SID 等于当前用户/BA/宽泛主体，建议配置层防御。
+
+## 2026-12-18 任务 1.3（commit `16c2697`）
+
+裁决：PASS（附非阻塞风险；满足 1.3 交付与 transport 相关真机门 G1/G2/部分 G3，真实 CodeBuddy ACP initialize 归 3.2）
+
+已复核证据（命令 + 关键原始输出摘录 + 文件:行号）
+1. 范围：`git show --stat 16c2697` 11 个文件全部在 pipe/agent 测试范围；3565dec 仅台账；无 push/配置/服务改动；`.tmp-g3c-optin-run/` 未入库。
+2. 清理：`ls /d/pieqi/data/.mvp-probe` 不存在；无 pipe-helper/srt-win 残留进程；`srt-win status` persistent/profile=none。
+3. 独立复跑（未加 GOTMPDIR）：`go test ./internal/agent ./internal/sandbox/pipe -count=3 -timeout 60s` → agent 33.957s / pipe 4.218s 全绿；`go vet` 无输出；`gofmt -l` 无输出；定向 11 项 transport/identity 单测与 `TestClose_NonHalfCloserSkipsGracefulWait` PASS。
+4. 语义：`transport.go:56-114` buildExecArgs 满足冻结命令并采用分 token 传参规避 shell /c 的 MSVC 转义问题；写前校验链（Start 等 WaitForClient→verified、Write 检查 verified、Server.WriteContext connected+ioMu）；Close/CloseWrite/Kill/Wait 与 Start 失败清理在 `transport.go:278-368`；killtree `killtree_windows.go:18-125` 创建时间比对防 PID 复用；`identity_windows.go:84-162` NtQuerySystemInformation 布局偏移核对正确（x64），优先 NtQuery 解决沙箱进程 OpenProcess 拒绝问题；`identity.go:115-119` fail-open 修复与单测 PASS。
+5. 真实探针：实现者记录 `PIEQI_MVP_REAL_PIPE=1` 下 echo 往返与 Kill 树探针 PASS（0.77s、无 helper 残留），结合门控测试代码与 fake 单测，满足 G1/G2/部分 G3；CodeBuddy ACP initialize 归 3.2。
+
+发现的问题/风险（非阻塞）：
+1. killProcessTree 只接收 PID 未传 root 期望创建时间，极端 PID 复用窗口/root 先退出时可能误杀或无法回收孤儿；
+2. Kill 在 KillTree 失败后仍无条件 Wait，可能阻塞而非有界返回；
+3. Server.WriteContext 在 ioMu 内无锁读 s.closed 与 Close 写构成数据竞争（无 use-after-close）；
+4. TestClose_NonHalfCloserSkipsGracefulWait 预置 markDone，未真正测时长路径；
+5. 路径含 shell 元字符（&/^/%）且无空格时边缘风险；
+6. systemProcessInformation 为 64 位布局假设（目标 x64 可接受）；
+7. Start select 同时就绪时可能先选 client 未再检查退出（概率极低）。
