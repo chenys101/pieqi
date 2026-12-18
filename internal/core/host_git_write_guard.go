@@ -50,11 +50,18 @@ func branchArgsReadOnly(rest []string) bool {
 		return true
 	}
 	read := false
+	listMode := false
 	for i := 0; i < len(rest); {
 		a := rest[i]
 		switch {
-		case a == "-l" || a == "--list" || a == "--show-current" || a == "-a" || a == "--all" ||
-			a == "-r" || a == "--remotes" || a == "-v" || a == "-vv" || a == "--verbose":
+		case a == "-l" || a == "--list":
+			read = true
+			listMode = true
+			i++
+		case a == "--show-current" || a == "-a" || a == "--all" || a == "-r" || a == "--remotes" ||
+			a == "-v" || a == "-vv" || a == "--verbose" || a == "--no-color" || a == "--color" ||
+			a == "--column" || a == "--no-column" || a == "--abbrev" || a == "--no-abbrev" ||
+			a == "--omit-empty" || a == "-i" || a == "--ignore-case":
 			read = true
 			i++
 		case a == "--contains" || a == "--no-contains" || a == "--merged" || a == "--no-merged" ||
@@ -62,18 +69,19 @@ func branchArgsReadOnly(rest []string) bool {
 			read = true
 			i++
 			if i < len(rest) && !strings.HasPrefix(rest[i], "-") {
-				i++
+				i++ // option value (commit/format), not a branch pattern
 			}
 		case strings.HasPrefix(a, "--contains=") || strings.HasPrefix(a, "--no-contains=") ||
 			strings.HasPrefix(a, "--merged=") || strings.HasPrefix(a, "--no-merged=") ||
 			strings.HasPrefix(a, "--points-at=") || strings.HasPrefix(a, "--sort=") ||
-			strings.HasPrefix(a, "--format=") || a == "--no-color" || a == "--color" ||
-			a == "--column" || a == "--no-column" || a == "--abbrev" || a == "--no-abbrev" ||
-			a == "--omit-empty" || a == "-i" || a == "--ignore-case":
+			strings.HasPrefix(a, "--format="):
 			read = true
 			i++
 		default:
-			if read && !strings.HasPrefix(a, "-") {
+			// Positional args are patterns only in explicit --list mode; any
+			// other positional (e.g. `git branch -v newbranch`) may create/update
+			// a branch and must be treated as a write.
+			if listMode && !strings.HasPrefix(a, "-") {
 				i++
 				continue
 			}
