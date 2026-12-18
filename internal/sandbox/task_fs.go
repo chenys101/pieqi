@@ -34,6 +34,9 @@ type TaskFilesystemOptions struct {
 	SecretDenies SecretDenyChecker
 	// Attempts 可选：M4-2 Attempt 身份/根归属注册表；设置后旧/伪造 Attempt 与跨 Attempt 根拒绝。
 	Attempts *AttemptRegistry
+	// ReadRoots 可选：ACP ReadTextFile 允许读取的任务私有根（如沙箱任务私有 HOME/config）；
+	// LeasePlan 路径根始终可读。
+	ReadRoots []string
 }
 
 // TaskFilesystem 绑定某一任务 Attempt 的 Filesystem Service 写入口。
@@ -48,6 +51,7 @@ type TaskFilesystem struct {
 	forbidden     *ForbiddenSet
 	secretDenies  SecretDenyChecker
 	attempts      *AttemptRegistry
+	readRoots     []string
 }
 
 // NewTaskFilesystem 构造 TaskFilesystem（不执行 I/O；具体操作逐次校验，缺服务 fail-closed）。
@@ -67,6 +71,7 @@ func NewTaskFilesystem(opts TaskFilesystemOptions) *TaskFilesystem {
 		forbidden:     opts.Forbidden,
 		secretDenies:  opts.SecretDenies,
 		attempts:      opts.Attempts,
+		readRoots:     append([]string(nil), opts.ReadRoots...),
 	}
 }
 

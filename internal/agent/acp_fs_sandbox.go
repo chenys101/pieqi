@@ -16,6 +16,8 @@ import (
 // SandboxFileSystem 沙箱任务宿主代写服务（同句柄校验与写入由注入实现保证）。
 type SandboxFileSystem interface {
 	WriteTextFile(ctx context.Context, path string, content []byte) (canonicalPath string, err error)
+	// ReadTextFile performs CheckRead (scope/Attempt/SecretDeny) + no-follow same-handle read.
+	ReadTextFile(ctx context.Context, path string) (canonicalPath string, content []byte, err error)
 }
 
 // SetSandboxFileSystem 替换会话的沙箱文件服务（测试注入 / 运行时替换）。

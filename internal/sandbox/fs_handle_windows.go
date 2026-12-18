@@ -3,6 +3,7 @@
 package sandbox
 
 import (
+	"bytes"
 	"fmt"
 	"unsafe"
 
@@ -194,6 +195,31 @@ func (h *fsHandle) platformWrite(data []byte) error {
 		remaining = remaining[written:]
 	}
 	return windows.FlushFileBuffers(h.h)
+}
+
+func (h *fsHandle) platformReadAll() ([]byte, error) {
+	if h == nil || h.closed || h.h == 0 || h.h == windows.InvalidHandle {
+		return nil, fmt.Errorf("sandbox: handle is closed")
+	}
+	var out bytes.Buffer
+	buf := make([]byte, 64*1024)
+	for {
+		var n uint32
+		err := windows.ReadFile(h.h, buf, &n, nil)
+		if n > 0 {
+			out.Write(buf[:n])
+		}
+		if err != nil {
+			if err == windows.ERROR_HANDLE_EOF || err == windows.ERROR_BROKEN_PIPE {
+				break
+			}
+			return nil, err
+		}
+		if n == 0 {
+			break
+		}
+	}
+	return out.Bytes(), nil
 }
 
 func (h *fsHandle) platformDelete() error {

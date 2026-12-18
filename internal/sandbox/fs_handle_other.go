@@ -29,6 +29,8 @@ func (h *fsHandle) platformIsDir() (bool, error) { return false, errFsUnsupporte
 
 func (h *fsHandle) platformWrite([]byte) error { return errFsUnsupported }
 
+func (h *fsHandle) platformReadAll() ([]byte, error) { return nil, errFsUnsupported }
+
 func (h *fsHandle) platformDelete() error { return errFsUnsupported }
 
 func (h *fsHandle) platformRename(*fsHandle, string, bool) error { return errFsUnsupported }

@@ -82,6 +82,13 @@ func (a sandboxFileSystemAdapter) WriteTextFile(ctx context.Context, path string
 	return a.fs.WriteFile(ctx, path, content)
 }
 
+func (a sandboxFileSystemAdapter) ReadTextFile(ctx context.Context, path string) (string, []byte, error) {
+	if a.fs == nil {
+		return "", nil, errors.New("sandbox filesystem service is not configured")
+	}
+	return a.fs.ReadFile(ctx, path)
+}
+
 func sandboxTaskFilesystem(provider sandboxFSProvider, task *model.Task) *sandbox.TaskFilesystem {
 	if task == nil || !task.IsSandbox() || provider == nil {
 		return nil
@@ -192,6 +199,8 @@ type SandboxFSProviderConfig struct {
 	SecretDenies sandbox.SecretDenyChecker
 	// Attempts 可选：M4-2 Attempt 身份/根归属注册表；透传到 TaskFilesystem。
 	Attempts *sandbox.AttemptRegistry
+	// ReadRoots 可选：ACP ReadTextFile 允许读取的任务私有根（如沙箱私有 HOME/config）。
+	ReadRoots func(task *model.Task) []string
 }
 
 type sandboxTaskProviderKey struct {
@@ -335,6 +344,9 @@ func (p *SandboxFSProvider) TaskFilesystemFor(task *model.Task) (*sandbox.TaskFi
 	}
 	if p.cfg.SecretDenies != nil {
 		fsOpts.SecretDenies = p.cfg.SecretDenies
+	}
+	if p.cfg.ReadRoots != nil {
+		fsOpts.ReadRoots = append([]string(nil), p.cfg.ReadRoots(task)...)
 	}
 	fs, err := sandbox.StartFsHelperTaskFilesystem(p.ctx, sandbox.FsHelperTaskFilesystemOptions{
 		TaskFilesystemOptions: fsOpts,

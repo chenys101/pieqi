@@ -2400,14 +2400,38 @@ func (a *ACPAgent) RequestPermission(ctx context.Context, params acp.RequestPerm
 // 每个 Edit 都必然命中 "The provided `old_string` does not appear in the file"。
 // 归一化只影响 agent 看到的文本，磁盘行尾由 WriteTextFile 按原风格还原。
 func (a *ACPAgent) ReadTextFile(ctx context.Context, params acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
-	_ = ctx
-	path, err := a.resolveSessionPath(params.Path)
-	if err != nil {
-		return acp.ReadTextFileResponse{}, toACPFileError(err)
-	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return acp.ReadTextFileResponse{}, toACPFileError(fmt.Errorf("read %s: %w", path, err))
+	var path string
+	var b []byte
+	if a.sandbox {
+		// M2-9 / 2.5：沙箱任务宿主代读必须经 SandboxFS（CheckRead→SecretDeny→同句柄读）；
+		// 缺服务时 fail-closed，绝不回退到宿主裸 os.ReadFile。
+		if a.sandboxFS == nil {
+			return acp.ReadTextFileResponse{}, toACPFileError(errors.New(
+				"sandbox mode requires filesystem service for read_text_file"))
+		}
+		resolved, err := a.fsPathGuard().ResolvePath(a.workDir, a.fsExtraRoots(), params.Path)
+		if err != nil {
+			return acp.ReadTextFileResponse{}, toACPFileError(err)
+		}
+		canonical, data, err := a.sandboxFS.ReadTextFile(ctx, resolved)
+		if err != nil {
+			return acp.ReadTextFileResponse{}, toACPFileError(fmt.Errorf("sandbox read %s: %w", resolved, err))
+		}
+		path = strings.TrimSpace(canonical)
+		if path == "" {
+			path = resolved
+		}
+		b = data
+	} else {
+		var err error
+		path, err = a.resolveSessionPath(params.Path)
+		if err != nil {
+			return acp.ReadTextFileResponse{}, toACPFileError(err)
+		}
+		b, err = os.ReadFile(path)
+		if err != nil {
+			return acp.ReadTextFileResponse{}, toACPFileError(fmt.Errorf("read %s: %w", path, err))
+		}
 	}
 	content := normalizeLineEndings(string(b))
 	if params.Line != nil || params.Limit != nil {

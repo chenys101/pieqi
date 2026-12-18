@@ -592,6 +592,12 @@ func (rt *SandboxRuntime) buildDefaultProvider() (*SandboxFSProvider, error) {
 			}
 			return sandbox.NewWorktreeForbiddenSet(task.WorktreePath)
 		},
+		ReadRoots: func(task *model.Task) []string {
+			if task == nil {
+				return nil
+			}
+			return []string{sandbox.TaskPrivateRoot(rt.dataRoot, task.ID, task.EffectiveAttempt())}
+		},
 		SecretDenies: rt.secrets,
 	}), nil
 }
