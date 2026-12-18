@@ -19,8 +19,8 @@
 | 1.2 客户端身份校验 | PASS | `70ddd11` | supervisor 独立复跑 `go test ./internal/sandbox/pipe -count=3 -timeout 60s` 全绿；9 项 identity 单测 + 2 项 Windows 真机测试 PASS | PASS（2026-12-18） | 使用 Toolhelp32 + 内核创建时间；fail-open 与沙箱进程时间获取已在 1.3 修复 |
 | 1.3 SandboxPipeTransport | PASS | `16c2697` | supervisor 独立复跑 agent/pipe count=3 全绿、vet/gofmt 无输出；真实 srt-win echo 与 Kill 树门控探针通过；清理核验通过 | PASS（2026-12-18，附非阻塞风险） | 修复 identity fail-open 与沙箱进程创建时间；KillTree PID 复用窗口等风险见 supervision |
 | 1.4 私有配置与 env 预置 | PASS | `82f5c93` + `f42c7d6` | supervisor 独立复跑 sandbox/agent/core 定向全绿、vet 无输出；新增 env 单测 3 项、core 销毁与 agent 门控测试、iOA 跳过测试 | PASS（2026-12-18，附真机缺口） | 仅 codebuddy 任务拷贝 auth/models/settings；真实 CodeBuddy 缺 auth/完整预置→initialize/session/new/prompt 留待 3.2 强制门；终态保留 auth 副本至显式删除 |
-| 2.1 写根/deny overlay/占位 | REJECT（待修复重审） | `673c491` | 与 2.2 合并提交；`go test ./internal/sandbox/... ./internal/core ./internal/api` 相关全绿；supervisor 独立复跑 sandbox 14.424s/pipe 2.631s、core 定向 3.839s、api 0.874s 全绿 | REJECT（2026-12-18，问题 1/2 必须修复） | 项目根 8 项 / worktree 5 项 deny-write；共享根每仓首次持久 GrantWrite + JSON ledger，不入 LeasePlan；待修：Attempt+1 Worktree 传播/overlay 根一致性 + CheckGrant/带 `.git` Materialize 集成/API worktree/EnsureTaskReady 单测；真机门留 3.2 |
-| 2.2 布局规则 | REJECT（待修复重审） | `673c491` | 与 2.1 合并提交；`TestSandboxTaskLayout_*`、`TestBuildSandboxTaskEnv_*`、`TestSandboxAutoLease*` 通过；model.Task/API 增 worktree 字段，需求交付/`worktree=true` 强制有效 gitdir 指针，元任务不误拦 | REJECT（2026-12-18，与 2.1 合并修复） | 待修：Attempt+1 复制 `Worktree`、布局/overlay 根一致、ensureTaskWorktree 已存在目录也校验指针、补 API worktree=true 与核心集成断言；真机两布局端到端留 3.2 |
+| 2.1 写根/deny overlay/占位 | submitted（修复后待复审） | `673c491` + `a2df109` | 修复 `a2df109`：CheckGrant overlay 祖先允许/等值/子路径拒绝+引用计数+释放测试；带真实 `.git` 的项目根/worktree 布局 Materialize/Cleanup 集成测试（8/5 deny、占位不覆盖、共享根 ledger 不重复 grant、清理不 forget/不入 claim）；`go test ./internal/sandbox/...` 全绿；core 定向 `TestSandbox|TestEnsure|TestCreateNextAttempt|TestAttempt` 全绿 | 首审 REJECT（2026-12-18），修复后待复审 | 项目根 8 项 / worktree 5 项 deny-write；共享根每仓首次持久 GrantWrite + JSON ledger，不入 LeasePlan；真机门留 3.2 |
+| 2.2 布局规则 | submitted（修复后待复审） | `673c491` + `a2df109` | 修复 `a2df109`：Attempt+1 复制 `Worktree` 并重置 worktree 路径；`sandboxTaskLayout` 识别 git-backed 的 `WorktreePath!=ProjectPath` 为 worktree 布局；`OverlayForTask` project_root 锚定 ProjectPath；`ensureTaskWorktree` 已存在目录也校验指针；补 API worktree=true 落库、EnsureTaskReady 布局预检、Attempt+1 单测；core 定向与 api 测试全绿 | 首审 REJECT（2026-12-18），修复后待复审 | 两布局真机端到端留 3.2 |
 | 2.3 同仓单会话锁 | pending | — | — | — | — |
 | 2.4 生命周期与取消 | pending | — | — | — | — |
 | 2.5 ACP 回调沙箱化 | pending | — | — | — | — |
@@ -53,6 +53,7 @@
 - 2026-12-18 1.2 审计 PASS（commit `70ddd11`）：PPID 链/创建时间/PID 复用/拒绝仅 Disconnect/合法子进程接受单测与真机通过。
 - 2026-12-18 1.4 终态 + Phase 1 门禁审计 PASS（commit `f42c7d6`）：仅 codebuddy 拷贝配置；G1/G2 PASS，G3 PARTIAL、G4 PARTIAL/PENDING，允许进入 Phase 2。
 - 2026-12-18 2.1+2.2 首审 REJECT（commit `673c491` + `d1f3e29`）：范围/红线/主路径通过，但存在 Attempt+1 丢失 Worktree 字段与 overlay 根不一致的阻塞缺陷，且 CheckGrant overlay 分支/带 `.git` 的 Materialize 集成/API worktree=true/布局校验关键测试缺失；必须修复并重新提交审计，通过前不进入 2.3。详见 supervision。
+- 2026-12-18 2.1+2.2 修复提交 `a2df109`（Attempt+1/Worktree、布局/overlay 根一致、已有 worktree 指针校验、CheckGrant 三分支+引用计数、真实 git 集成/API/预检测试）；已提交复审，未 PASS 前不进入 2.3。
 
 ## 待裁决/风险清单
 
