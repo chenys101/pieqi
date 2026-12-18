@@ -301,3 +301,74 @@ EXIT=0。
 四、结论
 - 首审 REJECT 的问题 1（Attempt+1 Worktree 传播/use_worktrees=false fail-closed/布局与 overlay 根一致性/已存在 worktree 指针校验）与问题 2（CheckGrant overlay 三分支+引用计数、真实 git 仓库 8/5 deny overlay 物化与占位不覆盖、共享根 ledger/不纳入 plan/claim/清理不 forget、API worktree=true 落库、EnsureTaskReady 布局预检、Attempt+1 单测）均已由 `a2df109` 修复并补齐有效断言；独立复跑 sandbox 全量、core 定向、api 定向、vet 与 blob gofmt 全部通过（exit=0），无新红线问题。
 - 裁决 **PASS**，允许进入 2.3。非阻塞观察与真机门按上文继续挂账 3.2，不得在台账将 2.1/2.2 真机项标 PASS。
+
+## 2026-12-18 任务 2.3（commit 9b4bd91）
+
+裁决：**REJECT**（内核锁实现与大部分生命周期接线方向正确且复跑全绿，但「同仓第二沙箱会话排队/提示」在 worktree/需求类任务上有确定性缺口，宿主 git 写分类表存在写操作漏拦，且关键顺序/失败/跨进程断言缺失；修复并补测后重新审计，通过前不得进入 2.4）
+
+已复核证据（命令 + 原始输出摘录 + 文件:行号）
+
+一、提交范围与红线
+1. `git log --oneline -5`：
+```
+2382648 docs(sandbox): 记录 2.3 提交待审
+9b4bd91 feat(sandbox): 实现同仓单会话锁与宿主 git 写保护
+33790be docs(sandbox): 补齐 2.1/2.2 复审审计记录
+294b0d6 docs(sandbox): 记录 2.1/2.2 复审 PASS（a2df109）
+02145d3 docs(sandbox): 记录 2.1/2.2 修复提交待复审
+```
+`git show --stat 9b4bd91`：`10 files changed, 1232 insertions(+), 5 deletions(-)`；`git show --numstat --format= 9b4bd91` 为 `host_git.go 5/0`、`host_git_write_guard.go 122/0`、`sandbox_prod_wiring.go 139/1`、`sandbox_repo_session_lock_test.go(core) 189/0`、`sandbox_task_hooks.go 15/0`、`task_runner.go 10/4`、`repo_session_lock.go 480/0`、`repo_session_lock_test.go(sandbox) 215/0`、`repo_session_lock_unix.go 24/0`、`repo_session_lock_windows.go 33/0`，无无关文件。
+2. 工作区：`git status --porcelain=v1` → `?? .tmp-g3c-optin-run/`（与审前一致，复跑测试后仍同）；`git cat-file -e 9b4bd91:.tmp-g3c-optin-run` → `fatal: path '.tmp-g3c-optin-run' exists on disk, but not in '9b4bd91'`（rc=128）；scratch `/d/pieqi/data/.mvp-probe`：`ls: cannot access '/d/pieqi/data/.mvp-probe': No such file or directory`。
+3. 无上游/无 push：`git branch -vv | grep '^\*'` → `* sandbox-mvp/mvp 2382648 docs(sandbox): 记录 2.3 提交待审`；`git rev-parse --abbrev-ref --symbolic-full-name '@{u}'` → `fatal: no upstream configured for branch 'sandbox-mvp/mvp'`（rc=128）；`git branch -r --contains 9b4bd91` 空；`timeout 20 git ls-remote --heads origin sandbox-mvp/mvp` 空、rc=0。
+4. 无配置/服务/无关目录改动：`git diff --name-only 9b4bd91^ 9b4bd91 -- internal/config config.example.yaml config.yaml cmd services web | wc -c` → `0`。本次审计只读代码/测试，未运行 git 写操作，未启停/访问服务，未改 `D:\pieqi` 配置，未杀进程；唯一写入为本监督记录追加。
+5. 空白/格式：`git show --check --format= 9b4bd91` → 无输出、bytes=0、rc=0；对 10 个改动文件逐一 `git show 9b4bd91:<file> | tr -d '\r' | gofmt -d` 全部无输出（`FMT_DONE`；`file` 显示为 ASCII text/LF）。
+
+二、语义复核（只读代码事实）
+
+1. 锁内核 `internal/sandbox/repo_session_lock*` —— 主语义基本符合，附非阻塞观察
+   - canonical key：`CanonicalGitCommonDir`（`repo_session_lock.go:143-194`）从起始目录向上找 `.git`：目录取 `.git` 规范化（Windows 小写+解析 symlink，`:94-114`）；`.git` 文件解析 `gitdir:` 指针（`:116-138`）再读 `commondir`（相对基于 gitDir 解析、绝对直接用），校验 common dir 存在且为目录；嵌套目录经向上查找归一到 repo 根；非 git 路径返回 `ErrNotGitRepository`；畸形/目标缺失指针返回非哨兵错误（fail-closed，不回退）。`repoSessionLockKey`（`:196-209`）仅对 `ErrNotGitRepository`/`os.ErrNotExist` 回退 `path:<canonical>`，其余错误向上抛。锁文件 `<dataRoot>/sandbox/repo-sessions/<sha1(key)>.lock`（`:211-215`）。
+   - 跨进程锁+进程内注册：Windows `LockFileEx` 对 byte 0 独占 + `LOCKFILE_FAIL_IMMEDIATELY`（`repo_session_lock_windows.go:14-21`），Unix `flock(LOCK_EX|LOCK_NB)`（`repo_session_lock_unix.go:11-13`）；holder JSON 写于 offset 16（`:276-322`），不在加锁字节范围内，异进程可读。进程内 `repoSessionRegistry` 按 lockPath 串行化并发并记录 token（`:217-229,360-384`）。
+   - Acquire 排队/超时/取消：默认 30s（`:33-35`），取 ctx deadline 与 timeout 较早者；20ms 轮询；每次循环先 ctx.Err；截止时读取 holder（读当前打开句柄失败再开文件读），返回 `*RepoSessionError{Code: sandbox_repo_session_busy, HolderTaskID, ...}`（`:328-413`）；ctx 取消返回 `ctx.Err()`；非 busy 锁错误直接失败。Release 用 `sync.Once` 截断 holder、解锁、关闭并释放 token，幂等且重放同结果（`:416-432`）。
+   - `RepoSessionActive`（`:437-480`）：锁文件不存在返回 nil（仅 `os.Stat`，无 mkdir 副作用）；进程内 registry 命中直接读 holder 返回非 nil；否则打开锁文件试锁，成功则解锁返回 nil，busy 则读 holder 返回非 nil；其他错误 fail-closed 返回 err。
+   - 非阻塞观察：a) `Release` 先 `Truncate(0)` 再解锁、最后才删 registry（`:420-430`），短暂窗口内同进程 `RepoSessionActive` 会返回非 nil 但 TaskID 为空的 holder（偏保守误报，不致漏报）；b) holder 跨进程读取仅覆盖 offset16 起 4096 字节，超长 taskID 会被截断但任务 ID 为短 UUID，实际不触发；c) 当传入路径不存在时 `CanonicalGitCommonDir` 直接返回 os.ErrNotExist → key 落入 `path:<abs>` 而不会向上找父 repo（见下文问题 1 关联）。
+
+2. 运行时接线 `internal/core/sandbox_prod_wiring.go` / `task_runner.go`
+   - 物化前获取：`MaterializeTaskLease` 在参数/closed/provider 校验后调用 `acquireRepoSessionLock`（`sandbox_prod_wiring.go:842-888`），成功且本次新拿锁时 `defer` 在 `retErr != nil` 时释放（`:882-888`）；随后才执行 policy/layout/overlay/ApplyPlan/Materialize（`:889-947`）。`acquireRepoSessionLock`（`:738-781`）按 `task.ID#attempt` 做同任务/同 Attempt 重入（已持有返回 `false`），不同任务用 `WorktreePath`（空则 `ProjectPath`）调 `locks.Acquire`，错误保留 `*RepoSessionError` 为 `SandboxWiringError.Err`（code 取 `sandbox_repo_session_busy`，错误串含 holder task），失败不进入后续物化。锁失败时 `EnsureTaskReady` 已在更早处 `attempts.Activate`（`:1009-1015` 先于 `:1030-1034` 物化），无 lease/ACL 但内存 Attempt 会留到任务终态清理或 runtime 关闭。
+   - 释放路径：`CleanupTask` 开头 `defer rt.releaseRepoSessionLock(task)`（按 task#attempt，幂等，`:1039-1077`）；`ReleaseTaskRepoSessionLock(taskID)` 按 taskID 批量释放（`:801-819`，注意会释该 task 所有 Attempt 的锁）；`Close` 释放全部（`:570-591`，`:583` 调 `releaseAllRepoSessionLocks` `:821-834`）；`AttachTaskRunner` 注入释放钩子（`:627-639`，`:638`）。
+   - 终态/会话关闭顺序：`transition` 终态时调用 `finalizeSandboxTaskResources`（`task_runner.go:2962-2967`）→ `closeSandboxAgentSessionBeforeCleanup`（`sandbox_task_hooks.go:105-121`）同步 `CloseWithReason`；`AgentManager.CloseWithReason` 在 `adapter.Close` 返回后才同步触发 `onSessionClosed`（`internal/agent/manager.go:488-523`）。`onAgentSessionClosed` 在任务终态时**先** `releaseSandboxRepoSessionLock(taskID)` 再进入原 `inSandboxPreCleanupClose` 判定/清理（`task_runner.go:2038-2046`），随后才执行 `wm.Cleanup`（`:2048-2076`，host git `worktree remove` 在释放之后）；因此终态路径确实是「会话进程 Close 返回 → 释放锁 → worktree 宿主 git 清理」，不会在活跃会话期间提前放锁，也不会在清理 worktree 前被自家 host 写守卫卡住（代码顺序成立）。
+   - 非阻塞观察：a) `onAgentSessionClosed` 仅在 `isTerminalTaskStatus` 时释放（`:2038`）；非终态但进程已退出的情形（如 `waiting_input(choice)` 进程已死、或非终态 reaper/直接 Close）不会释放，锁与租约/ACL 一样保留到终态（2.4 生命周期需统一）；b) 回调只带 taskID，`ReleaseTaskRepoSessionLock` 按 taskID 释放全部 Attempt，若旧 Attempt 会话关闭回调迟到可能误放新 Attempt 的锁（当前 Close 同步、正常流程不触发，建议按 attempt 精确释放）。
+   - **必须修复问题 1（阻塞）：同仓第二会话在「需新建 worktree」的沙箱任务（`Worktree=true` 及所有需求交付任务）上不会进入排队/`sandbox_repo_session_busy`，而在建 worktree 阶段被宿主 git 写守卫直接拒绝**
+     证据链：API 创建 `worktree=true` 时 `WorktreePath=""`（`internal/api/tasks.go:138-140`）→ `runACP` 先 `runSandboxPreStartGate`（`internal/core/task_runner.go:1478` → `EnsureTaskReady`）；`EnsureTaskReady` 仅在 `WorktreePath != ""` 时物化（`sandbox_prod_wiring.go:1030-1034`），因此空路径任务此时**尚未拿锁**也很少/不进入锁排队 → 随后 `ensureTaskWorktree`（`task_runner.go:1495`）→ `wm.Create` → `runGit(ctx, repo, "worktree","add",...)`（`internal/core/worktree.go:103-104,263-270`）→ `hostGitCommand` 守卫（`internal/core/host_git.go:81-86`）→ `RepoSessionActive` 发现 task1 持有同仓锁 → 返回 `sandbox_repo_session_active`（`host_git_write_guard.go:109-121`）→ `runACP:1497` 走 `failTask("create worktree: ...")`（非终态等待、无排队耗时、错误码不是 `sandbox_repo_session_busy`、`FailureClass` 为空）。`run` print 路径同样顺序（`task_runner.go:1219,1265,1283`）。需求票因 `sandboxRequiresWorktree` 恒 true（`sandbox_layout.go:27-34`）必然命中该路径。
+     现有单测未暴露：`sandbox_repo_session_lock_test.go(core):75-79` 用夹具 `mustGit` 在 task1 活跃前就预建好 `wt1`/`wt2` 且 task2 预填 `WorktreePath=wt2`，绕过了 `wm.Create`/host 守卫，只覆盖了「已有 worktree 的第二会话排队 busy」。
+     关联缺陷：`acquireRepoSessionLock` 以 `WorktreePath` 优先取路径（`sandbox_prod_wiring.go:754-756`）；若 `WorktreePath` 指向不存在的目录，锁键会走 `path:` 回退而非该仓 canonical `git-common-dir`（`repo_session_lock.go:196-209`），无法与同仓其它会话互斥。修复时需避免「先拿锁后自己建 worktree 又被自己的 host 写守卫拦住」的自锁（例如以 `ProjectPath` 解析 canonical 键并让锁持有者自身的建 worktree/清理操作凭 task 身份放行，或显式协调内部 provisioning 与守卫），并保证第二会话在建 worktree 之前排队并在超时后返回结构化 busy（不得产生孤儿 worktree/lease/ACL）。
+   - **必须修复问题 2（阻塞，安全守卫分类漏写）：`gitArgsMutateRepo` 对若干明显写操作的选项形式判成只读，活跃沙箱会话期间宿主写入不会被拦**
+     例：`{"branch","--set-upstream-to=origin/main"}`、`{"branch","--unset-upstream"}`、`{"branch","--edit-description"}`：`branch` 分支先扫只读选项表后转到 `firstGitPositional(rest) != ""`（`host_git_write_guard.go:55-64`），而 `firstGitPositional` 跳过所有 `-` 开头参数（`:37-45`），这些无位置参数的写操作返回 `""` → 判只读 `false`；`{"symbolic-ref","-d","refs/heads/x"}`（或 `--delete`）：只数非选项位置参数 `n==1` → `n>=2` 为 false（`:65-72`），但 `-d` 正是写操作；`{"config","--edit"}` 无位置参数同样返回 false（`:83-91`）。这些与「未知/写操作保守拦截、写前检查」的安全边界相悖。另注有只读误拦（如 `git config user.name` 读取被当写，`host_git_write_guard.go:83-91`），不阻塞但可一并收敛。分类表应改为「默认拒绝，仅对明确验证的只读形式放行」或补齐写选项识别并补表单测。
+   - 边界与零副作用：`MaterializeTaskLease` 获取锁失败直接返回、不生成 lease/ACL（代码 `:878-888` 在物化前；测试断言 lease rows=0、无 AttemptPrincipal）；非 git/不存在路径：`RepoSessionActive` 无锁文件即返回 nil（`repo_session_lock.go:446-451`），`hostGitCommand` 写守卫在任何 `HostGitHooksDir`/临时目录创建之前检查（`host_git.go:81-87`），无锁时只做 `os.Stat` 零副作用；畸形 `.git` 下宿主写返回 `host git write check failed` fail-closed，只读不经过守卫；host 写检查为 check-before-spawn，与锁获取之间存在理论 TOCTOU 窗口（非阻塞风险，当前计划措辞为「写操作前检查」）。
+
+3. 测试真实性与覆盖
+   - `internal/sandbox/repo_session_lock_test.go`：真实断言 canonical repo/worktree/嵌套共键、非 git 哨兵、畸形指针 fail-closed（`:41-71`）；Acquire 后 `RepoSessionActive` repo/worktree holder、第二会话耗时 ≥40ms 且 `RepoSessionErrorCode==sandbox_repo_session_busy` 带 holder task、另一 `RepoSessionLockSet` 经 worktree 同 busy、Release 幂等与释放后 Active=nil、经 worktree 重新获取（`:73-132`）；排队者持锁期间 holder 不变、释放后 waiter 立即成功（`:134-176`）；ctx deadline 取消 ≤1s 且非 git `path:` 锁、畸形 `.git` Acquire/Active fail-closed（`:178-215`）。断言为真，不是形式通过。
+   - `internal/core/sandbox_repo_session_lock_test.go`：分类表 17 读/19 写断言（`:15-66`）；真实 git repo + 两预建 worktree：同任务重入、repo/worktree Active holder、活跃期宿主只读写 fail-closed `sandbox_repo_session_active` 带 holder 且未建分支、`worktree add` 被拦、第二会话排队 ≥80ms 返回 `sandbox_repo_session_busy` 带 holder 且无 lease 行/无 AttemptPrincipal、`failTask` 终态清理后锁释放且宿主写恢复、第二会话随后物化成功持有锁、`CleanupTask` 释放（`:68-189`）。
+   - 遗漏必须补测：1) 第二**新建 worktree**/需求类沙箱任务（`Worktree=true, WorktreePath=""`）在 task1 活跃时走 `ensureTaskWorktree` 路径应排队并返回结构化 `sandbox_repo_session_busy`（当前实现会命中问题 1；不得再靠预建 wt2 夹具绕过）；2) 会话关闭顺序：用真实/假 `AgentManager` 注入会话，断言活跃期间锁仍持有、`CloseWithReason` 的 `adapter.Close` 返回后（进程确认退出）才释放、且释放发生在 `onAgentSessionClosed` 的 `wm.Cleanup` 之前，`cleanupWorktrees=true` 下 worktree remove/branch -D 不被 host 守卫拦（现有 `newWiringRunner` 为 `cleanupWorktrees=false` 且 `agentMgr=nil`，`failTask` 用例只验证到 `CleanupTask` 释放）；3) 已拿锁后 `MaterializeTaskLease` 失败（如 policy/layout/apply 错误）必须释放锁且 `RepoSessionActive==nil`、无泄漏；4) `SandboxRuntime.Close()` 释放仍持有的锁；5) 跨进程文件锁/Active 验证（现有测试均同进程共享包级 registry，`set2` 未真正打到 OS 文件锁竞争，建议子进程 helper 验证 LockFileEx/flock 与方法元数据读取）；6) `ReleaseTaskRepoSessionLock(taskID)` 多 Attempt/不影响他任务的定向断言；7) 分类表写选项漏拦（`branch --set-upstream-to`/`--unset-upstream`/`symbolic-ref -d`/`config --edit` 等）与只读放行（`symbolic-ref --quiet --short` 等核心实际用到的读命令）断言。
+
+三、独立复跑（未设置 `GOTMPDIR`；工作目录 `/d/code/go/pieqi-v5`）
+1. `env | grep -E '^GOTMPDIR='` → 无输出。
+2. `go test ./internal/sandbox/... -count=1`：
+```
+ok  	pieqi/internal/sandbox	15.594s
+ok  	pieqi/internal/sandbox/pipe	2.681s
+```
+`SANDBOX_EXIT=0`。
+3. `go test ./internal/core -run "TestGitArgsMutateRepo_Classifier|TestSandboxRepoSessionLock_|TestSandbox|TestEnsure|TestCreateNextAttempt|TestAttempt|TestWorktree|TestHostGit" -count=1 -v`：
+```
+--- PASS: TestGitArgsMutateRepo_Classifier (0.00s)
+--- PASS: TestSandboxRepoSessionLock_MaterializeBusyHostGitAndRelease (2.00s)
+PASS
+ok  	pieqi/internal/core	41.209s
+```
+统计 `grep -c "^--- PASS"` = `93`，`grep -c "^--- FAIL"` = `0`；`CORE_EXIT=0`（整条命令末尾 shell 返回 1 仅因最后一条 `grep -c` 匹配 0 行，不代表测试失败）。
+4. `go vet ./internal/sandbox/... ./internal/core/...` → 无输出，`VET_EXIT=0`。
+
+四、结论
+- 锁内核（canonical git-common-dir/worktree commondir/非 git 回退/畸形 fail-closed、跨进程文件锁、排队超时带 holder、ctx 取消、幂等释放、Active）与终态「先 Close/确认进程退出→释放锁→worktree 清理」顺序主路径成立，独立复跑 sandbox 全量、core 定向 93 项、vet 全部通过（exit=0）。
+- 但 **问题 1**（第二沙箱会话在新建 worktree/需求任务路径被宿主 git 守卫早拦，未排队也不返回 busy，且该缺口被预建 worktree 夹具测试掩盖）直接违反计划 2.3「同仓第二沙箱会话排队/提示」；**问题 2**（host git 写分类表漏拦 `branch --set-upstream-to`/`symbolic-ref -d` 等写形式）削弱安全边界；并缺少上述 2/3/4/5/6/7 必需断言。故裁决 **REJECT**，不得进入 2.4；需修复问题 1/2 并补齐关键断言（至少 1–7 或说明与验收的对应关系）后提交新 commit 重新审计。
+- 真机门（第二会话真实被锁、宿主 git 工作流/清理端到端）仍按计划挂账 3.2，列为非阻塞缺口；台账 2.3 的状态应保持未通过（不得改 PASS）。
