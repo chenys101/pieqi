@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -208,5 +209,42 @@ func TestWindowsServer_SDDLIncludesSandboxReadOnlyACE(t *testing.T) {
 	want := "D:P(A;;FA;;;BA)(A;;FA;;;" + user + ")(A;;GR;;;" + sandbox + ")"
 	if sddl != want {
 		t.Fatalf("sddl=%q want %q", sddl, want)
+	}
+}
+
+func TestWindowsServer_ActualPipeDACL(t *testing.T) {
+	user := currentUserSID(t)
+	sandbox := "S-1-5-21-111111111-222222222-333333333-4242"
+	srv, err := NewServer(Config{UserSID: user, SandboxSID: sandbox})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+	wb, ok := srv.b.(*winBackend)
+	if !ok {
+		t.Fatalf("backend type=%T, want *winBackend", srv.b)
+	}
+	sd, err := windows.GetSecurityInfo(windows.Handle(wb.handle), windows.SE_KERNEL_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatalf("GetSecurityInfo: %v", err)
+	}
+	sddl := sd.String()
+	t.Logf("actual pipe SDDL: %s", sddl)
+	for _, want := range []string{
+		"(A;;FA;;;BA)",
+		"(A;;FA;;;" + user + ")",
+	} {
+		if !strings.Contains(sddl, want) {
+			t.Fatalf("actual pipe DACL %q missing ACE %q", sddl, want)
+		}
+	}
+	// Windows 会把 ACE 中的 GENERIC_READ 归一为文件只读掩码 FR（等价 GR）；
+	// 关键是沙箱 SID 存在且不是 FA/GA 全权。
+	readACE := "(A;;FR;;;" + sandbox + ")"
+	if !strings.Contains(sddl, readACE) && !strings.Contains(sddl, "(A;;GR;;;"+sandbox+")") {
+		t.Fatalf("actual pipe DACL %q missing read-only ACE for sandbox SID %s", sddl, sandbox)
+	}
+	if strings.Contains(sddl, "(A;;FA;;;"+sandbox+")") || strings.Contains(sddl, "(A;;GA;;;"+sandbox+")") {
+		t.Fatalf("actual pipe DACL %q grants sandbox SID full access", sddl)
 	}
 }
