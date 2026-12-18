@@ -13,7 +13,7 @@
 | 0.1 清理顺序 bug + 单测 | PASS | `9934fcb` | 已有提交：10 项 `TestSandboxCleanupOrder*` 全绿；全量回归 EXIT 0 | 前置已完成（本轮未重审） | 父提交保留 |
 | 0.2 Transport 接口 + LocalStdioTransport 零行为迁移 | PASS | `a3fddc3` | `go test ./internal/agent/... -count=1` 全绿；supervisor 独立复跑 exit=0，详见 supervision 文档 | PASS（2026-12-18） | 新增 `internal/agent/transport`；`acp.go` 迁移 spawn/pipes；改写 `TestClose_GracefulStdinEOF` 使用 transport；非阻塞风险见 supervision |
 | 0.3 ACPAgent.Close 限界化 | PASS | `1fd23b3` | `go test ./internal/agent/... -count=1` 全绿；supervisor 独立复跑 exit=0；新增 `TestClose_BoundedWhenWriteBlocked`（3.02s）、`TestClose_ConcurrentIdempotent`、`TestStart_InitFailureReleasesTransport` | PASS（2026-12-18，附环境限制：-race 无 gcc） | -race 因本机无 gcc/cgo 无法运行；已核实非阻塞，列为遗留验证项 |
-| 0.4 注入 seam（Attempt/Factory） | pending | — | — | — | — |
+| 0.4 注入 seam（Attempt/Factory） | submitted | `ccc0f76` | `go test ./internal/agent/... -count=1` 全绿（agent 14.295s / claude 3.707s / bridge 3.176s / transport 1.902s）；`go vet ./internal/agent/... ./internal/core/...` 无输出；新增 transport_seam_test 6 项 | pending | 前置小修 `a4cf147`（transport 阻塞读测试稳定性）；Phase 0 全门禁证据见 G0 |
 | 1.1 Named Pipe server | pending | — | — | — | — |
 | 1.2 客户端身份校验 | pending | — | — | — | — |
 | 1.3 SandboxPipeTransport | pending | — | — | — | — |
@@ -33,7 +33,7 @@
 
 | 门禁 | 状态 | 最近验证证据 |
 |---|---|---|
-| G0 非沙箱零回归 | pending | 0.2 已跑 `go test ./internal/agent/...` 全绿；Phase 0 收口后复验 core/sandbox |
+| G0 非沙箱零回归 | pending（待 supervisor 复核） | `go test ./internal/agent/... -count=1` 全绿；`go test ./internal/core/... -count=1` → `ok pieqi/internal/core 173.631s`；`go test ./internal/sandbox/... -count=1` → `ok pieqi/internal/sandbox 16.137s`；`go vet` 无输出 |
 | G1 Transport 契约 | pending | 0.3 完成后验证 Close/Kill/Wait 与阻塞取消 |
 | G2 沙箱管道 | pending | Phase 1 |
 | G3 ACP 全流程 | pending | Phase 1/3 |
