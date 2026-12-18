@@ -60,3 +60,27 @@ exit=0
 2) auth 失败释放 transport 复用 Close 路径，缺独立单测；
 3) 若传输不遵守“Close 解除挂起 Write”契约，CloseSession goroutine 可能滞留至该调用返回（每次 Close 至多 1 个，Close 本身仍 ≤3s 返回）；
 4) 任务描述父提交 a3fddc3 与 git 实际父提交 66c1b29 的差异仅纯 docs 提交，不影响范围审计。
+
+## 2026-12-18 任务 0.4 + Phase 0 全门禁 G0（commit `ccc0f76`，含 `a4cf147`）
+
+裁决：PASS（可进入 Phase 1；-race 仍受本机无 C 编译器限制，沿用前序结论为非阻塞遗留验证项）
+
+已复核证据（命令 + 关键原始输出摘录 + 文件:行号）
+1. 范围：`git log --oneline 9934fcb..HEAD` 包含 0.2–0.4 代码与 docs；`git show --stat a4cf147` 仅 `internal/agent/transport/local_test.go`（+6/-2）；`git show --stat ccc0f76` 10 个文件全部为 0.4 seam/Attempt/Factory/测试；`git diff 9934fcb..HEAD -- internal/config config.yaml config.example.yaml cmd/ services/ web/` 为空；无 push（分支无 upstream、`branch -r --contains HEAD` 空）；未跟踪 `.tmp-g3c-optin-run/` 未入库。
+2. 实现复核：
+   - `acp.go:250-260` NewACPAgent 变参 Factory 默认 LocalFactory，显式 nil 回退；`acp.go:585-588` startInternal 再次回退；`acp.go:274` 写入。
+   - Attempt 链路：`adapter.go:150-153` SessionConfig.Attempt；`core/task_runner.go:1603-1608` EffectiveAttempt；`sessionadapter.go:91` OpenParams；`session.go:160-163`；`provider.go:401-403`；`acp.go:729-733` 归一 0→1；`acp.go:576-584` Spec.TaskID/Attempt；`transport/transport.go:27-31` 字段定义。
+   - ManagerConfig.TransportFactory：`manager.go:54-56`、`129-131`、`341-349`；`sessionadapter.go:460-465`、`480-489`；`sessionadapter.go:91`；`provider.go:402`。
+   - 沙箱 fail-closed：`manager.go:279-297` 在 `cfg.Sandbox` 时直接返回 perr，不回退 PrintAgent；非沙箱保持原 fallback。
+3. 测试真实性：`transport_seam_test.go:20-33` 默认 local；`:35-92` factory 被调用并断言 Spec.Command/Args/Dir/Env/TaskID/Attempt/Stderr 与 Attempt 缺省归一；`:122-150` 沙箱失败返回 sentinel、adapter nil、fellBack false、无 session；`:152-178` OpenParams 透传 Attempt/Factory；`:180-215` 两种 session manager 透传 Factory。
+4. 独立复跑（未加 GOTMPDIR）：`go test ./internal/agent/... -count=1` → agent 14.228s / claude 3.561s / bridge 2.903s / transport 1.718s，EXIT=0；`go test ./internal/core/... -count=1` → `ok pieqi/internal/core 183.843s`，EXIT=0；`go test ./internal/sandbox/... -count=1` → `ok pieqi/internal/sandbox 15.492s`，EXIT=0；`go vet ./internal/agent/... ./internal/core/...` 无输出；关键用例 verbose 全 PASS；`TestSandboxCleanupOrder_*` 10 项全 PASS；exechide 两项 PASS。
+5. -race 环境复核：`go env CGO_ENABLED CC` → 0/gcc；gcc/clang/cc 均无；`CGO_ENABLED=1 go test -race ...` 报 `cgo: C compiler "gcc" not found`，exit 1；沿用非阻塞遗留项。
+6. 残留：`git status --porcelain=v1` 仅 `?? .tmp-g3c-optin-run/`；无新增临时文件/测试进程残留；未运行真机探针。
+
+发现的问题/风险（非阻塞）：
+1. -race 无法本机执行，列为遗留验证项；
+2. 绕过 NewSession 直接 Start 时 Spec.Attempt 可能为 0，建议 Phase 1 防御性归一；
+3. 缺 TaskRunner→SessionConfig.Attempt 的直接单测（由 core 全量测试与代码审查覆盖）；
+4. PrintAgent 暂不消费 Attempt；
+5. `TestManagerConfig_TransportFactoryUsed` else 分支偏宽，后续可收紧；
+6. NewACPAgent 变参多 factory 只取第一个，轻微 API 歧义。
