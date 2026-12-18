@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"pieqi/internal/agent/transport"
 	"pieqi/internal/config"
 
 	"github.com/coder/acp-go-sdk"
@@ -737,23 +738,22 @@ func TestClose_GracefulStdinEOF(t *testing.T) {
 	}
 	// stdin EOF → exit(0)（优雅路径）；5s 内没收到 EOF → exit(2)（区分"被 EOF 触发退出"与超时）
 	script := "process.stdin.resume(); process.stdin.on('end', () => process.exit(0)); setTimeout(() => process.exit(2), 5000)"
-	cmd := exec.Command("node", "-e", script)
-	stdin, err := cmd.StdinPipe()
+	tr, err := transport.LocalFactory(context.Background(), transport.Spec{
+		Command: "node",
+		Args:    []string{"-e", script},
+	})
 	if err != nil {
-		t.Fatalf("stdin pipe: %v", err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start: %v", err)
+		t.Fatalf("start transport: %v", err)
 	}
 
 	a := NewACPAgent(config.ACPConfig{AgentType: "claude-code"}, nil)
-	a.cmd = cmd
-	a.stdin = stdin
+	a.tr = tr
 	// 模拟 watchExit：进程退出时 markDone 关 a.done，Close 的等退出分支据此返回
 	waitErrCh := make(chan error, 1)
 	go func() {
-		waitErrCh <- cmd.Wait()
+		err := tr.Wait()
 		a.markDone()
+		waitErrCh <- err
 	}()
 
 	if err := a.Close(context.Background()); err != nil {
@@ -766,9 +766,6 @@ func TestClose_GracefulStdinEOF(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("process did not exit within 3s after Close (stdin EOF should trigger graceful exit)")
-	}
-	if !cmd.ProcessState.Success() {
-		t.Fatalf("process exit=%v want success (graceful, not Process.Kill)", cmd.ProcessState)
 	}
 }
 

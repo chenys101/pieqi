@@ -16,8 +16,8 @@ import (
 	"sync"
 	"time"
 
+	"pieqi/internal/agent/transport"
 	"pieqi/internal/config"
-	"pieqi/internal/exechide"
 	"pieqi/internal/mediatype"
 
 	"github.com/coder/acp-go-sdk"
@@ -97,12 +97,12 @@ type ACPAgent struct {
 	// 让 exec 报出标准错误。cmdName 保持"配置里写的原样"，供诊断/测试断言。
 	binPath string
 
-	// 进程与连接（Start 后填充；Start 之前为 nil）
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	stdout io.ReadCloser
-	conn   acpConn
-	done   chan struct{} // 进程退出或连接断开时关闭（Done() 返回它）
+	// tr 是 agent 传输（本地 stdio 或沙箱 Named Pipe）；Start 后填充，Start 之前为 nil。
+	tr transport.Transport
+	// transportFactory 创建传输；nil 时使用 transport.LocalFactory（非沙箱默认）。
+	transportFactory transport.Factory
+	conn             acpConn
+	done             chan struct{} // 进程退出或连接断开时关闭（Done() 返回它）
 
 	// lifeCtx/lifeCancel：agent 进程的**自持**生命周期 ctx（构造时 WithCancel(Background)，
 	// Close 时 cancel）。spawn 只绑它、不绑调用方的 per-turn ctx —— 调用方 ctx 在轮末即被
@@ -255,16 +255,17 @@ func NewACPAgent(cfg config.ACPConfig, logger *zap.Logger) *ACPAgent {
 	name, args := buildSpawnCommand(cfg)
 	lifeCtx, lifeCancel := context.WithCancel(context.Background())
 	return &ACPAgent{
-		cfg:          cfg,
-		logger:       logger,
-		cmdName:      name,
-		cmdArgs:      args,
-		binPath:      spawnNameResolver(name),
-		done:         make(chan struct{}),
-		pendingPerms: make(map[string]chan PermissionResponse),
-		toolInputs:   make(map[string]toolCallMemo),
-		lifeCtx:      lifeCtx,
-		lifeCancel:   lifeCancel,
+		cfg:              cfg,
+		logger:           logger,
+		cmdName:          name,
+		cmdArgs:          args,
+		binPath:          spawnNameResolver(name),
+		done:             make(chan struct{}),
+		pendingPerms:     make(map[string]chan PermissionResponse),
+		toolInputs:       make(map[string]toolCallMemo),
+		lifeCtx:          lifeCtx,
+		lifeCancel:       lifeCancel,
+		transportFactory: transport.LocalFactory,
 	}
 }
 
@@ -560,29 +561,25 @@ func (a *ACPAgent) startInternal(ctx context.Context) error {
 		a.logger.Info("acp spawn command resolved",
 			zap.String("configured", a.cmdName), zap.String("resolved", binPath))
 	}
-	cmd := exec.CommandContext(a.lifeCtx, binPath, a.cmdArgs...)
-	exechide.Command(cmd) // Windows：模型探测 / 标题 / 会话均不弹 cmd
 	// 子进程的工作目录 = 任务的项目目录（见 acpWorkDir）。
 	// 必须在 Start 之前设，且目录必须存在，否则 exec 直接失败。
-	if dir := acpWorkDir(a.workDir); dir != "" {
-		cmd.Dir = dir
-	}
-	cmd.Stderr = newLineCollector(a.logger, "acp agent stderr")
 	env, err := a.buildStartEnv()
 	if err != nil {
 		return err
 	}
-	cmd.Env = env
-
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return fmt.Errorf("acp: stdin pipe: %w", err)
+	spec := transport.Spec{
+		Command: binPath,
+		Args:    a.cmdArgs,
+		Dir:     acpWorkDir(a.workDir),
+		Env:     env,
+		Stderr:  newLineCollector(a.logger, "acp agent stderr"),
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return fmt.Errorf("acp: stdout pipe: %w", err)
+	factory := a.transportFactory
+	if factory == nil {
+		factory = transport.LocalFactory
 	}
-	if err := cmd.Start(); err != nil {
+	tr, err := factory(a.lifeCtx, spec)
+	if err != nil {
 		// 找不到可执行文件是最常见的一类失败（PATH 未生效 / 装到非 PATH 目录）。
 		// 把已尝试的候选落点一并报出来，避免下一个人再去猜安装位置。
 		if errors.Is(err, exec.ErrNotFound) {
@@ -593,21 +590,19 @@ func (a *ACPAgent) startInternal(ctx context.Context) error {
 			return fmt.Errorf("acp: start %s: %w（未在 PATH 中找到 %q%s；请将其加入 PATH，或在配置里写绝对路径）",
 				binPath, err, a.cmdName, hint)
 		}
-		return fmt.Errorf("acp: start %s: %w", binPath, err)
+		return fmt.Errorf("acp: %w", err)
 	}
-	a.cmd = cmd
-	a.stdin = stdin
-	a.stdout = stdout
+	a.tr = tr
 
 	// Cursor 的扩展方法是无 `_` 前缀的 `cursor/*`，SDK ExtensionMethodHandler 接不住。
 	// 用桥拦截这些请求并立刻 L0 应答，再把其余流量交给 SDK。stdin 写锁与桥共享，
 	// 避免回包与 SDK 出站交叉写烂一行 JSON-RPC。
-	peerIn := io.Writer(stdin)
-	peerOut := io.Reader(stdout)
+	peerIn := io.Writer(tr)
+	peerOut := io.Reader(tr)
 	if isCursorACP(a.cfg) {
 		var writeMu sync.Mutex
-		peerIn = &lockedWriter{mu: &writeMu, w: stdin}
-		peerOut = newCursorExtBridge(stdout, stdin, &writeMu, a)
+		peerIn = &lockedWriter{mu: &writeMu, w: tr}
+		peerOut = newCursorExtBridge(tr, tr, &writeMu, a)
 	}
 
 	// 用本结构作为 acp.Client 实现：SessionUpdate/RequestPermission 等回调落到下面的方法。
@@ -682,14 +677,14 @@ func agentSupportsImagePrompt(caps acp.AgentCapabilities) bool {
 func (a *ACPAgent) watchExit() {
 	waitCh := make(chan struct{})
 	go func() {
-		_ = a.cmd.Wait()
+		_ = a.tr.Wait()
 		close(waitCh)
 	}()
 	select {
 	case <-waitCh:
 	case <-a.conn.Done():
 		// 连接先断（agent 关了 stdout）：杀进程促其退出。
-		_ = a.cmd.Process.Kill()
+		_ = a.tr.Kill()
 		<-waitCh
 	}
 	a.markDone()
@@ -1754,19 +1749,24 @@ func (a *ACPAgent) Close(ctx context.Context) error {
 			_, _ = a.conn.CloseSession(closeCtx, acp.CloseSessionRequest{})
 			cancel()
 		}
-		// 关 stdin（EOF）触发 adapter 优雅 dispose（自己清 claude 子进程，零孤儿）
-		if a.stdin != nil {
-			_ = a.stdin.Close()
+		// 关 stdin（EOF）触发 adapter 优雅 dispose（自己清 claude 子进程，零孤儿）。
+		// 支持半关闭的传输只关写侧；否则回退为 Close（只关 I/O，不杀进程）。
+		if a.tr != nil {
+			if hc, ok := a.tr.(transport.HalfCloser); ok {
+				_ = hc.CloseWrite()
+			} else {
+				_ = a.tr.Close()
+			}
 		}
-		// 等进程自行退出；watchExit 的 cmd.Wait 退出时会 markDone 关 a.done
-		if a.cmd != nil && a.cmd.Process != nil {
+		// 等进程自行退出；watchExit 的 Wait 退出时会 markDone 关 a.done
+		if a.tr != nil {
 			select {
 			case <-a.done:
 				// adapter 已优雅退出（dispose → exit 0），无需强杀
 			case <-time.After(closeGracefulWait):
 				// 5s 没退：adapter 卡死/不响应 EOF，强杀兜底（可能遗留 claude 子进程，
 				// 由空闲回收 + 关停 CloseAll 的系统性防护兜住）
-				_ = a.cmd.Process.Kill()
+				_ = a.tr.Kill()
 				// 强杀后仍等待进程退出确认（有界），避免沙箱资源回收先于进程消亡。
 				select {
 				case <-a.done:
@@ -1777,6 +1777,8 @@ func (a *ACPAgent) Close(ctx context.Context) error {
 					}
 				}
 			}
+			// 释放 I/O（stdout 等）；幂等，进程退出后调用安全。
+			_ = a.tr.Close()
 		}
 		// 取消所有挂起的权限请求（让 RequestPermission 不再死等）
 		a.permMu.Lock()
