@@ -372,3 +372,112 @@ ok  	pieqi/internal/core	41.209s
 - 锁内核（canonical git-common-dir/worktree commondir/非 git 回退/畸形 fail-closed、跨进程文件锁、排队超时带 holder、ctx 取消、幂等释放、Active）与终态「先 Close/确认进程退出→释放锁→worktree 清理」顺序主路径成立，独立复跑 sandbox 全量、core 定向 93 项、vet 全部通过（exit=0）。
 - 但 **问题 1**（第二沙箱会话在新建 worktree/需求任务路径被宿主 git 守卫早拦，未排队也不返回 busy，且该缺口被预建 worktree 夹具测试掩盖）直接违反计划 2.3「同仓第二沙箱会话排队/提示」；**问题 2**（host git 写分类表漏拦 `branch --set-upstream-to`/`symbolic-ref -d` 等写形式）削弱安全边界；并缺少上述 2/3/4/5/6/7 必需断言。故裁决 **REJECT**，不得进入 2.4；需修复问题 1/2 并补齐关键断言（至少 1–7 或说明与验收的对应关系）后提交新 commit 重新审计。
 - 真机门（第二会话真实被锁、宿主 git 工作流/清理端到端）仍按计划挂账 3.2，列为非阻塞缺口；台账 2.3 的状态应保持未通过（不得改 PASS）。
+
+## 2026-12-18 任务 2.3 复审（commit f122b33）
+
+裁决：**REJECT**（修复提交已解决首审「新建 worktree 第二会话不排队」与 `branch --set-upstream-to`/`symbolic-ref -d`/`config --edit` 等指定漏拦，锁提前获取/自有 provisioning 放行/终态顺序/跨进程锁/释放路径的单测与定向复跑均通过；但存在 3 个阻塞遗留：`Acquire` 在 ctx deadline 竞争下仍返回 busy 且单测 6/10 失败、宿主 git 写分类仍有 `git config edit` / 选项前缀缩写 / `symbolic-ref --del`、`-dq` 等实际绕过、core 层仍把 ctx 取消/超时错误码包成 `sandbox_repo_session_busy`。修复并补测前不得进入 2.4。）
+
+已复核证据（命令 + 原始输出摘录 + 文件:行号）
+
+一、提交范围、工作区与红线（只读检查，未做任何 git 写操作/未启停服务/未改 D:\pieqi 配置/未杀进程）
+1. `git log --oneline -6`：
+```
+9c52c89 docs(sandbox): 记录 2.3 首审 REJECT 与修复提交待复审
+f122b33 fix(sandbox): 修复同仓锁新建 worktree 排队与宿主 git 写分类漏拦
+2382648 docs(sandbox): 记录 2.3 提交待审
+9b4bd91 feat(sandbox): 实现同仓单会话锁与宿主 git 写保护
+33790be docs(sandbox): 补齐 2.1/2.2 复审审计记录
+294b0d6 docs(sandbox): 记录 2.1/2.2 复审 PASS（a2df109）
+```
+`git show --stat f122b33`：`7 files changed, 457 insertions(+), 21 deletions(-)`，仅 `internal/core/host_git.go`、`host_git_write_guard.go`、`sandbox_prod_wiring.go`、`sandbox_repo_session_lock_test.go`、`task_runner.go`、`internal/sandbox/repo_session_lock.go`、`repo_session_lock_test.go`；`git show --numstat --format= f122b33` 产出 `1/1, 102/16, 16/3, 274/0, 1/1, 4/0, 59/0`。后续 docs 提交 `9c52c89` 仅改 `docs/notes/sandbox-mvp-progress.md` 与 `docs/notes/sandbox-mvp-supervision.md`（`git show --stat --oneline 9c52c89` 头部：`2 files changed, 74 insertions(+), 1 deletion(-)`）。
+2. 红线与工作区：
+```
+HEAD=sandbox-mvp/mvp
+UPSTREAM=fatal: no upstream configured for branch 'sandbox-mvp/mvp'
+REMOTE_CONTAINS=0
+LSREMOTE=0
+STATUS=?? .tmp-g3c-optin-run/
+PROBE_REPO=0
+ls: cannot access '/d/pieqi/data/.mvp-probe': No such file or directory
+CHECK=0
+FORBIDDEN_DIFF=0
+```
+即无 upstream/远端未推送、`git show --check --format= f122b33 | wc -c` = 0、对 `internal/config config.example.yaml config.yaml cmd services web` 的 diff 字节数为 0；`.mvp-probe` 不在仓库/scratch 不存在；工作区仅 `?? .tmp-g3c-optin-run/`。本复审唯一写入为本记录追加到 `docs/notes/sandbox-mvp-supervision.md`（未 commit，按授权）。
+3. blob 格式：对 7 个改动文件逐一 `git show f122b33:<file> | tr -d '\r' | gofmt -d`，输出均为 `gofmt_bytes=0`。
+
+二、首审必须修复项逐条核对（代码事实 + 断言）
+
+1. EnsureTaskReady 提前获取同仓锁（首审问题 1）——主路径修复成立
+   - `internal/core/sandbox_prod_wiring.go:754-760`：`acquireRepoSessionLock` 先取 `task.ProjectPath`（空才回退 `WorktreePath`），锁键以 ProjectPath 的 canonical git-common-dir 解析；`:977-1049` `EnsureTaskReady` 在 `attempts.Activate`（`:1027`）之前于 `:1011` 调 `acquireRepoSessionLock`，`newlyLocked && retErr != nil` 时 `defer` 调 `releaseRepoSessionLock`（`:1015-1021`），因此第二会话在建 worktree/物化前即排队并返回 `SandboxWiringError{Code: sandbox_repo_session_busy}`（`Acquire` 的 `*RepoSessionError` 穿透到 `SandboxWiringError.Err`），失败时不进入 Activate/建 worktree/lease/ACL；`MaterializeTaskLease` 仍在 `:878-888` 有同任务/同 attempt 重入与失败释放 defer。
+   - 自有 provisioning 放行：`internal/core/task_runner.go:428` 仅在 `wm.Create(withHostGitAllowedTask(ctx, task.ID), ...)` 注入任务 ctx；`host_git_write_guard.go:169-207` 的 `hostGitAllowedTaskKey`/`withHostGitAllowedTask` 为包内未导出，宿主内部 ctx 链，`RepoSessionActive` 查到 holder 后仅当 `holder.TaskID == allowed` 才放行，其他 task ctx 仍返回 `sandbox_repo_session_host_git_blocked`；无自锁；`EnsureTaskReady` 未拿到锁（busy）时不会调用该放行。
+   - 单测：`TestSandboxRepoSessionLock_NewWorktreeSecondSessionBusyAndOwnerProvisioning`（`sandbox_repo_session_lock_test.go:212-291`）用 `Worktree=true, WorktreePath=""` 新建任务：taskA 先 `EnsureTaskReady` 后持锁（`:233-238`），`ensureTaskWorktree` 经 holder ctx 成功建 worktree（`:243-250`），taskB `EnsureTaskReady` 耗时 ≥80ms、错误 code 为 `sandbox_repo_session_busy` 且含 holder taskA.ID，`.worktrees/<taskB.ID>` 不存在、lease rows=0、无 `AttemptPrincipal`（`:271-290`）。断言为真实行为，不是形式通过。该 test 已独立跑绿（见下）。
+   - 首审提到的「WorktreePath 不存在时锁键落 path: 回退」：现以 ProjectPath 优先解析 canonical key（`sandbox_prod_wiring.go:754-757`），修复成立；无独立「ProjectPath 不存在但 WorktreePath 有效」用例（非阻塞）。
+
+2. 宿主 git 写分类（首审问题 2）——指定样例已修，但仍有阻塞漏拦（见四.2）
+   - `branch` 改为 `branchArgsReadOnly` 白名单（`host_git_write_guard.go:48-84`），`branch --set-upstream-to=...`/`--unset-upstream`/`--edit-description`/`-u` 均判写（测试 `sandbox_repo_session_lock_test.go:54-57`）；只读 `branch --show-current`/`-l`/`-a`/`-r`/`--contains` 等判读（`:21-30`）。`branch -l` 经 `git branch -h` 确认为 `--list`。
+   - `symbolic-ref -d/--delete` 与 `config --edit/-e/--unset/--unset-all/--replace-all/--add/--remove-section/--rename-section/--set`、`config` 单键读 `git config user.name` 已补（`:127-151, 86-114`），对应测试通过。
+   - 但 `symbolic-ref` 仍只精确匹配 `-d`/`--delete` 再按位置参数计数（`:127-139`），`configArgsReadOnly` 仍对未知 `-` 选项忽略并按 `positional <= 1` 放行（`:86-114`），并非其注释宣称的「默认拒绝写、仅显式验证只读放行」；实际漏拦见四.2。
+
+3. 跨进程锁/终态顺序/其它释放路径（首审必须补测）
+   - 跨进程：`internal/sandbox/repo_session_lock_test.go:219-273` 用 `exec.Command(os.Args[0], "-test.run=^TestRepoSessionLockHelperProcess$")` 启真实子进程，父进程持锁时子进程收到 `busy:parent-task`，释放后子进程 `acquired:child-task`（测试跑绿，真实 OS 文件锁与 holder metadata 读取成立）。
+   - 终态顺序：`onAgentSessionClosed` 在 `task_runner.go:2038-2045` 先 `releaseSandboxRepoSessionLock(taskID)` 再决定 cleanup；`internal/agent/manager.go:502-520` `adapter.Close` 返回后才调用 `onSessionClosed`；`TestSandboxRepoSessionLock_CloseOrderReleasesBeforeWorktreeCleanup`（`sandbox_repo_session_lock_test.go:366-430`）用 fake AgentManager 断言 adapter close 被观测（`rec.count("adapter_close_done")==1`）、Cancel 后锁释放、`wt` 被 `git worktree remove` 删除、分支 `task/<id>` 被删、lease grants 0/无 ACL principal，跑绿。
+   - 释放路径：`CleanupTask` 开头 `defer rt.releaseRepoSessionLock(task)`（`sandbox_prod_wiring.go:1060`）；`Close()` 调 `releaseAllRepoSessionLocks`（`:583`）；`ReleaseTaskRepoSessionLock` 按 taskID 遍历删除（`:801-819`）；`TestSandboxRepoSessionLock_ReleaseTaskDirectional`（两条任务不同 repo）与 `TestSandboxRepoSessionLock_FailureReleaseAndCloseRelease`（bad policy 使 EnsureTaskReady 失败后锁释放；随后 Close 释放另一 runtime 锁）跑绿。
+   - `TestHostGitGuard_AllowsOnlyHolderTaskContext`（`:432-463`）验证无 ctx/他 task ctx 写被 `sandbox_repo_session_active` 拦、holder task ctx 写通过、释放后写恢复；跑绿。
+   - 测试覆盖缺口（非阻塞但建议补）：`TestSandboxRepoSessionLock_FailureReleaseAndCloseRelease` 只断言 `err != nil` 与锁释放，未断言错误来自 Materialize 阶段/无残留 lease/ACL；且因 EnsureTaskReady 已先持锁，未单独覆盖 `MaterializeTaskLease` 自己 `newlyLocked=true` 失败释放分支（`:878-888`）；`ReleaseTaskDirectional` 用两个不同 repo，未覆盖同 task 多 attempt 键语义。
+
+三、独立复跑（未设 GOTMPDIR；在 `/d/code/go/pieqi-v5`）
+1. `env | grep -E '^GOTMPDIR='` → 无输出（`ENVGREP_EXIT=1`）。
+2. `go test ./internal/sandbox/... -count=1`：
+```
+ok  	pieqi/internal/sandbox	17.780s
+ok  	pieqi/internal/sandbox/pipe	2.725s
+SANDBOX_EXIT=0
+VET_EXIT=0   # go vet ./internal/sandbox/... ./internal/core/... 无输出
+```
+注意：上述全量 package 通过具有随机性；针对同一 ctx 用例复跑如下，稳定暴露失败（见四.1）。
+3. `go test ./internal/core -run "TestGitArgsMutateRepo_Classifier|TestSandboxRepoSessionLock_|TestHostGitGuard_|TestSandbox|TestEnsure|TestCreateNextAttempt|TestAttempt|TestWorktree|TestHostGit" -count=1 -v`：
+```
+CORE_EXIT=0
+--- PASS: TestGitArgsMutateRepo_Classifier (0.00s)
+--- PASS: TestSandboxRepoSessionLock_MaterializeBusyHostGitAndRelease (1.66s)
+--- PASS: TestSandboxRepoSessionLock_NewWorktreeSecondSessionBusyAndOwnerProvisioning (1.21s)
+--- PASS: TestSandboxRepoSessionLock_FailureReleaseAndCloseRelease (0.35s)
+--- PASS: TestSandboxRepoSessionLock_ReleaseTaskDirectional (0.22s)
+--- PASS: TestSandboxRepoSessionLock_CloseOrderReleasesBeforeWorktreeCleanup (1.44s)
+--- PASS: TestHostGitGuard_AllowsOnlyHolderTaskContext (0.70s)
+PASSCNT=98 FAILCNT=0
+ok  	pieqi/internal/core	43.188s
+```
+4. `go test ./internal/sandbox -run '^TestRepoSessionLockSet_(CrossProcessFileLockAndHolderMetadata|ContextCancelAndNonGitFallback)$' -count=1 -v`：
+```
+--- FAIL: TestRepoSessionLockSet_ContextCancelAndNonGitFallback (1.57s)
+    repo_session_lock_test.go:196: canceled waiter err=sandbox_repo_session_busy: another sandbox session is active on this repository (active task task-dir) want DeadlineExceeded
+    testing.go:1619: TempDir RemoveAll cleanup: ... lock: The process cannot access the file because it is being used by another process.
+--- PASS: TestRepoSessionLockSet_CrossProcessFileLockAndHolderMetadata (0.34s)
+FAIL	pieqi/internal/sandbox	2.303s
+LOCK_TESTS_EXIT=1
+```
+`-count=10 -v` 统计：`FAILS=6 PASSES=4`（命令 `go test ./internal/sandbox -run '^TestRepoSessionLockSet_ContextCancelAndNonGitFallback$' -count=10 -v`，`EXIT=1`；6 次均为同一断言 `want DeadlineExceeded` 却得到 `sandbox_repo_session_busy`，并伴随 `TempDir` 未释放锁文件；另一次 `-count=20` 同样 `EXIT=1` 且输出相同失败被截取）。失败是 flaky，非环境偶发：同一测试二进制、同一包内已通过一次。
+
+四、仍存在阻塞问题（修复提交不能放行）
+
+1. **阻塞：`Acquire` 在 ctx deadline 与锁等待 timeout 竞争时仍返回 busy（ctx.Err 被 busy 覆盖），并以 6/10 频率失败单测**
+   - 代码：`internal/sandbox/repo_session_lock.go:351-354` 将有效 deadline 取 `min(now+timeout, ctx.Deadline())`；`:385-399` 到达 deadline 时只做 `ctx.Err()` 判断，若 nil 即读 holder 返回 `*RepoSessionError{Code: sandbox_repo_session_busy}`；`:401-415` 同时等待本地 20ms timer 与 `ctx.Done()`，在 deadline 同一时刻本地 timer 可能先被 select 选中，而 `context.timerCtx` 的 timer 尚未来得及置 `err`，于是 `ctx.Err()==nil` 落入 busy 分支。`TestRepoSessionLockSet_ContextCancelAndNonGitFallback`（`internal/sandbox/repo_session_lock_test.go:191-197`）在正常调度下可能通过（先走 ctx.Done），竞争时稳定失败（6/10，见三.4 原始输出）。
+   - 影响：任务/运维用 ctx 取消（用户取消）或 ctx 超时会被报告为仓库会话 busy，违反复审清单「Context 取消/超时错误语义（ctx.Err 不被 busy 覆盖）」；与「先检查 ctx.Err」的意图不一致。
+   - 附带测试缺陷：该用例在 `t.Fatalf` 前未释放已持有的 `l`，失败路径导致 `testing.go:1619 TempDir RemoveAll cleanup ... process cannot access the file` 二次报错；修复实现时建议同时给该测试加 `defer l.Release()`，避免掩盖首因。
+   - 修复要求：区分「ctx deadline 是有效截止」与「锁 timeout 是有效截止」；到达 deadline 且 `now >= ctxDeadline` 时直接返回 `context.DeadlineExceeded`（不依赖 `ctx.Err()` 已置位），只有锁 timeout 先到且 ctx 未取消才返回 busy；保留 select `<-ctx.Done()` 立即返回；补确定性/循环测试（含 ctx 先超时与 lock timeout 先到两种，禁止 flaky）并复跑 `-count=20` 稳定全绿。
+
+2. **阻塞：宿主 git 写分类仍存在实际写操作被分类为只读（安全守卫可被绕过）**
+   本地 git 版本 `git version 2.56.0.windows.4`。以下为源码判定 + 只读探针证据（按审计红线未执行任何写命令）：
+   - `git config edit`（新子命令语法；`git config -h` 原始输出含 `or: git config edit [<file-option>]`，且 `or: git config set ...` / `unset` / `rename-section` / `remove-section`）。源码 `internal/core/host_git_write_guard.go:86-114`：`configArgsReadOnly(["edit"])` → 默认分支把 `edit` 计为 `positional=1`，无 `readFlag`，返回 `1 <= 1` = true；`:150-151` 因此 `gitArgsMutateRepo` 判 false（只读）。`git config --file f edit` 同样因 `--file` 跳过 f 后仅 1 个 positional 被放行。这是不需要缩写技巧的合法写命令（编辑器修改仓库/全局 config）。
+   - `git config --edi` / `--unset-a` / `--remove-s` 等无歧义长选项缩写：本地 `git config --lis` 实测成功输出列表（`lis_exit=0`，证明该命令接受长选项前缀缩写）；源码 `:96-98` 只精确匹配 `--edit/--unset-all/--remove-section`，缩写落入 `default` 且以 `-` 开头不计 positional，`positional<=1` 时仍返回 true（如 `--remove-s section`、`--unset-a user.name`；`--edi` 为 `--edit` 唯一前缀）。
+   - `git symbolic-ref --del refs/heads/x` 与 `-dq refs/heads/x`：源码 `:127-139` 只精确匹配 `-d`/`--delete`，其余以 `-` 开头的不计数，`refs/heads/x` 使 `n=1` → 判只读。本地 git 接受二者：`git symbolic-ref --del`（无参数，未执行写）输出仅 usage、无 `error: unknown option`；对照 `git symbolic-ref --zzz` 输出 `error: unknown option \`zzz'`；`git symbolic-ref -dq` 仅 usage、无 `error: unknown switch`；对照 `-Z` 输出 `error: unknown switch \`Z'`；`git symbolic-ref --sho HEAD` 成功输出 `sandbox-mvp/mvp`（`sho_exit=0`，证明前缀缩写被接受）。因此 `--del refs/heads/x`/`-dq refs/heads/x` 为实际删除写操作但会被判只读放行。
+   - `branch` 分支的分类是枚举只读选项、未知选项拒绝，已无此类问题；`config`/`symbolic-ref` 未达到「默认拒绝写、显式只读白名单」。修复要求：三者统一 fail-closed：任何未在精确只读白名单中的选项（含 `--xxx=` 前缀、短选项 bundle、长选项缩写规则）判写；`config` 先拒绝新子命令写形态（尤其 `edit`；`set`/`unset`/`rename-section`/`remove-section` 可保持判写）并仅在明确只读选项/单键读形态放行；`symbolic-ref` 对短选项组合中出现 `d`、任意 `--del*`/`--delete*` 前缀判写，或更简单地对所有未知选项判写；同时补分类表用例（`config edit`、`config --edi`、`config --file f edit`、`symbolic-ref --del refs/heads/x`、`symbolic-ref -dq refs/heads/x` 等）并验证 core 实际只读命令（`status/rev-parse/diff/worktree list/branch --show-current/-l/-a/-r/--contains`、`symbolic-ref --quiet --short`、`config --get`/单键读、`remote -v`、`tag -l`、`show-ref`、`for-each-ref`、`check-ignore`、`ls-files`）仍放行。
+
+3. **必须修复：core 层把 ctx 取消/超时错误重新包装为 `sandbox_repo_session_busy` 结构化码**
+   - 代码：`internal/core/sandbox_prod_wiring.go:761-768`：`locks.Acquire` 返回 `ctx.Err()`（如 `context.DeadlineExceeded`/`context.Canceled`，无 `RepoSessionErrorCode`）时走 `code == "" → code = SandboxWiringCodeRepoSessionBusy`，构造 `SandboxWiringError{Code: "sandbox_repo_session_busy", Err: err}`。`SandboxWiringError.Unwrap`（`:71-76`）保留 `errors.Is(err, context.DeadlineExceeded)`，但 `SandboxWiringErrorCode(err)` 仍把取消/超时标成 busy；`EnsureTaskReady` 返回该错误时调用方按 busy 处理/展示，违反「ctx.Err 不被 busy 覆盖」的语义要求。且当前 core 测试无 ctx 取消/超时穿过 `EnsureTaskReady` 的断言。修复要求：对 `errors.Is(err, context.Canceled)` / `context.DeadlineExceeded` 不使用 `sandbox_repo_session_busy` code（保留 ctx 语义，例如透传或使用明确的等待/取消错误码），补 core 层测试（busy 等待中 ctx 到期/取消：`errors.Is(err, context.DeadlineExceeded/Canceled)` 且 `SandboxWiringErrorCode(err) != sandbox_repo_session_busy`）。
+
+五、裁决与放行条件
+- 结论：**REJECT**；不得进入 2.4。首审问题 1 的主路径修复与首审要求的多数补测（跨进程、新建 worktree busy/owner provisioning、物化失败/Close 释放、ReleaseTask 定向、终态顺序+worktree 清理、holder 上下文放行）成立且定向单测在非竞争路径全绿，但四.1 的 ctx deadline 竞争导致 6/10 失败、四.2 的写分类仍有实际写命令漏拦（`git config edit` 为无技巧合法写命令，另有 `--del`/`-dq` 与 config 缩写）、四.3 的 core 错误语义仍以 busy 覆盖 ctx，均为阻断项。
+- 修复后复审要求：新 commit（不混入 docs 其它改动）提交 stat/diff/提交信息 WHY；复跑 `go test ./internal/sandbox/... -count=1` 并额外 `go test ./internal/sandbox -run '^TestRepoSessionLockSet_ContextCancelAndNonGitFallback$' -count=20 -v` 必须 20/20 通过；补分类表与 core ctx 语义断言；复跑 core 定向与 `go vet ./internal/sandbox/... ./internal/core/...`；确认无 push/无 `config`/`cmd`/`services`/`web` 改动、`.mvp-probe` 状态与 `.tmp-g3c-optin-run/` 未进 commit、`gofmt` 干净。
+- 非阻塞风险/后续：真机第二会话锁与真实宿主 git 工作流/清理端到端仍挂账 3.2；`onAgentSessionClosed` 仅终态释放锁（非终态如 `waiting_input(choice)` 仍持锁至终态清理）留 2.4 生命周期设计；`ReleaseTaskRepoSessionLock` 按 taskID 释放全部 attempt（迟到回调可能误放新 attempt）建议后续按 attempt 精确；`withHostGitAllowedTask` 对 holder task 的放行范围应尽量限定 provisioning 内部窗口；`TestSandboxRepoSessionLock_FailureReleaseAndCloseRelease` 建议断言 Materialize 错误来源/无 lease 残留并直接覆盖 `MaterializeTaskLease` 自持锁失败释放分支。
