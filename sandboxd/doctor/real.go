@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -86,6 +87,12 @@ type RealProbeConfig struct {
 	FSHelperExe          string
 	FSHelperArgs         []string
 	FSHelperReachability func(ctx context.Context) error
+
+	// TokenProbeExe is the pieqi executable that implements the native
+	// `sandbox-token-probe <write-root>` subcommand. backend.available runs it
+	// both inside srt-win exec (sandbox assertions) and on the host (negative
+	// control); missing configuration fails closed.
+	TokenProbeExe string
 
 	// ControlPlanePipeName configures the local named pipe checked by
 	// controlplane.reachable. ControlPlaneDial overrides the default
@@ -176,7 +183,10 @@ type srtStatus struct {
 	User struct {
 		MarkerUserSID    string `json:"marker_user_sid"`
 		PersistentGrants struct {
-			State string `json:"state"`
+			State   string   `json:"state"`
+			Reason  string   `json:"reason"`
+			Roots   []string `json:"roots"`
+			Pending []string `json:"pending"`
 		} `json:"persistent_grants"`
 		ProfileGrant struct {
 			State string `json:"state"`
@@ -375,23 +385,272 @@ func (st *realState) runNamed(ctx context.Context, name string) Outcome {
 	}
 }
 
-func (st *realState) probeBackend(ctx context.Context) Outcome {
-	if _, err := st.statusInfo(ctx); err != nil {
-		return Outcome{
-			Status:     StatusFail,
-			ReasonCode: "backend_unavailable",
-			Evidence:   sanitizeText(err.Error(), maxEvidenceRunes),
-			Samples: []SampleSummary{{
-				Name: "backend_status", Expected: "srt-win status ok", Observed: "failed", Count: 1, OK: false,
-			}},
+const (
+	tokenProbeArg           = "sandbox-token-probe"
+	tokenProbeMarkerFile    = "sandbox-token-probe-write.txt"
+	tokenProbeMarkerContent = "TOKEN_PROBE_WRITE_OK"
+	mediumIntegrityRID      = uint32(0x2000) // SECURITY_MANDATORY_MEDIUM_RID (8192)
+	restrictedSID           = "S-1-5-12"
+	everyoneSID             = "S-1-1-0"
+)
+
+// tokenProbeOutput mirrors `pieqi sandbox-token-probe` JSON output.
+type tokenProbeOutput struct {
+	UserSID        string   `json:"user_sid"`
+	Restricted     bool     `json:"restricted"`
+	RestrictedSIDs []string `json:"restricted_sids,omitempty"`
+	IntegrityRID   uint32   `json:"integrity_rid"`
+	Elevated       bool     `json:"elevated"`
+	ElevationType  uint32   `json:"elevation_type"`
+	InJob          bool     `json:"in_job"`
+	WriteOK        bool     `json:"write_ok"`
+	WritePath      string   `json:"write_path,omitempty"`
+	WriteError     string   `json:"write_error,omitempty"`
+}
+
+func parseTokenProbeOutput(res CommandResult) (tokenProbeOutput, error) {
+	var out tokenProbeOutput
+	raw := bytes.TrimSpace([]byte(res.Stdout))
+	if len(raw) == 0 {
+		return out, errors.New("empty token probe output")
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		// Never include raw stdout in errors (could contain host data).
+		return tokenProbeOutput{}, errors.New("token probe output is not pure JSON")
+	}
+	return out, nil
+}
+
+func normalizeStatusRoot(p string) string {
+	v := strings.TrimSpace(p)
+	for _, prefix := range []string{`\\?\`, `//?/`} {
+		if strings.HasPrefix(v, prefix) {
+			v = v[len(prefix):]
+			break
 		}
+	}
+	v = filepath.Clean(v)
+	v = strings.TrimSuffix(v, string(filepath.Separator))
+	return strings.ToLower(v)
+}
+
+func statusHasRoot(roots []string, work string) bool {
+	want := normalizeStatusRoot(work)
+	for _, r := range roots {
+		if normalizeStatusRoot(r) == want {
+			return true
+		}
+	}
+	return false
+}
+
+func hasWriteCapabilitySID(sids []string, sandboxSID string) bool {
+	for _, sid := range sids {
+		v := strings.TrimSpace(sid)
+		if v == "" {
+			continue
+		}
+		if strings.EqualFold(v, sandboxSID) || strings.EqualFold(v, everyoneSID) || strings.EqualFold(v, restrictedSID) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func copyTokenProbeExe(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o700)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
+}
+
+func backendFail(reason, evidence string, sample SampleSummary) Outcome {
+	return Outcome{
+		Status:     StatusFail,
+		ReasonCode: reason,
+		Evidence:   evidence,
+		Samples:    []SampleSummary{sample},
+	}
+}
+
+// probeBackend verifies not only that srt-win status reports a usable sandbox
+// principal, but also the native sandbox token facts (TokenUser=sandbox SID,
+// restricted, Medium IL, non-elevated, in Job), the recorded persistent holder
+// grant reconciled with `srt-win status`, write-root capability, and a host
+// negative control (host token differs from the sandbox token).
+func (st *realState) probeBackend(ctx context.Context) (out Outcome) {
+	dirs, err := st.prepareDirs()
+	if err != nil {
+		return Outcome{Status: StatusFail, ReasonCode: "probe_setup_failed", Evidence: "create temp probe dir failed"}
+	}
+	defer dirs.remove()
+
+	info, err := st.statusInfo(ctx)
+	if err != nil {
+		return backendFail("backend_unavailable", sanitizeText(err.Error(), maxEvidenceRunes), SampleSummary{
+			Name: "backend_status", Expected: "srt-win status ok", Observed: "failed", Count: 1, OK: false,
+		})
+	}
+	statusSID := strings.TrimSpace(info.User.MarkerUserSID)
+	if statusSID == "" {
+		statusSID = strings.TrimSpace(info.User.User.SID)
+	}
+	if statusSID == "" {
+		return backendFail("backend_unavailable", "srt-win status missing sandbox principal SID", SampleSummary{
+			Name: "backend_status", Expected: "sandbox sid present", Observed: "missing", Count: 1, OK: false,
+		})
+	}
+	expectedSID := strings.TrimSpace(st.cfg.SandboxSID)
+	if expectedSID == "" {
+		expectedSID = statusSID
+	} else if !strings.EqualFold(expectedSID, statusSID) {
+		return backendFail("status_sid_mismatch", "srt-win status sandbox SID does not match configured SID", SampleSummary{
+			Name: "status_sid_reconcile", Expected: "status_sid=configured_sid", Observed: "mismatch", Count: 1, OK: false,
+		})
+	}
+	probeExe := strings.TrimSpace(st.cfg.TokenProbeExe)
+	if probeExe == "" {
+		return backendFail("token_probe_unavailable", "token probe executable is not configured", SampleSummary{
+			Name: "token_probe_config", Expected: "token probe exe configured", Observed: "missing", Count: 1, OK: false,
+		})
+	}
+
+	// Host negative control: the same native probe on the host must NOT report
+	// the sandbox identity or a restricted token.
+	hostWork := filepath.Join(dirs.root, "host")
+	if err := os.MkdirAll(hostWork, 0o700); err != nil {
+		return Outcome{Status: StatusFail, ReasonCode: "probe_setup_failed", Evidence: "create host control dir failed"}
+	}
+	hostRes, err := st.runner.Run(ctx, probeExe, []string{tokenProbeArg, hostWork}, "", nil)
+	if err != nil || hostRes.ExitCode != 0 {
+		return backendFail("host_negative_control_failed", "host token probe did not succeed", SampleSummary{
+			Name: "host_negative_control", Expected: "host probe exit=0", Observed: "failed", Count: 1, OK: false,
+		})
+	}
+	hostFacts, err := parseTokenProbeOutput(hostRes)
+	if err != nil || strings.TrimSpace(hostFacts.UserSID) == "" || hostFacts.IntegrityRID == 0 {
+		return backendFail("host_negative_control_failed", "host token probe returned invalid facts", SampleSummary{
+			Name: "host_negative_control", Expected: "valid host token facts", Observed: "invalid", Count: 1, OK: false,
+		})
+	}
+	if strings.EqualFold(hostFacts.UserSID, expectedSID) || hostFacts.Restricted {
+		return backendFail("host_negative_control_failed", "host token matches sandbox identity or is restricted", SampleSummary{
+			Name: "host_negative_control", Expected: "host_sid!=sandbox_sid restricted=false", Observed: "matched_or_restricted", Count: 1, OK: false,
+		})
+	}
+
+	if err := st.grantWork(ctx, statusSID, dirs); err != nil {
+		return Outcome{Status: StatusFail, ReasonCode: "acl_grant_failed", Evidence: sanitizeText(err.Error(), maxEvidenceRunes)}
+	}
+	defer func() {
+		cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		errs := st.cleanupGrant(cctx, statusSID, dirs)
+		if len(errs) == 0 {
+			post, perr := st.statusInfo(cctx)
+			if perr != nil {
+				errs = append(errs, "status_reconcile_error")
+			} else if statusHasRoot(post.User.PersistentGrants.Roots, dirs.work) {
+				errs = append(errs, "status_root_still_present")
+			}
+		}
+		if len(errs) > 0 {
+			out = cleanupOutcome(out, errs)
+		}
+	}()
+
+	grantInfo, err := st.statusInfo(ctx)
+	if err != nil {
+		return Outcome{Status: StatusFail, ReasonCode: "status_reconcile_failed", Evidence: "srt-win status after grant failed"}
+	}
+	if grantInfo.User.PersistentGrants.State != "present" || !statusHasRoot(grantInfo.User.PersistentGrants.Roots, dirs.work) {
+		return backendFail("holder_grant_not_recorded", "persistent write grant root is not recorded in srt-win status", SampleSummary{
+			Name: "holder_grant_status", Expected: "state=present root=recorded", Observed: fmt.Sprintf("state=%s root_recorded=false", grantInfo.User.PersistentGrants.State), Count: 1, OK: false,
+		})
+	}
+
+	staged := filepath.Join(dirs.work, "token-probe"+filepath.Ext(probeExe))
+	if err := copyTokenProbeExe(probeExe, staged); err != nil {
+		return Outcome{Status: StatusFail, ReasonCode: "token_probe_stage_failed", Evidence: "stage token probe executable failed"}
+	}
+	res, err := st.run(ctx, st.execArgs(dirs, nil, staged, tokenProbeArg, dirs.work), "", nil)
+	if err != nil {
+		return Outcome{Status: StatusFail, ReasonCode: "probe_exec_failed", Evidence: sanitizeText(err.Error(), maxEvidenceRunes)}
+	}
+	if res.ExitCode != 0 {
+		return backendFail("token_probe_failed", fmt.Sprintf("sandbox token probe exit=%d", res.ExitCode), SampleSummary{
+			Name: "sandbox_token_probe", Expected: "exit=0 pure JSON", Observed: fmt.Sprintf("exit=%d", res.ExitCode), Count: 1, OK: false,
+		})
+	}
+	facts, err := parseTokenProbeOutput(res)
+	if err != nil {
+		return backendFail("token_facts_invalid", "sandbox token probe output is not pure JSON", SampleSummary{
+			Name: "sandbox_token_probe", Expected: "pure JSON", Observed: "invalid_json", Count: 1, OK: false,
+		})
+	}
+	if !strings.EqualFold(strings.TrimSpace(facts.UserSID), expectedSID) {
+		return backendFail("token_user_sid_mismatch", "sandbox TokenUser SID does not match status SID", SampleSummary{
+			Name: "token_identity", Expected: "user_sid=sandbox_sid", Observed: "mismatch", Count: 1, OK: false,
+		})
+	}
+	if !facts.Restricted {
+		return backendFail("token_not_restricted", "sandbox token is not restricted", SampleSummary{
+			Name: "token_restricted", Expected: "restricted=true", Observed: "false", Count: 1, OK: false,
+		})
+	}
+	if facts.IntegrityRID != mediumIntegrityRID {
+		return backendFail("token_integrity_not_medium", fmt.Sprintf("sandbox integrity_rid=%d want=%d", facts.IntegrityRID, mediumIntegrityRID), SampleSummary{
+			Name: "token_integrity", Expected: "medium(8192)", Observed: fmt.Sprintf("rid=%d", facts.IntegrityRID), Count: 1, OK: false,
+		})
+	}
+	if facts.Elevated {
+		return backendFail("token_elevated", "sandbox token reports elevated=true", SampleSummary{
+			Name: "token_elevation", Expected: "elevated=false", Observed: "true", Count: 1, OK: false,
+		})
+	}
+	if !facts.InJob {
+		return backendFail("token_not_in_job", "sandbox process is not in a Job", SampleSummary{
+			Name: "token_job", Expected: "in_job=true", Observed: "false", Count: 1, OK: false,
+		})
+	}
+	if !facts.WriteOK || facts.WriteError != "" {
+		return backendFail("write_root_capability_failed", "write-root capability check failed", SampleSummary{
+			Name: "write_root_capability", Expected: "write_ok=true", Observed: fmt.Sprintf("write_ok=%v", facts.WriteOK), Count: 1, OK: false,
+		})
+	}
+	if !hasWriteCapabilitySID(facts.RestrictedSIDs, expectedSID) {
+		return backendFail("write_root_capability_missing", "restricted token lacks write-root capability SID", SampleSummary{
+			Name: "write_root_capability_sid", Expected: "capability SID present", Observed: "missing", Count: 1, OK: false,
+		})
+	}
+	marker, err := os.ReadFile(filepath.Join(dirs.work, tokenProbeMarkerFile))
+	if err != nil || string(marker) != tokenProbeMarkerContent {
+		return backendFail("write_root_marker_mismatch", "write-root marker missing or content mismatch", SampleSummary{
+			Name: "write_root_marker", Expected: "marker=matched", Observed: "missing_or_mismatch", Count: 1, OK: false,
+		})
 	}
 	return Outcome{
 		Status:   StatusPass,
-		Evidence: "srt-win status ok; sandbox principal present",
-		Samples: []SampleSummary{{
-			Name: "backend_status", Expected: "srt-win status ok", Observed: "exit=0 principal=present", Count: 1, OK: true,
-		}},
+		Evidence: "native sandbox token verified (sandbox SID/restricted/medium/non-elevated/job/write-root), holder grant reconciled with srt-win status, host negative control passed",
+		Samples: []SampleSummary{
+			{Name: "token_identity", Expected: "user_sid=sandbox_sid restricted=true", Observed: "matched restricted=true", Count: 1, OK: true},
+			{Name: "token_integrity", Expected: "medium(8192) elevated=false", Observed: "medium elevated=false", Count: 1, OK: true},
+			{Name: "token_job", Expected: "in_job=true", Observed: "in_job=true", Count: 1, OK: true},
+			{Name: "write_root_capability", Expected: "write_ok=true capability_sid=present marker=matched", Observed: "write_ok=true capability_sid=present marker=true", Count: 1, OK: true},
+			{Name: "holder_grant_status", Expected: "state=present root=recorded", Observed: "present root=recorded", Count: 1, OK: true},
+			{Name: "host_negative_control", Expected: "host_sid!=sandbox_sid restricted=false", Observed: "sid_diff=true restricted=false", Count: 1, OK: true},
+		},
 	}
 }
 

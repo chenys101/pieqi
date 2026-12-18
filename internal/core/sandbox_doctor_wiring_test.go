@@ -19,12 +19,17 @@ func TestSandboxWiring_DefaultRealProbeConfigMapping(t *testing.T) {
 	if err := os.WriteFile(helper, []byte("placeholder"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	tokenProbe := filepath.Join(tmp, "pieqi-token-probe.exe")
+	if err := os.WriteFile(tokenProbe, []byte("placeholder"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	pipe := `\\.\pipe\pieqi-doctor-map-test`
 	opts := SandboxWiringOptions{
 		Enabled:                    true,
 		DataRoot:                   dataRoot,
 		DoctorFSHelperExe:          helper,
 		DoctorFSHelperArgs:         []string{"fs-helper"},
+		DoctorTokenProbeExe:        tokenProbe,
 		DoctorControlPlanePipeName: pipe,
 		DoctorSrtWinPath:           `C:\ProgramData\pqsrt\srt-win.exe`,
 		DoctorSandboxSID:           "S-1-5-21-1-2-3-1001",
@@ -39,6 +44,9 @@ func TestSandboxWiring_DefaultRealProbeConfigMapping(t *testing.T) {
 	}
 	if cfg.FSHelperExe != helper || len(cfg.FSHelperArgs) != 1 || cfg.FSHelperArgs[0] != "fs-helper" {
 		t.Fatalf("fshelper mapping wrong: exe=%q args=%v", cfg.FSHelperExe, cfg.FSHelperArgs)
+	}
+	if cfg.TokenProbeExe != tokenProbe {
+		t.Fatalf("token probe mapping wrong: exe=%q want %q", cfg.TokenProbeExe, tokenProbe)
 	}
 	if cfg.ControlPlanePipeName != pipe {
 		t.Fatalf("pipe=%q want %q", cfg.ControlPlanePipeName, pipe)
@@ -94,6 +102,8 @@ func TestSandboxWiring_DefaultRealProbeConfigFailClosedNoSideEffects(t *testing.
 		{"missing-fshelper", func(o *SandboxWiringOptions) { o.DoctorFSHelperExe = "" }, ""},
 		{"missing-fshelper-file", func(o *SandboxWiringOptions) { o.DoctorFSHelperExe = missingHelper }, missingHelper},
 		{"fshelper-directory", func(o *SandboxWiringOptions) { o.DoctorFSHelperExe = helperDir }, helperDir},
+		{"missing-tokenprobe-file", func(o *SandboxWiringOptions) { o.DoctorTokenProbeExe = missingHelper }, missingHelper},
+		{"tokenprobe-directory", func(o *SandboxWiringOptions) { o.DoctorTokenProbeExe = helperDir }, helperDir},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -103,6 +113,7 @@ func TestSandboxWiring_DefaultRealProbeConfigFailClosedNoSideEffects(t *testing.
 			opts.DoctorProbeBuilder = nil
 			opts.DoctorFSHelperExe = helper
 			opts.DoctorFSHelperArgs = []string{"fs-helper"}
+			opts.DoctorTokenProbeExe = helper
 			opts.DoctorControlPlanePipeName = validPipe
 			opts.DoctorSrtWinPath = `C:\ProgramData\pqsrt\srt-win.exe`
 			opts.DoctorSandboxSID = "S-1-5-21-1-2-3-1001"

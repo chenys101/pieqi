@@ -26,6 +26,10 @@ func TestRealWindowsProbes_Gated(t *testing.T) {
 	if os.Getenv("PIEQI_M5_4_RUN_REAL_PROBE") != "1" {
 		t.Skip("set PIEQI_M5_4_RUN_REAL_PROBE=1 to run real srt-win probes")
 	}
+	tokenProbeExe := strings.TrimSpace(os.Getenv("PIEQI_M5_4_TOKEN_PROBE_EXE"))
+	if tokenProbeExe == "" {
+		t.Fatal("PIEQI_M5_4_TOKEN_PROBE_EXE must point at a pieqi executable supporting sandbox-token-probe")
+	}
 	root := strings.TrimSpace(os.Getenv("PIEQI_M5_4_TEMP_ROOT"))
 	if root == "" {
 		root = filepath.Join("..", "..", ".tmp-m5-4-real")
@@ -126,6 +130,7 @@ func TestRealWindowsProbes_Gated(t *testing.T) {
 		SrtWinPath: srtWin, TempRoot: abs, HolderPID: os.Getpid(), Runner: runner,
 		FSHelperExe:          selfExe,
 		FSHelperArgs:         fsHelperHelperArgs("doctor-fs-helper-handshake"),
+		TokenProbeExe:        tokenProbeExe,
 		ControlPlanePipeName: pipeName,
 		ControlPlaneTimeout:  time.Second,
 	})

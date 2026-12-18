@@ -179,6 +179,7 @@ func resolveSandboxFSHelper(execPath string, getenv func(string) string) (string
 type sandboxDoctorWiringConfig struct {
 	FSHelperExe          string
 	FSHelperArgs         []string
+	TokenProbeExe        string
 	ControlPlanePipeName string
 	SrtWinPath           string
 	SandboxSID           string
@@ -208,7 +209,7 @@ func resolveSandboxControlPipeName(cfg *config.Config, getenv func(string) strin
 // resolveSandboxDoctorWiringConfig 把 provider/ACL 配置复用到真实 doctor 探针字段映射：
 // fs-helper exe/args 来自 provider 解析结果；control plane pipe 来自配置/env；
 // srt-win 路径/sandbox SID/holder PID 与 ACL/provider 使用同一来源。
-func resolveSandboxDoctorWiringConfig(cfg *config.Config, getenv func(string) string, helperExe string, helperArgs []string, defaultHolderPID int) (sandboxDoctorWiringConfig, error) {
+func resolveSandboxDoctorWiringConfig(cfg *config.Config, getenv func(string) string, helperExe string, helperArgs []string, defaultHolderPID int, defaultTokenProbeExe string) (sandboxDoctorWiringConfig, error) {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
@@ -229,9 +230,17 @@ func resolveSandboxDoctorWiringConfig(cfg *config.Config, getenv func(string) st
 	if err != nil {
 		return sandboxDoctorWiringConfig{}, err
 	}
+	tokenProbeExe := strings.TrimSpace(defaultTokenProbeExe)
+	if tokenProbeExe == "" || sandbox.ValidateExecutable(tokenProbeExe) != nil {
+		tokenProbeExe = strings.TrimSpace(helperExe)
+	}
+	if tokenProbeExe == "" || sandbox.ValidateExecutable(tokenProbeExe) != nil {
+		return sandboxDoctorWiringConfig{}, errors.New("sandbox token probe executable is unavailable (fail-closed)")
+	}
 	return sandboxDoctorWiringConfig{
 		FSHelperExe:          strings.TrimSpace(helperExe),
 		FSHelperArgs:         append([]string(nil), helperArgs...),
+		TokenProbeExe:        tokenProbeExe,
 		ControlPlanePipeName: pipeName,
 		SrtWinPath:           srtWin,
 		SandboxSID:           sid,
@@ -295,7 +304,7 @@ func assembleSandboxRuntimeForServerWithDeps(ctx context.Context, cfg *config.Co
 	if err != nil {
 		return nil, &core.SandboxWiringError{Code: core.SandboxWiringCodeProviderUnavailable, Detail: "sandbox filesystem provider unavailable", Err: err}
 	}
-	doctorCfg, err := resolveSandboxDoctorWiringConfig(cfg, getenv, helperExe, helperArgs, os.Getpid())
+	doctorCfg, err := resolveSandboxDoctorWiringConfig(cfg, getenv, helperExe, helperArgs, os.Getpid(), execPath)
 	if err != nil {
 		return nil, &core.SandboxWiringError{Code: core.SandboxWiringCodeDoctorConfigInvalid, Detail: "sandbox doctor wiring config invalid (fail-closed)", Err: err}
 	}
@@ -314,6 +323,7 @@ func assembleSandboxRuntimeForServerWithDeps(ctx context.Context, cfg *config.Co
 		DoctorListeners:            sandboxDoctorPortConfig(cfg),
 		DoctorFSHelperExe:          doctorCfg.FSHelperExe,
 		DoctorFSHelperArgs:         doctorCfg.FSHelperArgs,
+		DoctorTokenProbeExe:        doctorCfg.TokenProbeExe,
 		DoctorControlPlanePipeName: doctorCfg.ControlPlanePipeName,
 		DoctorSrtWinPath:           doctorCfg.SrtWinPath,
 		DoctorSandboxSID:           doctorCfg.SandboxSID,

@@ -62,9 +62,23 @@ func statusOK() CommandResult {
 	b, _ := json.Marshal(map[string]any{
 		"user": map[string]any{
 			"marker_user_sid":   fakeSID,
-			"persistent_grants": map[string]any{"state": "none"},
+			"persistent_grants": map[string]any{"state": "none", "roots": []string{}, "pending": []string{}},
 			"profile_grant":     map[string]any{"state": "none"},
 			"user":              map[string]any{"exists": true, "sid": fakeSID},
+		},
+	})
+	return CommandResult{ExitCode: 0, Stdout: string(b)}
+}
+
+func statusWithRoot(root string) CommandResult {
+	b, _ := json.Marshal(map[string]any{
+		"user": map[string]any{
+			"marker_user_sid": fakeSID,
+			"persistent_grants": map[string]any{
+				"state": "present", "roots": []string{"\\\\?\\" + root}, "pending": []string{},
+			},
+			"profile_grant": map[string]any{"state": "none"},
+			"user":          map[string]any{"exists": true, "sid": fakeSID},
 		},
 	})
 	return CommandResult{ExitCode: 0, Stdout: string(b)}
@@ -75,15 +89,11 @@ func TestRealWindowsProbes_ConfigAndFakeBackend(t *testing.T) {
 		t.Fatal("empty TempRoot accepted")
 	}
 	root := t.TempDir()
-	runner := &fakeCmdRunner{handler: func(ctx context.Context, name string, args []string, stdin string, env []string) (CommandResult, error) {
-		if len(args) == 1 && args[0] == "status" {
-			return statusOK(), nil
-		}
-		return CommandResult{ExitCode: 1}, nil
-	}}
+	exe := writeFakeTokenProbeExe(t)
+	runner := newTokenProbeFakeRunner(tokenFakeOptions{})
 	probes, err := RealWindowsProbes(RealProbeConfig{
 		SrtWinPath: `C:\ProgramData\pqsrt\srt-win.exe`,
-		TempRoot:   root, HolderPID: 4242, Runner: runner,
+		TempRoot:   root, HolderPID: 4242, Runner: runner, TokenProbeExe: exe,
 	})
 	if err != nil {
 		t.Fatalf("RealWindowsProbes: %v", err)
@@ -109,11 +119,8 @@ func TestRealWindowsProbes_ConfigAndFakeBackend(t *testing.T) {
 	if out.Status != StatusPass {
 		t.Fatalf("fake backend probe = %+v", out)
 	}
-	calls := runner.Calls()
-	if len(calls) != 1 || calls[0].Name != `C:\ProgramData\pqsrt\srt-win.exe` ||
-		len(calls[0].Args) != 1 || calls[0].Args[0] != "status" {
-		t.Fatalf("calls = %+v", calls)
-	}
+	assertCleanupCalls(t, runner)
+	assertTempRootEmpty(t, root)
 }
 
 func newFakeSrtRunner(execFn func(args []string) (CommandResult, error)) *fakeCmdRunner {

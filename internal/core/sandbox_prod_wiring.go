@@ -113,6 +113,7 @@ type SandboxWiringOptions struct {
 	// SrtWinPath/SandboxSID/HolderPID 复用 ACL/provider 配置。缺/非法即 fail-closed。
 	DoctorFSHelperExe          string
 	DoctorFSHelperArgs         []string
+	DoctorTokenProbeExe        string
 	DoctorControlPlanePipeName string
 	DoctorSrtWinPath           string
 	DoctorSandboxSID           string
@@ -323,6 +324,14 @@ func resolveSandboxDoctorRealProbeConfig(opts SandboxWiringOptions) (doctor.Real
 	if err := sandbox.ValidateExecutable(helperExe); err != nil {
 		return doctor.RealProbeConfig{}, fmt.Errorf("doctor fs-helper executable is unavailable: %w", err)
 	}
+	tokenProbeExe := strings.TrimSpace(opts.DoctorTokenProbeExe)
+	if tokenProbeExe == "" {
+		// 复用同一个 pieqi 可执行文件（其含 sandbox-token-probe 子命令）。
+		tokenProbeExe = helperExe
+	}
+	if err := sandbox.ValidateExecutable(tokenProbeExe); err != nil {
+		return doctor.RealProbeConfig{}, fmt.Errorf("doctor token probe executable is unavailable: %w", err)
+	}
 	return doctor.RealProbeConfig{
 		SrtWinPath:           strings.TrimSpace(opts.DoctorSrtWinPath),
 		TempRoot:             tempRoot,
@@ -330,6 +339,7 @@ func resolveSandboxDoctorRealProbeConfig(opts SandboxWiringOptions) (doctor.Real
 		SandboxSID:           strings.TrimSpace(opts.DoctorSandboxSID),
 		FSHelperExe:          helperExe,
 		FSHelperArgs:         append([]string(nil), opts.DoctorFSHelperArgs...),
+		TokenProbeExe:        tokenProbeExe,
 		ControlPlanePipeName: pipeName,
 	}, nil
 }

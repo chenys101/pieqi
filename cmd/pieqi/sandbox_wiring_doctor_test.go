@@ -112,6 +112,9 @@ func TestSandboxWiring_DoctorProbeConfigInjectionMapping(t *testing.T) {
 			if len(captured.DoctorFSHelperArgs) != 1 || captured.DoctorFSHelperArgs[0] != "fs-helper" {
 				t.Fatalf("DoctorFSHelperArgs=%v want [fs-helper]", captured.DoctorFSHelperArgs)
 			}
+			if captured.DoctorTokenProbeExe != fsHelper {
+				t.Fatalf("DoctorTokenProbeExe=%q want fallback helper %q", captured.DoctorTokenProbeExe, fsHelper)
+			}
 			if captured.DoctorControlPlanePipeName != tc.wantPipe {
 				t.Fatalf("DoctorControlPlanePipeName=%q want %q", captured.DoctorControlPlanePipeName, tc.wantPipe)
 			}
@@ -169,6 +172,9 @@ func TestSandboxWiring_DoctorProbeConfigDefaultFSHelperUsesExecPath(t *testing.T
 	}
 	if len(captured.DoctorFSHelperArgs) != 1 || captured.DoctorFSHelperArgs[0] != "fs-helper" {
 		t.Fatalf("default fs-helper args=%v want [fs-helper]", captured.DoctorFSHelperArgs)
+	}
+	if captured.DoctorTokenProbeExe != fsHelper {
+		t.Fatalf("default token probe exe=%q want execPath %q", captured.DoctorTokenProbeExe, fsHelper)
 	}
 }
 
@@ -456,5 +462,41 @@ func TestSandboxWiring_DoctorSelfTestProviderSeam(t *testing.T) {
 	var nilRT *core.SandboxRuntime
 	if _, err := nilRT.DoctorSelfTestProvider().RunSelfTest(context.Background(), contract.SelfTestRequest{RequestID: "st-nil", TimeoutMS: 1000}); err == nil {
 		t.Fatal("nil runtime selftest provider must fail closed")
+	}
+}
+
+func TestSandboxWiring_DoctorTokenProbeExecPathAndFailClosed(t *testing.T) {
+	tmp := t.TempDir()
+	execPath := writeCmdDoctorExecutable(t, tmp, "pieqi-main.exe")
+	helper := writeCmdDoctorExecutable(t, tmp, "pieqi-helper.exe")
+	secretDir := filepath.Join(tmp, "secret-vault")
+	if err := os.MkdirAll(secretDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := cmdWiringConfig(secretDir)
+	cfg.Sandbox.ControlPlanePipeName = cmdWiringTestPipe
+	env := map[string]string{
+		sandboxEnvUserSID:      cmdDoctorTestSID,
+		sandboxEnvFSHelperPath: helper,
+	}
+	doctorCfg, err := resolveSandboxDoctorWiringConfig(cfg, mapGetenv(env), helper, []string{"fs-helper"}, 4242, execPath)
+	if err != nil {
+		t.Fatalf("resolveSandboxDoctorWiringConfig: %v", err)
+	}
+	if doctorCfg.TokenProbeExe != execPath {
+		t.Fatalf("TokenProbeExe=%q want execPath %q", doctorCfg.TokenProbeExe, execPath)
+	}
+	if doctorCfg.FSHelperExe != helper {
+		t.Fatalf("FSHelperExe=%q want env helper %q", doctorCfg.FSHelperExe, helper)
+	}
+	doctorCfg, err = resolveSandboxDoctorWiringConfig(cfg, mapGetenv(env), helper, []string{"fs-helper"}, 4242, "")
+	if err != nil {
+		t.Fatalf("fallback resolve: %v", err)
+	}
+	if doctorCfg.TokenProbeExe != helper {
+		t.Fatalf("fallback TokenProbeExe=%q want helper %q", doctorCfg.TokenProbeExe, helper)
+	}
+	if _, err := resolveSandboxDoctorWiringConfig(cfg, mapGetenv(env), filepath.Join(tmp, "missing.exe"), []string{"fs-helper"}, 4242, ""); err == nil {
+		t.Fatal("expected fail-closed when no token probe executable is available")
 	}
 }

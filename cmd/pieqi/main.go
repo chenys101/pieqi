@@ -56,6 +56,11 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "sandbox" {
 		os.Exit(runSandbox(os.Args[2:]))
 	}
+	// sandbox-token-probe 子命令（2.6）：doctor 在 srt-win exec 内运行，原生读取当前进程
+	// token/Job 并验证 --write-root 写能力，输出纯 JSON；不加载配置/env。
+	if len(os.Args) > 1 && os.Args[1] == "sandbox-token-probe" {
+		os.Exit(runSandboxTokenProbe(os.Args[2:]))
+	}
 	// fs-helper 子命令（M2-8）：独立写服务子进程，只走 stdin/stdout 窄帧协议，不加载配置/env
 	if len(os.Args) > 1 && os.Args[1] == "fs-helper" {
 		os.Exit(runFsHelper(os.Args[2:]))

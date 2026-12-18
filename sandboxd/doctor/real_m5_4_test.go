@@ -3,12 +3,14 @@ package doctor
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -89,6 +91,13 @@ func mkRealProbes(t *testing.T, cfg RealProbeConfig) []Probe {
 		cfg.Runner = &fakeCmdRunner{handler: func(ctx context.Context, name string, args []string, stdin string, env []string) (CommandResult, error) {
 			return CommandResult{ExitCode: 1}, nil
 		}}
+	}
+	if cfg.TokenProbeExe == "" {
+		exe := filepath.Join(t.TempDir(), "pieqi-token-probe.exe")
+		if err := os.WriteFile(exe, []byte("fake-token-probe"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		cfg.TokenProbeExe = exe
 	}
 	probes, err := RealWindowsProbes(cfg)
 	if err != nil {
@@ -649,16 +658,50 @@ func TestNetworkOutboundDenied_FakeBehaviour(t *testing.T) {
 
 func newFullM54FakeRunner() *fakeCmdRunner {
 	const srtWin = `C:\ProgramData\pqsrt\srt-win.exe`
+	var mu sync.Mutex
+	grantedRoot := ""
 	return &fakeCmdRunner{handler: func(ctx context.Context, name string, args []string, stdin string, env []string) (CommandResult, error) {
 		joined := strings.Join(args, " ")
+		if filepath.Base(name) == "pieqi-token-probe.exe" && len(args) >= 1 && args[0] == tokenProbeArg {
+			return CommandResult{ExitCode: 0, Stdout: fakeTokenProbeJSON(defaultHostTokenFacts())}, nil
+		}
 		if name == srtWin {
 			if len(args) == 1 && args[0] == "status" {
+				mu.Lock()
+				root := grantedRoot
+				mu.Unlock()
+				if root != "" {
+					return statusWithRoot(root), nil
+				}
 				return statusOK(), nil
 			}
 			if len(args) >= 2 && args[0] == "acl" {
+				if args[1] == "grant" {
+					var payload struct {
+						Read  []string `json:"read"`
+						Write []string `json:"write"`
+					}
+					if err := json.Unmarshal([]byte(stdin), &payload); err == nil && len(payload.Write) > 0 {
+						mu.Lock()
+						grantedRoot = payload.Write[0]
+						mu.Unlock()
+					}
+				}
+				if args[1] == "forget" {
+					mu.Lock()
+					grantedRoot = ""
+					mu.Unlock()
+				}
 				return CommandResult{ExitCode: 0}, nil
 			}
 			if len(args) >= 1 && args[0] == "exec" {
+				if strings.Contains(joined, tokenProbeArg) {
+					work := flagValue(args, "--write-root")
+					if work != "" {
+						_ = os.WriteFile(filepath.Join(work, tokenProbeMarkerFile), []byte(tokenProbeMarkerContent), 0o600)
+					}
+					return CommandResult{ExitCode: 0, Stdout: fakeTokenProbeJSON(defaultSandboxTokenFacts())}, nil
+				}
 				if strings.Contains(joined, "srt-win.exe status") {
 					return CommandResult{ExitCode: 1}, nil
 				}
@@ -818,4 +861,13 @@ func TestM5_4_DoctorAggregatedHealthAndCancel(t *testing.T) {
 			t.Fatalf("checks = %+v", rep.Checks)
 		}
 	})
+}
+
+func flagValue(args []string, flag string) string {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == flag {
+			return args[i+1]
+		}
+	}
+	return ""
 }
