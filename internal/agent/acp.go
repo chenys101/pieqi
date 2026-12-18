@@ -1730,8 +1730,13 @@ func (a *ACPAgent) Cancel(ctx context.Context, sessionID string) error {
 	return nil
 }
 
-// closeGracefulWait 优雅关闭时等待 adapter 进程自行退出的上限；超时才强杀兜底。
-const closeGracefulWait = 5 * time.Second
+const (
+	// closeSessionWait 是 best-effort CloseSession RPC 的等待上限。
+	// 必须放在 goroutine + select 中等待：传输 Write 阻塞时 SDK 调用可能不响应 ctx。
+	closeSessionWait = 3 * time.Second
+	// closeGracefulWait 优雅关闭时等待 adapter 进程自行退出的上限；超时才强杀兜底。
+	closeGracefulWait = 5 * time.Second
+)
 
 // Close 关闭 adapter：best-effort 关会话 + 优雅退出 + 强杀兜底。幂等。
 //
@@ -1743,11 +1748,29 @@ const closeGracefulWait = 5 * time.Second
 //  3. 等进程退出（≤closeGracefulWait），未退才 Process.Kill 兜底（防 adapter 卡死）。
 func (a *ACPAgent) Close(ctx context.Context) error {
 	a.closeOnce.Do(func() {
-		// best-effort 关会话（agent 不支持 close 能力时会报错，忽略）
+		// best-effort 关会话（agent 不支持 close 能力时会报错，忽略）。
+		// 放 goroutine + 有界 select：传输 Write 被阻塞时 SDK 调用可能不响应 ctx，
+		// 不能让 Close 无限挂住。
 		if a.conn != nil && a.started {
-			closeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-			_, _ = a.conn.CloseSession(closeCtx, acp.CloseSessionRequest{})
-			cancel()
+			sessDone := make(chan struct{})
+			go func() {
+				defer close(sessDone)
+				closeCtx, cancel := context.WithTimeout(ctx, closeSessionWait)
+				_, _ = a.conn.CloseSession(closeCtx, acp.CloseSessionRequest{})
+				cancel()
+			}()
+			timer := time.NewTimer(closeSessionWait)
+			select {
+			case <-sessDone:
+			case <-timer.C:
+			case <-ctx.Done():
+			}
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
 		}
 		// 关 stdin（EOF）触发 adapter 优雅 dispose（自己清 claude 子进程，零孤儿）。
 		// 支持半关闭的传输只关写侧；否则回退为 Close（只关 I/O，不杀进程）。
