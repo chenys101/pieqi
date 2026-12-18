@@ -123,3 +123,45 @@ exit=0
 5. 路径含 shell 元字符（&/^/%）且无空格时边缘风险；
 6. systemProcessInformation 为 64 位布局假设（目标 x64 可接受）；
 7. Start select 同时就绪时可能先选 client 未再检查退出（概率极低）。
+
+## 2026-12-18 任务 1.2（commit `70ddd11`）
+
+裁决：PASS
+
+已复核证据（命令 + 关键原始输出摘录 + 文件:行号）
+1. 范围：`git show --stat 70ddd11` 仅新增 `internal/sandbox/pipe/identity*` 5 文件（+565）；无配置/服务改动；无 push；`.tmp-g3c-optin-run/` 未入库；`gofmt -l` 无输出。
+2. 语义：`server_windows.go:157-165` GetNamedPipeClientProcessId；`identity_windows.go:27-58` Toolhelp32 快照；`:60-74` GetProcessTimes 创建时间；`identity.go:91-128` PPID 链上溯命中 root；`:105-113` 创建时间不早于 BrokerStart-2s；`:115-124` RootCreationTimes 偏差 >2s 拒 PID 复用；`:75-86` 过滤无效 root；失败仅 `server.go:110-114` Disconnect + continue，无杀进程调用；`identity.go:45-55` 每次 Verify 取新鲜快照。
+3. 测试：`identity_test.go` 覆盖后代/非后代/PID 复用/早于 broker/缺时间/环/深度/无效输入/新鲜快照；`identity_windows_test.go:64-112` 真实 attacker 拒绝且 holder OpenProcess 存活，`:114-162` 合法子进程经真实 Toolhelp32+创建时间链接受并读写 hello。
+4. 独立复跑：`go test ./internal/sandbox/pipe -count=3 -timeout 60s` → `ok 4.579s`；`go vet` 无输出；定向 9 项 identity 单测 + 2 项真机测试全 PASS。
+5. 验收判断：合法子进程连接接受已满足；真实 shell/node ACP initialize 归 1.3/3.2 强制门，不阻塞 1.2。
+
+发现的问题/风险（非阻塞）：
+1. attacker 真机测试拒绝原因落在创建时间/非后代分支之一，未观测具体分支（fake 覆盖非后代）；
+2. RootCreationTimes 缺时间 fail-open 边界（已在 1.3 `16c2697` 修复并补测）；
+3. RootCreationTimes 可选/2s 容差，1.3 需同时设 BrokerStart+RootCreationTimes（已做）；
+4. GetProcessTimes 与 CIM 创建时间瞬时等价（已在 1.3 用 NtQuerySystemInformation 解决沙箱进程 OpenProcess 拒绝）；
+5. Write 前强制依赖调用顺序（1.3 已在 Server.WriteContext 加 connected 守卫与 verified 检查）；
+6. 真实沙箱令牌 OpenProcess 可达性（1.3 已用 NtQuerySystemInformation 实测通过）；
+7. 快照枚举成本/原子性（非阻塞）。
+
+## 2026-12-18 任务 1.4 终态（commit `f42c7d6`，基于 `82f5c93`）+ Phase 1 全门禁
+
+裁决：PASS（1.4 终态通过；允许进入 Phase 2；G3 必须标 PARTIAL/blocked-to-3.2，G4 未关闭项继续挂账）
+
+已复核证据（命令 + 关键原始输出摘录 + 文件:行号）
+1. 范围：`git show --stat f42c7d6` 仅 `internal/core/task_runner.go`（CopyHostCodeBuddyConfig 门控为 task.Agent==AgentCodebuddy）与 `internal/core/sandbox_private_config_mvp_test.go`（+32）；1.4 合并范围仅 6 文件；无 push/配置/服务改动；`.tmp-g3c-optin-run/` 未入库；宿主 auth 原件 mtime 未变（只读拷贝）。
+2. 1.4 语义：门控 `task_runner.go:1560`；`env.go:294-319` 三项拷贝同块；`env.go:42/279` COMSPEC/PIEQI_TASK_ID；`env.go:271-278` TEMP/TMP/APPDATA/LOCALAPPDATA 在 privateRoot 下；`api/tasks.go:688` 删除时调用 `DestroySandboxTaskPrivateConfig`；`task_runner.go:2058-2068` 仅沙箱任务删除私有根；`env.go:383-392` RemoveAll 幂等；`acp_cursor.go:171-226` 通用 authenticate 仅 env_var 跳过 iOA；无凭据日志。
+3. 独立复跑：`go test ./internal/sandbox ./internal/agent/... -count=1` → sandbox 15.375s / agent 13.475s / claude 3.022s / bridge 2.354s / transport 1.497s 全绿；core 定向（含 10 项清理顺序）2.029s 全绿；`go vet` 无输出；`TestAPI_DeleteTask` PASS。
+4. Phase 1 门禁表：
+   - G1 Transport 契约：PASS（local/acp bounded/并发幂等/非 HalfCloser 单测 + 1.3 真实 Kill 树探针）
+   - G2 沙箱管道：PASS（OUTBOUND/实际 DACL FR/单实例/超时取消复用/身份链+创建时间/写前校验/拒绝重连单测与 1.3 真实探针）
+   - G3 ACP 全流程：PARTIAL / blocked-to-3.2（真实 CodeBuddy initialize/session/new/prompt 未执行；仅真实 srt-win echo/Kill）
+   - G4 安全边界：PARTIAL / PENDING（已关闭管道 DACL/身份校验；越界写/deny/SecretDeny/外连/同仓锁等在 Phase 2/3）
+5. 是否进入 Phase 2：允许；依赖 1.3/1.4 已具备；G3/G4 不得在收口前标 PASS。
+
+发现的问题/风险（非阻塞）：
+1. core 新单测未覆盖 USERPROFILE/CODEBUDDY_CONFIG_DIR，codebuddy 分支仍读真实宿主 models/settings 到 t.TempDir（只读、随 TempDir 清理）；建议补齐三项断言；
+2. `env.go:63` 注释仍写核心生产传 true，与按 agent 门控不一致；
+3. iOA 跳过测试名偏强（通用 env_var 规则）；
+4. auth 副本仅在显式 DELETE 任务时删除，终态保留至任务删除；
+5. 真实探针本轮因 gate 环境变量未设 SKIP，依据 1.3 监督记录。

@@ -4,6 +4,7 @@
 - 工作分支：`sandbox-mvp/mvp`（自 `sandbox-mvp/cleanup-order-fix` 切出，保留 `9934fcb`）
 - 基线：`9934fcb fix(sandbox): 终态清理前先同步关闭 ACP 会话并保证清理幂等`
 - 监督机制：每任务提交后由独立 `supervisor` subagent（新上下文、只读审计，不写业务代码、不运行 git 写操作）复核证据并给出 PASS/REJECT/BLOCKED；协调者将裁决原文落盘到 `docs/notes/sandbox-mvp-supervision.md` 并更新本台账。
+- 当前进度：Phase 1（1.1–1.4）已完成并审计通过；准备进入 Phase 2
 - 最近更新：2026-12-18
 
 ## 任务表
@@ -15,9 +16,9 @@
 | 0.3 ACPAgent.Close 限界化 | PASS | `1fd23b3` | `go test ./internal/agent/... -count=1` 全绿；supervisor 独立复跑 exit=0；新增 `TestClose_BoundedWhenWriteBlocked`（3.02s）、`TestClose_ConcurrentIdempotent`、`TestStart_InitFailureReleasesTransport` | PASS（2026-12-18，附环境限制：-race 无 gcc） | -race 因本机无 gcc/cgo 无法运行；已核实非阻塞，列为遗留验证项 |
 | 0.4 注入 seam（Attempt/Factory） | PASS | `ccc0f76` | supervisor 独立复跑 agent/core/sandbox 全绿、vet 无输出；新增 transport_seam_test 6 项 | PASS（2026-12-18） | 前置小修 `a4cf147`；非阻塞风险见 supervision |
 | 1.1 Named Pipe server（Win32） | PASS | `71a7886` + `a4fb3cc` | supervisor 独立复跑 `go test ./internal/sandbox/pipe -count=3 -v` 全绿；vet 无输出 | PASS（2026-12-18，附缺口：真实沙箱令牌 GR 连通待 1.3/3.2） | 实际 DACL 中 GR 归一为 FR（只读）；Close 并发竞态、跨平台 stub 等非阻塞风险见 supervision |
-| 1.2 客户端身份校验 | submitted | `70ddd11` | `go test ./internal/sandbox/pipe -count=3 -timeout 60s` 全绿；新增 identity 单测 9 项（后代/非后代/PID 复用/早于 broker/缺时间/环/深度/无效输入/新鲜快照）与 Windows 真机 2 项（attacker 拒绝+holder 存活、合法子进程接受） | pending | 使用 Toolhelp32 + GetProcessTimes 内核创建时间（等价 CIM Win32_Process.CreationDate）；拒绝仅 Disconnect 不杀进程 |
+| 1.2 客户端身份校验 | PASS | `70ddd11` | supervisor 独立复跑 `go test ./internal/sandbox/pipe -count=3 -timeout 60s` 全绿；9 项 identity 单测 + 2 项 Windows 真机测试 PASS | PASS（2026-12-18） | 使用 Toolhelp32 + 内核创建时间；fail-open 与沙箱进程时间获取已在 1.3 修复 |
 | 1.3 SandboxPipeTransport | PASS | `16c2697` | supervisor 独立复跑 agent/pipe count=3 全绿、vet/gofmt 无输出；真实 srt-win echo 与 Kill 树门控探针通过；清理核验通过 | PASS（2026-12-18，附非阻塞风险） | 修复 identity fail-open 与沙箱进程创建时间；KillTree PID 复用窗口等风险见 supervision |
-| 1.4 私有配置与 env 预置 | submitted | `82f5c93` | `go test ./internal/sandbox ./internal/agent/... ./internal/core -run ...` 全绿；新增 env 单测 3 项（auth/models/settings 私有拷贝、缺 auth 不生成、RemoveAuthCopy）、core 销毁测试、agent iOA 跳过测试；`go vet` 无输出 | pending | 真实 CodeBuddy 缺 auth→Authentication required / 完整预置→session/new+prompt OK 未执行，留待 3.2 真机端到端（需完整沙箱 write-root/lease 接线） |
+| 1.4 私有配置与 env 预置 | PASS | `82f5c93` + `f42c7d6` | supervisor 独立复跑 sandbox/agent/core 定向全绿、vet 无输出；新增 env 单测 3 项、core 销毁与 agent 门控测试、iOA 跳过测试 | PASS（2026-12-18，附真机缺口） | 仅 codebuddy 任务拷贝 auth/models/settings；真实 CodeBuddy 缺 auth/完整预置→initialize/session/new/prompt 留待 3.2 强制门；终态保留 auth 副本至显式删除 |
 | 2.1 写根/deny overlay/占位 | pending | — | — | — | — |
 | 2.2 布局规则 | pending | — | — | — | — |
 | 2.3 同仓单会话锁 | pending | — | — | — | — |
@@ -34,10 +35,10 @@
 | 门禁 | 状态 | 最近验证证据 |
 |---|---|---|
 | G0 非沙箱零回归 | PASS（2026-12-18） | supervisor 独立复跑：agent 14.228s、core 183.843s、sandbox 15.492s 全绿，EXIT=0；vet 无输出；关键用例与 0.1 清理顺序 10 项全 PASS |
-| G1 Transport 契约 | pending | 0.3 完成后验证 Close/Kill/Wait 与阻塞取消 |
-| G2 沙箱管道 | pending | Phase 1 |
-| G3 ACP 全流程 | pending | Phase 1/3 |
-| G4 安全边界 | pending | Phase 1/2 |
+| G1 Transport 契约 | PASS（2026-12-18） | local/acp bounded/并发幂等/非 HalfCloser 单测 + 1.3 真实 Kill 树探针；Close 仅 I/O、打断阻塞读写、Kill 同步确认、Wait 缓存、Start 失败清理 |
+| G2 沙箱管道 | PASS（2026-12-18） | OUTBOUND 实际 DACL FR 实测、单实例/抢占拒绝、overlapped connect+CancelIoEx 超时取消、复用、身份链+内核创建时间写前校验、拒绝后合法重连；真实 srt-win echo/Kill 探针通过 |
+| G3 ACP 全流程 | PARTIAL / blocked-to-3.2 | 真实 srt-win echo/Kill 已过；真实 CodeBuddy initialize/session/new/prompt 与 request_permission/fs 回调、大输出背压待 3.2 真机端到端 |
+| G4 安全边界 | PARTIAL / PENDING | 已关闭管道 DACL/身份校验；越界写/deny overlay/SecretDeny/外连/同仓锁/PID 抢占等留 Phase 2/3 |
 | G5 生命周期 | pending | Phase 2 |
 | G6 布局 | pending | Phase 2 |
 | G7 清理 | pending | 每个真机门后核对 |
@@ -49,7 +50,10 @@
 - 2026-12-18 0.4 + Phase 0 G0 审计 PASS（commit `ccc0f76`）：seam/Attempt/Factory 链路完整；沙箱失败不回退；独立复跑 agent/core/sandbox 全绿。
 - 2026-12-18 1.1 审计 PASS（commit `71a7886` + `a4fb3cc`）：outbound 连通/超时取消/复用/抢占拒绝/实际 DACL 实测通过；真实沙箱 GR 客户端连通列为 1.3/3.2 强制复验项。
 - 2026-12-18 1.3 审计 PASS（commit `16c2697`）：SandboxPipeTransport fake 单测 + 真实 srt-win echo/Kill 树探针通过；真实沙箱 GR 连通已由真实探针验证；CodeBuddy ACP initialize 留 3.2。
+- 2026-12-18 1.2 审计 PASS（commit `70ddd11`）：PPID 链/创建时间/PID 复用/拒绝仅 Disconnect/合法子进程接受单测与真机通过。
+- 2026-12-18 1.4 终态 + Phase 1 门禁审计 PASS（commit `f42c7d6`）：仅 codebuddy 拷贝配置；G1/G2 PASS，G3 PARTIAL、G4 PARTIAL/PENDING，允许进入 Phase 2。
 
 ## 待裁决/风险清单
 
-- 无（0.2 进行中）。
+- 3.2 强制真机项：CodeBuddy 缺 auth→Authentication required；完整预置→initialize/session/new/prompt OK（若实测必须 authenticate(iOA) 需回头修正 1.4/ADR）；销毁后 auth 副本消失且日志无凭据。
+- 1.4 非阻塞风险：终态任务保留 auth 副本至显式删除；env.go 注释陈旧；core 新单测未覆盖 USERPROFILE/CODEBUODY_CONFIG_DIR。
