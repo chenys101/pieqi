@@ -82,6 +82,15 @@ type TaskRunner struct {
 	sandboxLeaseMaterialize func(context.Context, *model.Task) error
 	// sandboxCleanup 沙箱任务终态/取消/失败回收钩子（M5-6）；nil = 不改变现状。
 	sandboxCleanup func(*model.Task) error
+	// sandboxCleanupMu/sandboxCleaned 守护沙箱终态回收幂等：key = taskID + attempt，
+	// 同一 Attempt 的终态路径与会话关闭回调并发/重复触发时只执行一次有效清理。
+	sandboxCleanupMu sync.Mutex
+	sandboxCleaned   map[string]struct{}
+	// sandboxCloseMu/sandboxPreCleanupClose 标记「正在为终态清理做同步 Close」的任务：
+	// 该 Close 触发的 onAgentSessionClosed 不抢先清理，由终态路径在 Close 返回后执行，
+	// 保证可观测的严格顺序 Close 完成 → Cleanup。
+	sandboxCloseMu         sync.Mutex
+	sandboxPreCleanupClose map[string]int
 
 	// requirements 协作平面回流钩子（Fix→重验→Resolve）；nil = 短路径 / 未接线。
 	requirements *RequirementStore
@@ -1994,6 +2003,13 @@ func (tr *TaskRunner) onAgentSessionClosed(taskID, reason string) {
 		w.plan.Unwire()
 		w.mode.Unwire()
 	}
+	// 沙箱终态兜底：会话关闭回调与终态路径可能并发/重入；runSandboxTaskCleanup 按
+	// (taskID, attempt) 幂等，保证有效清理恰好一次。非终态（如 waiting_input）不触发。
+	if t, ok := tr.store.Get(taskID); ok && t != nil && t.IsSandbox() && isTerminalTaskStatus(t.Status) &&
+		!tr.inSandboxPreCleanupClose(taskID) {
+		tr.releaseSandboxFS(taskID)
+		tr.runSandboxTaskCleanup(t)
+	}
 	// 非 worktree 任务（WorktreePath==ProjectPath，如生产直接跑原目录）不清理，避免误删原项目目录。
 	if !tr.cleanupWorktrees || tr.wm == nil {
 		return
@@ -2388,8 +2404,15 @@ func (tr *TaskRunner) Cancel(taskID string) error {
 		return false
 	})
 	tr.bus.Publish(Event{Type: "task_updated", TaskID: taskID, Task: updated})
-	tr.releaseSandboxFS(taskID)
-	tr.runSandboxTaskCleanup(updated)
+	if updated != nil && updated.IsSandbox() {
+		// 沙箱 print 路径：等待被取消的 claude 进程真正退出后再回收租约/ACL/fs-helper。
+		tr.waitSandboxLiveProcExit(taskID, lp)
+	}
+	if updated != nil {
+		tr.finalizeSandboxTaskResources(updated, agent.SessionCloseCancel)
+	} else {
+		tr.releaseSandboxFS(taskID)
+	}
 	// 这里直接 Update 绕过了 transition（进程被杀后 run 的收尾会走 failTask，而
 	// 终态→终态被 transition 拦截），所以锁要就地释放，别等 run 的 defer 才放。
 	tr.releaseTurnLock(taskID)
@@ -2807,8 +2830,7 @@ func (tr *TaskRunner) forceFailTask(taskID, errMsg string) {
 	}
 	tr.logger.Error("task failed", zap.String("task", taskID), zap.String("err", errMsg))
 	tr.bus.Publish(Event{Type: "task_updated", TaskID: taskID, Task: updated})
-	tr.releaseSandboxFS(taskID)
-	tr.runSandboxTaskCleanup(updated)
+	tr.finalizeSandboxTaskResources(updated, agent.SessionCloseOther)
 	tr.notifyFinished(updated, "❌ 任务失败: "+errMsg)
 	if tr.requirements != nil {
 		tr.requirements.OnTaskFailed(updated)
@@ -2889,8 +2911,9 @@ func (tr *TaskRunner) transition(taskID string, target model.TaskStatus, mutator
 	if target == model.TaskCompleted || target == model.TaskFailed || target == model.TaskCancelled {
 		tr.captureTurnEnd(taskID)
 		tr.clearTurnAutoPass(taskID)
-		tr.releaseSandboxFS(taskID)
-		tr.runSandboxTaskCleanup(updated)
+		// 沙箱任务：先同步关闭 ACP 会话/确认进程退出，再释放 fs-helper 与租约/ACL/reap/retire；
+		// 非沙箱保持原行为（仅 releaseSandboxFS + cleanup no-op，不强制关会话）。
+		tr.finalizeSandboxTaskResources(updated, sandboxCloseReasonForStatus(target))
 		if tr.hooks != nil {
 			tr.hooks.RevokeHookTokens(taskID)
 			tr.hooks.AbandonTask(taskID)

@@ -495,7 +495,10 @@ func (m *AgentManager) CloseWithReason(taskID, reason string) error {
 		if runCancel != nil {
 			runCancel()
 		}
-		_ = sess.adapter.Close(context.Background())
+		if err := sess.adapter.Close(context.Background()); err != nil {
+			m.logger.Warn("agent session close failed",
+				zap.String("task", taskID), zap.String("reason", reason), zap.Error(err))
+		}
 		sess.sem.release()
 		// 通知外部清理会话级资源（wires）；在 closeOnce 内触发，恰好一次
 		m.mu.Lock()

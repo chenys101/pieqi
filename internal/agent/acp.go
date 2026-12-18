@@ -1767,6 +1767,15 @@ func (a *ACPAgent) Close(ctx context.Context) error {
 				// 5s 没退：adapter 卡死/不响应 EOF，强杀兜底（可能遗留 claude 子进程，
 				// 由空闲回收 + 关停 CloseAll 的系统性防护兜住）
 				_ = a.cmd.Process.Kill()
+				// 强杀后仍等待进程退出确认（有界），避免沙箱资源回收先于进程消亡。
+				select {
+				case <-a.done:
+				case <-time.After(closeGracefulWait):
+					if a.logger != nil {
+						a.logger.Warn("acp: process still alive after kill",
+							zap.String("agent", a.cfg.AgentType))
+					}
+				}
 			}
 		}
 		// 取消所有挂起的权限请求（让 RequestPermission 不再死等）
