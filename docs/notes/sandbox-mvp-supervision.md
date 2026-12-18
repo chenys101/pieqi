@@ -2118,3 +2118,183 @@ VET_SANDBOXD_EXIT=0   # 无输出
 
 - **裁决：PASS（2026-12-19）**。Phase 2 任务 2.1–2.6 全部单项 PASS 且台账/提交/证据一致；本轮 `d247b62..ac69196` 提交范围干净、无无关文件/配置/前端/服务改动、无未提交业务改动；G0 独立复跑 exit=0，sandboxd 全量与两模块 `go vet` 全绿；`cmd/pieqi` 5 项 staging 失败已独立核实为既有基线失败，与 Phase 2/2.6 无关；2.6 真机 doctor 证据存在且与代码逐字一致。
 - **允许进入 Phase 3**，但 G3/G4/G5/G6/G7 真机门仍为 PARTIAL/pending，必须按第七节挂账在 3.2/3.3 关闭；其中生产 `TransportFactory` 接线为 3.2 真机端到端前置必办项。本次针对 Phase 2 无必须修复（REJECT）项，无 BLOCKED 项。
+
+
+---
+
+## 3.1 单测/race/契约 独立 Supervisor 审计（2026-12-19）
+
+- 审计对象：仓库 `D:/code/go/pieqi-v5`，分支 `sandbox-mvp/mvp`，HEAD `b923ab5`；基线 `4563e87`；提交范围 `561f7e7`（测试）+ `b923ab5`（台账）。
+- 审计模式：全新上下文、只读审计；未修改业务代码/测试、未运行 git 写操作、未启动/停止/访问 3000/3001、未改 `D:/pieqi` 配置、未运行真实 srt-win 写操作、未删除文件。仅用 Python 追加本段记录。
+
+### 一、提交范围与分支核验
+
+```text
+$ cd D:/code/go/pieqi-v5 && git branch --show-current && git status --short && git log --oneline -5
+sandbox-mvp/mvp
+?? .tmp-g3c-optin-run/
+b923ab5 docs(sandbox): 记录 3.1 实现提交待审计
+561f7e7 test(sandbox): 3.1 补齐 transport 并发契约并同步 staging 测试
+4563e87 docs(sandbox): 记录 Phase 2 门禁审计 PASS
+ac69196 docs(sandbox): 记录 2.6 审计 PASS（1158e40+c4593bc）
+cdd25f7 docs(sandbox): 记录 2.6 实现提交待审计
+
+$ git show --stat --numstat --format=fuller 561f7e7
+73  97  cmd/pieqi/staging_test.go
+44  0   internal/agent/transport/local_test.go
+47  0   internal/sandbox/pipe/transport_test.go
+3 files changed, 164 insertions(+), 97 deletions(-)
+
+$ git show --stat --numstat --format=fuller b923ab5
+4   2   docs/notes/sandbox-mvp-progress.md
+1 file changed, 4 insertions(+), 2 deletions(-)
+
+$ git diff --name-status 4563e87..HEAD
+M cmd/pieqi/staging_test.go
+M docs/notes/sandbox-mvp-progress.md
+M internal/agent/transport/local_test.go
+M internal/sandbox/pipe/transport_test.go
+
+$ git diff --name-only 4563e87..HEAD | grep -vE '(_test\.go$|^docs/)'
+（无输出，EXIT=0）
+```
+
+- 仅改测试与台账；`cmd/pieqi/main.go` 在 `4563e87..HEAD` 无改动（`git diff --stat 4563e87..HEAD -- cmd/pieqi/main.go` 无输出）。无业务代码、前端、配置、服务改动；无无关文件入库。
+- 既有未跟踪目录 `.tmp-g3c-optin-run/` 仍为 `??`，`git ls-files | grep '\.tmp-g3c-optin-run'` 无输出，未入库。
+- 分支与推送核验：`git for-each-ref --contains 561f7e7 --format='%(refname)' refs/heads refs/remotes` 仅输出 `refs/heads/sandbox-mvp/mvp`；`b923ab5` 同；`git branch -vv --list sandbox-mvp/mvp` 显示无 upstream；无远端引用包含这两提交。父链：`561f7e7^=4563e87`，`b923ab5^=561f7e7`。
+- 工作树已跟踪文件无修改（`git diff HEAD --stat` 无输出；`git stash list` 无输出）。
+
+### 二、新增测试有效性审查
+
+- `internal/agent/transport/local_test.go:199-241` `TestLocalTransport_CloseKillWaitConcurrentIdempotent`：真实启动 helper 子进程（`startHelper`），4 组 × Close/Kill/Wait 共 12 goroutine 同时执行并 `wg.Wait()`；断言 4 次 Close 全 nil、4 次 Kill 全 nil、4 次 Wait 返回缓存一致（`waitErrs[i] != waitErrs[0]`）；随后重复调用 Close/Kill/Wait 再次断言 nil/缓存一致。不是假并发/串行空转：Kill 阻塞于 `Wait`、Close 关闭管道，`TestLocalTransport_KillConfirmsExitAndWaitIsCachedConcurrent` 另有 Kill 后 Wait 非 nil 断言（`local_test.go:153-187`）。对照实现：`internal/agent/transport/local.go:113-133` `closeOnce`、`:136-143` `waitOnce+waitDone`、`:146-156` `killOnce`；无死锁，测试 `-count=10` 10/10 PASS。
+- `internal/sandbox/pipe/transport_test.go:444-489` `TestSandboxTransport_CloseKillWaitConcurrentIdempotent`：4 组 × Close/Kill/Wait 共 12 goroutine 并发；用 `fakeProcess` 原子计数验证 `KillTree` 只调 1 次（`killN.Load()!=1` 失败）、`proc.Wait` 只调 1 次（`waitN.Load()!=1` 失败）、4 次 Wait 均非 nil 且缓存错误文本一致；重复 Close/Kill/Wait 再次验证不重复杀树/不重入。对照实现：`internal/sandbox/pipe/transport.go:322-339` `closeOnce`、`:342-353` `killOnce`、`:356-368` `waitOnce+waitDone`；`Server.Close` 在 `internal/sandbox/pipe/server.go:170-182` 用 `mu`/`closed` 与 `ioMu` 串行且幂等。测试 `-count=10` 10/10 PASS。
+- 3.1 原要求逐点覆盖：
+  - transport Close/Kill/Wait 幂等并发：上述两新增单测（10/10 PASS）。
+  - 阻塞读写取消：Local 阻塞 Read 取消 `local_test.go:124-151`；Agent 层阻塞 Write 有界 Close `internal/agent/acp_close_bounded_test.go:98-132`（`TestClose_BoundedWhenWriteBlocked` PASS）；Pipe 阻塞 Read/Write 取消 `transport_test.go:271-335`（均 PASS）。
+  - PID 校验 fake 快照：`internal/sandbox/pipe/identity_test.go` 10 项（descendant/non-descendant/PID reuse/pre-broker/missing creation time/cycle/depth/invalid/fresh snapshot/identity reject+reconnect/root creation missing）全部 PASS。
+  - 清理顺序四路径：`internal/core/sandbox_cleanup_order_test.go:257` CancelACPPath、`:299` CompletedPath、`:329` FailPath、`:356` ForceFailPath 及本组共 11 项全部 PASS。
+
+### 三、`cmd/pieqi/staging_test.go` 对齐核验
+
+- 实现与测试一致：`cmd/pieqi/main.go:1082-1087` `resolveStagingDir(dataRoot)` 返回 `usableStagingDir(filepath.Join(dataRoot, "bin"))`，空串返回 `""`；`main.go:1093-1098` `stagingDirSource` 返回 `"unresolved:empty data root"` / `"convention:dataRoot/bin"`。`cmd/pieqi/main.go` 自基线 `4563e87` 起未改。
+- `cmd/pieqi/staging_test.go:19-31` fixture 改为 `<dataRoot>/bin`；`:34-230` 保留并对应覆盖：派生、与 execPath 无关、空/空白返回空、缺 bin 返回空且不代建、bin 为文件拒绝、相对 dataRoot 绝对化、source 字符串、usable 真目录/文件/符号链接、absolutizeConfigPath、相对 dataRoot 不落 cwd。未发现有效覆盖被删除或削弱；原 `build` 断言与现行实现冲突，属基线既有陈旧测试对齐，非本轮引入的功能变更。
+
+### 四、独立复跑命令、exit 与原始输出摘录
+
+```text
+$ cd D:/code/go/pieqi-v5 && go test ./internal/agent/transport -count=1
+ok      pieqi/internal/agent/transport        2.158s
+EXIT=0
+
+$ cd D:/code/go/pieqi-v5 && go test ./internal/agent -run 'TestClose|TestACPAgent_ProcessSurvivesCallerCtxCancel|TestManager.*Close|TestAgentManager_CloseWithReason' -count=1 -v
+--- PASS: TestClose_BoundedWhenWriteBlocked (3.02s)
+--- PASS: TestClose_ConcurrentIdempotent (0.01s)
+--- PASS: TestClose_IdempotentAndDoneSignal (0.01s)
+--- PASS: TestClose_CancelsPendingPermission (0.32s)
+--- PASS: TestClose_GracefulStdinEOF (0.19s)
+--- PASS: TestACPAgent_ProcessSurvivesCallerCtxCancel (1.52s)
+--- PASS: TestClose_ReleasesToolInputs (0.02s)
+--- PASS: TestClose_ClearsCallbacks (0.02s)
+--- PASS: TestManagerClose_IdempotentAndSemRelease (0.00s)
+--- PASS: TestManagerCloseAll (0.00s)
+--- PASS: TestManagerReaper_ClosesIdleSession (0.00s)
+--- PASS: TestAgentManager_CloseWithReason_ConcurrentWaitsForAdapterClose (0.06s)
+--- PASS: TestClose_NonHalfCloserSkipsGracefulWait (0.01s)
+--- PASS: TestManager_SandboxFailureFailsClosedNoFallback (0.02s)
+PASS
+ok      pieqi/internal/agent   8.311s
+EXIT=0
+
+$ cd D:/code/go/pieqi-v5 && go test ./internal/sandbox/pipe -run 'TestVerifyClient|TestIdentityVerifier|TestServer_Identity|TestSandboxTransport' -count=1 -v
+--- PASS: TestVerifyClient_DescendantAccepted (0.00s)
+--- PASS: TestVerifyClient_NonDescendantRejected (0.00s)
+--- PASS: TestVerifyClient_PIDReuseRootCreationMismatchRejected (0.00s)
+--- PASS: TestVerifyClient_PreBrokerCreationRejected (0.00s)
+--- PASS: TestVerifyClient_MissingCreationTimeRejected (0.00s)
+--- PASS: TestVerifyClient_CycleAndDepthRejected (0.00s)
+--- PASS: TestVerifyClient_InvalidInputsRejected (0.00s)
+--- PASS: TestIdentityVerifier_TakesFreshSnapshotAndPropagatesErrors (0.00s)
+--- PASS: TestServer_IdentityRejectDisconnectsAndAcceptsNext (0.00s)
+--- PASS: TestVerifyClient_RootCreationTimeMissingFailsClosed (0.00s)
+--- PASS: TestSandboxTransport_WriteBeforeVerifyRejected (0.00s)
+--- PASS: TestSandboxTransport_CloseInterruptsBlockedRead (0.02s)
+--- PASS: TestSandboxTransport_CloseInterruptsBlockedWrite (0.00s)
+--- PASS: TestSandboxTransport_KillIdempotentConfirmsTreeDeath (0.00s)
+--- PASS: TestSandboxTransport_KillSkipsTreeWhenAlreadyExited (0.00s)
+--- PASS: TestSandboxTransport_WaitCachedConcurrent (0.00s)
+--- PASS: TestSandboxTransport_CloseWriteHalfClosesWithoutKill (0.00s)
+--- PASS: TestSandboxTransport_CloseKillWaitConcurrentIdempotent (0.00s)
+PASS
+ok      pieqi/internal/sandbox/pipe     1.597s
+EXIT=0
+
+$ cd D:/code/go/pieqi-v5 && go test ./internal/core -run 'TestSandboxCleanupOrder' -count=1 -v
+--- PASS: TestSandboxCleanupOrder_CancelACPPath (0.11s)
+--- PASS: TestSandboxCleanupOrder_CompletedPath (0.24s)
+--- PASS: TestSandboxCleanupOrder_FailPath (0.05s)
+--- PASS: TestSandboxCleanupOrder_ForceFailPath (0.05s)
+--- PASS: TestSandboxCleanupOrder_CloseBlocksUntilProcessExitThenCleanup (0.10s)
+--- PASS: TestSandboxCleanupOrder_CloseErrorStillCleansUpOnce (0.05s)
+--- PASS: TestSandboxCleanupOrder_NonSandboxDoesNotForceClose (0.22s)
+--- PASS: TestSandboxCleanupOrder_WaitingInputDoesNotCloseOrCleanup (0.05s)
+--- PASS: TestSandboxCleanupOrder_RunSandboxTaskCleanupIdempotentAndConcurrent (0.10s)
+--- PASS: TestSandboxCleanupOrder_PrintCancelWaitsForProcessExit (0.11s)
+--- PASS: TestSandboxCleanupOrder_ConcurrentCloseWaitsBeforeCleanup (0.11s)
+PASS
+ok      pieqi/internal/core    1.678s
+EXIT=0
+```
+
+```text
+$ cd D:/code/go/pieqi-v5 && go test ./cmd/pieqi -count=1
+ok      pieqi/cmd/pieqi 78.097s
+EXIT=0
+# 环境核对：web/dist/index.html 存在（59 字节，2026-12-19 07:13，被 .gitignore:5 `web/dist/` 忽略）；未删除/未提交。
+
+$ cd D:/code/go/pieqi-v5 && go vet ./internal/agent/transport ./internal/sandbox/pipe ./cmd/pieqi
+（无输出）
+VET_EXIT=0
+
+$ cd D:/code/go/pieqi-v5 && go env CGO_ENABLED CC && which gcc || true
+0
+gcc
+which: no gcc in (...)
+# 注：go env CC 为默认值 gcc，但 PATH 无 gcc 可执行文件。
+
+$ cd D:/code/go/pieqi-v5 && CGO_ENABLED=1 go test -race ./internal/agent/transport -run '^TestLocalTransport_CloseKillWaitConcurrentIdempotent$' -count=1
+FAIL    pieqi/internal/agent/transport [build failed]
+FAIL
+RACE_EXIT=1
+# runtime/cgo
+cgo: C compiler "gcc" not found: exec: "gcc": executable file not found in %PATH%
+```
+
+补充独立复跑（不改变上述要求）：
+
+```text
+$ go test ./internal/sandbox/pipe -count=1
+ok      pieqi/internal/sandbox/pipe     3.079s   EXIT=0
+$ go test ./internal/agent -count=1
+ok      pieqi/internal/agent    14.151s   EXIT=0
+$ go test ./internal/agent/transport -run '^TestLocalTransport_CloseKillWaitConcurrentIdempotent$' -count=10 -v
+10/10 PASS（耗时 0.04-0.05s/次，首条 0.56s）  EXIT=0
+$ go test ./internal/sandbox/pipe -run '^TestSandboxTransport_CloseKillWaitConcurrentIdempotent$' -count=10 -v
+10/10 PASS  EXIT=0
+```
+
+### 五、台账一致性核验
+
+- `docs/notes/sandbox-mvp-progress.md:7`：Phase 3 3.1 已实现提交待审计，3.2–3.4 未开始；`:28` 3.1 行状态 `submitted（待审计）`、提交 `561f7e7`、证据描述与本次复跑一致（新增 4 路并发幂等单测、identity 10 项、cleanup-order 11 项、`cmd/pieqi` PASS、pipe/agent/transport/vet 全绿、`-race` 环境不可运行）；`:104` 2026-12-19 3.1 待审计记录与提交一致。
+- 台账写 `go test ./cmd/pieqi -count=1` 77.44s，本次实测 78.097s（同一退出 0，常规耗时波动）；其余计数/测试项逐条核对吻合。未发现夸大或与证据不符之处。
+
+### 六、观察项（非阻塞）
+
+1. `-race` 因本机 `CGO_ENABLED=0` 且无 gcc 无法构建（`CGO_ENABLED=1` 原始报错见第四节），属可记录的环境遗留，沿台账挂 3.4/环境前置；不构成本轮 REJECT。
+2. 两个新增并发用例未设置统一起跑屏障（goroutine 启动由调度器决定交错）；但已重复 `-count=10` 全绿，且 pipe 用例以原子计数强制断言单次 `KillTree`/`Wait`，Local 用例以 `sync.Once` 语义和重复调用缓存断言兜底，未发现假通过或死锁。
+3. 继承自 Phase 2 的 `3.2 前生产 TransportFactory 接线`、真机门等挂账不属 3.1 范围，仍按既有监督记录保留。
+
+### 七、裁决
+
+- **裁决：PASS（2026-12-19）**。提交范围干净（仅两个测试文件 + 台账，无业务/配置/服务改动，`.tmp-g3c-optin-run/` 未入库，无推送、分支正确）；新增 Local/Pipe transport Close/Kill/Wait 并发幂等测试真实并发且断言有效；既有阻塞读写取消、PID 校验 fake 快照、清理顺序四路径全覆盖并复跑全绿；`cmd/pieqi/staging_test.go` 仅对齐现行 `<dataRoot>/bin` 实现，未削弱覆盖；要求的所有非 race 命令 exit=0、vet 无输出；`-race` 缺口已实证为无 gcc 环境限制并记录为遗留。
+- 必须修复项：无。
+- 复验要求：`-race` 待具备 cgo/gcc 环境后按原命令补跑；3.2 前生产 `TransportFactory` 接线等既有挂账继续保留。
