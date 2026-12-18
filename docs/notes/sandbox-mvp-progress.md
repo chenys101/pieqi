@@ -4,8 +4,8 @@
 - 工作分支：`sandbox-mvp/mvp`（自 `sandbox-mvp/cleanup-order-fix` 切出，保留 `9934fcb`）
 - 基线：`9934fcb fix(sandbox): 终态清理前先同步关闭 ACP 会话并保证清理幂等`
 - 监督机制：每任务提交后由独立 `supervisor` subagent（新上下文、只读审计，不写业务代码、不运行 git 写操作）复核证据并给出 PASS/REJECT/BLOCKED；协调者将裁决原文落盘到 `docs/notes/sandbox-mvp-supervision.md` 并更新本台账。
-- 当前进度：Phase 1（1.1–1.4）已完成并审计通过；2.1+2.2/2.3/2.4/2.5 已 PASS；2.6 未开始
-- 最近更新：2026-12-18
+- 当前进度：Phase 1（1.1–1.4）已完成并审计通过；2.1+2.2/2.3/2.4/2.5 已 PASS；2.6 已实现提交，待 supervisor 审计（Phase 2 门禁审计紧随其后）
+- 最近更新：2026-12-19
 
 ## 任务表
 
@@ -24,7 +24,7 @@
 | 2.3 同仓单会话锁 | PASS | `9b4bd91` + `f122b33` + `681b9be` + `46f1948` + `ec12840` + `52222c2` | 六审 supervisor 独立复跑：sandbox 16.719s/pipe 2.820s；context -count=20 20/20 PASS；core 定向 132 PASS/0 FAIL（46.498s）；vet 无输出；合并锁内核（canonical common-dir/跨进程文件锁/排队 busy/ctx 语义/释放）+ EnsureTaskReady 提前拿锁/自有 provisioning 放行/新建 worktree 第二会话排队+宿主 git 分类 fail-closed（branch/config/symbolic-ref/tag/stash/merge-tree/--output） | PASS（2026-12-18 六审） | 真机第二会话/宿主 git 工作流/清理留 3.2；非阻塞：config 其余 scope/tag --list pattern 补表、--attr-source、--ext-diff/--textconv/grep -O 边角、onAgentSessionClosed 非终态释放留 2.4 |
 | 2.4 生命周期与取消 | PASS | `138e0cf` + `741166c` + `5ae4845` | 三审 supervisor 独立复跑：sandbox 17.232s/pipe 3.019s、agent 14.072s、core 定向 56 PASS/0 FAIL（26.452s）、core 全量 185.311s、api 定向 3.740s、api 全量 37.187s、vet 无输出、config Example/cmd wiring 定向 PASS；F1 取消超时真实 adapter 触发 onClosed+锁保持/Resume 重开仍持锁，F2 SyncHolder 收敛/回滚/多 holder，F3 AgentManager 并发 Close 同步+销毁等待，D1 IsRetired 同步 `errSandboxDestroyed` 覆盖 failed/completed/cancelled 重启真实 Resume；API Attempt+1 真实 runtime 清除 lease/ACL/锁/私有根 | PASS（2026-12-18 三审） | 真机多轮/TTL/孤儿/取消 settle 留 3.2；非阻塞：cancel destroyed 入口早退、SyncHolder 非原子/rollback 重授失败忽略、API 测试未覆盖 worktree/secret/fs-helper、buildSandboxTaskEnv 用 DefaultDataRoot、cleanup 失败不重试、-race 无 gcc |
 | 2.5 ACP 回调沙箱化 | PASS | `8b01274` + `dc222db` | 复审 supervisor 独立复跑：agent 全量 14.241s（默认链路集成测试 -count=3 3/3、-count=10 PASS）、sandbox 15.828s/pipe 2.592s、core 定向 128 PASS/34.557s、core 全量 188.435s、vet 无输出；F1 默认 `NewMultiAgentSessionManager→sessionBackedAdapter→Open→openACPSession→真实 ACPAgent` 透传 SandboxFS（同指针、读写走注入服务不触盘、nil 读写 fail-closed）；CheckRead/同句柄读/路径守卫/SecretDeny 均成立 | PASS（2026-12-18 复审） | 真机 Write/Edit/Read/权限请求闭环、越界/SecretDeny 留 3.2；非阻塞：生产 TransportFactory 未注入（0.4/1.3 遗留，3.2 前必办）、Mode/MCP 未进 OpenParams、`.git` 读未拒、readAllowed 未筛 grant Operation、测试全局 provider 名未清理 |
-| 2.6 标题生成/doctor | pending | — | — | — | — |
+| 2.6 标题生成/doctor | submitted（待审计） | `1158e40` + `c4593bc` | 标题跳过单测 PASS（`TestSandboxTask_SkipsTitleGeneration`）；token facts/CLI 单测 PASS；doctor `backend.available` 实现宿主负对照+srt-win exec 原生 token 断言（TokenUser=sandbox SID/restricted/Medium/Elevation=0/Job）+write-root capability+holder grant 与 `srt-win status` 对账+清理后对账；新增 `real_token_test.go` 覆盖通过+22 个失败分支；真实 opt-in doctor 门 `PIEQI_M5_4_RUN_REAL_PROBE=1` 10/10 healthy（14.44s，`backend.available` 6 样本全 PASS），记录 `/d/pieqi/data/.mvp-probe/t3/real_doctor_out2.txt`；`go test ./internal/sandbox/...`、`./sandboxd/...`、core/cmd 定向、`go vet` 全绿 | 待审 | 真机原始输出仍在 scratch；测试 `cmd/pieqi` 需临时 `web/dist` 占位（未入库） |
 | 3.1 单测/race/契约 | pending | — | — | — | — |
 | 3.2 真机端到端 | pending | — | — | — | — |
 | 3.3 文档 | pending | — | — | — | — |
@@ -93,3 +93,5 @@
 - **实现落点（commit `138e0cf`）**：`internal/core/sandbox_lifecycle.go`、`task_runner.go`、`sandbox_prod_wiring.go`、`internal/sandbox/lease_apply.go`、`secret.go`、`internal/api/task_attempts.go`、`cmd/pieqi/sandbox_wiring.go` 及测试；详见任务表与 supervision 待审。
 - **裁决落地（2026-12-18 复审修复 `741166c`）**：D1 采用选项 B（fail-closed，见审计记录）；F1/F2/F3 已按复审要求修复并补测（锁仅在销毁释放、SyncHolder/HolderMatches 收敛、AgentManager.CloseWithReason 同步与销毁等待、runtime dataRoot 私有根清理、后台 reaper wait 等）；待 supervisor 复审。
 - **D1 复审修正（2026-12-18 `5ae4845`）**：重启孤儿后新进程 lifecycle map 为空，但 runtime `IsTaskAttemptRetired`（AttemptRegistry.IsRetired）令 `ResumeRich` 在入队前同步拒绝 `errSandboxDestroyed`（failed/completed/cancelled 均测）；底层 EnsureTaskReady 仍会以 `sandbox_attempt_activate_failed` 兜底。台账/文案与实际一致。
+
+- 2026-12-19 2.6 提交待审计（commit `1158e40` 标题跳过 + `c4593bc` doctor 原生 token 断言）：无未跟踪残留带入 commit（既有 `.tmp-g3c-optin-run/` 仍未跟踪）；自测 `go test ./internal/sandbox/...` PASS、`cd sandboxd && go test ./...` PASS、core/cmd 定向 PASS、`go vet` 无输出；真机 doctor 10/10 healthy 输出见 `/d/pieqi/data/.mvp-probe/t3/real_doctor_out2.txt`。注意：T2 半成品（title.go/title_test.go、token_facts*.go、token_probe_cli*.go、main.go 分派）经核对保留并补完 doctor 接线与测试，已分两个 feat commit 提交。
