@@ -195,3 +195,47 @@ func TestLocalTransport_StartNotFoundPreservesErrNotFound(t *testing.T) {
 		t.Fatalf("err=%v, want errors.Is(exec.ErrNotFound)", err)
 	}
 }
+
+func TestLocalTransport_CloseKillWaitConcurrentIdempotent(t *testing.T) {
+	tr := startHelper(t, "", io.Discard)
+	br := bufio.NewReader(tr)
+	if _, err := br.ReadString('\n'); err != nil {
+		t.Fatalf("read cwd: %v", err)
+	}
+	const n = 4
+	var wg sync.WaitGroup
+	closeErrs := make([]error, n)
+	killErrs := make([]error, n)
+	waitErrs := make([]error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(3)
+		go func(i int) { defer wg.Done(); closeErrs[i] = tr.Close() }(i)
+		go func(i int) { defer wg.Done(); killErrs[i] = tr.Kill() }(i)
+		go func(i int) { defer wg.Done(); waitErrs[i] = tr.Wait() }(i)
+	}
+	wg.Wait()
+	for i := range closeErrs {
+		if closeErrs[i] != nil {
+			t.Fatalf("Close[%d]=%v", i, closeErrs[i])
+		}
+	}
+	for i := range killErrs {
+		if killErrs[i] != nil {
+			t.Fatalf("Kill[%d]=%v", i, killErrs[i])
+		}
+	}
+	for i := range waitErrs {
+		if waitErrs[i] != waitErrs[0] {
+			t.Fatalf("Wait[%d]=%v want cached %v", i, waitErrs[i], waitErrs[0])
+		}
+	}
+	if err := tr.Close(); err != nil {
+		t.Fatalf("Close repeat: %v", err)
+	}
+	if err := tr.Kill(); err != nil {
+		t.Fatalf("Kill repeat: %v", err)
+	}
+	if err := tr.Wait(); err != waitErrs[0] {
+		t.Fatalf("Wait repeat=%v want %v", err, waitErrs[0])
+	}
+}

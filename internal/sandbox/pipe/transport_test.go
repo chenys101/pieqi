@@ -440,3 +440,50 @@ func TestBoundedLineReader(t *testing.T) {
 		t.Fatal("line exceeding max did not error")
 	}
 }
+
+func TestSandboxTransport_CloseKillWaitConcurrentIdempotent(t *testing.T) {
+	proc := newFakeProcess(2106)
+	spt := newDirectSandboxTransport(t, proc, &fakeBackend{pids: []uint32{3106}})
+	const n = 4
+	var wg sync.WaitGroup
+	closeErrs := make([]error, n)
+	killErrs := make([]error, n)
+	waitErrs := make([]error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(3)
+		go func(i int) { defer wg.Done(); closeErrs[i] = spt.Close() }(i)
+		go func(i int) { defer wg.Done(); killErrs[i] = spt.Kill() }(i)
+		go func(i int) { defer wg.Done(); waitErrs[i] = spt.Wait() }(i)
+	}
+	wg.Wait()
+	for i := range closeErrs {
+		if closeErrs[i] != nil {
+			t.Fatalf("Close[%d]=%v", i, closeErrs[i])
+		}
+	}
+	for i := range killErrs {
+		if killErrs[i] != nil {
+			t.Fatalf("Kill[%d]=%v", i, killErrs[i])
+		}
+	}
+	if proc.killN.Load() != 1 {
+		t.Fatalf("KillTree called %d times, want 1", proc.killN.Load())
+	}
+	if proc.waitN.Load() != 1 {
+		t.Fatalf("proc.Wait called %d times, want 1", proc.waitN.Load())
+	}
+	for i := range waitErrs {
+		if waitErrs[i] == nil || waitErrs[i].Error() != waitErrs[0].Error() {
+			t.Fatalf("Wait[%d]=%v want cached %v", i, waitErrs[i], waitErrs[0])
+		}
+	}
+	if err := spt.Close(); err != nil {
+		t.Fatalf("Close repeat: %v", err)
+	}
+	if err := spt.Kill(); err != nil {
+		t.Fatalf("Kill repeat: %v", err)
+	}
+	if err := spt.Wait(); err == nil || err.Error() != waitErrs[0].Error() {
+		t.Fatalf("Wait repeat=%v want %v", err, waitErrs[0])
+	}
+}
