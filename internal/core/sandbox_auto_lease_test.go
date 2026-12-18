@@ -336,7 +336,7 @@ func TestSandboxAutoLease_SecretErrorRedactedNoPartialState(t *testing.T) {
 	}
 }
 
-func TestSandboxAutoLease_CleanupOnTerminalStates(t *testing.T) {
+func TestSandboxAutoLease_TerminalStatesRetainUntilDestroy(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		run  func(tr *TaskRunner, id string)
@@ -375,40 +375,39 @@ func TestSandboxAutoLease_CleanupOnTerminalStates(t *testing.T) {
 			if got == nil || got.Status == model.TaskRunning {
 				t.Fatalf("task status=%v want terminal", got)
 			}
-			if len(rt.leases.Plan().Grants) != 0 {
-				t.Fatalf("lease not revoked on %s: %+v", tc.name, rt.leases.Plan())
+			// 2.4：终态只回 idle，保留 lease/ACL/secret/attempt 供续问复用。
+			if len(rt.leases.Plan().Grants) != 3 {
+				t.Fatalf("terminal %s revoked lease without destroy: %+v", tc.name, rt.leases.Plan())
 			}
-			for _, r := range mustRowsForTask(t, store, task.ID) {
-				if r.State != string(sandbox.LeaseRevoked) {
-					t.Fatalf("lease row not revoked on %s: %+v", tc.name, r)
-				}
+			if !backend.HasPrincipal(sandbox.AttemptPrincipal(task.ID, 1)) ||
+				!rt.secrets.HasHolder(sandbox.SecretHolder(task.ID, 1)) {
+				t.Fatalf("terminal %s dropped ACL/secret without destroy: entries=%+v secrets=%+v",
+					tc.name, backend.Entries(), rt.secrets.Snapshot())
+			}
+			if !rt.attempts.IsActive(sandbox.NewAttemptIdentity(task.EffectiveLogicalTaskID(), task.ID, 1)) {
+				t.Fatalf("terminal %s retired attempt without destroy", tc.name)
+			}
+			if ph := runner.SandboxLifecyclePhase(task.ID); ph != string(sandboxPhaseIdle) {
+				t.Fatalf("terminal %s phase=%q want idle", tc.name, ph)
+			}
+			// 显式销毁才执行 0.1 清理顺序（泄露 hook/锁/ACL/secret/retire）。
+			if err := runner.DestroySandboxTask(task.ID, SandboxDestroyReasonDelete); err != nil {
+				t.Fatalf("DestroySandboxTask: %v", err)
+			}
+			if len(rt.leases.Plan().Grants) != 0 {
+				t.Fatalf("lease not revoked on destroy %s: %+v", tc.name, rt.leases.Plan())
 			}
 			if backend.HasPrincipal(sandbox.AttemptPrincipal(task.ID, 1)) {
-				t.Fatalf("ACL principal not reclaimed on %s: %+v", tc.name, backend.Entries())
+				t.Fatalf("principal not reclaimed on destroy %s: %+v", tc.name, backend.Entries())
 			}
-			if rt.secrets.HasHolder(sandbox.SecretHolder(task.ID, 1)) || len(rt.secrets.Snapshot()) != 0 {
-				t.Fatalf("secret holder not released on %s: %+v", tc.name, rt.secrets.Snapshot())
+			if rt.secrets.HasHolder(sandbox.SecretHolder(task.ID, 1)) {
+				t.Fatalf("secret holder not released on destroy %s", tc.name)
 			}
 			if rt.attempts.IsActive(sandbox.NewAttemptIdentity(task.EffectiveLogicalTaskID(), task.ID, 1)) {
-				t.Fatalf("attempt not retired on %s", tc.name)
+				t.Fatalf("attempt not retired on destroy %s", tc.name)
 			}
 		})
 	}
-}
-
-func mustRowsForTask(t *testing.T, ts *TaskStore, taskID string) []store.SandboxLeaseRow {
-	t.Helper()
-	rows, _, err := ts.SandboxLeaseRepo().ListSandboxLeases()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out []store.SandboxLeaseRow
-	for _, r := range rows {
-		if r.TaskID == taskID {
-			out = append(out, r)
-		}
-	}
-	return out
 }
 
 func TestSandboxAutoLease_AttemptNextNewLeaseRejectsOld(t *testing.T) {
@@ -442,10 +441,16 @@ func TestSandboxAutoLease_AttemptNextNewLeaseRejectsOld(t *testing.T) {
 	}
 	rev1 := plan1.Revision
 	oldLeaseID := plan1.Grants[0].LeaseID
-	// 旧 Attempt 失败 -> 终态回收。
+	// 2.4：失败终态只回 idle 保留资源；显式销毁/接替（API Attempt+1 路径）才回收。
 	runner.failTask(src.ID, "boom")
+	if len(rt.leases.Plan().Grants) != 3 {
+		t.Fatalf("failed terminal must retain lease until destroy: %+v", rt.leases.Plan())
+	}
+	if err := runner.DestroySandboxTask(src.ID, SandboxDestroyReasonDelete); err != nil {
+		t.Fatalf("DestroySandboxTask old attempt: %v", err)
+	}
 	if len(rt.leases.Plan().Grants) != 0 {
-		t.Fatalf("old lease not revoked on fail: %+v", rt.leases.Plan())
+		t.Fatalf("old lease not revoked on destroy: %+v", rt.leases.Plan())
 	}
 
 	res, err := CreateNextAttempt(context.Background(), store, nil, src.ID, AttemptCreateOptions{})
@@ -521,7 +526,7 @@ func TestSandboxAutoLease_AttemptNextNewLeaseRejectsOld(t *testing.T) {
 	}
 }
 
-func TestSandboxAutoLease_RunACPMaterializesBeforeAgentAndCleansUp(t *testing.T) {
+func TestSandboxAutoLease_RunACPMaterializesBeforeAgentAndRetainsUntilDestroy(t *testing.T) {
 	requireGit(t)
 	store, dataRoot := newWiringTestStore(t)
 	t.Setenv("PIEQI_HOME", dataRoot)
@@ -578,15 +583,33 @@ func TestSandboxAutoLease_RunACPMaterializesBeforeAgentAndCleansUp(t *testing.T)
 	if lastDeny < 0 || firstAllow < 0 || lastDeny >= firstAllow {
 		t.Fatalf("deny before allow violated in runACP path: calls=%+v", calls)
 	}
-	// 取消 -> 终态回收 lease/ACL/secret holder。
+	// 2.4：取消只取消当前轮并回 idle；lease/ACL/secret/会话保留供后续续问复用。
 	if err := runner.Cancel(task.ID); err != nil {
 		t.Fatalf("Cancel: %v", err)
 	}
 	waitRunACPDone(t, store, task.ID)
+	if len(rt.leases.Plan().Grants) != 3 || !backend.HasPrincipal(sandbox.AttemptPrincipal(task.ID, 1)) ||
+		!rt.secrets.HasHolder(sandbox.SecretHolder(task.ID, 1)) {
+		t.Fatalf("runACP cancel must retain sandbox resources: plan=%+v entries=%+v secrets=%+v",
+			rt.leases.Plan(), backend.Entries(), rt.secrets.Snapshot())
+	}
+	if fake.Adapter(task.ID) == nil {
+		t.Fatal("runACP cancel must keep ACP session alive for multi-turn reuse")
+	}
+	if ph := runner.SandboxLifecyclePhase(task.ID); ph != string(sandboxPhaseIdle) {
+		t.Fatalf("runACP cancel phase=%q want idle", ph)
+	}
+	// 显式销毁才清理 lease/ACL/secret/会话。
+	if err := runner.DestroySandboxTask(task.ID, SandboxDestroyReasonDelete); err != nil {
+		t.Fatalf("DestroySandboxTask: %v", err)
+	}
 	if len(rt.leases.Plan().Grants) != 0 || backend.HasPrincipal(sandbox.AttemptPrincipal(task.ID, 1)) ||
 		rt.secrets.HasHolder(sandbox.SecretHolder(task.ID, 1)) {
-		t.Fatalf("runACP cancel cleanup incomplete: plan=%+v entries=%+v secrets=%+v",
+		t.Fatalf("runACP destroy cleanup incomplete: plan=%+v entries=%+v secrets=%+v",
 			rt.leases.Plan(), backend.Entries(), rt.secrets.Snapshot())
+	}
+	if fake.Adapter(task.ID) != nil {
+		t.Fatal("runACP destroy must close agent session")
 	}
 }
 
@@ -624,6 +647,14 @@ func TestSandboxAutoLease_NonSandboxUnchangedAndRestartReconcile(t *testing.T) {
 	}
 	if err := rt.EnsureTaskReady(context.Background(), task2); err != nil {
 		t.Fatal(err)
+	}
+	// 2.4：重启孤儿对账同时清理孤儿 Attempt 私有配置根（不误删活跃 Attempt）。
+	root1 := sandbox.TaskPrivateRoot(dataRoot, task1.ID, 1)
+	root2 := sandbox.TaskPrivateRoot(dataRoot, task2.ID, 1)
+	for _, root := range []string{root1, root2} {
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := rt.Close(); err != nil {
 		t.Fatal(err)
@@ -671,4 +702,25 @@ func TestSandboxAutoLease_NonSandboxUnchangedAndRestartReconcile(t *testing.T) {
 	if orphanRows != 3 {
 		t.Fatalf("orphan lease rows=%d want 3 (rows=%+v)", orphanRows, rows)
 	}
+	if _, err := os.Stat(root2); !os.IsNotExist(err) {
+		t.Fatalf("orphan attempt private root not cleaned on startup reconcile: %v", err)
+	}
+	if _, err := os.Stat(root1); err != nil {
+		t.Fatalf("active attempt private root removed by startup reconcile: %v", err)
+	}
+}
+
+func mustRowsForTask(t *testing.T, ts *TaskStore, taskID string) []store.SandboxLeaseRow {
+	t.Helper()
+	rows, _, err := ts.SandboxLeaseRepo().ListSandboxLeases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []store.SandboxLeaseRow
+	for _, r := range rows {
+		if r.TaskID == taskID {
+			out = append(out, r)
+		}
+	}
+	return out
 }

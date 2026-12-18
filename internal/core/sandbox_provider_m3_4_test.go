@@ -272,7 +272,7 @@ func providerEntryCount(p *SandboxFSProvider) int {
 	return len(p.entries)
 }
 
-func TestTaskRunner_ReleasesSandboxHelperOnFailAndCancel(t *testing.T) {
+func TestTaskRunner_ReleasesSandboxHelperOnDestroy(t *testing.T) {
 	work := t.TempDir()
 	store := newTestTaskStore(t)
 	wm := NewWorktreeManager(zap.NewNop(), t.TempDir())
@@ -307,8 +307,14 @@ func TestTaskRunner_ReleasesSandboxHelperOnFailAndCancel(t *testing.T) {
 		t.Fatalf("entries after start=%d, want 1", providerEntryCount(p))
 	}
 	tr.failTask(t1.ID, "boom")
+	if providerEntryCount(p) != 1 {
+		t.Fatalf("entries after failTask=%d, want 1 (2.4 terminal retains helper)", providerEntryCount(p))
+	}
+	if err := tr.DestroySandboxTask(t1.ID, SandboxDestroyReasonDelete); err != nil {
+		t.Fatalf("Destroy task1: %v", err)
+	}
 	if providerEntryCount(p) != 0 {
-		t.Fatalf("entries after failTask=%d, want 0 (helper not reaped)", providerEntryCount(p))
+		t.Fatalf("entries after destroy=%d, want 0 (helper not reaped)", providerEntryCount(p))
 	}
 
 	// cancel 路径：任务 cancelled 时回收 helper。
@@ -331,7 +337,13 @@ func TestTaskRunner_ReleasesSandboxHelperOnFailAndCancel(t *testing.T) {
 	if err := tr.Cancel(t2.ID); err != nil {
 		t.Fatalf("Cancel: %v", err)
 	}
+	if providerEntryCount(p) != 1 {
+		t.Fatalf("entries after Cancel=%d, want 1 (2.4 cancel retains helper)", providerEntryCount(p))
+	}
+	if err := tr.DestroySandboxTask(t2.ID, SandboxDestroyReasonDelete); err != nil {
+		t.Fatalf("Destroy task2: %v", err)
+	}
 	if providerEntryCount(p) != 0 {
-		t.Fatalf("entries after Cancel=%d, want 0 (helper not reaped)", providerEntryCount(p))
+		t.Fatalf("entries after destroy=%d, want 0 (helper not reaped)", providerEntryCount(p))
 	}
 }

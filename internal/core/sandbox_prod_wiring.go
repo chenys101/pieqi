@@ -145,6 +145,11 @@ type SandboxWiringOptions struct {
 	LeaseMaxUses int
 	// RepoSessionLockTimeout same-repo session lock wait limit (<=0 uses default 30s).
 	RepoSessionLockTimeout time.Duration
+	// SandboxIdleTTL idle sandbox resource destruction TTL (<=0 uses DefaultSandboxIdleTTL 15m,
+	// aligned with ACP idle reaper / pieqi.acp.idle_timeout).
+	SandboxIdleTTL time.Duration
+	// SandboxCancelSettleTimeout cancel settle wait limit (<=0 uses DefaultSandboxCancelSettleTimeout 5s).
+	SandboxCancelSettleTimeout time.Duration
 }
 
 // SandboxRuntime 已装配的沙箱运行时（持有 AuditStore/租约/Reaper/provider/doctor）。
@@ -172,6 +177,10 @@ type SandboxRuntime struct {
 	repoSessionMu    sync.Mutex
 	repoSessionHeld  map[string]*repoSessionHold
 	repoSessionTO    time.Duration
+	idleTTL          time.Duration
+	cancelSettleTO   time.Duration
+	idleReaperMu     sync.Mutex
+	idleReaperStop   chan struct{}
 	mu               sync.Mutex
 	closed           bool
 }
@@ -459,9 +468,17 @@ func AssembleSandboxRuntime(ctx context.Context, opts SandboxWiringOptions) (*Sa
 	if reconcileCtx == nil {
 		reconcileCtx = context.Background()
 	}
-	if _, err := sandbox.ReconcileLeasesOnStartup(reconcileCtx, leases, attempts, reaper, opts.ActiveAttempts); err != nil {
+	reconcileReport, err := sandbox.ReconcileLeasesOnStartup(reconcileCtx, leases, attempts, reaper, opts.ActiveAttempts)
+	if err != nil {
 		cleanupOnErr()
 		return nil, &SandboxWiringError{Code: SandboxWiringCodeReconcileFailed, Detail: "startup lease/attempt reconcile failed", Err: err}
+	}
+	// 2.4：重启孤儿对账同时清理孤儿 Attempt 的私有配置根（auth 副本等），避免残留。
+	for _, id := range reconcileReport.OrphanAttempts {
+		if rerr := sandbox.RemoveTaskPrivateRoot(dataRoot, id.TaskID, id.Attempt); rerr != nil {
+			logger.Warn("sandbox orphan private root cleanup failed",
+				zap.String("task", id.TaskID), zap.Int("attempt", id.Attempt), zap.Error(rerr))
+		}
 	}
 
 	auditSink := opts.DoctorAuditSink
@@ -483,6 +500,14 @@ func AssembleSandboxRuntime(ctx context.Context, opts SandboxWiringOptions) (*Sa
 		return nil, &SandboxWiringError{Code: SandboxWiringCodeDoctorUnhealthy, Detail: doctorReportFailureDetail(rep)}
 	}
 
+	idleTTL := opts.SandboxIdleTTL
+	if idleTTL <= 0 {
+		idleTTL = DefaultSandboxIdleTTL
+	}
+	settleTO := opts.SandboxCancelSettleTimeout
+	if settleTO <= 0 {
+		settleTO = DefaultSandboxCancelSettleTimeout
+	}
 	rt := &SandboxRuntime{
 		logger:           logger,
 		dataRoot:         dataRoot,
@@ -505,6 +530,8 @@ func AssembleSandboxRuntime(ctx context.Context, opts SandboxWiringOptions) (*Sa
 		repoSessionLocks: sandbox.NewRepoSessionLockSet(dataRoot),
 		repoSessionHeld:  make(map[string]*repoSessionHold),
 		repoSessionTO:    opts.RepoSessionLockTimeout,
+		idleTTL:          idleTTL,
+		cancelSettleTO:   settleTO,
 	}
 	if opts.Provider != nil {
 		rt.provider = opts.Provider
@@ -582,6 +609,7 @@ func (rt *SandboxRuntime) Close() error {
 	provider := rt.provider
 	audit := rt.audit
 	rt.mu.Unlock()
+	rt.stopIdleReaper()
 	rt.releaseAllRepoSessionLocks()
 	if provider != nil {
 		provider.Close()
@@ -638,6 +666,9 @@ func (rt *SandboxRuntime) AttachTaskRunner(tr *TaskRunner) {
 	tr.SetSandboxLeaseMaterialize(rt.MaterializeTaskLease)
 	tr.SetSandboxTaskCleanup(rt.CleanupTask)
 	tr.SetSandboxRepoSessionRelease(rt.ReleaseTaskRepoSessionLock)
+	tr.ConfigureSandboxLifecycle(rt.idleTTL, rt.cancelSettleTO)
+	tr.SetSandboxHasResources(rt.HasTaskResources)
+	rt.startIdleReaper(tr)
 }
 
 // AttachFeedbackStore 为 checkpoint/rewind 写入注入 fs-helper-backed provider。
@@ -654,6 +685,70 @@ func (rt *SandboxRuntime) AttachRequirementStore(rs *RequirementStore) {
 		return
 	}
 	rs.SetSandboxFSProvider(rt.provider)
+}
+
+// HasTaskResources reports whether the task currently has active lease or secret deny
+// resources retained in this runtime (used for env-invalid destroy decisions).
+func (rt *SandboxRuntime) HasTaskResources(task *model.Task) bool {
+	if rt == nil || task == nil || !task.IsSandbox() {
+		return false
+	}
+	if _, err := rt.PlanForTask(task); err == nil {
+		return true
+	}
+	if rt.secrets != nil && rt.secrets.HasHolder(sandbox.SecretHolder(task.ID, task.EffectiveAttempt())) {
+		return true
+	}
+	return false
+}
+
+// startIdleReaper starts the background idle TTL sweeper for attached task runners
+// (idempotent). Interval is idleTTL/3 (aligned with ACP idle reaper cadence).
+func (rt *SandboxRuntime) startIdleReaper(tr *TaskRunner) {
+	if rt == nil || tr == nil {
+		return
+	}
+	ttl := rt.idleTTL
+	if ttl <= 0 {
+		ttl = DefaultSandboxIdleTTL
+	}
+	rt.idleReaperMu.Lock()
+	if rt.idleReaperStop != nil {
+		rt.idleReaperMu.Unlock()
+		return
+	}
+	stop := make(chan struct{})
+	rt.idleReaperStop = stop
+	rt.idleReaperMu.Unlock()
+	interval := ttl / 3
+	if interval < 10*time.Millisecond {
+		interval = 10 * time.Millisecond
+	}
+	go func() {
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case now := <-t.C:
+				tr.ReapIdleSandboxTasks(now)
+			}
+		}
+	}()
+}
+
+func (rt *SandboxRuntime) stopIdleReaper() {
+	if rt == nil {
+		return
+	}
+	rt.idleReaperMu.Lock()
+	stop := rt.idleReaperStop
+	rt.idleReaperStop = nil
+	rt.idleReaperMu.Unlock()
+	if stop != nil {
+		close(stop)
+	}
 }
 
 // PlanForTask 返回任务当前 Attempt 的活跃 LeasePlan（按任务/Attempt/LogicalTaskID 过滤）。
@@ -932,8 +1027,15 @@ func (rt *SandboxRuntime) MaterializeTaskLease(ctx context.Context, task *model.
 		secretsMap[sandbox.SecretHolder(task.ID, attempt)] = append([]sandbox.DenySpec(nil), specs...)
 	}
 	if existing, perr := rt.PlanForTask(task); perr == nil {
-		if _, aerr := apply.ApplyPlanWithSecrets(existing, secretsMap); aerr != nil {
-			return &SandboxWiringError{Code: SandboxWiringCodeLeaseMaterialize, Detail: "materialize existing sandbox lease plan failed", Err: redactSandboxPolicyError(aerr)}
+		holder := sandbox.SecretHolder(task.ID, attempt)
+		fastPath := apply.IsPlanMaterialized(existing)
+		if fastPath && len(secretsMap[holder]) > 0 {
+			fastPath = secrets != nil && secrets.HolderMatches(holder, secretsMap[holder]...)
+		}
+		if !fastPath {
+			if _, aerr := apply.ApplyPlanWithSecrets(existing, secretsMap); aerr != nil {
+				return &SandboxWiringError{Code: SandboxWiringCodeLeaseMaterialize, Detail: "materialize existing sandbox lease plan failed", Err: redactSandboxPolicyError(aerr)}
+			}
 		}
 		if err := rt.ensureSharedRoots(task); err != nil {
 			return &SandboxWiringError{Code: SandboxWiringCodeLeaseMaterialize, Detail: "ensure sandbox shared roots failed", Err: err}

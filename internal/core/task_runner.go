@@ -93,6 +93,13 @@ type TaskRunner struct {
 	// 保证可观测的严格顺序 Close 完成 → Cleanup。
 	sandboxCloseMu         sync.Mutex
 	sandboxPreCleanupClose map[string]int
+	// 2.4 沙箱多轮生命周期：终态只回 idle（保留 lease/ACL/secret/fs-helper/worktree/锁），
+	// 显式删除/TTL/孤儿/环境失效才按 0.1 顺序销毁；取消走 cancelling→settling→idle。
+	sandboxLifecycleMu         sync.Mutex
+	sandboxLifecycle           map[string]*sandboxLifecycleState
+	sandboxIdleTTL             time.Duration
+	sandboxCancelSettleTimeout time.Duration
+	sandboxHasResources        func(*model.Task) bool
 
 	// requirements 协作平面回流钩子（Fix→重验→Resolve）；nil = 短路径 / 未接线。
 	requirements *RequirementStore
@@ -922,6 +929,9 @@ func (tr *TaskRunner) ResumeRich(taskID, text, turnModel string, images []agent.
 	if !ok {
 		return fmt.Errorf("task not found: %s", taskID)
 	}
+	if t.IsSandbox() && tr.SandboxLifecyclePhase(taskID) == string(sandboxPhaseDestroyed) {
+		return fmt.Errorf("%w: task %s sandbox resources were destroyed (idle TTL/explicit); create the next attempt to rebuild", errSandboxDestroyed, taskID)
+	}
 	// per-turn 没指定就回落到会话当前路由 —— 否则会话级切换（model_switch.go 改了
 	// t.Model）对续问这一轮完全没有作用：空串一路传到 ACP 就是"什么都不设"，
 	// agent 继续用它自己记住的旧路由，界面显示已切换而实际没换。
@@ -1208,19 +1218,29 @@ func initiatorResumePrompt(version string) string {
 //
 // 每项目并发上限：阻塞等槽位（任务仍是 pending 状态，直到获得槽位才往下走）
 func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePrompt string) {
+	if task != nil && task.IsSandbox() {
+		if !tr.beginSandboxTurn(task) {
+			return
+		}
+		defer tr.endSandboxTurn(task)
+	}
 	if err := tr.sandboxGate(task); err != nil {
+		tr.destroyOnStartError(task)
 		tr.failTaskWithFailureClass(task.ID, err.Error(), model.FailureClassSandboxDenied)
 		return
 	}
 	if err := tr.sandboxMixedModeGate(task); err != nil {
+		tr.destroyOnStartError(task)
 		tr.failTaskWithFailureClass(task.ID, err.Error(), model.FailureClassSandboxDenied)
 		return
 	}
 	if err := tr.runSandboxPreStartGate(parentCtx, task); err != nil {
+		tr.destroyOnStartError(task)
 		tr.failTaskWithFailureClass(task.ID, tr.sandboxSafeErrText(task, err.Error()), model.FailureClassSandboxInitFailed)
 		return
 	}
 	if err := tr.sandboxProviderConfiguredGate(task); err != nil {
+		tr.destroyOnStartError(task)
 		tr.failTaskWithFailureClass(task.ID, err.Error(), model.FailureClassSandboxInitFailed)
 		return
 	}
@@ -1258,12 +1278,14 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 	// M3-6：新建 worktree 之前先对项目仓库做卫生检查（避免 host git worktree add 在
 	// 拒绝前触发 repo 本地 filter.*）；已有 worktree 时由下方进入前检查覆盖。
 	if err := checkSandboxGitHygienePreWorktree(parentCtx, task); err != nil {
+		tr.destroyOnStartError(task)
 		tr.failTaskWithFailureClass(task.ID, "sandbox git hygiene: "+err.Error(), model.FailureClassSandboxDenied)
 		return
 	}
 	{
 		updated, err := tr.ensureTaskWorktree(parentCtx, task, project)
 		if err != nil {
+			tr.destroyOnStartError(task)
 			tr.failTask(task.ID, "create worktree: "+err.Error())
 			return
 		}
@@ -1275,22 +1297,26 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 
 	// M2-6a：沙箱任务进入前检查 Git 卫生（三层 config + .gitattributes）；非沙箱 no-op。
 	if err := checkSandboxGitHygiene(parentCtx, task); err != nil {
+		tr.destroyOnStartError(task)
 		tr.failTaskWithFailureClass(task.ID, "sandbox git hygiene: "+err.Error(), model.FailureClassSandboxDenied)
 		return
 	}
 	// M5-6 auto-lease：worktree 就绪后先按 secret deny → allow ACL/lease 顺序物化 LeasePlan，
 	// 再解析/启动 fs-helper provider（sandboxInitGate）与 agent；失败 fail-closed。
 	if err := tr.runSandboxLeaseMaterialize(parentCtx, task); err != nil {
+		tr.destroyOnStartError(task)
 		tr.failTaskWithFailureClass(task.ID, tr.sandboxSafeErrText(task, err.Error()), model.FailureClassSandboxInitFailed)
 		return
 	}
 	if err := tr.sandboxInitGate(task); err != nil {
+		tr.destroyOnStartError(task)
 		tr.failTaskWithFailureClass(task.ID, tr.sandboxSafeErrText(task, err.Error()), model.FailureClassSandboxInitFailed)
 		return
 	}
 	// M2-6b：沙箱每 Attempt 记录 refs/heads/task/** 快照（best_effort 检测守卫）。
 	if task.IsSandbox() {
 		if _, err := StartW2Attempt(parentCtx, task.WorktreePath, task, tr.auditSinkRef()); err != nil {
+			tr.destroyOnStartError(task)
 			tr.failTaskWithFailureClass(task.ID, "sandbox w2: "+err.Error(), model.FailureClassSandboxDenied)
 			return
 		}
@@ -1301,6 +1327,7 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 
 	if err := tr.injectHookSettings(task); err != nil && task.IsSandbox() {
 		// M2-9b：沙箱任务的 hook settings 写入失败必须 fail-closed（不带着缺失的 hook 跑）。
+		tr.destroyOnStartError(task)
 		tr.failTaskWithFailureClass(task.ID, "sandbox hook settings: "+err.Error(), model.FailureClassSandboxDenied)
 		return
 	}
@@ -1445,7 +1472,7 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 		}
 	}
 
-	if tr.cleanupWorktrees && !keepsRequirementWorktree(task) {
+	if !task.IsSandbox() && tr.cleanupWorktrees && !keepsRequirementWorktree(task) {
 		_ = tr.wm.Cleanup(context.Background(), project, task.ID, task.WorktreePath)
 	}
 }
@@ -1469,17 +1496,26 @@ func keepsRequirementWorktree(t *model.Task) bool {
 // 部分从 claude -p 子进程换成 AgentManager（ACP / Print 透明切换）。
 // model 是本轮要用的模型（不透明选择值，空 = 沿用会话当前路由）。见 Resume 的说明。
 func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resumePrompt, turnModel string, images []agent.ImageInput) {
+	if task != nil && task.IsSandbox() {
+		if !tr.beginSandboxTurn(task) {
+			return
+		}
+		defer tr.endSandboxTurn(task)
+	}
 	tr.logger.Debug("runACP: enter", zap.String("task", task.ID), zap.String("agent", task.Agent),
 		zap.String("worktree", task.WorktreePath), zap.Bool("use_acp", tr.useACP), zap.Bool("has_mgr", tr.agentMgr != nil))
 	if err := tr.sandboxMixedModeGate(task); err != nil {
+		tr.destroyOnStartError(task)
 		tr.failTaskWithFailureClass(task.ID, err.Error(), model.FailureClassSandboxDenied)
 		return
 	}
 	if err := tr.runSandboxPreStartGate(parentCtx, task); err != nil {
+		tr.destroyOnStartError(task)
 		tr.failTaskWithFailureClass(task.ID, tr.sandboxSafeErrText(task, err.Error()), model.FailureClassSandboxInitFailed)
 		return
 	}
 	if err := tr.sandboxProviderConfiguredGate(task); err != nil {
+		tr.destroyOnStartError(task)
 		tr.failTaskWithFailureClass(task.ID, err.Error(), model.FailureClassSandboxInitFailed)
 		return
 	}
@@ -1488,12 +1524,14 @@ func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resume
 	// M3-6：新建 worktree 之前先对项目仓库做卫生检查（避免 host git worktree add 在
 	// 拒绝前触发 repo 本地 filter.*）；已有 worktree 时由下方进入前检查覆盖。
 	if err := checkSandboxGitHygienePreWorktree(parentCtx, task); err != nil {
+		tr.destroyOnStartError(task)
 		tr.failTaskWithFailureClass(task.ID, "sandbox git hygiene: "+err.Error(), model.FailureClassSandboxDenied)
 		return
 	}
 	{
 		updated, err := tr.ensureTaskWorktree(parentCtx, task, project)
 		if err != nil {
+			tr.destroyOnStartError(task)
 			tr.failTask(task.ID, "create worktree: "+err.Error())
 			return
 		}
@@ -1505,22 +1543,26 @@ func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resume
 	tr.captureBaseline(task.ID)
 	// M2-6a：沙箱任务进入前检查 Git 卫生（三层 config + .gitattributes）；非沙箱 no-op。
 	if err := checkSandboxGitHygiene(parentCtx, task); err != nil {
+		tr.destroyOnStartError(task)
 		tr.failTaskWithFailureClass(task.ID, "sandbox git hygiene: "+err.Error(), model.FailureClassSandboxDenied)
 		return
 	}
 	// M5-6 auto-lease：worktree 就绪后先按 secret deny → allow ACL/lease 顺序物化 LeasePlan，
 	// 再解析/启动 fs-helper provider（sandboxInitGate）与 agent；失败 fail-closed。
 	if err := tr.runSandboxLeaseMaterialize(parentCtx, task); err != nil {
+		tr.destroyOnStartError(task)
 		tr.failTaskWithFailureClass(task.ID, tr.sandboxSafeErrText(task, err.Error()), model.FailureClassSandboxInitFailed)
 		return
 	}
 	if err := tr.sandboxInitGate(task); err != nil {
+		tr.destroyOnStartError(task)
 		tr.failTaskWithFailureClass(task.ID, tr.sandboxSafeErrText(task, err.Error()), model.FailureClassSandboxInitFailed)
 		return
 	}
 	// M2-6b：沙箱每 Attempt 记录 refs/heads/task/** 快照（best_effort 检测守卫）。
 	if task.IsSandbox() {
 		if _, err := StartW2Attempt(parentCtx, task.WorktreePath, task, tr.auditSinkRef()); err != nil {
+			tr.destroyOnStartError(task)
 			tr.failTaskWithFailureClass(task.ID, "sandbox w2: "+err.Error(), model.FailureClassSandboxDenied)
 			return
 		}
@@ -1799,7 +1841,8 @@ func (tr *TaskRunner) runACPTurn(ctx context.Context, task *model.Task, prompt s
 	// Cancel 路径会先把 task 置 cancelled；此处若是 cancelled 就直接收尾（不 fail/complete），
 	// 并摘除会话（取消=停止，不保活）。worktree 清理由会话关闭回调统一处理。
 	if t, ok := tr.store.Get(task.ID); ok && t.Status == model.TaskCancelled {
-		if tr.agentMgr.Adapter(task.ID) != nil {
+		// 2.4 沙箱：取消只取消当前轮，保留会话（idle）供复用；非沙箱保持取消即关闭。
+		if !t.IsSandbox() && tr.agentMgr.Adapter(task.ID) != nil {
 			_ = tr.agentMgr.Close(task.ID)
 		}
 		return
@@ -2033,22 +2076,23 @@ func (tr *TaskRunner) onAgentSessionClosed(taskID, reason string) {
 		w.plan.Unwire()
 		w.mode.Unwire()
 	}
-	// 沙箱终态兜底：会话关闭回调与终态路径可能并发/重入；runSandboxTaskCleanup 按
-	// (taskID, attempt) 幂等，保证有效清理恰好一次。非终态（如 waiting_input）不触发。
-	if t, ok := tr.store.Get(taskID); ok && t != nil && t.IsSandbox() && isTerminalTaskStatus(t.Status) {
-		// 会话进程已确认退出（CloseWithReason 在 adapter.Close 返回后回调）：
-		// 先释放同仓单会话锁，再允许终态清理的宿主 git 写（如 worktree remove）通过检查。
+	// 2.4 沙箱：会话进程确认退出后释放同仓锁；资源默认保留（idle）供后续 Resume 复用。
+	// 只有销毁路径（CloseAgentSession delete / 空闲 TTL / 环境失效）才清理资源：
+	// 销毁路径在 preCleanupClose 守护内自行按 0.1 顺序清理，onAgentSessionClosed 不抢先做。
+	t, ok := tr.store.Get(taskID)
+	if (ok && t != nil && t.IsSandbox()) || tr.isSandboxLifecycleTask(taskID) {
 		tr.releaseSandboxRepoSessionLock(taskID)
-		if !tr.inSandboxPreCleanupClose(taskID) {
-			tr.releaseSandboxFS(taskID)
-			tr.runSandboxTaskCleanup(t)
+		if !tr.inSandboxPreCleanupClose(taskID) && reason == agent.SessionCloseReaper &&
+			t != nil && isTerminalTaskStatus(t.Status) {
+			// ACP 空闲回收（idle_timeout）与沙箱空闲 TTL 对齐：触发销毁。
+			_ = tr.DestroySandboxTask(taskID, SandboxDestroyReasonIdleTTL)
 		}
+		return
 	}
 	// 非 worktree 任务（WorktreePath==ProjectPath，如生产直接跑原目录）不清理，避免误删原项目目录。
 	if !tr.cleanupWorktrees || tr.wm == nil {
 		return
 	}
-	t, ok := tr.store.Get(taskID)
 	if !ok || t == nil || t.WorktreePath == "" || t.WorktreePath == t.ProjectPath {
 		return
 	}
@@ -2078,6 +2122,11 @@ func (tr *TaskRunner) onAgentSessionClosed(taskID, reason string) {
 
 // CloseAgentSession 关闭 task 的 agent 会话（删除任务时调用，避免保活会话残留为孤儿）。
 func (tr *TaskRunner) CloseAgentSession(taskID string) {
+	if t, ok := tr.store.Get(taskID); ok && t != nil && t.IsSandbox() {
+		// 2.4：显式删除是销毁触发点（Close/确认退出 → 释放锁 → Cleanup → 私有配置/worktree）。
+		_ = tr.DestroySandboxTask(taskID, SandboxDestroyReasonDelete)
+		return
+	}
 	if tr.agentMgr == nil {
 		return
 	}
@@ -2407,6 +2456,11 @@ func (tr *TaskRunner) Cancel(taskID string) error {
 	// agentMgr.Cancel / lp.cancel 打断，不走这里。
 	if n := tr.flushTurns(taskID); n > 0 {
 		tr.logger.Debug("cancel: dropped queued turns", zap.String("task", taskID), zap.Int("count", n))
+	}
+	// 2.4 沙箱任务：取消只取消当前轮（cancelling→settling→idle），保留 lease/ACL/fs-helper/
+	// worktree/会话供后续 Resume 复用；真正销毁由显式删除/TTL 等触发。
+	if t, ok := tr.store.Get(taskID); ok && t != nil && t.IsSandbox() {
+		return tr.cancelSandboxTask(t)
 	}
 	// ACP 路径（Task 4.4）：先置 cancelled（终态），再中断 Run；取消即停止，
 	// 顺带关闭会话并 unwire（不保活，避免取消后会话残留）。runACPTurn 的 defer 见 cancelled
@@ -2881,7 +2935,11 @@ func (tr *TaskRunner) forceFailTask(taskID, errMsg string) {
 	}
 	tr.logger.Error("task failed", zap.String("task", taskID), zap.String("err", errMsg))
 	tr.bus.Publish(Event{Type: "task_updated", TaskID: taskID, Task: updated})
-	tr.finalizeSandboxTaskResources(updated, agent.SessionCloseOther)
+	if updated != nil && updated.IsSandbox() {
+		tr.onSandboxTerminal(updated, model.TaskFailed)
+	} else {
+		tr.finalizeSandboxTaskResources(updated, agent.SessionCloseOther)
+	}
 	tr.notifyFinished(updated, "❌ 任务失败: "+errMsg)
 	if tr.requirements != nil {
 		tr.requirements.OnTaskFailed(updated)
@@ -2962,9 +3020,14 @@ func (tr *TaskRunner) transition(taskID string, target model.TaskStatus, mutator
 	if target == model.TaskCompleted || target == model.TaskFailed || target == model.TaskCancelled {
 		tr.captureTurnEnd(taskID)
 		tr.clearTurnAutoPass(taskID)
-		// 沙箱任务：先同步关闭 ACP 会话/确认进程退出，再释放 fs-helper 与租约/ACL/reap/retire；
+		// 2.4：沙箱任务终态只回 idle（保留会话/租约/ACL/fs-helper/worktree/锁供续问复用），
+		// 不在此 Close/Cleanup；真正销毁走显式删除/TTL/孤儿/环境失效的 DestroySandboxTask。
 		// 非沙箱保持原行为（仅 releaseSandboxFS + cleanup no-op，不强制关会话）。
-		tr.finalizeSandboxTaskResources(updated, sandboxCloseReasonForStatus(target))
+		if updated != nil && updated.IsSandbox() {
+			tr.onSandboxTerminal(updated, target)
+		} else {
+			tr.finalizeSandboxTaskResources(updated, sandboxCloseReasonForStatus(target))
+		}
 		if tr.hooks != nil {
 			tr.hooks.RevokeHookTokens(taskID)
 			tr.hooks.AbandonTask(taskID)

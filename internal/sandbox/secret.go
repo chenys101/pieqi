@@ -1081,3 +1081,71 @@ func (m *SecretDenyManager) effectiveModesForPath(p string) (read, write bool) {
 }
 
 var _ SecretDenyChecker = (*SecretDenyManager)(nil)
+
+// HolderMatches reports whether holder already holds exactly the explicit secret deny
+// specs (and no additional targets). Used by idle-reuse fast path without re-applying
+// ACL/secret deny commands.
+func (m *SecretDenyManager) HolderMatches(holder string, specs ...DenySpec) bool {
+	if m == nil {
+		return false
+	}
+	holder = strings.TrimSpace(holder)
+	if holder == "" {
+		return false
+	}
+	if len(specs) == 0 {
+		return true
+	}
+	policy := &SecretPolicy{Specs: append([]DenySpec(nil), specs...), ResolveOptions: m.ResolveOptions}
+	resolved, err := policy.ResolveTargets()
+	if err != nil {
+		return false
+	}
+	type need struct{ read, write bool }
+	expected := make(map[string]need, len(resolved))
+	for _, t := range resolved {
+		key := pathCompareKey(t.Path)
+		n := expected[key]
+		if t.DenyRead {
+			n.read = true
+		}
+		if t.DenyWrite {
+			n.write = true
+		}
+		expected[key] = n
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for key, want := range expected {
+		cur := m.targets[key]
+		if cur == nil {
+			return false
+		}
+		_, r := cur.readHolders[holder]
+		_, w := cur.writeHolders[holder]
+		if want.read && !r {
+			return false
+		}
+		if want.write && !w {
+			return false
+		}
+	}
+	for key, cur := range m.targets {
+		_, r := cur.readHolders[holder]
+		_, w := cur.writeHolders[holder]
+		if !r && !w {
+			continue
+		}
+		want, ok := expected[key]
+		if !ok {
+			return false
+		}
+		if r && !want.read {
+			return false
+		}
+		if w && !want.write {
+			return false
+		}
+	}
+	return true
+}

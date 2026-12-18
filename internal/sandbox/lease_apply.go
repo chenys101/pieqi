@@ -329,6 +329,34 @@ func (s *LeaseApplyService) GrantWithSecrets(g LeaseGrant, specs ...DenySpec) (u
 	return rev, nil
 }
 
+// IsPlanMaterialized reports whether plan is already fully materialized in this apply
+// service (all grants in s.materialized, applied revision aligned, not fail-closed).
+// Used by sandbox idle-reuse fast path to avoid re-issuing ACL grants/secret denies.
+func (s *LeaseApplyService) IsPlanMaterialized(plan LeasePlan) bool {
+	if s == nil || s.Manager == nil || s.Backend == nil || len(plan.Grants) == 0 {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failClosed || plan.Revision == 0 || s.applied != plan.Revision {
+		return false
+	}
+	if s.Manager.CurrentRevision() != plan.Revision {
+		return false
+	}
+	for _, raw := range plan.Grants {
+		g, err := normalizeLeaseGrant(raw)
+		if err != nil {
+			return false
+		}
+		old, ok := s.materialized[g.LeaseID]
+		if !ok || !sameGrant(old, g) {
+			return false
+		}
+	}
+	return true
+}
+
 // Revoke 撤销租约并同步回收 ACL；返回 applied revision（幂等）。
 func (s *LeaseApplyService) Revoke(leaseID string) (uint64, error) {
 	if s == nil || s.Manager == nil || s.Backend == nil {
@@ -587,11 +615,12 @@ func (s *LeaseApplyService) normalizeGeneratedGrantsLocked(grants []LeaseGrant) 
 }
 
 // MaterializePlanWithSecrets 原子物化自动生成的 LeasePlan（M5-6 auto-lease）：
-//   1) 校验/规范化全部 grant、活跃 Attempt、策略与既有 secret deny 冲突；
-//   2) 先应用显式 secret deny-read/deny-write（含硬链接 fail-closed），失败不物化任何 allow；
-//   3) 再应用 allow ACL；失败回滚已物化 ACL 与本次新增 secret holder；
-//   4) 最后经 PlanGranter 在单 revision 内持久化/生效租约计划（持久化失败回滚内存快照）；
-//   5) 校验 applied revision。
+//  1. 校验/规范化全部 grant、活跃 Attempt、策略与既有 secret deny 冲突；
+//  2. 先应用显式 secret deny-read/deny-write（含硬链接 fail-closed），失败不物化任何 allow；
+//  3. 再应用 allow ACL；失败回滚已物化 ACL 与本次新增 secret holder；
+//  4. 最后经 PlanGranter 在单 revision 内持久化/生效租约计划（持久化失败回滚内存快照）；
+//  5. 校验 applied revision。
+//
 // 任一步失败 fail-closed：不推进 applied revision；manager 在持久化前失败时 revision 不变。
 func (s *LeaseApplyService) MaterializePlanWithSecrets(plan LeasePlan, secrets map[string][]DenySpec) (uint64, error) {
 	if s == nil {

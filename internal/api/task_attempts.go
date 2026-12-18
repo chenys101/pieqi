@@ -117,6 +117,11 @@ func (s *Server) createTaskAttempt(c *gin.Context) {
 	}
 
 	if !res.Idempotent {
+		// 2.4：Attempt+1 接替旧 Attempt 时销毁旧沙箱资源（Close→锁→cleanup→私有配置/worktree），
+		// 不把旧 lease/ACL/fs-helper 留给新 Attempt 继承。
+		if s.runner != nil && res.Previous != nil {
+			_ = s.runner.DestroySandboxTask(res.Previous.ID, core.SandboxDestroyReasonDelete)
+		}
 		// M4-2：旧 Attempt 失效即回收其 hook token/pending，新 Attempt 不复用旧凭据。
 		if s.hooks != nil && res.Previous != nil {
 			s.hooks.RetireAttempt(res.Previous.ID, res.Previous.EffectiveAttempt())

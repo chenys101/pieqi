@@ -323,6 +323,16 @@ func assembleSandboxRuntimeForServerWithDeps(ctx context.Context, cfg *config.Co
 		HostEnv:                    os.Environ(),
 		Now:                        nowFn,
 		SecretDenyPolicy:           secretPolicy,
+		// 2.4：默认与 ACP idle reaper（pieqi.acp.idle_timeout 默认 15m）对齐。
+		SandboxIdleTTL: cfg.Pieqi.ACP.IdleTimeout,
+	}
+	if v := strings.TrimSpace(sandboxWiringGetenv(deps, "PIEQI_SANDBOX_CANCEL_SETTLE_TIMEOUT")); v != "" {
+		if d, perr := time.ParseDuration(v); perr == nil && d > 0 {
+			opts.SandboxCancelSettleTimeout = d
+		} else {
+			logger.Warn("ignore invalid PIEQI_SANDBOX_CANCEL_SETTLE_TIMEOUT (duration required)",
+				zap.String("value_len", strconv.Itoa(len(v))))
+		}
 	}
 	if deps.ProviderFactory != nil {
 		opts.ProviderFactory = deps.ProviderFactory

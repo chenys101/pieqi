@@ -386,7 +386,7 @@ func newWiringRunner(store *TaskStore) *TaskRunner {
 	return runner
 }
 
-func TestSandboxWiring_TaskCleanupOnCancelAndFailureNotSwallowed(t *testing.T) {
+func TestSandboxWiring_TaskDestroyOnCancelAndFailureNotSwallowed(t *testing.T) {
 	store, dataRoot := newWiringTestStore(t)
 	backend := sandbox.NewFakeACLBackend()
 	rt, err := AssembleSandboxRuntime(context.Background(), baseWiringOpts(store, dataRoot, backend, wiringFakeProbes(nil)))
@@ -423,14 +423,25 @@ func TestSandboxWiring_TaskCleanupOnCancelAndFailureNotSwallowed(t *testing.T) {
 	if got.Status != model.TaskCancelled {
 		t.Fatalf("status=%q want cancelled", got.Status)
 	}
+	// 2.4：取消只取消当前轮回 idle，资源保留。
+	if st, ok := rt.leases.LeaseStatusOf("l-clean"); !ok || st.State != sandbox.LeaseActive {
+		t.Fatalf("cancel removed lease before destroy: %+v ok=%v", st, ok)
+	}
+	if !backend.HasPrincipal(sandbox.AttemptPrincipal(task.ID, 1)) ||
+		!rt.attempts.IsActive(sandbox.NewAttemptIdentity(task.EffectiveLogicalTaskID(), task.ID, 1)) {
+		t.Fatal("cancel dropped principal/attempt before destroy")
+	}
+	if err := runner.DestroySandboxTask(task.ID, SandboxDestroyReasonDelete); err != nil {
+		t.Fatalf("destroy task1: %v", err)
+	}
 	if st, ok := rt.leases.LeaseStatusOf("l-clean"); !ok || st.State != sandbox.LeaseRevoked {
-		t.Fatalf("lease not revoked on cancel: %+v ok=%v", st, ok)
+		t.Fatalf("lease not revoked on destroy: %+v ok=%v", st, ok)
 	}
 	if backend.HasPrincipal(sandbox.AttemptPrincipal(task.ID, 1)) {
-		t.Fatal("principal not reclaimed on cancel")
+		t.Fatal("principal not reclaimed on destroy")
 	}
 	if rt.attempts.IsActive(sandbox.NewAttemptIdentity(task.EffectiveLogicalTaskID(), task.ID, 1)) {
-		t.Fatal("attempt not retired on cancel")
+		t.Fatal("attempt not retired on destroy")
 	}
 
 	// 回收失败不得静默吞：任务事件可见且错误文本脱敏。
@@ -462,6 +473,9 @@ func TestSandboxWiring_TaskCleanupOnCancelAndFailureNotSwallowed(t *testing.T) {
 	})
 	if err := runner.Cancel(task2.ID); err != nil {
 		t.Fatalf("cancel2: %v", err)
+	}
+	if err := runner.DestroySandboxTask(task2.ID, SandboxDestroyReasonDelete); err != nil {
+		t.Fatalf("destroy task2: %v", err)
 	}
 	backend.SetFailure(func(op, principal, path string) error { return nil })
 	got2, _ := store.Get(task2.ID)
@@ -553,11 +567,23 @@ func TestSandboxWiring_TaskCleanupOnFailAndComplete(t *testing.T) {
 				t.Fatal(err)
 			}
 			tc.run(runner, task.ID)
+			if st, ok := rt.leases.LeaseStatusOf("l-" + tc.name); !ok || st.State != sandbox.LeaseActive {
+				t.Fatalf("terminal %s revoked lease before destroy: %+v ok=%v", tc.name, st, ok)
+			}
+			if !backend.HasPrincipal(sandbox.AttemptPrincipal(task.ID, 1)) {
+				t.Fatalf("terminal %s reclaimed principal before destroy", tc.name)
+			}
+			if err := runner.DestroySandboxTask(task.ID, SandboxDestroyReasonDelete); err != nil {
+				t.Fatalf("destroy %s: %v", tc.name, err)
+			}
 			if st, ok := rt.leases.LeaseStatusOf("l-" + tc.name); !ok || st.State != sandbox.LeaseRevoked {
-				t.Fatalf("lease not revoked on %s: %+v ok=%v", tc.name, st, ok)
+				t.Fatalf("lease not revoked on destroy %s: %+v ok=%v", tc.name, st, ok)
 			}
 			if backend.HasPrincipal(sandbox.AttemptPrincipal(task.ID, 1)) {
-				t.Fatalf("principal not reclaimed on %s", tc.name)
+				t.Fatalf("principal not reclaimed on destroy %s", tc.name)
+			}
+			if rt.attempts.IsActive(sandbox.NewAttemptIdentity(task.EffectiveLogicalTaskID(), task.ID, 1)) {
+				t.Fatalf("attempt not retired on destroy %s", tc.name)
 			}
 		})
 	}

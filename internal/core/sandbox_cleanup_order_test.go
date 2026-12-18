@@ -247,6 +247,7 @@ func TestSandboxCleanupOrder_CancelACPPath(t *testing.T) {
 	task := newCleanupOrderTask(t, store, true, model.TaskRunning)
 	mgr.registerAdapter(task.ID, rec)
 
+	// 2.4：取消只取消当前轮并回 idle；不关闭会话、不清理资源。
 	if err := tr.Cancel(task.ID); err != nil {
 		t.Fatalf("Cancel: %v", err)
 	}
@@ -254,10 +255,31 @@ func TestSandboxCleanupOrder_CancelACPPath(t *testing.T) {
 	if got == nil || got.Status != model.TaskCancelled {
 		t.Fatalf("task=%+v, want cancelled", got)
 	}
+	if mgr.closeCount() != 0 || mgr.Adapter(task.ID) == nil {
+		t.Fatalf("cancel closed sandbox session: close=%d adapter=%v", mgr.closeCount(), mgr.Adapter(task.ID))
+	}
+	if n := rec.count("cleanup"); n != 0 {
+		t.Fatalf("cancel cleaned resources: calls=%d events=%v", n, rec.list())
+	}
+	if ph := tr.SandboxLifecyclePhase(task.ID); ph != string(sandboxPhaseIdle) {
+		t.Fatalf("cancel phase=%q want idle", ph)
+	}
+
+	// 显式销毁才走 0.1 顺序：Close/确认退出 -> 清理。
+	if err := tr.DestroySandboxTask(task.ID, SandboxDestroyReasonDelete); err != nil {
+		t.Fatalf("DestroySandboxTask: %v", err)
+	}
 	assertEventOrder(t, rec, "adapter_close_done", "close_done")
 	assertEventOrder(t, rec, "close_done", "cleanup")
 	if n := rec.count("cleanup"); n != 1 {
-		t.Fatalf("cleanup calls=%d want 1, events=%v", n, rec.list())
+		t.Fatalf("destroy cleanup calls=%d want 1, events=%v", n, rec.list())
+	}
+	// 销毁幂等：重复触发不再有效清理。
+	if err := tr.DestroySandboxTask(task.ID, SandboxDestroyReasonDelete); err != nil {
+		t.Fatalf("DestroySandboxTask repeat: %v", err)
+	}
+	if n := rec.count("cleanup"); n != 1 {
+		t.Fatalf("repeat destroy cleanup calls=%d want 1, events=%v", n, rec.list())
 	}
 }
 
@@ -271,6 +293,18 @@ func TestSandboxCleanupOrder_CompletedPath(t *testing.T) {
 	got, _ := store.Get(task.ID)
 	if got == nil || got.Status != model.TaskCompleted {
 		t.Fatalf("task=%+v, want completed", got)
+	}
+	if mgr.closeCount() != 0 || mgr.Adapter(task.ID) == nil {
+		t.Fatalf("completed round closed sandbox session: close=%d adapter=%v", mgr.closeCount(), mgr.Adapter(task.ID))
+	}
+	if n := rec.count("cleanup"); n != 0 {
+		t.Fatalf("completed round cleaned resources: calls=%d events=%v", n, rec.list())
+	}
+	if ph := tr.SandboxLifecyclePhase(task.ID); ph != string(sandboxPhaseIdle) {
+		t.Fatalf("completed phase=%q want idle", ph)
+	}
+	if err := tr.DestroySandboxTask(task.ID, SandboxDestroyReasonDelete); err != nil {
+		t.Fatalf("DestroySandboxTask: %v", err)
 	}
 	assertEventOrder(t, rec, "adapter_close_done", "close_done")
 	assertEventOrder(t, rec, "close_done", "cleanup")
@@ -290,6 +324,15 @@ func TestSandboxCleanupOrder_FailPath(t *testing.T) {
 	if got == nil || got.Status != model.TaskFailed {
 		t.Fatalf("task=%+v, want failed", got)
 	}
+	if mgr.closeCount() != 0 || rec.count("cleanup") != 0 {
+		t.Fatalf("failed round closed/cleaned sandbox: close=%d events=%v", mgr.closeCount(), rec.list())
+	}
+	if ph := tr.SandboxLifecyclePhase(task.ID); ph != string(sandboxPhaseIdle) {
+		t.Fatalf("failed phase=%q want idle", ph)
+	}
+	if err := tr.DestroySandboxTask(task.ID, SandboxDestroyReasonDelete); err != nil {
+		t.Fatalf("DestroySandboxTask: %v", err)
+	}
 	assertEventOrder(t, rec, "adapter_close_done", "close_done")
 	assertEventOrder(t, rec, "close_done", "cleanup")
 	if n := rec.count("cleanup"); n != 1 {
@@ -308,22 +351,34 @@ func TestSandboxCleanupOrder_ForceFailPath(t *testing.T) {
 	if got == nil || got.Status != model.TaskFailed {
 		t.Fatalf("task=%+v, want failed", got)
 	}
+	if mgr.closeCount() != 0 || rec.count("cleanup") != 0 {
+		t.Fatalf("forceFail closed/cleaned sandbox: close=%d events=%v", mgr.closeCount(), rec.list())
+	}
+	tr.forceFailTask(task.ID, "force boom again")
+	if n := rec.count("cleanup"); n != 0 {
+		t.Fatalf("repeated forceFail cleaned before destroy: calls=%d events=%v", n, rec.list())
+	}
+	if err := tr.DestroySandboxTask(task.ID, SandboxDestroyReasonDelete); err != nil {
+		t.Fatalf("DestroySandboxTask: %v", err)
+	}
 	assertEventOrder(t, rec, "adapter_close_done", "close_done")
 	assertEventOrder(t, rec, "close_done", "cleanup")
 	if n := rec.count("cleanup"); n != 1 {
 		t.Fatalf("cleanup calls=%d want 1, events=%v", n, rec.list())
 	}
-	// 重复 forceFail 不重复有效清理。
-	tr.forceFailTask(task.ID, "force boom again")
+	// 重复销毁不重复有效清理。
+	if err := tr.DestroySandboxTask(task.ID, SandboxDestroyReasonIdleTTL); err != nil {
+		t.Fatalf("repeat destroy: %v", err)
+	}
 	if n := rec.count("cleanup"); n != 1 {
-		t.Fatalf("cleanup calls after repeated forceFail=%d want 1, events=%v", n, rec.list())
+		t.Fatalf("cleanup calls after repeat destroy=%d want 1, events=%v", n, rec.list())
 	}
 }
 
 func TestSandboxCleanupOrder_CloseBlocksUntilProcessExitThenCleanup(t *testing.T) {
 	rec := &cleanupOrderRecorder{}
 	tr, store, mgr := newCleanupOrderRunner(t, rec)
-	task := newCleanupOrderTask(t, store, true, model.TaskRunning)
+	task := newCleanupOrderTask(t, store, true, model.TaskCompleted)
 	mgr.registerAdapter(task.ID, rec)
 	mgr.closeEntered = make(chan struct{}, 1)
 	mgr.closeBlock = make(chan struct{})
@@ -331,7 +386,7 @@ func TestSandboxCleanupOrder_CloseBlocksUntilProcessExitThenCleanup(t *testing.T
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		tr.completeTask(task.ID, "done")
+		_ = tr.DestroySandboxTask(task.ID, SandboxDestroyReasonDelete)
 	}()
 
 	select {
@@ -348,7 +403,7 @@ func TestSandboxCleanupOrder_CloseBlocksUntilProcessExitThenCleanup(t *testing.T
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for completeTask")
+		t.Fatal("timed out waiting for DestroySandboxTask")
 	}
 	assertEventOrder(t, rec, "close_done", "cleanup")
 	if n := rec.count("cleanup"); n != 1 {
@@ -359,14 +414,12 @@ func TestSandboxCleanupOrder_CloseBlocksUntilProcessExitThenCleanup(t *testing.T
 func TestSandboxCleanupOrder_CloseErrorStillCleansUpOnce(t *testing.T) {
 	rec := &cleanupOrderRecorder{}
 	tr, store, mgr := newCleanupOrderRunner(t, rec)
-	task := newCleanupOrderTask(t, store, true, model.TaskRunning)
+	task := newCleanupOrderTask(t, store, true, model.TaskCompleted)
 	mgr.registerAdapter(task.ID, rec)
 	mgr.setCloseErr(errors.New("close failed"))
 
-	tr.failTask(task.ID, "boom")
-	got, _ := store.Get(task.ID)
-	if got == nil || got.Status != model.TaskFailed {
-		t.Fatalf("task=%+v, want failed", got)
+	if err := tr.DestroySandboxTask(task.ID, SandboxDestroyReasonDelete); err != nil {
+		t.Fatalf("DestroySandboxTask: %v", err)
 	}
 	if n := rec.count("cleanup"); n != 1 {
 		t.Fatalf("cleanup calls=%d want 1 despite close error, events=%v", n, rec.list())
@@ -422,10 +475,10 @@ func TestSandboxCleanupOrder_WaitingInputDoesNotCloseOrCleanup(t *testing.T) {
 	if n := rec.count("cleanup"); n != 0 {
 		t.Fatalf("waiting_input cleanup calls=%d want 0", n)
 	}
-	// 非终态的会话关闭回调也不触发沙箱清理。
+	// 非销毁路径的会话关闭回调也不触发沙箱清理（资源保留供复用）。
 	tr.onAgentSessionClosed(task.ID, agent.SessionCloseOther)
 	if n := rec.count("cleanup"); n != 0 {
-		t.Fatalf("non-terminal onAgentSessionClosed cleanup calls=%d want 0", n)
+		t.Fatalf("non-destroy onAgentSessionClosed cleanup calls=%d want 0", n)
 	}
 }
 
@@ -440,7 +493,7 @@ func TestSandboxCleanupOrder_RunSandboxTaskCleanupIdempotentAndConcurrent(t *tes
 		t.Fatalf("sequential cleanup calls=%d want 1, events=%v", n, rec.list())
 	}
 
-	// 终态清理与 onAgentSessionClosed 并发/重复触发：只执行一次、不 panic。
+	// 销毁清理与重复触发并发：只执行一次、不 panic。
 	rec2 := &cleanupOrderRecorder{}
 	tr2, store2, _ := newCleanupOrderRunner(t, rec2)
 	task2 := newCleanupOrderTask(t, store2, true, model.TaskCompleted)
@@ -453,7 +506,7 @@ func TestSandboxCleanupOrder_RunSandboxTaskCleanupIdempotentAndConcurrent(t *tes
 		}()
 		go func() {
 			defer wg.Done()
-			tr2.onAgentSessionClosed(task2.ID, agent.SessionCloseOther)
+			_ = tr2.DestroySandboxTask(task2.ID, SandboxDestroyReasonDelete)
 		}()
 	}
 	wg.Wait()
@@ -465,8 +518,16 @@ func TestSandboxCleanupOrder_RunSandboxTaskCleanupIdempotentAndConcurrent(t *tes
 func TestSandboxCleanupOrder_PrintCancelWaitsForProcessExit(t *testing.T) {
 	rec := &cleanupOrderRecorder{}
 	tr, store, _ := newCleanupOrderRunner(t, rec)
+	tr.useACP = false // print 路径取消（liveProc）语义
+	tr.ConfigureSandboxLifecycle(time.Minute, 300*time.Millisecond)
 	task := newCleanupOrderTask(t, store, true, model.TaskRunning)
-	lp := &liveProc{taskID: task.ID, done: make(chan struct{}), cancel: func() {}}
+	canceled := make(chan struct{}, 1)
+	lp := &liveProc{taskID: task.ID, done: make(chan struct{}), cancel: func() {
+		select {
+		case canceled <- struct{}{}:
+		default:
+		}
+	}}
 	tr.mu.Lock()
 	tr.running[task.ID] = lp
 	tr.mu.Unlock()
@@ -478,9 +539,18 @@ func TestSandboxCleanupOrder_PrintCancelWaitsForProcessExit(t *testing.T) {
 		got, ok := store.Get(task.ID)
 		return ok && got != nil && got.Status == model.TaskCancelled
 	})
+	select {
+	case <-canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Cancel did not cancel live process")
+	}
+	// 进程未确认退出：取消应停留 settling，清理不得发生。
 	time.Sleep(50 * time.Millisecond)
 	if n := rec.count("cleanup"); n != 0 {
-		t.Fatalf("cleanup ran before print process exit: events=%v", rec.list())
+		t.Fatalf("cleanup ran while cancelling: events=%v", rec.list())
+	}
+	if ph := tr.SandboxLifecyclePhase(task.ID); ph != string(sandboxPhaseSettling) {
+		t.Fatalf("phase while waiting process exit=%q want settling", ph)
 	}
 	close(lp.done)
 	select {
@@ -491,7 +561,17 @@ func TestSandboxCleanupOrder_PrintCancelWaitsForProcessExit(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for Cancel")
 	}
+	// 2.4：取消后资源保留（idle），不清理；销毁时才清理。
+	if n := rec.count("cleanup"); n != 0 {
+		t.Fatalf("cleanup calls=%d want 0 after cancel (resources retained), events=%v", n, rec.list())
+	}
+	if ph := tr.SandboxLifecyclePhase(task.ID); ph != string(sandboxPhaseIdle) {
+		t.Fatalf("phase after cancel=%q want idle", ph)
+	}
+	if err := tr.DestroySandboxTask(task.ID, SandboxDestroyReasonDelete); err != nil {
+		t.Fatalf("DestroySandboxTask: %v", err)
+	}
 	if n := rec.count("cleanup"); n != 1 {
-		t.Fatalf("cleanup calls=%d want 1 after process exit, events=%v", n, rec.list())
+		t.Fatalf("cleanup calls=%d want 1 after destroy, events=%v", n, rec.list())
 	}
 }

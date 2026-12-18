@@ -241,14 +241,23 @@ func TestSandboxRepoSessionLock_MaterializeBusyHostGitAndRelease(t *testing.T) {
 		t.Fatalf("busy second task got ACL principal: %+v", backend.Entries())
 	}
 
-	// 终态清理链路（runner failTask → finalize → CleanupTask）释放同仓锁。
+	// 2.4：终态只回 idle，同仓锁与资源保留；第二会话仍 busy/宿主 git 写仍被拦。
 	runner.failTask(task1.ID, "boom")
 	got1, _ := store.Get(task1.ID)
 	if got1 == nil || got1.Status != model.TaskFailed {
 		t.Fatalf("task1 status=%v want failed", got1)
 	}
+	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder == nil || holder.TaskID != task1.ID {
+		t.Fatalf("lock must stay held for idle sandbox task: holder=%+v err=%v", holder, err)
+	}
+	if _, err := runGit(ctx, repo, "branch", "probe-active"); sandbox.RepoSessionErrorCode(err) != sandbox.RepoSessionCodeHostGitBlocked {
+		t.Fatalf("host git write must remain blocked while idle task retains lock: %v", err)
+	}
+	if err := runner.DestroySandboxTask(task1.ID, SandboxDestroyReasonDelete); err != nil {
+		t.Fatalf("Destroy task1: %v", err)
+	}
 	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder != nil {
-		t.Fatalf("lock not released after terminal cleanup: holder=%+v err=%v", holder, err)
+		t.Fatalf("lock not released after destroy: holder=%+v err=%v", holder, err)
 	}
 	// 锁释放后宿主 git 写恢复，第二会话可成功物化。
 	if _, err := runGit(ctx, repo, "branch", "probe-active"); err != nil {
@@ -258,16 +267,16 @@ func TestSandboxRepoSessionLock_MaterializeBusyHostGitAndRelease(t *testing.T) {
 		t.Fatal("host git write after release did not create branch")
 	}
 	if err := rt.EnsureTaskReady(ctx, task2); err != nil {
-		t.Fatalf("EnsureTaskReady task2 after task1 cleanup: %v", err)
+		t.Fatalf("EnsureTaskReady task2 after task1 destroy: %v", err)
 	}
 	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder == nil || holder.TaskID != task2.ID {
 		t.Fatalf("task2 should hold lock: holder=%+v err=%v", holder, err)
 	}
-	if err := rt.CleanupTask(task2); err != nil {
-		t.Fatalf("CleanupTask task2: %v", err)
+	if err := runner.DestroySandboxTask(task2.ID, SandboxDestroyReasonDelete); err != nil {
+		t.Fatalf("Destroy task2: %v", err)
 	}
 	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder != nil {
-		t.Fatalf("lock not released after task2 cleanup: holder=%+v err=%v", holder, err)
+		t.Fatalf("lock not released after task2 destroy: holder=%+v err=%v", holder, err)
 	}
 }
 
@@ -493,20 +502,35 @@ func TestSandboxRepoSessionLock_CloseOrderReleasesBeforeWorktreeCleanup(t *testi
 	if err := runner.Cancel(task.ID); err != nil {
 		t.Fatalf("Cancel: %v", err)
 	}
+	// 2.4：取消只取消当前轮并保留会话/锁/worktree/资源；不关闭会话、不销毁。
+	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder == nil || holder.TaskID != task.ID {
+		t.Fatalf("lock must stay held after cancel (idle retained): holder=%+v err=%v", holder, err)
+	}
+	if _, err := os.Stat(wt); err != nil {
+		t.Fatalf("worktree must be retained on cancel: %v", err)
+	}
+	if rec.count("adapter_close_done") != 0 {
+		t.Fatalf("cancel closed adapter before destroy: %v", rec.list())
+	}
+	if len(rt.leases.Plan().Grants) != 3 {
+		t.Fatalf("cancel revoked lease before destroy: %+v", rt.leases.Plan())
+	}
+	// 显式删除销毁：Close/确认退出 → 释放锁 → cleanup → worktree/branch 清理。
+	runner.CloseAgentSession(task.ID)
 	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder != nil {
-		t.Fatalf("lock not released on cancel: holder=%+v err=%v", holder, err)
+		t.Fatalf("lock not released on destroy: holder=%+v err=%v", holder, err)
 	}
 	if _, err := os.Stat(wt); !os.IsNotExist(err) {
-		t.Fatalf("worktree not cleaned (lock must release before host git worktree remove): %v", err)
+		t.Fatalf("worktree not cleaned on destroy (lock must release before host git worktree remove): %v", err)
 	}
 	if localBranchRefExists(context.Background(), repo, "task/"+task.ID) {
 		t.Fatal("task branch not removed by worktree cleanup")
 	}
 	if rec.count("adapter_close_done") != 1 {
-		t.Fatalf("adapter close not observed: %v", rec.list())
+		t.Fatalf("adapter close not observed on destroy: %v", rec.list())
 	}
 	if len(rt.leases.Plan().Grants) != 0 || backend.HasPrincipal(sandbox.AttemptPrincipal(task.ID, 1)) {
-		t.Fatalf("lease/ACL not cleaned on cancel: plan=%+v entries=%+v", rt.leases.Plan(), backend.Entries())
+		t.Fatalf("lease/ACL not cleaned on destroy: plan=%+v entries=%+v", rt.leases.Plan(), backend.Entries())
 	}
 }
 
