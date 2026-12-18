@@ -68,9 +68,12 @@ func branchArgsReadOnly(rest []string) bool {
 			a == "--points-at" || a == "--sort" || a == "--format":
 			read = true
 			i++
-			if i < len(rest) && !strings.HasPrefix(rest[i], "-") {
-				i++ // option value (commit/format), not a branch pattern
+			// Require a non-option value for value-taking filters; otherwise fail
+			// closed so a swallowed "-l/--list" cannot switch on listMode later.
+			if i >= len(rest) || strings.HasPrefix(rest[i], "-") {
+				return false
 			}
+			i++
 		case strings.HasPrefix(a, "--contains=") || strings.HasPrefix(a, "--no-contains=") ||
 			strings.HasPrefix(a, "--merged=") || strings.HasPrefix(a, "--no-merged=") ||
 			strings.HasPrefix(a, "--points-at=") || strings.HasPrefix(a, "--sort=") ||
@@ -168,8 +171,19 @@ func gitArgsMutateRepo(args []string) bool {
 	case "config":
 		return !configArgsReadOnly(rest)
 	case "stash":
-		sc := firstGitPositional(rest)
-		return sc != "list" && sc != "show"
+		if len(rest) == 0 {
+			return true // bare git stash is implicit push (write)
+		}
+		// Only the explicit first subcommand list/show are read-only; option
+		// values (e.g. -m list) must not be mistaken for subcommands.
+		return !(rest[0] == "list" || rest[0] == "show")
+	case "merge-tree":
+		for _, a := range rest {
+			if a == "--write-tree" || strings.HasPrefix(a, "--write-tree=") || a == "--stdin" {
+				return true // may write tree objects into the object database
+			}
+		}
+		return false
 	case "reflog":
 		sc := firstGitPositional(rest)
 		return sc != "" && sc != "show"
@@ -177,7 +191,15 @@ func gitArgsMutateRepo(args []string) bool {
 		"show-ref", "cat-file", "ls-files", "ls-tree", "check-ignore", "ls-remote",
 		"for-each-ref", "describe", "blame", "grep", "name-rev", "whatchanged",
 		"count-objects", "cherry", "range-diff", "shortlog", "show-branch",
-		"verify-commit", "verify-tag", "merge-tree", "var", "version", "help":
+		"verify-commit", "verify-tag", "var", "version", "help":
+		for _, a := range rest {
+			if a == "--output" || strings.HasPrefix(a, "--output=") {
+				return true // writes output file
+			}
+			if sub == "cat-file" && (a == "--filters" || strings.HasPrefix(a, "--filters=")) {
+				return true // runs smudge/clean filters
+			}
+		}
 		return false
 	default:
 		return true
