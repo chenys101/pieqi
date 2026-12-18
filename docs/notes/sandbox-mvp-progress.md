@@ -4,7 +4,7 @@
 - 工作分支：`sandbox-mvp/mvp`（自 `sandbox-mvp/cleanup-order-fix` 切出，保留 `9934fcb`）
 - 基线：`9934fcb fix(sandbox): 终态清理前先同步关闭 ACP 会话并保证清理幂等`
 - 监督机制：每任务提交后由独立 `supervisor` subagent（新上下文、只读审计，不写业务代码、不运行 git 写操作）复核证据并给出 PASS/REJECT/BLOCKED；协调者将裁决原文落盘到 `docs/notes/sandbox-mvp-supervision.md` 并更新本台账。
-- 当前进度：Phase 1 与 Phase 2（含 Phase 2 全门禁审计）已 PASS；进入 Phase 3（3.1 起）
+- 当前进度：Phase 1 与 Phase 2（含 Phase 2 全门禁审计）已 PASS；Phase 3：3.1 已实现提交待审计，3.2–3.4 未开始
 - 最近更新：2026-12-19
 
 ## 任务表
@@ -25,7 +25,7 @@
 | 2.4 生命周期与取消 | PASS | `138e0cf` + `741166c` + `5ae4845` | 三审 supervisor 独立复跑：sandbox 17.232s/pipe 3.019s、agent 14.072s、core 定向 56 PASS/0 FAIL（26.452s）、core 全量 185.311s、api 定向 3.740s、api 全量 37.187s、vet 无输出、config Example/cmd wiring 定向 PASS；F1 取消超时真实 adapter 触发 onClosed+锁保持/Resume 重开仍持锁，F2 SyncHolder 收敛/回滚/多 holder，F3 AgentManager 并发 Close 同步+销毁等待，D1 IsRetired 同步 `errSandboxDestroyed` 覆盖 failed/completed/cancelled 重启真实 Resume；API Attempt+1 真实 runtime 清除 lease/ACL/锁/私有根 | PASS（2026-12-18 三审） | 真机多轮/TTL/孤儿/取消 settle 留 3.2；非阻塞：cancel destroyed 入口早退、SyncHolder 非原子/rollback 重授失败忽略、API 测试未覆盖 worktree/secret/fs-helper、buildSandboxTaskEnv 用 DefaultDataRoot、cleanup 失败不重试、-race 无 gcc |
 | 2.5 ACP 回调沙箱化 | PASS | `8b01274` + `dc222db` | 复审 supervisor 独立复跑：agent 全量 14.241s（默认链路集成测试 -count=3 3/3、-count=10 PASS）、sandbox 15.828s/pipe 2.592s、core 定向 128 PASS/34.557s、core 全量 188.435s、vet 无输出；F1 默认 `NewMultiAgentSessionManager→sessionBackedAdapter→Open→openACPSession→真实 ACPAgent` 透传 SandboxFS（同指针、读写走注入服务不触盘、nil 读写 fail-closed）；CheckRead/同句柄读/路径守卫/SecretDeny 均成立 | PASS（2026-12-18 复审） | 真机 Write/Edit/Read/权限请求闭环、越界/SecretDeny 留 3.2；非阻塞：生产 TransportFactory 未注入（0.4/1.3 遗留，3.2 前必办）、Mode/MCP 未进 OpenParams、`.git` 读未拒、readAllowed 未筛 grant Operation、测试全局 provider 名未清理 |
 | 2.6 标题生成/doctor | PASS | `1158e40` + `c4593bc` | 标题跳过单测 PASS（`TestSandboxTask_SkipsTitleGeneration`）；token facts/CLI 单测 PASS；doctor `backend.available` 实现宿主负对照+srt-win exec 原生 token 断言（TokenUser=sandbox SID/restricted/Medium/Elevation=0/Job）+write-root capability+holder grant 与 `srt-win status` 对账+清理后对账；新增 `real_token_test.go` 覆盖通过+22 个失败分支；真实 opt-in doctor 门 `PIEQI_M5_4_RUN_REAL_PROBE=1` 10/10 healthy（14.44s，`backend.available` 6 样本全 PASS），记录 `/d/pieqi/data/.mvp-probe/t3/real_doctor_out2.txt`；`go test ./internal/sandbox/...`、`./sandboxd/...`、core/cmd 定向、`go vet` 全绿 | PASS（2026-12-19） | 非阻塞观察见 supervision：直路错误分支覆盖不全、hasWriteCapabilitySID 判据偏宽、title 早退钉住偏弱、tok.IsElevated 错误返回 false、先测后提交但内容一致；真机原始输出仍在 scratch；测试 `cmd/pieqi` 需临时 `web/dist` 占位（未入库） |
-| 3.1 单测/race/契约 | pending | — | — | — | — |
+| 3.1 单测/race/契约 | submitted（待审计） | `561f7e7` | 新增 Local/Sandbox transport Close+Kill+Wait 并发幂等单测（4 路并发+重复调用缓存）；复核阻塞 Read/Write 取消、PID 校验 fake（pipe 10 项 identity 单测 PASS）、清理顺序四路径/11 项 cleanup-order PASS；同步 `cmd/pieqi/staging_test.go` 至现行 `<dataRoot>/bin` 约定（原基线 5 项陈旧失败）后 `go test ./cmd/pieqi -count=1` 77.44s PASS；agent transport/agent 定向、pipe 全量、vet 全绿；`-race` 本机不可运行（CGO_ENABLED=0 + 无 gcc，`CGO_ENABLED=1` 报 gcc not found），挂 3.4/环境遗留 | 待审 | race 缺口为环境限制；cmd staging 测试为既有陈旧断言的测试对齐（未改业务代码） |
 | 3.2 真机端到端 | pending | — | — | — | — |
 | 3.3 文档 | pending | — | — | — | — |
 | 3.4 遗留 | pending | — | — | — | — |
@@ -100,3 +100,5 @@
 
 - 2026-12-19 Phase 2 门禁审计 PASS（基线 `d247b62`，HEAD `ac69196`）：独立 supervisor 复跑 `go test ./internal/agent/... ./internal/sandbox/... ./internal/core/... ./internal/api/... ./internal/config/... -count=1` exit=0、`sandboxd go test ./...` exit=0、两处 `go vet` 无输出；提交范围干净无 push/服务/配置改动；`cmd/pieqi` 5 项 staging 失败确认为基线既有（staging_test.go 旧 configPath 断言 vs `resolveStagingDir(dataRoot)`，均在 `9934fcb` 前存在，本轮 main.go 仅加 token-probe 分派），不阻断。G0/G1/G2 PASS；G4/G5/G6 单测门 PASS、真机门 PARTIAL；G3 PARTIAL；G7 pending。允许进入 Phase 3。
 - Phase 2 挂账到 Phase 3：**3.2 前必须完成生产 TransportFactory 接线**（`ManagerConfig`/启动装配注入 `NewSandboxFactory`，当前生产回退 `LocalFactory`）；3.1 需补/复核 transport Close/Kill/Wait 幂等并发、阻塞读写取消、PID 校验 fake、清理顺序四路径及 `-race` 环境（本机无 gcc/CGO_ENABLED=0 无法运行，记录遗留）；3.2 真机门（G3/G4/G5/G6/G7 + 1.4 认证/doctor/两布局/SecretDeny/多轮/TTL/孤儿/5 并发/抢占/杀树/背压）；3.3 文档；3.4 遗留含 `cmd/pieqi/staging_test.go` 既有失败清理建议。
+
+- 2026-12-19 3.1 提交待审计（commit `561f7e7`）：仅测试文件（transport 并发测试 + staging_test 对齐 dataRoot/bin 约定）；无业务代码改动、无无关文件入库；`cmd/pieqi` 全量转绿、清理顺序 11 项 PASS、identity fake 10 项 PASS、vet 无输出；`-race` 因本机 CGO_ENABLED=0/无 gcc 无法执行（raw error 见交接/监督复核）。
