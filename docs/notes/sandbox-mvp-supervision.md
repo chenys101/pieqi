@@ -1757,3 +1757,171 @@ VET_EXIT=0   # 无输出
 七、结论
 - 裁决：**PASS**。F1 真实修复（默认 `NewMultiAgentSessionManager → sessionBackedAdapter → Open → openACPSession → 真实 ACPAgent` 收到 SandboxFS）；新集成测试有效、能钉住旧缺陷且连续复跑稳定；其余 2.5 语义/范围/红线/格式合规；独立复跑 agent/sandbox/core 定向+全量与 vet 全绿。
 - 允许进入 **2.6**；上述非阻塞项与 3.2 真机门（含 TransportFactory 生产接线）继续挂账。
+
+---
+
+## 2.6 标题生成/doctor 独立审计（2026-12-19）
+
+- 审计对象：仓库 `D:\code\go\pieqi-v5`，分支 `sandbox-mvp/mvp`，基线 `d247b62`，HEAD `cdd25f7575375620f9d28d89041e0327c310ae0a`
+- 审计范围：`1158e40`（沙箱任务跳过标题生成）+ `c4593bc`（doctor 原生 token 断言与状态对账）+ `cdd25f7`（台账记录）
+- 审计方式：全新上下文、只读审计；未改业务代码/测试、未运行 git 写操作、未启动/停止/访问 3000/3001、未改 `D:\pieqi` 配置、未运行真实 srt-win 写操作（未跑 opt-in gated test）
+
+### 一、提交与工作区合规（独立命令 + 原始输出）
+
+```
+$ cd D:/code/go/pieqi-v5 && git branch --show-current && git rev-parse HEAD
+sandbox-mvp/mvp
+cdd25f7575375620f9d28d89041e0327c310ae0a
+
+$ git rev-parse --abbrev-ref --symbolic-full-name @{u}
+fatal: no upstream configured for branch 'sandbox-mvp/mvp'
+
+$ git status --porcelain
+?? .tmp-g3c-optin-run/
+
+$ git log --oneline d247b62..HEAD
+cdd25f7 docs(sandbox): 记录 2.6 实现提交待审计
+c4593bc feat(sandbox): 2.6 doctor 原生 token 断言与状态对账
+1158e40 feat(sandbox): 2.6 沙箱任务跳过标题生成
+
+$ git ls-tree -r --name-only HEAD | grep -c 'tmp-g3c'   # 输出 0
+TMP_TRACKED=0
+$ git ls-tree -r --name-only HEAD | grep -c 'web/dist'  # 输出 0
+WEBDIST_TRACKED=0
+
+$ git diff --name-only d247b62..HEAD | grep -E "^(config|web/|services/)"
+（无匹配，grep rc=1）
+```
+
+- `git show --numstat`：`1158e40` 2 文件（+=58/-=2：`internal/core/title.go` 14/1、`title_test.go` 44/1）；`c4593bc` 16 文件（+=1149/-=29，全部为 sandbox/core/cmd wiring/doctor/对应测试）；`cdd25f7` 1 文件（`docs/notes/sandbox-mvp-progress.md` 5/3）。
+- 无无关文件、无 `.tmp-g3c-optin-run/` 入库、无 `config`/`web/`/`services/`/`build/` 改动；`cmd/pieqi/main.go` 仅增 `sandbox-token-probe` 分派（`main.go:59-63`），`sandbox_wiring.go` 仅增 `TokenProbeExe` 映射，属 2.6 计划要求的接线。
+- 分支正确且无 upstream（未 push）；工作区在审计落盘前仅既有未跟踪目录 `?? .tmp-g3c-optin-run/`；`web/dist/index.html` 为已忽略临时占位（`!! web/dist/`，未入库、未动）。
+- 本审计记录为追加写（追加前 `git status --porcelain docs/notes/sandbox-mvp-supervision.md` 为空），未 commit，属预期审计记录而非被审提交内容。
+
+### 二、代码实读结论（file:line）
+
+1) 沙箱任务跳过标题生成（`1158e40`）
+- `internal/core/title.go:51-53` 新增 `errTitleSandboxSkipped`。
+- `internal/core/title.go:274-277` `GenerateTitleAsync` 在 `titleInflight.claim` 之前检查 `t.IsSandbox()` 直接 return（不占 inflight、不启 goroutine/后端）。
+- `internal/core/title.go:322-325` `generateTitle` 对沙箱任务 fail-closed 返回 `errTitleSandboxSkipped`；`internal/core/title.go:347-350` `titleBackends` 对沙箱任务返回 nil（agent 会话与 `claude -p` 兜底都不会被构造/启动）。
+- `internal/core/title.go:581-598`（跳过判据在 `590` 行）`BackfillTitles` 跳过沙箱任务；普通任务未命中跳过。
+- `internal/model/task.go:587-609,659-665`：`IsSandbox()` 只看 `SandboxMode`（空/off/旧任务为 false，`sandbox/on/true/1/enabled` 归一为 sandbox），不会误伤普通任务。
+- 全仓标题入口检索：`internal/api/tasks.go:180`（创建调用 `GenerateTitleAsync`）、`internal/api/tasks.go:427`（手动 backfill）、`cmd/pieqi/main.go:848`（启动 backfill）；三处均收敛到上述跳过逻辑，无旁路入口。
+
+2) 原生 token/Job 读取与 probe CLI（`c4593bc`）
+- `internal/sandbox/token_facts.go:3-13`：`TokenFacts` 字段（`user_sid`/`restricted`/`restricted_sids`/`integrity_rid`/`elevated`/`elevation_type`/`in_job`）。
+- `internal/sandbox/token_facts_other.go:9-11`：非 Windows 返回错误（fail-closed）。
+- `internal/sandbox/token_facts_windows.go:22-55`：`InspectCurrentTokenFacts` 读当前进程 token：`GetTokenUser` SID、`IsRestricted`、`TokenRestrictedSids`（`58-104` 结构缓冲解析）、`TokenIntegrityLevel` 取末尾 RID（`106-126`）、`IsElevated`（`47`）、`TokenElevationType`（`128-145`，错误返回）、`IsProcessInJob`（`147-168`，原生 kernel32 调用；r1==0 返回错误）。
+- `cmd/pieqi/token_probe_cli.go:42-68`：`sandbox-token-probe <write-root>` 只接受 1 个非空参数；先取原生 token facts，失败 exit=1；在 write-root 写常量 marker 并回读比对内容，写失败置 `write_error=write_root_failed`/`write_ok=false`（仍输出纯 JSON，exit=0 供 doctor 解析判定失败）；成功写 `write_ok=true` + 回读路径。
+- `cmd/pieqi/main.go:59-63`：分派位于加载配置/env 之前（`main.go:69-90` 才是 `config.Load`）；不加载配置、不起服务。
+- `cmd/pieqi/token_probe_cli.go:12-13` 常量与 `sandboxd/doctor/real.go:390-391` marker 文件名/内容逐字一致。
+
+3) doctor `backend.available`（`sandboxd/doctor/real.go:388-655`）
+- 常量/JSON 结构：`real.go:388-409`（字段名与 `internal/sandbox/token_facts.go` + CLI 输出一致；`mediumIntegrityRID=0x2000`）。
+- `probeBackend`（`real.go:492-655`）逐项核对：
+  - `499-527`：`srt-win status` 成功且 user exists；取 status 的 SID（`marker_user_sid` 优先，否则 `user.sid`）；若配置 `SandboxSID` 非空则必须与 status SID 相等（`status_sid_mismatch`）；`TokenProbeExe` 缺失返回 `token_probe_unavailable`（fail-closed）。
+  - `529-551`：宿主负对照——同一 probe 在宿主执行，要求 exit=0、纯 JSON、facts 合法、宿主 `user_sid != expectedSID` 且 `restricted=false`，否则 `host_negative_control_failed`。
+  - `553-571`：`acl grant --persistent --holder-pid ... --sandbox-user-sid ...`（stdin JSON read/write=`dirs.work`）；defer 中 `cleanupGrant`（revoke/restore/forget）后再次 `srt-win status`，要求 `dirs.work` 已从 `persistent_grants.roots` 消失，否则 cleanup 失败（`probe_cleanup_failed`，含 `status_root_still_present` 分支）。
+  - `573-581`：grant 后 `srt-win status` 必须 `persistent_grants.state == "present"` 且 roots 含 `dirs.work`（`holder_grant_not_recorded`）。
+  - `583-595`：将 probe exe copy 到工作目录内 staging（失败 `token_probe_stage_failed`），通过 `srt-win exec --quiet --allow-loopback --write-restricted-token --held-by <pid> --write-root <work> -- <staged> sandbox-token-probe <work>` 运行（`execArgs` 见 `real.go:344-354`）；exec 错误/非零退出分别失败。
+  - `596-642`：解析纯 JSON；依次断言 `UserSID == expectedSID`（`token_user_sid_mismatch`）、`Restricted==true`（`token_not_restricted`）、`IntegrityRID==0x2000`（`token_integrity_not_medium`）、`!Elevated`（`token_elevated`）、`InJob==true`（`token_not_in_job`）、`WriteOK && WriteError==""`（`write_root_capability_failed`）、`hasWriteCapabilitySID`（`write_root_capability_missing`）、宿主回读 marker 文件内容等于 `TOKEN_PROBE_WRITE_OK`（`write_root_marker_mismatch`）。
+  - `643-654`：PASS outcome 的 `Evidence` 与 6 个 sample（`token_identity`/`token_integrity`/`token_job`/`write_root_capability`/`holder_grant_status`/`host_negative_control`）与真机输出逐字一致。
+
+4) TokenProbeExe 接线与 fail-closed
+- `cmd/pieqi/sandbox_wiring.go:209-249`：`resolveSandboxDoctorWiringConfig` 新增 `defaultTokenProbeExe`；优先用传入值，空或 `sandbox.ValidateExecutable` 失败则回退 `helperExe`，仍不可用返回错误（fail-closed，错误不含路径原值）。
+- `cmd/pieqi/sandbox_wiring.go:307` 传入 main 的 `execPath`（`cmd/pieqi/main.go:149-153` `os.Executable()` + abs）；`326` 映射到 `opts.DoctorTokenProbeExe`。
+- `internal/core/sandbox_prod_wiring.go:296-345`：`resolveSandboxDoctorRealProbeConfig` 对 `DoctorTokenProbeExe` 空则回退 `DoctorFSHelperExe`，并 `ValidateExecutable` 校验（缺失/目录/不可用 fail-closed；错误不含路径原文）；`defaultSandboxDoctorProbes` 仅在配置成功后 `RealWindowsProbes`。
+- `internal/core/sandbox_prod_wiring.go:116`、`internal/sandbox/acl_validation.go:60-76` 校验逻辑确认为 stat + 非目录 + 非空。
+
+### 三、测试有效性核查
+
+- `internal/core/title_test.go:404-445` `TestSandboxTask_SkipsTitleGeneration`：断言沙箱 `titleBackends` 数量 0、`generateTitle` 返回 `errTitleSandboxSkipped`、直接 `GenerateTitleAsync` 后标题为空、`BackfillTitles(false)==0`；混合普通任务 `BackfillTitles(true)==1` 并等待普通任务失败 WARN、两者标题均未变。能钉住 `titleBackends`/`generateTitle`/`BackfillTitles` 三处缺陷；但对 `GenerateTitleAsync` 自身早退的钉住偏弱（即使删掉该 early-return，若 goroutine 快速失败，断言仍可能通过；建议补 `Busy==false`/无沙箱 WARN 或调用计数断言，见非阻塞项 3）。
+- `internal/sandbox/token_facts_windows_test.go:7-18`：验证原生读取成功且 SID/IntegrityRID/ElevationType 非零、Restricted 时 RestrictedSIDs 非空；非空断言而非精确值断言（精确 SID 断言由 doctor 集成/真机覆盖）。
+- `cmd/pieqi/token_probe_cli_windows_test.go:13-53`：真机调用子命令写 marker 并回读验证，断言输出为纯 JSON、原生字段非零、marker 文件落盘内容正确；并覆盖无参数 rc=2、缺失目录 rc=0 且 `write_ok=false/write_error=write_root_failed`。
+- `cmd/pieqi/sandbox_wiring_doctor_test.go:112-117,173-178,467-503`：验证 `DoctorTokenProbeExe` 用 `execPath`、空值回退 helper、缺失/目录 fail-closed；`internal/core/sandbox_doctor_wiring_test.go:22-52,105-116` 验证映射与 fail-closed（含 missing tokenprobe file/dir）且失败无副作用（不建 sandbox 目录、错误不泄漏路径）。
+- `sandboxd/doctor/real_token_test.go:158-212` 通过用例验证：真实调用序列中 host 探针、status 至少 3 次（grant 前/grant 后/cleanup 后）、grant 参数 `--holder-pid 4242 --sandbox-user-sid <sid>`、exec 参数含 `sandbox-token-probe`/`--held-by 4242`/`--write-root`、forget 清理，且 fake runner 仅 grant 后才让 status 报 root（因此 pass 真正钉住 grant→status 对账顺序与 cleanup 后根消失）；`:214-388` 22 个失败子用例覆盖 SID 不符/非 restricted/非 Medium/提升/非 Job/write_ok=false/缺 capability SID/marker 缺失或错误/非 JSON/exec 非零/exec 错误/缺 probe 配置/staging 失败/status SID 不符/grant 未记录/宿主负对照失败（SID 相同/restricted/错误/非 JSON）/cleanup forget 失败/cleanup 后根仍在，均断言失败原因与清理。未见空断言或形式通过；但 `backend_unavailable`（初始 status 失败）、`status_reconcile_failed`、`acl_grant_failed`、`status_reconcile_error` 未见对应单测（见非阻塞项 1）。
+- `sandboxd/doctor/real_m5_4_test.go:79-107,661-710` 的 fake runner/stub 只补足测试夹具，未放宽生产断言；`real_windows_test.go:25-192` gated 真机测试明确要求 `PIEQI_M5_4_TOKEN_PROBE_EXE`，且测试后只读校验 `persistent_grants=none/profile_grant=none` 与临时根清理。
+
+### 四、真机证据核对
+
+读取 `D:/pieqi/data/.mvp-probe/t3/real_doctor_out2.txt`（493 行）：
+- `--- PASS: TestRealWindowsProbes_Gated (14.44s)`，`ok github.com/chenys101/pieqi/sandboxd/doctor 16.566s`；report_id `doctor-7255bdf3d9686f38cf85dc3b6e6d853a`，`checked_at 2026-12-19T07:23:26.3613901+08:00`，`health: healthy`，`duration_ms: 14190`，`summary: total=10 passed=10 failed=0 skipped=0 required_total=10 required_failed=0`。
+- `backend.available` `status=pass`，`evidence` 为 `"native sandbox token verified (sandbox SID/restricted/medium/non-elevated/job/write-root), holder grant reconciled with srt-win status, host negative control passed"`，6 samples 全 `ok=true`：`token_identity`（matched restricted=true）、`token_integrity`（medium elevated=false）、`token_job`（in_job=true）、`write_root_capability`（write_ok=true capability_sid=present marker=true）、`holder_grant_status`（present root=recorded）、`host_negative_control`（sid_diff=true restricted=false）。
+- 上述 evidence 与 6 样本的 `name/expected/observed` 与当前 HEAD `sandboxd/doctor/real.go:645-653` 逐字一致；测试尾部还有 `post-run status: persistent_grants=none profile_grant=none`、`probe subdirs cleaned inside D:\pieqi\data\.mvp-probe\t3\.tmp-m5-4-real`、`cleaned temp root ...`。
+- 真机主机侧 `pieqi-probe.exe`（`D:/pieqi/data/.mvp-probe/t3/pieqi-probe.exe`，mtime 12-19 07:23）与真实测试时间段一致；未由本轮审计复跑真实 srt-win 写操作（按只读审计约束）。
+
+### 五、独立复跑（命令 + exit + 原始输出摘录）
+
+```
+$ cd D:/code/go/pieqi-v5 && go test ./internal/sandbox/... -count=1
+ok  	pieqi/internal/sandbox	16.673s
+ok  	pieqi/internal/sandbox/pipe	2.865s
+EXIT=0
+
+$ cd D:/code/go/pieqi-v5 && go test ./internal/core -run 'TestSandboxTask_SkipsTitleGeneration|TestTitle|TestGenerateTitle|TestBackfill|TestSandboxWiring' -count=1 -v
+...
+--- PASS: TestSandboxTask_SkipsTitleGeneration (0.07s)
+PASS
+ok  	pieqi/internal/core	6.335s
+EXIT=0
+
+$ cd D:/code/go/pieqi-v5 && go test ./cmd/pieqi -run 'TokenProbe|TestSandboxWiring|TestAssembleSandboxRuntimeForServer' -count=1 -v
+...
+--- PASS: TestSandboxWiring_DoctorTokenProbeExecPathAndFailClosed (0.01s)
+...
+--- PASS: TestSandboxTokenProbeCLI_NativeFactsAndWriteRoot (0.01s)
+PASS
+ok  	pieqi/cmd/pieqi	3.158s
+EXIT=0
+
+$ cd D:/code/go/pieqi-v5/sandboxd && go test ./... -count=1
+ok  	github.com/chenys101/pieqi/sandboxd/cmd/sandboxd	4.624s
+ok  	github.com/chenys101/pieqi/sandboxd/config	4.360s
+ok  	github.com/chenys101/pieqi/sandboxd/contract	2.209s
+ok  	github.com/chenys101/pieqi/sandboxd/controlpipe	3.618s
+ok  	github.com/chenys101/pieqi/sandboxd/controlpipe/doctoradapter	1.689s
+ok  	github.com/chenys101/pieqi/sandboxd/daemon	4.802s
+ok  	github.com/chenys101/pieqi/sandboxd/doctor	5.519s
+ok  	github.com/chenys101/pieqi/sandboxd/drill	3.741s
+ok  	github.com/chenys101/pieqi/sandboxd/installer	9.699s
+ok  	github.com/chenys101/pieqi/sandboxd/lifecycle	4.781s
+?   	github.com/chenys101/pieqi/sandboxd/version	[no test files]
+EXIT=0
+
+$ cd D:/code/go/pieqi-v5 && go vet ./internal/sandbox/... ./internal/core/... ./cmd/pieqi/...
+VET1_EXIT=0   # 无输出
+$ cd D:/code/go/pieqi-v5/sandboxd && go vet ./...
+VET2_EXIT=0   # 无输出
+
+# 补充定向（证明新增测试真实执行）
+$ cd D:/code/go/pieqi-v5/sandboxd && go test ./doctor -run 'TestDoctorBackend' -count=1 -v
+--- PASS: TestDoctorBackend_TokenAssertionsPass (0.03s)
+--- PASS: TestDoctorBackend_TokenAssertionFailures (0.36s)   # 22 个子用例全部 PASS
+PASS
+ok  	github.com/chenys101/pieqi/sandboxd/doctor	2.431s
+PIPE_EXIT=0
+
+$ cd D:/code/go/pieqi-v5 && go test ./internal/sandbox -run 'TestInspectCurrentTokenFacts_NativeFields' -count=1 -v
+--- PASS: TestInspectCurrentTokenFacts_NativeFields (0.00s)
+ok  	pieqi/internal/sandbox	0.344s
+EXIT=0
+$ cd D:/code/go/pieqi-v5 && go test ./cmd/pieqi -run 'TestSandboxTokenProbeCLI_NativeFactsAndWriteRoot' -count=1 -v
+--- PASS: TestSandboxTokenProbeCLI_NativeFactsAndWriteRoot (0.02s)
+ok  	pieqi/cmd/pieqi	0.480s
+EXIT2=0
+```
+
+### 六、非阻塞观察（不阻断 2.6）
+
+1. `sandboxd/doctor/real_token_test.go` 的 22 个失败用例未覆盖 `probeBackend` 少数直路错误分支：初始 `statusInfo` 失败（`backend_unavailable`）、grant 后 status 失败（`status_reconcile_failed`）、`acl grant` 失败（`acl_grant_failed`）、cleanup 后 status 失败（`status_reconcile_error`）；提交信息「全部失败分支」略强于实际。核心断言与主要失败路径均已有用例，非阻断。
+2. `sandboxd/doctor/real.go:447-459` `hasWriteCapabilitySID` 只排除 sandbox SID/everyone/restricted，任何其它 restricted SID（如登录 SID `S-1-5-5-*`）都会使该样本通过；它只是辅助样本，真实 write-root 能力由 `write_ok=true` + 宿主读回 marker 内容直接证明，故不构成放行漏洞。可后续收紧为 capability SID 形态校验或调整样本文案。
+3. `internal/core/title_test.go:420-427` 对 `GenerateTitleAsync` 沙箱早退的钉住可加强：当前主要靠 `titleBackends`/`generateTitle` 断言与 `BackfillTitles` 计数；若仅删 `GenerateTitleAsync` 早退，快速失败的 goroutine 可能让现有断言仍过（但后端仍不会启动，因 `generateTitle`/`titleBackends` 已守卫）。建议补 `titleInflight.Busy(sb.ID)==false`/沙箱不产生 WARN/后端调用计数断言。
+4. `internal/sandbox/token_facts_windows.go:47` 使用 `tok.IsElevated()`；核查 `golang.org/x/sys v0.41.0` 源码 `security_windows.go:757-764` 该函数在 `GetTokenInformation(TokenElevation)` 出错时返回 false。虽同函数随后 `tokenElevationType` 会显式返回错误、实际路径有真机通过证据，仍建议后续改为显式带错误读取 TokenElevation，避免该单项在极端 API 失败下 fail-open。另医生侧未断言 `ElevationType`，只断言 `elevated=false`，与计划「Elevation=0」一致。
+5. 时间线说明：真机输出记录时间 `07:23:12–07:23:26` 早于提交 `c4593bc` 的 author/commit 时间 `07:23:44`（工作区先测后提交的常见顺序）；输出字段/样本与当前 HEAD 代码逐字一致，未发现代码漂移。
+6. `internal/sandbox/token_facts_windows_test.go:7-18` 为非空/非零断言而非精确 TokenUser SID 比对（精确比对由 doctor/真机链路覆盖）；属测试强度建议。
+
+### 七、结论
+
+- 裁决：**PASS（2026-12-19）**。
+- 理由：2.6 三个入口的沙箱标题跳过真实落地且不误伤普通任务；原生 token/Job/probe CLI、doctor 的 SID/restricted/Medium/non-elevated/Job/write-root/marker/holder grant 与 `srt-win status` 对账、cleanup 后根消失校验、宿主负对照均已在代码中实现；TokenProbeExe 接线（execPath→helper 回退、缺失/非法 fail-closed）完整；单测定向与全量 sandbox/sandboxd、cmd/core 定向、`go vet` 独立复跑全绿；真机 doctor 输出 10/10 healthy 且与当前代码一致。
+- 允许进入 2.7/Phase 2 门禁审计；上述非阻断观察项建议在后续任务或 3.x 真机门顺带处理（不要求为 2.6 返工）。
