@@ -4,7 +4,7 @@
 - 工作分支：`sandbox-mvp/mvp`（自 `sandbox-mvp/cleanup-order-fix` 切出，保留 `9934fcb`）
 - 基线：`9934fcb fix(sandbox): 终态清理前先同步关闭 ACP 会话并保证清理幂等`
 - 监督机制：每任务提交后由独立 `supervisor` subagent（新上下文、只读审计，不写业务代码、不运行 git 写操作）复核证据并给出 PASS/REJECT/BLOCKED；协调者将裁决原文落盘到 `docs/notes/sandbox-mvp-supervision.md` 并更新本台账。
-- 当前进度：Phase 1（1.1–1.4）已完成并审计通过；2.1+2.2/2.3 已 PASS；2.4 三审 PASS（`138e0cf`+`741166c`+`5ae4845`）；2.5/2.6 未开始
+- 当前进度：Phase 1（1.1–1.4）已完成并审计通过；2.1+2.2/2.3 已 PASS；2.4 三审 PASS（`138e0cf`+`741166c`+`5ae4845`）；2.5 提交待审计（`8b01274`）；2.6 未开始
 - 最近更新：2026-12-18
 
 ## 任务表
@@ -23,7 +23,7 @@
 | 2.2 布局规则 | PASS | `673c491` + `a2df109` | 修复 `a2df109` + supervisor 独立复跑；Attempt+1 复制 `Worktree`/重置路径；git-backed `WorktreePath!=ProjectPath` 判 worktree；project_root overlay 锚定 ProjectPath；ensureTaskWorktree 已存在目录校验指针；API worktree=true 落库、EnsureTaskReady 预检、Attempt+1 单测全绿 | PASS（2026-12-18 复审） | 两布局真机端到端留 3.2 |
 | 2.3 同仓单会话锁 | PASS | `9b4bd91` + `f122b33` + `681b9be` + `46f1948` + `ec12840` + `52222c2` | 六审 supervisor 独立复跑：sandbox 16.719s/pipe 2.820s；context -count=20 20/20 PASS；core 定向 132 PASS/0 FAIL（46.498s）；vet 无输出；合并锁内核（canonical common-dir/跨进程文件锁/排队 busy/ctx 语义/释放）+ EnsureTaskReady 提前拿锁/自有 provisioning 放行/新建 worktree 第二会话排队+宿主 git 分类 fail-closed（branch/config/symbolic-ref/tag/stash/merge-tree/--output） | PASS（2026-12-18 六审） | 真机第二会话/宿主 git 工作流/清理留 3.2；非阻塞：config 其余 scope/tag --list pattern 补表、--attr-source、--ext-diff/--textconv/grep -O 边角、onAgentSessionClosed 非终态释放留 2.4 |
 | 2.4 生命周期与取消 | PASS | `138e0cf` + `741166c` + `5ae4845` | 三审 supervisor 独立复跑：sandbox 17.232s/pipe 3.019s、agent 14.072s、core 定向 56 PASS/0 FAIL（26.452s）、core 全量 185.311s、api 定向 3.740s、api 全量 37.187s、vet 无输出、config Example/cmd wiring 定向 PASS；F1 取消超时真实 adapter 触发 onClosed+锁保持/Resume 重开仍持锁，F2 SyncHolder 收敛/回滚/多 holder，F3 AgentManager 并发 Close 同步+销毁等待，D1 IsRetired 同步 `errSandboxDestroyed` 覆盖 failed/completed/cancelled 重启真实 Resume；API Attempt+1 真实 runtime 清除 lease/ACL/锁/私有根 | PASS（2026-12-18 三审） | 真机多轮/TTL/孤儿/取消 settle 留 3.2；非阻塞：cancel destroyed 入口早退、SyncHolder 非原子/rollback 重授失败忽略、API 测试未覆盖 worktree/secret/fs-helper、buildSandboxTaskEnv 用 DefaultDataRoot、cleanup 失败不重试、-race 无 gcc |
-| 2.5 ACP 回调沙箱化 | pending | — | — | — | — |
+| 2.5 ACP 回调沙箱化 | submitted | `8b01274` | 实现：`agent.SandboxFileSystem` 扩 `ReadTextFile`（ACPAgent 沙箱分支缺服务 fail-closed、路径守卫 ResolvePath workDir+沙箱私有根、经 SandboxFS 读取、CRLF 归一化；非沙箱不变）；`TaskFilesystem.CheckRead/ReadFile`（活跃 Attempt/根归属、LeasePlan 路径根或显式 `ReadRoots` 任务私有根、`SecretDeny(OperationRead)`、不存在/越界结构化拒绝；同句柄 `FILE_FLAG_OPEN_REPARSE_POINT` 打开→身份/最终路径/reparse 校验→同句柄读取；MVP 无 fs-helper 读服务）；`fsHandle.platformReadAll` Windows/非 Windows unsupported；core adapter 透传 + provider `ReadRoots`（默认生产注入 TaskPrivateRoot）；测试：agent 沙箱读走服务/缺服务/拒绝/越界/CRLF、fake 实现更新；sandbox CheckRead 范围/私有根/SecretDeny/越界/缺失/退休 Attempt + Windows 同句柄读；core adapter 读与 nil fail-closed。自测：agent 13.682s、sandbox 16.067s/pipe 2.456s、core 全量 189.873s 全绿；vet 无输出、改动文件 gofmt 干净 | pending（待 supervisor 审计） | 真机 Write/Edit/Read/权限请求闭环、越界/SecretDeny 拒留 3.2；request_permission 复用现有审批（本轮未改）；私有读根=TaskPrivateRoot 含 auth 副本（与已接受 §0.8 边界一致） |
 | 2.6 标题生成/doctor | pending | — | — | — | — |
 | 3.1 单测/race/契约 | pending | — | — | — | — |
 | 3.2 真机端到端 | pending | — | — | — | — |
@@ -38,7 +38,7 @@
 | G1 Transport 契约 | PASS（2026-12-18） | local/acp bounded/并发幂等/非 HalfCloser 单测 + 1.3 真实 Kill 树探针；Close 仅 I/O、打断阻塞读写、Kill 同步确认、Wait 缓存、Start 失败清理 |
 | G2 沙箱管道 | PASS（2026-12-18） | OUTBOUND 实际 DACL FR 实测、单实例/抢占拒绝、overlapped connect+CancelIoEx 超时取消、复用、身份链+内核创建时间写前校验、拒绝后合法重连；真实 srt-win echo/Kill 探针通过 |
 | G3 ACP 全流程 | PARTIAL / blocked-to-3.2 | 真实 srt-win echo/Kill 已过；真实 CodeBuddy initialize/session/new/prompt 与 request_permission/fs 回调、大输出背压待 3.2 真机端到端 |
-| G4 安全边界 | PARTIAL / PENDING | 已关闭管道 DACL/身份校验；越界写/deny overlay/SecretDeny/外连/同仓锁/PID 抢占等留 Phase 2/3 |
+| G4 安全边界 | PARTIAL（2.5 单测待审） | 已关闭管道 DACL/身份校验；2.1-2.5 单测覆盖写边界/overlay/锁/ACP 读写回调 CheckRead+SecretDeny；真机越界/外连/权限闭环留 3.2 |
 | G5 生命周期 | PARTIAL（2.4 三审 PASS；真机留 3.2） | 2.4 三审通过：终态 idle 复用/取消 settle/0.1 销毁顺序/幂等/TTL/孤儿/环境失效/Attempt+1 销毁/同步 fail-closed；真机多轮/TTL/孤儿无残留留 3.2 |
 | G6 布局 | PARTIAL | 2.1/2.2 单测与布局规则 PASS（项目根/worktree/需求强制 worktree/元任务不误拦/Attempt+1）；真机两布局端到端待 3.2 |
 | G7 清理 | pending | 每个真机门后核对 |
