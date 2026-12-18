@@ -84,3 +84,42 @@ func TestSandboxTaskLayout_RequirementWorktreeRequiredAndMetaAllowed(t *testing.
 		t.Fatalf("ensureTaskWorktree use_worktrees=false err=%v want sandbox_worktree_required", err)
 	}
 }
+
+func TestEnsureTaskWorktree_ExistingDirValidatesPointerAndRejectsMalformed(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wt := filepath.Join(t.TempDir(), "wt")
+	if err := os.MkdirAll(wt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	task := &model.Task{ID: "t-existing-wt", ProjectPath: repo, WorktreePath: wt, Worktree: true, SandboxMode: model.SandboxModeSandbox}
+	tr, _, _, _ := newTestTaskRunner(t)
+	if _, err := tr.ensureTaskWorktree(context.Background(), task, &model.Project{ID: "p", RepoPath: repo}); sandbox.LayoutErrorCode(err) != sandbox.LayoutCodeWorktreeRequired {
+		t.Fatalf("existing wt dir without .git pointer err=%v code=%q want %s", err, sandbox.LayoutErrorCode(err), sandbox.LayoutCodeWorktreeRequired)
+	}
+	if err := os.WriteFile(filepath.Join(wt, ".git"), []byte("not-a-pointer\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.ensureTaskWorktree(context.Background(), task, &model.Project{ID: "p", RepoPath: repo}); sandbox.LayoutErrorCode(err) != sandbox.LayoutCodeWorktreeRequired {
+		t.Fatalf("malformed wt .git pointer err=%v code=%q want %s", err, sandbox.LayoutErrorCode(err), sandbox.LayoutCodeWorktreeRequired)
+	}
+	gitDir := filepath.Join(repo, ".git", "worktrees", "t-existing-wt")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "commondir"), []byte("../..\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: "+gitDir+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := tr.ensureTaskWorktree(context.Background(), task, &model.Project{ID: "p", RepoPath: repo})
+	if err != nil {
+		t.Fatalf("valid existing worktree err=%v", err)
+	}
+	if got == nil || !sameTestPath(got.WorktreePath, wt) {
+		t.Fatalf("valid existing worktree got=%+v want path %q", got, wt)
+	}
+}

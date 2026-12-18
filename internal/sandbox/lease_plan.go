@@ -185,8 +185,11 @@ func PlanLeaseForTask(task *model.Task, policy LeasePlanPolicy) (LeasePlan, []De
 		if err != nil {
 			return LeasePlan{}, nil, err
 		}
-	} else if task.RequirementID != "" && task.WorktreePath != "" && !samePathForOverlay(task.WorktreePath, task.ProjectPath) {
-		layout = LayoutWorktree
+	} else if wt := strings.TrimSpace(task.WorktreePath); wt != "" {
+		pp := strings.TrimSpace(task.ProjectPath)
+		if pp == "" || !samePathForOverlay(wt, pp) {
+			layout = LayoutWorktree
+		}
 	}
 	overlay, err := OverlayForTask(task, layout)
 	if err != nil {

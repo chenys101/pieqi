@@ -544,3 +544,51 @@ func TestAttemptIdentity_EventsAuditLeaseBound(t *testing.T) {
 		t.Fatal("lease must not match mismatched LogicalTaskID")
 	}
 }
+
+func TestCreateNextAttempt_CopiesWorktreeFlagAndResetsWorktreePath(t *testing.T) {
+	dir := testTempDir(t)
+	t.Setenv("PIEQI_HOME", dir)
+	store := newTestTaskStoreDir(t, dir)
+	repo := t.TempDir()
+	old, err := store.Create(&model.Task{
+		ProjectID: "p-attempt-wt", ProjectPath: repo, WorktreePath: t.TempDir(),
+		Worktree: true, Prompt: "p", Agent: "claude",
+		SandboxMode: model.SandboxModeSandbox, Status: model.TaskFailed,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := CreateNextAttempt(context.Background(), store, nil, old.ID, AttemptCreateOptions{})
+	if err != nil {
+		t.Fatalf("CreateNextAttempt: %v", err)
+	}
+	next := res.Task
+	if next == nil {
+		t.Fatal("nil next task")
+	}
+	if !next.Worktree {
+		t.Fatalf("Worktree flag not propagated: %+v", next)
+	}
+	if next.WorktreePath != "" {
+		t.Fatalf("WorktreePath=%q want empty (new attempt creates its own worktree)", next.WorktreePath)
+	}
+	if next.Attempt != 2 || next.ProjectPath != repo {
+		t.Fatalf("next identity wrong: attempt=%d project=%q", next.Attempt, next.ProjectPath)
+	}
+
+	// 项目根布局任务（Worktree=false 且 WorktreePath==ProjectPath）保持原路径语义。
+	root, err := store.Create(&model.Task{
+		ProjectID: "p-attempt-root", ProjectPath: repo, WorktreePath: repo,
+		Prompt: "p", Agent: "claude", SandboxMode: model.SandboxModeSandbox, Status: model.TaskFailed,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res2, err := CreateNextAttempt(context.Background(), store, nil, root.ID, AttemptCreateOptions{})
+	if err != nil {
+		t.Fatalf("CreateNextAttempt root: %v", err)
+	}
+	if res2.Task == nil || res2.Task.Worktree || !sameTestPath(res2.Task.WorktreePath, repo) {
+		t.Fatalf("root layout next attempt wrong: %+v", res2.Task)
+	}
+}

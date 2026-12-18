@@ -390,6 +390,11 @@ func (tr *TaskRunner) ensureTaskWorktree(ctx context.Context, task *model.Task, 
 	}
 	if task.WorktreePath != "" {
 		if worktreeDirPresent(task.WorktreePath) {
+			if task.IsSandbox() && strings.TrimSpace(task.ProjectPath) != "" && !sameLayoutPath(task.WorktreePath, task.ProjectPath) {
+				if err := sandbox.ValidateWorktreeGitDirPointer(task.WorktreePath, task.ProjectPath); err != nil {
+					return nil, err
+				}
+			}
 			return task, nil
 		}
 		projRoot := strings.TrimSpace(task.ProjectPath)

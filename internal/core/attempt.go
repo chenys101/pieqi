@@ -284,6 +284,7 @@ func buildNextAttemptTask(src *model.Task, baseRef, commit string, opts AttemptC
 		ProjectID:      src.ProjectID,
 		ProjectPath:    src.ProjectPath,
 		WorktreePath:   worktreePath,
+		Worktree:       src.Worktree,
 		Status:         model.TaskPlanned,
 		Prompt:         src.Prompt,
 		Title:          src.Title,

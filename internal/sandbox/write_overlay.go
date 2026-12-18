@@ -238,9 +238,11 @@ func OverlayForTask(task *model.Task, layout LayoutKind) (WriteOverlay, error) {
 	if layout == LayoutWorktree {
 		return WorktreeOverlay(task.WorktreePath, task.ProjectPath)
 	}
-	root := task.WorktreePath
-	if strings.TrimSpace(root) == "" || (task.ProjectPath != "" && samePathForOverlay(root, task.ProjectPath)) {
-		root = task.ProjectPath
+	// Project-root layout overlay always anchors at ProjectPath; WorktreePath may
+	// be empty or stale and must not redirect the overlay to another directory.
+	root := strings.TrimSpace(task.ProjectPath)
+	if root == "" {
+		root = task.WorktreePath
 	}
 	return ProjectRootOverlay(root)
 }

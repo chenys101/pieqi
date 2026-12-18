@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -42,8 +43,24 @@ func sandboxTaskLayout(task *model.Task, allowMissingWorktree bool) (sandbox.Lay
 	if task == nil || !task.IsSandbox() {
 		return sandbox.LayoutProjectRoot, nil
 	}
-	if sandboxRequiresWorktree(task) {
-		wt := strings.TrimSpace(task.WorktreePath)
+	wt := strings.TrimSpace(task.WorktreePath)
+	pp := strings.TrimSpace(task.ProjectPath)
+	// A sandbox task whose WorktreePath is a distinct git-backed directory is in
+	// worktree layout even if the Worktree flag was not set (e.g. legacy or derived
+	// tasks). Non-git temp dirs (tests/plain dirs) keep project root layout and have
+	// no git overlay; project root overlay always anchors at ProjectPath.
+	distinctWT := wt != "" && pp != "" && !sameLayoutPath(wt, pp)
+	gitBacked := false
+	if distinctWT {
+		if _, err := os.Stat(filepath.Join(pp, ".git")); err == nil {
+			gitBacked = true
+		}
+		if _, err := os.Stat(filepath.Join(wt, ".git")); err == nil {
+			gitBacked = true
+		}
+	}
+	requiresWorktree := sandboxRequiresWorktree(task) || (distinctWT && gitBacked)
+	if requiresWorktree {
 		if wt == "" {
 			if allowMissingWorktree {
 				return sandbox.LayoutWorktree, nil
@@ -51,7 +68,7 @@ func sandboxTaskLayout(task *model.Task, allowMissingWorktree bool) (sandbox.Lay
 			return "", &sandbox.LayoutError{Code: sandbox.LayoutCodeWorktreeRequired,
 				Detail: fmt.Sprintf("task %s requires a worktree but WorktreePath is empty", task.ID)}
 		}
-		if sameLayoutPath(wt, task.ProjectPath) {
+		if pp != "" && sameLayoutPath(wt, pp) {
 			return "", &sandbox.LayoutError{Code: sandbox.LayoutCodeWorktreeRequired,
 				Detail: fmt.Sprintf("task %s requires a worktree but WorktreePath equals project root", task.ID)}
 		}

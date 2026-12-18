@@ -243,3 +243,98 @@ func TestPlanLeaseForTask_AppliesProjectOverlayInsideGitRepoOnly(t *testing.T) {
 		t.Fatalf("non-git project got overlay specs: %v", plainSpecs)
 	}
 }
+
+func fakeHasDenyEntryAt(b *FakeACLBackend, principal, path, access string) bool {
+	for _, e := range b.Entries() {
+		if e.Principal == principal && e.Access == access && pathCompareKey(e.Path) == pathCompareKey(path) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestSecretDenyManager_CheckGrantOverlayBranchesAndRefCount(t *testing.T) {
+	repo := t.TempDir()
+	hooks := filepath.Join(repo, ".git", "hooks")
+	if err := os.MkdirAll(hooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	backend := NewFakeACLBackend()
+	mgr := NewSecretDenyManager(backend)
+	overlaySpec := DenySpec{Path: hooks, DenyWrite: true, Reason: overlayDenyReason}
+	if _, err := mgr.AddHolder("task:ov:1", overlaySpec); err != nil {
+		t.Fatalf("AddHolder: %v", err)
+	}
+	if !fakeHasDenyEntryAt(backend, SecretDenyPrincipal, hooks, ACLAccessDenyWrite) {
+		t.Fatalf("overlay deny-write ACE not materialized: %+v", backend.Entries())
+	}
+	grant := func(id, p string) LeaseGrant {
+		return LeaseGrant{LeaseID: id, Operation: OperationWrite, Resource: Resource{Kind: "path", Value: p}}
+	}
+	// 祖先授权允许（overlay 位于写根内，写根本身可以授权；deny 仍拦截其子树）。
+	for _, ancestor := range []string{filepath.Join(repo, ".git"), repo} {
+		if err := mgr.CheckGrant(grant("g-ancestor", ancestor)); err != nil {
+			t.Fatalf("ancestor grant %q must be allowed for overlay deny: %v", ancestor, err)
+		}
+	}
+	// 与 deny 相同或位于 deny 子树内仍拒绝。
+	if err := mgr.CheckGrant(grant("g-equal", hooks)); ReasonCode(err) != ReasonSecretDenied {
+		t.Fatalf("equal grant err=%v code=%q want %s", err, ReasonCode(err), ReasonSecretDenied)
+	}
+	if err := mgr.CheckGrant(grant("g-child", filepath.Join(hooks, "post-commit"))); ReasonCode(err) != ReasonSecretDenied {
+		t.Fatalf("child grant err=%v code=%q want %s", err, ReasonCode(err), ReasonSecretDenied)
+	}
+
+	// 第二 holder：同 SID deny 只物化一次，引用计数生效。
+	callsBefore := len(backend.Calls())
+	if _, err := mgr.AddHolder("task:ov:2", overlaySpec); err != nil {
+		t.Fatalf("AddHolder 2: %v", err)
+	}
+	if len(backend.Calls()) != callsBefore {
+		t.Fatalf("second holder must not re-apply SID deny ACE: %+v", backend.Calls()[callsBefore:])
+	}
+	if _, err := mgr.RemoveHolder("task:ov:1"); err != nil {
+		t.Fatalf("RemoveHolder 1: %v", err)
+	}
+	if !mgr.HasHolder("task:ov:2") {
+		t.Fatal("second holder missing after first removal")
+	}
+	if !fakeHasDenyEntryAt(backend, SecretDenyPrincipal, hooks, ACLAccessDenyWrite) {
+		t.Fatalf("overlay deny ACE revoked while holder remains: %+v", backend.Entries())
+	}
+	if err := mgr.CheckGrant(grant("g-equal-2", hooks)); ReasonCode(err) != ReasonSecretDenied {
+		t.Fatalf("equal grant after partial release err=%v code=%q", err, ReasonCode(err))
+	}
+	// 最后一个 holder 释放：ACE 撤销，overlay 不再拒绝等值/子路径授权。
+	if _, err := mgr.RemoveHolder("task:ov:2"); err != nil {
+		t.Fatalf("RemoveHolder 2: %v", err)
+	}
+	if len(mgr.Snapshot()) != 0 {
+		t.Fatalf("snapshot not empty after last holder: %+v", mgr.Snapshot())
+	}
+	if fakeHasDenyEntryAt(backend, SecretDenyPrincipal, hooks, ACLAccessDenyWrite) {
+		t.Fatalf("overlay deny ACE left after last holder release: %+v", backend.Entries())
+	}
+	if err := mgr.CheckGrant(grant("g-after", hooks)); err != nil {
+		t.Fatalf("grant after last holder release err=%v", err)
+	}
+
+	// 非 overlay 的显式 deny 仍保持祖先/等值/子树相交一律拒绝。
+	secret := filepath.Join(repo, "credential-secret")
+	if err := os.MkdirAll(secret, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	other := NewSecretDenyManager(NewFakeACLBackend())
+	if _, err := other.AddHolder("task:cred:1", DenySpec{Path: secret, DenyWrite: true, Reason: "credential"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.CheckGrant(grant("g-non-overlay-ancestor", repo)); ReasonCode(err) != ReasonSecretDenied {
+		t.Fatalf("non-overlay ancestor grant err=%v code=%q want %s", err, ReasonCode(err), ReasonSecretDenied)
+	}
+	if err := other.CheckGrant(grant("g-non-overlay-equal", secret)); ReasonCode(err) != ReasonSecretDenied {
+		t.Fatalf("non-overlay equal grant err=%v code=%q want %s", err, ReasonCode(err), ReasonSecretDenied)
+	}
+	if err := other.CheckGrant(grant("g-non-overlay-outside", filepath.Join(repo, "other"))); err != nil {
+		t.Fatalf("non-overlay unrelated grant err=%v", err)
+	}
+}
