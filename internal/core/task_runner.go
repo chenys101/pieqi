@@ -425,7 +425,7 @@ func (tr *TaskRunner) ensureTaskWorktree(ctx context.Context, task *model.Task, 
 		if tr.wm == nil {
 			return nil, fmt.Errorf("worktree manager not wired")
 		}
-		p, err := tr.wm.Create(ctx, project, task.ID)
+		p, err := tr.wm.Create(withHostGitAllowedTask(ctx, task.ID), project, task.ID)
 		if err != nil {
 			return nil, err
 		}

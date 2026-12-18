@@ -3,7 +3,9 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -211,5 +213,62 @@ func TestRepoSessionLockSet_ContextCancelAndNonGitFallback(t *testing.T) {
 	}
 	if _, err := RepoSessionActive(dataRoot, bad); err == nil {
 		t.Fatal("malformed .git active check must fail closed")
+	}
+}
+
+func TestRepoSessionLockHelperProcess(t *testing.T) {
+	if os.Getenv("PIEQI_REPO_LOCK_HELPER") != "1" {
+		return
+	}
+	set := NewRepoSessionLockSet(os.Getenv("PIEQI_REPO_LOCK_DATA"))
+	l, err := set.Acquire(context.Background(), os.Getenv("PIEQI_REPO_LOCK_PATH"), "child-task", 80*time.Millisecond)
+	if err != nil {
+		var re *RepoSessionError
+		if RepoSessionErrorCode(err) == RepoSessionCodeBusy && errors.As(err, &re) {
+			fmt.Printf("busy:%s\n", re.HolderTaskID)
+			os.Exit(0)
+		}
+		fmt.Printf("err:%v\n", err)
+		os.Exit(2)
+	}
+	fmt.Printf("acquired:%s\n", l.TaskID())
+	_ = l.Release()
+	os.Exit(0)
+}
+
+func runRepoLockHelper(t *testing.T, dataRoot, repo string) string {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestRepoSessionLockHelperProcess$")
+	cmd.Env = append(os.Environ(),
+		"PIEQI_REPO_LOCK_HELPER=1",
+		"PIEQI_REPO_LOCK_DATA="+dataRoot,
+		"PIEQI_REPO_LOCK_PATH="+repo,
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("lock helper process failed: %v output=%s", err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func TestRepoSessionLockSet_CrossProcessFileLockAndHolderMetadata(t *testing.T) {
+	dataRoot := t.TempDir()
+	repo := makeFakeGitRepo(t)
+	set := NewRepoSessionLockSet(dataRoot)
+	l, err := set.Acquire(context.Background(), repo, "parent-task", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := runRepoLockHelper(t, dataRoot, repo); got != "busy:parent-task" {
+		t.Fatalf("child process result=%q want busy:parent-task", got)
+	}
+	if err := l.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if got := runRepoLockHelper(t, dataRoot, repo); got != "acquired:child-task" {
+		t.Fatalf("child process after release=%q want acquired:child-task", got)
+	}
+	if holder, err := RepoSessionActive(dataRoot, repo); err != nil || holder != nil {
+		t.Fatalf("holder after child release=%+v err=%v", holder, err)
 	}
 }

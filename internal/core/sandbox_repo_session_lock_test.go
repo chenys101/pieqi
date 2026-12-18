@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,6 +11,8 @@ import (
 
 	"pieqi/internal/model"
 	"pieqi/internal/sandbox"
+
+	"go.uber.org/zap"
 )
 
 func TestGitArgsMutateRepo_Classifier(t *testing.T) {
@@ -20,11 +23,18 @@ func TestGitArgsMutateRepo_Classifier(t *testing.T) {
 		{"worktree", "list", "--porcelain"},
 		{"branch", "--show-current"},
 		{"branch", "-l"},
+		{"branch", "-l", "feat*"},
+		{"branch", "-a"},
+		{"branch", "-r"},
+		{"branch", "-v"},
+		{"branch", "--contains", "main"},
 		{"branch"},
 		{"symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"},
 		{"show-ref", "--verify", "--quiet", "refs/heads/main"},
 		{"for-each-ref", "--format=%(refname)", "refs/heads/task/"},
 		{"config", "--get", "user.name"},
+		{"config", "user.name"},
+		{"config", "--list"},
 		{"remote", "-v"},
 		{"remote"},
 		{"stash", "list"},
@@ -41,6 +51,10 @@ func TestGitArgsMutateRepo_Classifier(t *testing.T) {
 		{"branch", "task/x", "main"},
 		{"branch", "-D", "task/x"},
 		{"branch", "-m", "old", "new"},
+		{"branch", "--set-upstream-to=origin/main"},
+		{"branch", "--unset-upstream"},
+		{"branch", "--edit-description"},
+		{"branch", "-u", "origin/main"},
 		{"worktree", "add", "-b", "task/x", "wt", "main"},
 		{"worktree", "remove", "--force", "wt"},
 		{"worktree", "prune"},
@@ -51,7 +65,14 @@ func TestGitArgsMutateRepo_Classifier(t *testing.T) {
 		{"commit", "-m", "x"},
 		{"add", "."},
 		{"symbolic-ref", "HEAD", "refs/heads/x"},
+		{"symbolic-ref", "-d", "refs/heads/x"},
+		{"symbolic-ref", "--delete", "refs/heads/x"},
 		{"config", "user.name", "x"},
+		{"config", "--edit"},
+		{"config", "-e"},
+		{"config", "--unset", "user.name"},
+		{"tag", "-d", "v1"},
+		{"remote", "prune", "origin"},
 		{"remote", "add", "origin", "u"},
 		{"tag", "v1"},
 		{"stash", "push"},
@@ -185,5 +206,258 @@ func TestSandboxRepoSessionLock_MaterializeBusyHostGitAndRelease(t *testing.T) {
 	}
 	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder != nil {
 		t.Fatalf("lock not released after task2 cleanup: holder=%+v err=%v", holder, err)
+	}
+}
+
+func TestSandboxRepoSessionLock_NewWorktreeSecondSessionBusyAndOwnerProvisioning(t *testing.T) {
+	requireGit(t)
+	store, dataRoot := newWiringTestStore(t)
+	backend := sandbox.NewFakeACLBackend()
+	opts := autoLeaseWiringOpts(store, dataRoot, backend, autoLeaseTestPolicy())
+	opts.RepoSessionLockTimeout = 120 * time.Millisecond
+	rt, err := AssembleSandboxRuntime(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	runner := newWiringRunner(store)
+	rt.AttachTaskRunner(runner)
+
+	repo := initRepo(t, t.TempDir(), "main")
+	taskA, err := store.Create(&model.Task{
+		ProjectID: "p-new-wt", ProjectPath: repo, Worktree: true,
+		Prompt: "pA", Agent: "claude", SandboxMode: model.SandboxModeSandbox, Status: model.TaskRunning,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	// EnsureTaskReady now takes the repo lock before worktree provisioning.
+	if err := rt.EnsureTaskReady(ctx, taskA); err != nil {
+		t.Fatalf("EnsureTaskReady taskA: %v", err)
+	}
+	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder == nil || holder.TaskID != taskA.ID {
+		t.Fatalf("lock not held before worktree provisioning: holder=%+v err=%v", holder, err)
+	}
+	// Own worktree creation is allowed for the lock-holding task (no self-block).
+	updatedA, err := runner.ensureTaskWorktree(ctx, taskA, &model.Project{ID: "p-new-wt", RepoPath: repo})
+	if err != nil {
+		t.Fatalf("owner worktree provisioning blocked by own host guard: %v", err)
+	}
+	if updatedA == nil || updatedA.WorktreePath == "" || !sameTestPath(updatedA.ProjectPath, repo) {
+		t.Fatalf("owner worktree path wrong: %+v", updatedA)
+	}
+	if st, err := os.Stat(updatedA.WorktreePath); err != nil || !st.IsDir() {
+		t.Fatalf("owner worktree dir missing: %v", err)
+	}
+	// Materialize with the same held lock succeeds (reentrant) on the new worktree.
+	if err := rt.MaterializeTaskLease(ctx, updatedA); err != nil {
+		t.Fatalf("MaterializeTaskLease after worktree creation: %v", err)
+	}
+	plan, err := rt.PlanForTask(updatedA)
+	if err != nil || len(plan.Grants) != 3 {
+		t.Fatalf("plan after worktree provisioning: %+v err=%v", plan, err)
+	}
+
+	// Second task needing a new worktree queues and fails with structured busy
+	// before creating any worktree/lease/ACL.
+	taskB, err := store.Create(&model.Task{
+		ProjectID: "p-new-wt", ProjectPath: repo, Worktree: true,
+		Prompt: "pB", Agent: "claude", SandboxMode: model.SandboxModeSandbox,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	err = rt.EnsureTaskReady(ctx, taskB)
+	if SandboxWiringErrorCode(err) != sandbox.RepoSessionCodeBusy {
+		t.Fatalf("second new-worktree session err=%v code=%q want %s", err, SandboxWiringErrorCode(err), sandbox.RepoSessionCodeBusy)
+	}
+	if !strings.Contains(err.Error(), taskA.ID) {
+		t.Fatalf("busy error missing holder %s: %v", taskA.ID, err)
+	}
+	if time.Since(start) < 80*time.Millisecond {
+		t.Fatalf("second new-worktree session did not queue: elapsed=%s", time.Since(start))
+	}
+	if _, statErr := os.Stat(filepath.Join(repo, ".worktrees", taskB.ID)); !os.IsNotExist(statErr) {
+		t.Fatalf("busy second session left orphan worktree: %v", statErr)
+	}
+	if rows := mustRowsForTask(t, store, taskB.ID); len(rows) != 0 {
+		t.Fatalf("busy second session got lease rows: %+v", rows)
+	}
+	if backend.HasPrincipal(sandbox.AttemptPrincipal(taskB.ID, 1)) {
+		t.Fatalf("busy second session got ACL principal: %+v", backend.Entries())
+	}
+}
+
+func TestSandboxRepoSessionLock_FailureReleaseAndCloseRelease(t *testing.T) {
+	store, dataRoot := newWiringTestStore(t)
+	work := t.TempDir()
+	badPolicy := autoLeaseTestPolicy(sandbox.DenySpec{Path: "", DenyRead: true})
+	rt, err := AssembleSandboxRuntime(context.Background(), autoLeaseWiringOpts(store, dataRoot, sandbox.NewFakeACLBackend(), badPolicy))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	task := makeAutoLeaseTask(t, store, work)
+	if err := rt.EnsureTaskReady(context.Background(), task); err == nil {
+		t.Fatal("EnsureTaskReady with invalid secret policy must fail")
+	}
+	if holder, err := sandbox.RepoSessionActive(dataRoot, work); err != nil || holder != nil {
+		t.Fatalf("lock leaked after materialize failure: holder=%+v err=%v", holder, err)
+	}
+
+	store2, dataRoot2 := newWiringTestStore(t)
+	work2 := t.TempDir()
+	rt2, err := AssembleSandboxRuntime(context.Background(), autoLeaseWiringOpts(store2, dataRoot2, sandbox.NewFakeACLBackend(), autoLeaseTestPolicy()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	task2 := makeAutoLeaseTask(t, store2, work2)
+	if err := rt2.EnsureTaskReady(context.Background(), task2); err != nil {
+		t.Fatalf("EnsureTaskReady: %v", err)
+	}
+	if holder, err := sandbox.RepoSessionActive(dataRoot2, work2); err != nil || holder == nil || holder.TaskID != task2.ID {
+		t.Fatalf("lock not held before Close: holder=%+v err=%v", holder, err)
+	}
+	if err := rt2.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if holder, err := sandbox.RepoSessionActive(dataRoot2, work2); err != nil || holder != nil {
+		t.Fatalf("Close leaked lock: holder=%+v err=%v", holder, err)
+	}
+}
+
+func TestSandboxRepoSessionLock_ReleaseTaskDirectional(t *testing.T) {
+	store, dataRoot := newWiringTestStore(t)
+	workA, workB := t.TempDir(), t.TempDir()
+	rt, err := AssembleSandboxRuntime(context.Background(), autoLeaseWiringOpts(store, dataRoot, sandbox.NewFakeACLBackend(), autoLeaseTestPolicy()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	taskA := makeAutoLeaseTask(t, store, workA)
+	taskB := makeAutoLeaseTask(t, store, workB)
+	ctx := context.Background()
+	if err := rt.EnsureTaskReady(ctx, taskA); err != nil {
+		t.Fatalf("EnsureTaskReady A: %v", err)
+	}
+	if err := rt.EnsureTaskReady(ctx, taskB); err != nil {
+		t.Fatalf("EnsureTaskReady B: %v", err)
+	}
+	rt.ReleaseTaskRepoSessionLock(taskA.ID)
+	if holder, err := sandbox.RepoSessionActive(dataRoot, workA); err != nil || holder != nil {
+		t.Fatalf("taskA lock not released: holder=%+v err=%v", holder, err)
+	}
+	if holder, err := sandbox.RepoSessionActive(dataRoot, workB); err != nil || holder == nil || holder.TaskID != taskB.ID {
+		t.Fatalf("taskB lock affected by taskA release: holder=%+v err=%v", holder, err)
+	}
+	if err := rt.CleanupTask(taskB); err != nil {
+		t.Fatal(err)
+	}
+	if holder, err := sandbox.RepoSessionActive(dataRoot, workB); err != nil || holder != nil {
+		t.Fatalf("taskB lock not released on cleanup: holder=%+v err=%v", holder, err)
+	}
+	if err := rt.CleanupTask(taskA); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSandboxRepoSessionLock_CloseOrderReleasesBeforeWorktreeCleanup(t *testing.T) {
+	requireGit(t)
+	store, dataRoot := newWiringTestStore(t)
+	oldHostRoot := hostGitDataRoot()
+	SetHostGitDataRoot(dataRoot)
+	t.Cleanup(func() { SetHostGitDataRoot(oldHostRoot) })
+	repo := initRepo(t, t.TempDir(), "main")
+	backend := sandbox.NewFakeACLBackend()
+	rt, err := AssembleSandboxRuntime(context.Background(), autoLeaseWiringOpts(store, dataRoot, backend, autoLeaseTestPolicy()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+
+	task, err := store.Create(&model.Task{
+		ProjectID: "p-clean-order", ProjectPath: repo, Worktree: true,
+		Prompt: "p", Agent: "claude", SandboxMode: model.SandboxModeSandbox,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt := filepath.Join(repo, ".worktrees", task.ID)
+	mustGit(t, repo, "worktree", "add", "-b", "task/"+task.ID, wt, "main")
+	updated, err := store.Update(task.ID, func(x *model.Task) bool {
+		x.WorktreePath = wt
+		x.Status = model.TaskRunning
+		return true
+	})
+	if err != nil || updated == nil {
+		t.Fatalf("update task: %v", err)
+	}
+	task = updated
+	rec := &cleanupOrderRecorder{}
+	mgr := newOrderRecordingRunner(rec)
+	mgr.registerAdapter(task.ID, rec)
+	wm := NewWorktreeManager(zap.NewNop(), "")
+	runner := NewTaskRunner(zap.NewNop(), store, wm, NewEventBus(), NewHookService(time.Second), "",
+		"bypassPermissions", true, os.Args[0], 39998, []string{"Bash"}, 60, 0)
+	runner.SetAgentManager(mgr, true, 0)
+	rt.AttachTaskRunner(runner)
+	if err := rt.EnsureTaskReady(context.Background(), task); err != nil {
+		t.Fatalf("EnsureTaskReady: %v", err)
+	}
+	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder == nil || holder.TaskID != task.ID {
+		t.Fatalf("lock not held before Cancel: holder=%+v err=%v", holder, err)
+	}
+	if err := runner.Cancel(task.ID); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder != nil {
+		t.Fatalf("lock not released on cancel: holder=%+v err=%v", holder, err)
+	}
+	if _, err := os.Stat(wt); !os.IsNotExist(err) {
+		t.Fatalf("worktree not cleaned (lock must release before host git worktree remove): %v", err)
+	}
+	if localBranchRefExists(context.Background(), repo, "task/"+task.ID) {
+		t.Fatal("task branch not removed by worktree cleanup")
+	}
+	if rec.count("adapter_close_done") != 1 {
+		t.Fatalf("adapter close not observed: %v", rec.list())
+	}
+	if len(rt.leases.Plan().Grants) != 0 || backend.HasPrincipal(sandbox.AttemptPrincipal(task.ID, 1)) {
+		t.Fatalf("lease/ACL not cleaned on cancel: plan=%+v entries=%+v", rt.leases.Plan(), backend.Entries())
+	}
+}
+
+func TestHostGitGuard_AllowsOnlyHolderTaskContext(t *testing.T) {
+	requireGit(t)
+	dataRoot := t.TempDir()
+	oldHostRoot := hostGitDataRoot()
+	SetHostGitDataRoot(dataRoot)
+	t.Cleanup(func() { SetHostGitDataRoot(oldHostRoot) })
+	repo := initRepo(t, t.TempDir(), "main")
+	set := sandbox.NewRepoSessionLockSet(dataRoot)
+	ctx := context.Background()
+	l, err := set.Acquire(ctx, repo, "task-owner", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(ctx, repo, "branch", "blocked-a"); sandbox.RepoSessionErrorCode(err) != sandbox.RepoSessionCodeHostGitBlocked {
+		t.Fatalf("host git write without context err=%v want %s", err, sandbox.RepoSessionCodeHostGitBlocked)
+	}
+	if _, err := runGit(withHostGitAllowedTask(ctx, "other-task"), repo, "branch", "blocked-b"); sandbox.RepoSessionErrorCode(err) != sandbox.RepoSessionCodeHostGitBlocked {
+		t.Fatalf("other task context bypassed host guard: %v", err)
+	}
+	if _, err := runGit(withHostGitAllowedTask(ctx, "task-owner"), repo, "branch", "owner-branch"); err != nil {
+		t.Fatalf("holder task context should allow own provisioning: %v", err)
+	}
+	if !localBranchRefExists(ctx, repo, "owner-branch") {
+		t.Fatal("owner provisioning branch missing")
+	}
+	if err := l.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(ctx, repo, "branch", "after-release"); err != nil {
+		t.Fatalf("host git write after release failed: %v", err)
 	}
 }

@@ -383,6 +383,10 @@ func (s *RepoSessionLockSet) Acquire(ctx context.Context, path, taskID string, t
 			}
 		}
 		if !time.Now().Before(deadline) {
+			if cerr := ctx.Err(); cerr != nil {
+				_ = f.Close()
+				return nil, cerr
+			}
 			holder := readRepoSessionHolder(f)
 			if holder.TaskID == "" {
 				holder = readRepoSessionHolderFile(lockPath)

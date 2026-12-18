@@ -751,9 +751,9 @@ func (rt *SandboxRuntime) acquireRepoSessionLock(ctx context.Context, task *mode
 	if locks == nil {
 		return false, &SandboxWiringError{Code: SandboxWiringCodeRepoSessionBusy, Detail: "sandbox repo session lock set is not configured"}
 	}
-	path := strings.TrimSpace(task.WorktreePath)
+	path := strings.TrimSpace(task.ProjectPath)
 	if path == "" {
-		path = strings.TrimSpace(task.ProjectPath)
+		path = strings.TrimSpace(task.WorktreePath)
 	}
 	if path == "" {
 		return false, &SandboxWiringError{Code: SandboxWiringCodeRepoSessionBusy, Detail: "sandbox task has no path for repo session lock"}
@@ -977,7 +977,7 @@ func (rt *SandboxRuntime) ensureSharedRoots(task *model.Task) error {
 // EnsureTaskReady 任务运行前重验 doctor（EnsureFreshForStartup）、激活 Attempt 身份并确保
 // LeasePlan 已生成/物化（有 worktree 时立即物化；worktree 尚未创建时由 post-worktree 钩子物化）；
 // 失败 fail-closed（不启动 agent、不弹卡、不写 hook settings、不降级非沙箱）。
-func (rt *SandboxRuntime) EnsureTaskReady(ctx context.Context, task *model.Task) error {
+func (rt *SandboxRuntime) EnsureTaskReady(ctx context.Context, task *model.Task) (retErr error) {
 	if task == nil || !task.IsSandbox() {
 		return nil
 	}
@@ -1005,6 +1005,19 @@ func (rt *SandboxRuntime) EnsureTaskReady(ctx context.Context, task *model.Task)
 	rt.mu.Unlock()
 	if !doctorReportHealthy(rep) {
 		return &SandboxWiringError{Code: SandboxWiringCodeDoctorUnhealthy, Detail: doctorReportFailureDetail(rep)}
+	}
+	// 2.3：在建 worktree/物化前先获取同仓单会话锁（第二会话在此排队，超时返回
+	// sandbox_repo_session_busy；失败则在 Activate Attempt / 建 worktree 之前返回）。
+	newlyLocked, lerr := rt.acquireRepoSessionLock(ctx, task)
+	if lerr != nil {
+		return lerr
+	}
+	if newlyLocked {
+		defer func() {
+			if retErr != nil {
+				rt.releaseRepoSessionLock(task)
+			}
+		}()
 	}
 	id := sandbox.AttemptIdentity{
 		LogicalTaskID: task.EffectiveLogicalTaskID(),

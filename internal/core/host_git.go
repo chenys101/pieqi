@@ -80,7 +80,7 @@ func hostGitGuardArgs(hooksDir string) []string {
 // 调用方必须执行返回的 cleanup（隔离配置临时目录清理）。
 func hostGitCommand(ctx context.Context, dir string, args ...string) (*exec.Cmd, func(), error) {
 	if gitArgsMutateRepo(args) {
-		if err := ensureNoActiveSandboxSessionForHostGit(dir); err != nil {
+		if err := ensureNoActiveSandboxSessionForHostGit(ctx, dir); err != nil {
 			return nil, nil, err
 		}
 	}

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -44,7 +45,76 @@ func firstGitPositional(args []string) string {
 	return ""
 }
 
+func branchArgsReadOnly(rest []string) bool {
+	if len(rest) == 0 {
+		return true
+	}
+	read := false
+	for i := 0; i < len(rest); {
+		a := rest[i]
+		switch {
+		case a == "-l" || a == "--list" || a == "--show-current" || a == "-a" || a == "--all" ||
+			a == "-r" || a == "--remotes" || a == "-v" || a == "-vv" || a == "--verbose":
+			read = true
+			i++
+		case a == "--contains" || a == "--no-contains" || a == "--merged" || a == "--no-merged" ||
+			a == "--points-at" || a == "--sort" || a == "--format":
+			read = true
+			i++
+			if i < len(rest) && !strings.HasPrefix(rest[i], "-") {
+				i++
+			}
+		case strings.HasPrefix(a, "--contains=") || strings.HasPrefix(a, "--no-contains=") ||
+			strings.HasPrefix(a, "--merged=") || strings.HasPrefix(a, "--no-merged=") ||
+			strings.HasPrefix(a, "--points-at=") || strings.HasPrefix(a, "--sort=") ||
+			strings.HasPrefix(a, "--format=") || a == "--no-color" || a == "--color" ||
+			a == "--column" || a == "--no-column" || a == "--abbrev" || a == "--no-abbrev" ||
+			a == "--omit-empty" || a == "-i" || a == "--ignore-case":
+			read = true
+			i++
+		default:
+			if read && !strings.HasPrefix(a, "-") {
+				i++
+				continue
+			}
+			return false
+		}
+	}
+	return read
+}
+
+func configArgsReadOnly(rest []string) bool {
+	readFlag := false
+	positional := 0
+	skipNext := false
+	for _, a := range rest {
+		if skipNext {
+			skipNext = false
+			continue
+		}
+		switch a {
+		case "--edit", "-e", "--unset", "--unset-all", "--add", "--replace-all",
+			"--remove-section", "--rename-section", "--set":
+			return false
+		case "--get", "--get-all", "--get-regexp", "--list", "-l",
+			"--show-origin", "--show-scope", "--name-only":
+			readFlag = true
+		case "--file", "-f", "--type", "--bool", "--int", "--path", "--expiry-date", "--default":
+			skipNext = true
+		default:
+			if !strings.HasPrefix(a, "-") {
+				positional++
+			}
+		}
+	}
+	if readFlag {
+		return true
+	}
+	return positional <= 1
+}
+
 // gitArgsMutateRepo reports whether args invoke a repo-mutating git subcommand.
+// Default is fail-closed (write); only explicitly verified read-only forms pass.
 func gitArgsMutateRepo(args []string) bool {
 	sub, rest := gitSubcommand(args)
 	switch sub {
@@ -53,16 +123,13 @@ func gitArgsMutateRepo(args []string) bool {
 	case "worktree":
 		return firstGitPositional(rest) != "list"
 	case "branch":
+		return !branchArgsReadOnly(rest)
+	case "symbolic-ref":
 		for _, a := range rest {
-			switch a {
-			case "-l", "--list", "--show-current", "--contains", "--no-contains",
-				"--merged", "--no-merged", "--points-at", "-a", "--all", "-r", "--remotes",
-				"-v", "-vv", "--verbose":
-				return false
+			if a == "-d" || a == "--delete" {
+				return true
 			}
 		}
-		return firstGitPositional(rest) != ""
-	case "symbolic-ref":
 		n := 0
 		for _, a := range rest {
 			if a != "--" && !strings.HasPrefix(a, "-") {
@@ -81,14 +148,7 @@ func gitArgsMutateRepo(args []string) bool {
 		}
 		return firstGitPositional(rest) != ""
 	case "config":
-		for _, a := range rest {
-			switch a {
-			case "--get", "--get-all", "--get-regexp", "--list", "-l",
-				"--show-origin", "--show-scope", "--name-only":
-				return false
-			}
-		}
-		return firstGitPositional(rest) != ""
+		return !configArgsReadOnly(rest)
 	case "stash":
 		sc := firstGitPositional(rest)
 		return sc != "list" && sc != "show"
@@ -106,12 +166,38 @@ func gitArgsMutateRepo(args []string) bool {
 	}
 }
 
-func ensureNoActiveSandboxSessionForHostGit(dir string) error {
+type hostGitAllowedTaskKey struct{}
+
+func withHostGitAllowedTask(ctx context.Context, taskID string) context.Context {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, hostGitAllowedTaskKey{}, taskID)
+}
+
+func hostGitAllowedTaskID(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(hostGitAllowedTaskKey{}).(string)
+	return strings.TrimSpace(v)
+}
+
+func ensureNoActiveSandboxSessionForHostGit(ctx context.Context, dir string) error {
 	holder, err := sandbox.RepoSessionActive(hostGitDataRoot(), dir)
 	if err != nil {
 		return fmt.Errorf("host git write check failed: %w", err)
 	}
 	if holder != nil {
+		// Internal provisioning for the lock-holding task (e.g. creating its own
+		// worktree after EnsureTaskReady acquired the lock) is allowed by task id.
+		if allowed := hostGitAllowedTaskID(ctx); allowed != "" && holder.TaskID == allowed {
+			return nil
+		}
 		return &sandbox.RepoSessionError{
 			Code:         sandbox.RepoSessionCodeHostGitBlocked,
 			HolderTaskID: holder.TaskID,
