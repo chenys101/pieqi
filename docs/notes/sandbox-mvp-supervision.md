@@ -43,3 +43,20 @@ exit=0
 1. LocalStdioTransport.Kill 内部同步 Wait（local.go:146-156）；0.3/1.3 需明确 Kill 超时语义或在 Close 侧加整体 deadline。
 2. `TestLocalTransport_CloseUnblocksReadAndIsIdempotent` 名称含 idempotent 但只 Close 一次；幂等由另一用例两次 Close 覆盖。
 3. Close 先于 CloseWrite 且 stdin.Close 返回非 ErrClosed 时错误只留在 Close 返回值，属极端边界，ACP 路径不触发。
+
+## 2026-12-18 任务 0.3（commit `1fd23b3`）
+
+裁决：PASS（附带环境限制说明：-race 因本机无 C 编译器无法运行；已独立核实该环境事实，不视为阻塞）
+
+已复核证据（命令 + 关键原始输出摘录 + 文件:行号）
+1. 提交范围：`git show --stat 1fd23b3` 仅 `M internal/agent/acp.go`、`A internal/agent/acp_close_bounded_test.go`（2 files, +274/-6）；父提交实际为 `66c1b29`（a3fddc3 与 1fd23b3 之间仅 846e84d/66c1b29 两个纯 docs 提交）；无 push、无服务/配置改动；未跟踪 `.tmp-g3c-optin-run/` 未入库；`grep -rn "a\.cmd\b\|a\.stdin\b" internal/agent/` 无残留。
+2. Close 实现：`acp.go:1734-1739` 定义 closeSessionWait=3s / closeGracefulWait=5s；`acp.go:1749` Close 幂等；CloseSession goroutine+有界 select 在 `acp.go:1754-1775`（timer 排空正确）；HalfCloser→CloseWrite/Close 在 `acp.go:1778-1784`；等 done/Kill/有界等待在 `acp.go:1786-1803`；最终 tr.Close 在 `acp.go:1805`；init/auth 失败均调用 `a.Close(ctx)`（acp.go:632-636、660-663），因 started=false 跳过 CloseSession 直接释放 transport。
+3. 测试真实性：`TestClose_BoundedWhenWriteBlocked`（acp_close_bounded_test.go:98）真实阻塞 Write 并断言 writeStarted、elapsed≤3s+500ms、CloseWrite 调用、Done 关闭、二次 Close 幂等，实测 3.02s；`TestClose_ConcurrentIdempotent` 8 goroutine 并发 Close；`TestStart_InitFailureReleasesTransport` 验证 init 失败释放 transport。
+4. 独立复跑（未加 GOTMPDIR）：`go test ./internal/agent/... -count=1` → agent 14.144s / claude 3.615s / claude/bridge 3.055s / transport 1.775s，exit 0；定向 verbose 全 PASS；`go vet ./internal/agent/...` 无输出。
+5. -race 环境核实：`which gcc; which clang; which cc` 均无；`go env CGO_ENABLED CC` 为 0/gcc；`CGO_ENABLED=1 go test -race ...` 报 `cgo: C compiler "gcc" not found`，exit 1。判定属实，不阻塞；保留为遗留验证项。
+
+发现的问题/风险（非阻塞）：
+1) 本机无法执行 -race，需在具备 gcc/clang 的环境补跑；
+2) auth 失败释放 transport 复用 Close 路径，缺独立单测；
+3) 若传输不遵守“Close 解除挂起 Write”契约，CloseSession goroutine 可能滞留至该调用返回（每次 Close 至多 1 个，Close 本身仍 ≤3s 返回）；
+4) 任务描述父提交 a3fddc3 与 git 实际父提交 66c1b29 的差异仅纯 docs 提交，不影响范围审计。
