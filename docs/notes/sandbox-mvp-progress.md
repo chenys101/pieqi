@@ -17,7 +17,7 @@
 | 1.1 Named Pipe server（Win32） | PASS | `71a7886` + `a4fb3cc` | supervisor 独立复跑 `go test ./internal/sandbox/pipe -count=3 -v` 全绿；vet 无输出 | PASS（2026-12-18，附缺口：真实沙箱令牌 GR 连通待 1.3/3.2） | 实际 DACL 中 GR 归一为 FR（只读）；Close 并发竞态、跨平台 stub 等非阻塞风险见 supervision |
 | 1.2 客户端身份校验 | submitted | `70ddd11` | `go test ./internal/sandbox/pipe -count=3 -timeout 60s` 全绿；新增 identity 单测 9 项（后代/非后代/PID 复用/早于 broker/缺时间/环/深度/无效输入/新鲜快照）与 Windows 真机 2 项（attacker 拒绝+holder 存活、合法子进程接受） | pending | 使用 Toolhelp32 + GetProcessTimes 内核创建时间（等价 CIM Win32_Process.CreationDate）；拒绝仅 Disconnect 不杀进程 |
 | 1.3 SandboxPipeTransport | PASS | `16c2697` | supervisor 独立复跑 agent/pipe count=3 全绿、vet/gofmt 无输出；真实 srt-win echo 与 Kill 树门控探针通过；清理核验通过 | PASS（2026-12-18，附非阻塞风险） | 修复 identity fail-open 与沙箱进程创建时间；KillTree PID 复用窗口等风险见 supervision |
-| 1.4 私有配置与 env 预置 | pending | — | — | — | — |
+| 1.4 私有配置与 env 预置 | submitted | `82f5c93` | `go test ./internal/sandbox ./internal/agent/... ./internal/core -run ...` 全绿；新增 env 单测 3 项（auth/models/settings 私有拷贝、缺 auth 不生成、RemoveAuthCopy）、core 销毁测试、agent iOA 跳过测试；`go vet` 无输出 | pending | 真实 CodeBuddy 缺 auth→Authentication required / 完整预置→session/new+prompt OK 未执行，留待 3.2 真机端到端（需完整沙箱 write-root/lease 接线） |
 | 2.1 写根/deny overlay/占位 | pending | — | — | — | — |
 | 2.2 布局规则 | pending | — | — | — | — |
 | 2.3 同仓单会话锁 | pending | — | — | — | — |
