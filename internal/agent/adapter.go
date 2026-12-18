@@ -148,6 +148,9 @@ type SessionConfig struct {
 	// SandboxFS 沙箱模式宿主代写服务（M2-9a/9d）；core/main 用 sandbox.TaskFilesystem 适配。
 	// Sandbox=true 且 nil 时 WriteTextFile 等宿主代写 fail-closed（不回退裸写）。
 	SandboxFS SandboxFileSystem
+	// Attempt 是执行身份 (LogicalTaskID, Attempt) 的 Attempt 分量。
+	// 0/缺省按 1 处理；沙箱传输用于绑定任务与校验客户端身份。
+	Attempt int
 }
 
 // UsageInfo 一次上下文用量上报（映射 ACP 的 SessionUsageUpdate）。

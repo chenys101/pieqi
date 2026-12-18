@@ -19,6 +19,8 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+
+	"pieqi/internal/agent/transport"
 )
 
 // Caps 描述一个 agent 会话的能力；续问策略（§3.3）只看它做决策：
@@ -155,6 +157,10 @@ type OpenParams struct {
 	// Sandbox / SandboxEnv 透传给 SessionConfig（M2-2 沙箱 env 隔离）。
 	Sandbox    bool
 	SandboxEnv []string
+	// TransportFactory 可选：ACP 传输工厂（沙箱注入 SandboxPipeTransport）。
+	TransportFactory transport.Factory
+	// Attempt 透传给 SessionConfig.Attempt（执行身份 Attempt 分量）。
+	Attempt int
 }
 
 // SessionProvider 创建 AgentSession 的工厂（按 agent 名注册）。

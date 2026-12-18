@@ -24,6 +24,11 @@ type Spec struct {
 	Env []string
 	// Stderr receives the child's stderr; nil discards it.
 	Stderr io.Writer
+	// TaskID is the owning task id (empty for non-task scenarios such as title
+	// generation or model probing).
+	TaskID string
+	// Attempt is the normalized task attempt (0 is treated as 1 by callers).
+	Attempt int
 }
 
 // Transport is the byte-stream and lifecycle handle for one agent connection.

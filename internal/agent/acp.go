@@ -56,6 +56,8 @@ type ACPAgent struct {
 	// spawn 时以 PIEQI_TASK_ID 注入子进程环境，供 agent 内 shell 标识自身来源；
 	// 空值表示非任务场景，此时不注入。见 SessionConfig.TaskID 的说明。
 	taskID string
+	// attempt 是规范化后的执行 Attempt（0/缺省按 1），供沙箱传输绑定任务身份。
+	attempt int
 
 	// sandbox/sandboxEnv 沙箱模式（M2-2）：true 时子进程环境完全使用 sandboxEnv
 	// （由 internal/sandbox.BuildTaskEnv 构造的零继承白名单 env），绝不继承宿主 env；
@@ -245,12 +247,16 @@ var _ acpConn = (*acp.ClientSideConnection)(nil)
 // NewACPAgent 创建一个未启动的 ACPAgent。
 // 仅做配置解析与 spawn 命令构建；不 spawn 进程，可安全用于测试 spawn 参数等。
 // 调用 Start（或首个 NewSession 触发 ensureStarted）后才 spawn 进程与握手。
-func NewACPAgent(cfg config.ACPConfig, logger *zap.Logger) *ACPAgent {
+func NewACPAgent(cfg config.ACPConfig, logger *zap.Logger, factories ...transport.Factory) *ACPAgent {
 	if logger == nil {
 		logger = zap.NewNop()
 	}
 	if cfg.InitTimeout <= 0 {
 		cfg.InitTimeout = 30 * time.Second
+	}
+	factory := transport.Factory(transport.LocalFactory)
+	if len(factories) > 0 && factories[0] != nil {
+		factory = factories[0]
 	}
 	name, args := buildSpawnCommand(cfg)
 	lifeCtx, lifeCancel := context.WithCancel(context.Background())
@@ -265,7 +271,7 @@ func NewACPAgent(cfg config.ACPConfig, logger *zap.Logger) *ACPAgent {
 		toolInputs:       make(map[string]toolCallMemo),
 		lifeCtx:          lifeCtx,
 		lifeCancel:       lifeCancel,
-		transportFactory: transport.LocalFactory,
+		transportFactory: factory,
 	}
 }
 
@@ -573,6 +579,8 @@ func (a *ACPAgent) startInternal(ctx context.Context) error {
 		Dir:     acpWorkDir(a.workDir),
 		Env:     env,
 		Stderr:  newLineCollector(a.logger, "acp agent stderr"),
+		TaskID:  a.taskID,
+		Attempt: a.attempt,
 	}
 	factory := a.transportFactory
 	if factory == nil {
@@ -719,6 +727,10 @@ func (a *ACPAgent) NewSession(ctx context.Context, cfg SessionConfig) (string, e
 	// 而环境变量只在那一刻注入。续问路径走的是同一个已存在进程，不会重新
 	// inject，所以这里赋值对两条路径都成立（同一任务的 id 不会变）。
 	a.taskID = cfg.TaskID
+	a.attempt = cfg.Attempt
+	if a.attempt <= 0 {
+		a.attempt = 1
+	}
 	a.sandbox = cfg.Sandbox
 	if cfg.Sandbox {
 		a.sandboxEnv = append([]string(nil), cfg.SandboxEnv...)

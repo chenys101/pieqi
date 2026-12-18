@@ -1604,6 +1604,7 @@ func (tr *TaskRunner) ensureACPSession(ctx context.Context, task *model.Task, re
 		Cwd: task.WorktreePath, ResumeFrom: resumeFrom, Agent: task.Agent,
 		TaskID: task.ID, Model: task.Model, Mode: task.Mode,
 		Sandbox: task.IsSandbox(), SandboxEnv: sandboxEnv,
+		Attempt: task.EffectiveAttempt(),
 	}
 	// M2-9a/9d：沙箱任务注入 Filesystem Service 适配器；缺 provider 时 nil，
 	// ACP 宿主代写 fail-closed（不回退 M0-5 裸写或宿主 home）。

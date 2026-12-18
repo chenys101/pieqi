@@ -18,6 +18,8 @@ import (
 	"fmt"
 	"sync"
 
+	"pieqi/internal/agent/transport"
+
 	"go.uber.org/zap"
 )
 
@@ -42,9 +44,10 @@ var (
 )
 
 type sessionBackedAdapter struct {
-	name   string
-	open   func(ctx context.Context, p OpenParams) (AgentSession, error)
-	logger *zap.Logger
+	name             string
+	open             func(ctx context.Context, p OpenParams) (AgentSession, error)
+	logger           *zap.Logger
+	transportFactory transport.Factory
 
 	mu      sync.Mutex
 	sess    AgentSession
@@ -85,7 +88,7 @@ func (a *sessionBackedAdapter) NewSession(ctx context.Context, cfg SessionConfig
 	}
 	a.mu.Unlock()
 
-	sess, err := a.open(ctx, OpenParams{Agent: a.name, Cwd: cfg.Cwd, ResumeFrom: cfg.ResumeFrom, TaskID: cfg.TaskID, Model: cfg.Model, Sandbox: cfg.Sandbox, SandboxEnv: cfg.SandboxEnv})
+	sess, err := a.open(ctx, OpenParams{Agent: a.name, Cwd: cfg.Cwd, ResumeFrom: cfg.ResumeFrom, TaskID: cfg.TaskID, Model: cfg.Model, Sandbox: cfg.Sandbox, SandboxEnv: cfg.SandboxEnv, TransportFactory: a.transportFactory, Attempt: cfg.Attempt})
 	if err != nil {
 		return "", err
 	}
@@ -454,8 +457,11 @@ func NewAgentSessionManager(name string, cfg ManagerConfig, logger *zap.Logger) 
 		cfg:      cfg,
 		sessions: make(map[string]*managedSession),
 	}
+	tf := m.cfg.TransportFactory
 	m.primary = func() (AgentAdapter, AgentKind, error) {
-		return newSessionBackedAdapter(name, nil), AgentKindSession, nil
+		a := newSessionBackedAdapter(name, nil)
+		a.transportFactory = tf
+		return a, AgentKindSession, nil
 	}
 	m.fallback = nil
 	return m
