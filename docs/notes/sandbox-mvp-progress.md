@@ -4,7 +4,7 @@
 - 工作分支：`sandbox-mvp/mvp`（自 `sandbox-mvp/cleanup-order-fix` 切出，保留 `9934fcb`）
 - 基线：`9934fcb fix(sandbox): 终态清理前先同步关闭 ACP 会话并保证清理幂等`
 - 监督机制：每任务提交后由独立 `supervisor` subagent（新上下文、只读审计，不写业务代码、不运行 git 写操作）复核证据并给出 PASS/REJECT/BLOCKED；协调者将裁决原文落盘到 `docs/notes/sandbox-mvp-supervision.md` 并更新本台账。
-- 当前进度：Phase 1 与 Phase 2 已 PASS；Phase 3：3.1 PASS，3.2 进行中（3.3/3.4 未开始）
+- 当前进度：Phase 1 与 Phase 2 已 PASS；Phase 3：3.1 PASS，3.2 BLOCKED（待产品/架构裁决），3.3/3.4 未开始
 - 最近更新：2026-12-19
 
 ## 任务表
@@ -26,7 +26,7 @@
 | 2.5 ACP 回调沙箱化 | PASS | `8b01274` + `dc222db` | 复审 supervisor 独立复跑：agent 全量 14.241s（默认链路集成测试 -count=3 3/3、-count=10 PASS）、sandbox 15.828s/pipe 2.592s、core 定向 128 PASS/34.557s、core 全量 188.435s、vet 无输出；F1 默认 `NewMultiAgentSessionManager→sessionBackedAdapter→Open→openACPSession→真实 ACPAgent` 透传 SandboxFS（同指针、读写走注入服务不触盘、nil 读写 fail-closed）；CheckRead/同句柄读/路径守卫/SecretDeny 均成立 | PASS（2026-12-18 复审） | 真机 Write/Edit/Read/权限请求闭环、越界/SecretDeny 留 3.2；非阻塞：生产 TransportFactory 未注入（0.4/1.3 遗留，3.2 前必办）、Mode/MCP 未进 OpenParams、`.git` 读未拒、readAllowed 未筛 grant Operation、测试全局 provider 名未清理 |
 | 2.6 标题生成/doctor | PASS | `1158e40` + `c4593bc` | 标题跳过单测 PASS（`TestSandboxTask_SkipsTitleGeneration`）；token facts/CLI 单测 PASS；doctor `backend.available` 实现宿主负对照+srt-win exec 原生 token 断言（TokenUser=sandbox SID/restricted/Medium/Elevation=0/Job）+write-root capability+holder grant 与 `srt-win status` 对账+清理后对账；新增 `real_token_test.go` 覆盖通过+22 个失败分支；真实 opt-in doctor 门 `PIEQI_M5_4_RUN_REAL_PROBE=1` 10/10 healthy（14.44s，`backend.available` 6 样本全 PASS），记录 `/d/pieqi/data/.mvp-probe/t3/real_doctor_out2.txt`；`go test ./internal/sandbox/...`、`./sandboxd/...`、core/cmd 定向、`go vet` 全绿 | PASS（2026-12-19） | 非阻塞观察见 supervision：直路错误分支覆盖不全、hasWriteCapabilitySID 判据偏宽、title 早退钉住偏弱、tok.IsElevated 错误返回 false、先测后提交但内容一致；真机原始输出仍在 scratch；测试 `cmd/pieqi` 需临时 `web/dist` 占位（未入库） |
 | 3.1 单测/race/契约 | PASS | `561f7e7` | 新增 Local/Sandbox transport Close+Kill+Wait 并发幂等单测（4 路并发+重复调用缓存）；复核阻塞 Read/Write 取消、PID 校验 fake（pipe 10 项 identity 单测 PASS）、清理顺序四路径/11 项 cleanup-order PASS；同步 `cmd/pieqi/staging_test.go` 至现行 `<dataRoot>/bin` 约定（原基线 5 项陈旧失败）后 `go test ./cmd/pieqi -count=1` 77.44s PASS；agent transport/agent 定向、pipe 全量、vet 全绿；`-race` 本机不可运行（CGO_ENABLED=0 + 无 gcc，`CGO_ENABLED=1` 报 gcc not found），挂 3.4/环境遗留 | PASS（2026-12-19） | 非阻塞：race 待有 cgo/gcc 环境补跑；cmd staging 测试为既有陈旧断言对齐（未改业务代码） |
-| 3.2 真机端到端 | pending | — | — | — | — |
+| 3.2 真机端到端 | blocked（待架构裁决） | — | 真实 CodeBuddy + SandboxPipeTransport 临时探针（未入库、scratch 已清理）：`sandbox.BuildTaskEnv` 成功复制 auth/models/settings（true/true/true）；`agent.Open(codebuddy)` 在 `session/new` 返回 `{"code":-32603,"message":"Internal error","data":{"category":"local_storage_unavailable","details":"EPERM: operation not permitted, mkdir '~\\.codebuddy\\projects'","errno":"EPERM","path":"~\\.codebuddy\\projects","syscall":"mkdir"}}`；同探针 `srt-win exec --write-root <work> cmd /c mkdir <privateHome>\.codebuddy\projects` exit=1（拒绝访问）。另 production TransportFactory 仍未接线（探针直接注入 pipe.NewSandboxFactory 绕过）。capprobe：grant persistent A+B 后仅 `--write-root A` 写 B exit=1，确认 capability SID 按 `--write-root` 隔离写权限。清理后 `srt-win status` persistent/profile 均 none，scratch 已删。 | 待裁决 | 需产品/架构裁决私有根写授权/边界；3.2 其余门禁未执行；生产 TransportFactory 接线仍为前置必办 |
 | 3.3 文档 | pending | — | — | — | — |
 | 3.4 遗留 | pending | — | — | — | — |
 
@@ -104,3 +104,14 @@
 - 2026-12-19 3.1 提交待审计（commit `561f7e7`）：仅测试文件（transport 并发测试 + staging_test 对齐 dataRoot/bin 约定）；无业务代码改动、无无关文件入库；`cmd/pieqi` 全量转绿、清理顺序 11 项 PASS、identity fake 10 项 PASS、vet 无输出；`-race` 因本机 CGO_ENABLED=0/无 gcc 无法执行（raw error 见交接/监督复核）。
 
 - 2026-12-19 3.1 审计 PASS（commit `561f7e7`，台账 `b923ab5`）：独立 supervisor 核验仅测试/台账改动、无业务代码；新增 Local/Pipe Close+Kill+Wait 并发幂等测试 10/10 PASS，既有阻塞读写取消/PID fake/cleanup-order 四路径与全组 11 项 PASS；staging_test 对齐现行 `<dataRoot>/bin` 且未删减覆盖；独立复跑 transport/agent 定向/pipe 定向与全量/core cleanup/cmd 全量/vet 全绿；`-race` 复核无 gcc（CGO_ENABLED=0）属环境遗留。允许进入 3.2；待办：生产 `TransportFactory` 接线。
+
+## 3.2 阻塞事实与裁决建议（BLOCKED，2026-12-19）
+
+- **事实 A（计划 1.4 与现行写根/ACL 不一致）**：计划 1.4 要求 `TEMP/TMP/APPDATA/LOCALAPPDATA` 在 write-root 内；现行 `internal/sandbox/env.go:199-214,270-278` 将这些目录放在 `<dataRoot>/sandbox/tasks/<task>/attempt-<n>/...` 的 `TaskPrivateRoot` 下，但 `internal/sandbox/lease_plan.go:147-173` 的写根默认仅 `task.WorktreePath`（生产 `cmd/pieqi/sandbox_wiring.go` 也未设置 `LeaseWriteRoots`），`TaskPrivateRoot` 未获得 srt-win 写 ACL。真机探针：`srt-win exec --write-root <work> cmd /c mkdir <privateHome>\.codebuddy\projects` → exit=1（拒绝访问）。
+- **事实 B（真实 CodeBuddy 在 session/new 失败）**：临时 gated 探针（`SandboxPipeTransport` + `BuildTaskEnv` + `agent.Open(Agent:"codebuddy")`，scratch 内，未入库；auth/models/settings 均 `true`）能启动 CodeBuddy 进程并进入 `session/new`，但因无法写私有 HOME 的本地存储报 `-32603 local_storage_unavailable: EPERM operation not permitted, mkdir '~\\.codebuddy\\projects'`；因此 G3 的 `initialize/session/new/prompt` 真机门在现状下无法通过。环境变量核对：`HOME=USERPROFILE=<TaskPrivateRoot>\home`、`CODEBUDDY_CONFIG_DIR=<...>\home\.codebuddy`、`TEMP/TMP/APPDATA/LOCALAPPDATA` 均在私有根下且沙箱无权写。
+- **事实 C（传输生产接线缺口，独立前置）**：`ManagerConfig.TransportFactory` 在生产 `cmd/pieqi`/core 装配无赋值，`pipe.NewSandboxFactory` 无生产引用；探针是测试侧直接注入工厂绕过的。即使修复私有根，3.2 前仍需完成生产 TransportFactory 接线（按 task/Attempt 注入 `SandboxPipeTransport` 与写根/拒绝列表，非沙箱仍走 `LocalTransport`）。
+- **事实 D（隔离可行性观测）**：scratch 中 `acl grant --persistent` 同 holder 同时授予 A、B 两写根后，`srt-win exec --write-root A` 写 B exit=1（capability SID 按 `--write-root` 作用域限制）；说明「把私有根纳入任务写根并随任务清理」在写方向可用 capability SID 隔离，但读方向/跨任务访问与 auth 文件可写性仍需架构确认。
+- **选项 A（推荐，贴合 1.4 字面）**：把 `TaskPrivateRoot` 作为每任务额外持久写根纳入（e.g. 在创建 lease plan 前确保私有根存在，写入根列表 = 工作写根 + TaskPrivateRoot，transport `--write-root` 与清理同步），并复核 capability SID 下跨任务读/写隔离、auth 文件可写边界与 2.1/2.4 测试/文档。
+- **选项 B（最小写面）**：仅为私有根下 CodeBuddy 必需的可写状态子目录建持久写根（如 `home/.codebuddy/projects`、`local_storage`、`logs`、`tmp` 等），auth/只读配置保持不可写；需验证 CodeBuddy 实际写入路径清单且实现更细粒度清理。
+- **选项 C（改布局/重定向）**：把私有 HOME/CodeBuddy config 放到当前 worktree 写根内（或通过 env/挂接重定向状态目录），但会改变 1.4/2.1 的「私有根在 dataRoot」与 auth 副本边界/清理策略，需同步修订 ADR/测试。
+- **建议**：暂停 3.2 实现等待产品/架构裁决；在裁决前不猜测修改写根/ACL 或放宽私有根权限（fail-closed）。同时把生产 `TransportFactory` 接线列为 3.2 前置实现项。临时探针测试文件已删除、scratch 已清理、`srt-win status` persistent/profile 均为 `none`。
