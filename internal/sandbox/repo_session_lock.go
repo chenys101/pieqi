@@ -387,6 +387,12 @@ func (s *RepoSessionLockSet) Acquire(ctx context.Context, path, taskID string, t
 				_ = f.Close()
 				return nil, cerr
 			}
+			// context deadline and our wait timer may expire in the same tick;
+			// never misreport a ctx deadline as sandbox_repo_session_busy.
+			if d, ok := ctx.Deadline(); ok && !time.Now().Before(d) {
+				_ = f.Close()
+				return nil, context.DeadlineExceeded
+			}
 			holder := readRepoSessionHolder(f)
 			if holder.TaskID == "" {
 				holder = readRepoSessionHolderFile(lockPath)

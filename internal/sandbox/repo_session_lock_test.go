@@ -185,6 +185,7 @@ func TestRepoSessionLockSet_ContextCancelAndNonGitFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("non-git acquire: %v", err)
 	}
+	defer l.Release()
 	if !strings.HasPrefix(l.Key(), "path:") {
 		t.Fatalf("non-git lock key=%q want path: prefix", l.Key())
 	}

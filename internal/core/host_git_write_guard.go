@@ -83,34 +83,43 @@ func branchArgsReadOnly(rest []string) bool {
 	return read
 }
 
+func isConfigKeyArg(a string) bool {
+	return a != "" && !strings.HasPrefix(a, "-") && strings.Contains(a, ".")
+}
+
 func configArgsReadOnly(rest []string) bool {
 	readFlag := false
 	positional := 0
-	skipNext := false
-	for _, a := range rest {
-		if skipNext {
-			skipNext = false
-			continue
-		}
-		switch a {
-		case "--edit", "-e", "--unset", "--unset-all", "--add", "--replace-all",
-			"--remove-section", "--rename-section", "--set":
+	lastPos := ""
+	for i := 0; i < len(rest); i++ {
+		a := rest[i]
+		switch {
+		case a == "--edit" || a == "-e" || a == "--unset" || a == "--unset-all" ||
+			a == "--add" || a == "--replace-all" || a == "--remove-section" ||
+			a == "--rename-section" || a == "--set":
 			return false
-		case "--get", "--get-all", "--get-regexp", "--list", "-l",
-			"--show-origin", "--show-scope", "--name-only":
+		case a == "--get" || a == "--get-all" || a == "--get-regexp" || a == "--list" ||
+			a == "-l" || a == "--show-origin" || a == "--show-scope" || a == "--name-only":
 			readFlag = true
-		case "--file", "-f", "--type", "--bool", "--int", "--path", "--expiry-date", "--default":
-			skipNext = true
-		default:
-			if !strings.HasPrefix(a, "-") {
-				positional++
+		case a == "--file" || a == "-f" || a == "--type" || a == "--default":
+			if i+1 >= len(rest) {
+				return false
 			}
+			i++
+		case a == "--bool" || a == "--int" || a == "--path" || a == "--expiry-date":
+		case strings.HasPrefix(a, "-"):
+			// Unknown/abbreviated option: fail closed (git accepts long-option prefixes).
+			return false
+		default:
+			positional++
+			lastPos = a
 		}
 	}
 	if readFlag {
-		return true
+		return positional <= 1
 	}
-	return positional <= 1
+	// Bare single key read only; new write subcommands like "config edit" have no dot.
+	return positional == 1 && isConfigKeyArg(lastPos)
 }
 
 // gitArgsMutateRepo reports whether args invoke a repo-mutating git subcommand.
@@ -125,18 +134,19 @@ func gitArgsMutateRepo(args []string) bool {
 	case "branch":
 		return !branchArgsReadOnly(rest)
 	case "symbolic-ref":
+		positional := 0
 		for _, a := range rest {
-			if a == "-d" || a == "--delete" {
+			switch a {
+			case "--short", "--quiet", "-q", "--":
+				continue
+			}
+			if strings.HasPrefix(a, "-") {
+				// Unknown/abbreviated/delete options fail closed (e.g. -d, -dq, --del, --delete).
 				return true
 			}
+			positional++
 		}
-		n := 0
-		for _, a := range rest {
-			if a != "--" && !strings.HasPrefix(a, "-") {
-				n++
-			}
-		}
-		return n >= 2
+		return positional >= 2
 	case "remote":
 		sc := firstGitPositional(rest)
 		return sc != "" && sc != "get-url" && sc != "show"

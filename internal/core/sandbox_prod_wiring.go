@@ -45,6 +45,8 @@ const (
 	SandboxWiringCodeCleanupFailed         = "sandbox_cleanup_failed"
 	SandboxWiringCodeAuditWriteFailed      = "sandbox_audit_write_failed"
 	SandboxWiringCodeRepoSessionBusy       = sandbox.RepoSessionCodeBusy
+	SandboxWiringCodeRepoSessionCanceled   = "sandbox_repo_session_canceled"
+	SandboxWiringCodeRepoSessionTimeout    = "sandbox_repo_session_timeout"
 )
 
 // SandboxWiringError 沙箱生产装配的结构化错误（fail-closed）。
@@ -761,7 +763,13 @@ func (rt *SandboxRuntime) acquireRepoSessionLock(ctx context.Context, task *mode
 	lease, err := locks.Acquire(ctx, path, task.ID, timeout)
 	if err != nil {
 		code := sandbox.RepoSessionErrorCode(err)
-		if code == "" {
+		switch {
+		case code != "":
+		case errors.Is(err, context.Canceled):
+			return false, &SandboxWiringError{Code: SandboxWiringCodeRepoSessionCanceled, Detail: "sandbox repo session lock wait canceled", Err: err}
+		case errors.Is(err, context.DeadlineExceeded):
+			return false, &SandboxWiringError{Code: SandboxWiringCodeRepoSessionTimeout, Detail: "sandbox repo session lock wait context deadline exceeded", Err: err}
+		default:
 			code = SandboxWiringCodeRepoSessionBusy
 		}
 		return false, &SandboxWiringError{Code: code, Detail: "acquire sandbox repo session lock failed", Err: err}

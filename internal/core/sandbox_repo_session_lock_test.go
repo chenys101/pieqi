@@ -35,6 +35,10 @@ func TestGitArgsMutateRepo_Classifier(t *testing.T) {
 		{"config", "--get", "user.name"},
 		{"config", "user.name"},
 		{"config", "--list"},
+		{"config", "--bool", "core.bare"},
+		{"config", "--file", "f", "user.name"},
+		{"symbolic-ref", "--short", "HEAD"},
+		{"symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"},
 		{"remote", "-v"},
 		{"remote"},
 		{"stash", "list"},
@@ -71,6 +75,13 @@ func TestGitArgsMutateRepo_Classifier(t *testing.T) {
 		{"config", "--edit"},
 		{"config", "-e"},
 		{"config", "--unset", "user.name"},
+		{"config", "edit"},
+		{"config", "--file", "f", "edit"},
+		{"config", "--edi"},
+		{"config", "--unset-a", "user.name"},
+		{"config", "--remove-s", "core"},
+		{"symbolic-ref", "--del", "refs/heads/x"},
+		{"symbolic-ref", "-dq", "refs/heads/x"},
 		{"tag", "-d", "v1"},
 		{"remote", "prune", "origin"},
 		{"remote", "add", "origin", "u"},
@@ -300,11 +311,30 @@ func TestSandboxRepoSessionLock_FailureReleaseAndCloseRelease(t *testing.T) {
 	}
 	defer rt.Close()
 	task := makeAutoLeaseTask(t, store, work)
-	if err := rt.EnsureTaskReady(context.Background(), task); err == nil {
-		t.Fatal("EnsureTaskReady with invalid secret policy must fail")
+	errReady := rt.EnsureTaskReady(context.Background(), task)
+	if errReady == nil || SandboxWiringErrorCode(errReady) == "" {
+		t.Fatalf("EnsureTaskReady invalid policy err=%v want structured wiring error", errReady)
+	}
+	if rt.leases.CurrentRevision() != 0 || len(rt.leases.Plan().Grants) != 0 {
+		t.Fatalf("failed materialize advanced lease state: rev=%d plan=%+v", rt.leases.CurrentRevision(), rt.leases.Plan())
 	}
 	if holder, err := sandbox.RepoSessionActive(dataRoot, work); err != nil || holder != nil {
-		t.Fatalf("lock leaked after materialize failure: holder=%+v err=%v", holder, err)
+		t.Fatalf("lock leaked after EnsureTaskReady materialize failure: holder=%+v err=%v", holder, err)
+	}
+	// Direct MaterializeTaskLease (self-acquired lock) failure must release lock too.
+	storeX, dataRootX := newWiringTestStore(t)
+	workX := t.TempDir()
+	rtX, err := AssembleSandboxRuntime(context.Background(), autoLeaseWiringOpts(storeX, dataRootX, sandbox.NewFakeACLBackend(), badPolicy))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rtX.Close()
+	taskX := makeAutoLeaseTask(t, storeX, workX)
+	if err := rtX.MaterializeTaskLease(context.Background(), taskX); err == nil {
+		t.Fatal("direct MaterializeTaskLease invalid policy must fail")
+	}
+	if holder, err := sandbox.RepoSessionActive(dataRootX, workX); err != nil || holder != nil {
+		t.Fatalf("lock leaked after direct MaterializeTaskLease failure: holder=%+v err=%v", holder, err)
 	}
 
 	store2, dataRoot2 := newWiringTestStore(t)
@@ -459,5 +489,48 @@ func TestHostGitGuard_AllowsOnlyHolderTaskContext(t *testing.T) {
 	}
 	if _, err := runGit(ctx, repo, "branch", "after-release"); err != nil {
 		t.Fatalf("host git write after release failed: %v", err)
+	}
+}
+
+func TestSandboxRepoSessionLock_CoreContextErrorsNotBusy(t *testing.T) {
+	store, dataRoot := newWiringTestStore(t)
+	work := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(work, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	opts := autoLeaseWiringOpts(store, dataRoot, sandbox.NewFakeACLBackend(), autoLeaseTestPolicy())
+	opts.RepoSessionLockTimeout = 5 * time.Second
+	rt, err := AssembleSandboxRuntime(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	task1 := makeAutoLeaseTask(t, store, work)
+	if err := rt.EnsureTaskReady(context.Background(), task1); err != nil {
+		t.Fatalf("EnsureTaskReady task1: %v", err)
+	}
+	task2 := makeAutoLeaseTask(t, store, work)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancel()
+	err = rt.EnsureTaskReady(ctx, task2)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ctx deadline EnsureTaskReady err=%v want errors.Is DeadlineExceeded", err)
+	}
+	if code := SandboxWiringErrorCode(err); code == sandbox.RepoSessionCodeBusy || code != SandboxWiringCodeRepoSessionTimeout {
+		t.Fatalf("ctx deadline code=%q want %q (not busy)", code, SandboxWiringCodeRepoSessionTimeout)
+	}
+
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	cancel2()
+	_, lerr := rt.acquireRepoSessionLock(ctx2, task2)
+	if !errors.Is(lerr, context.Canceled) {
+		t.Fatalf("canceled ctx acquire err=%v want errors.Is Canceled", lerr)
+	}
+	if code := SandboxWiringErrorCode(lerr); code == sandbox.RepoSessionCodeBusy || code != SandboxWiringCodeRepoSessionCanceled {
+		t.Fatalf("canceled ctx code=%q want %q (not busy)", code, SandboxWiringCodeRepoSessionCanceled)
+	}
+	if err := rt.CleanupTask(task1); err != nil {
+		t.Fatal(err)
 	}
 }
