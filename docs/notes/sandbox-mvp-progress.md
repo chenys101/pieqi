@@ -4,7 +4,7 @@
 - 工作分支：`sandbox-mvp/mvp`（自 `sandbox-mvp/cleanup-order-fix` 切出，保留 `9934fcb`）
 - 基线：`9934fcb fix(sandbox): 终态清理前先同步关闭 ACP 会话并保证清理幂等`
 - 监督机制：每任务提交后由独立 `supervisor` subagent（新上下文、只读审计，不写业务代码、不运行 git 写操作）复核证据并给出 PASS/REJECT/BLOCKED；协调者将裁决原文落盘到 `docs/notes/sandbox-mvp-supervision.md` 并更新本台账。
-- 当前进度：Phase 1（1.1–1.4）已完成并审计通过；2.1+2.2/2.3 已 PASS；2.4 BLOCKED（计划冲突待架构裁决）；2.5/2.6 未开始
+- 当前进度：Phase 1（1.1–1.4）已完成并审计通过；2.1+2.2/2.3 已 PASS；2.4 已按用户确认方案实现并提交审计（`138e0cf`）；2.5/2.6 未开始
 - 最近更新：2026-12-18
 
 ## 任务表
@@ -22,7 +22,7 @@
 | 2.1 写根/deny overlay/占位 | PASS | `673c491` + `a2df109` | 修复 `a2df109` + supervisor 独立复跑；CheckGrant overlay 祖先允许/等值或子路径拒绝+引用计数+释放；真实 `.git` 项目根/worktree Materialize/Cleanup（8/5 deny、占位不覆盖、共享根 ledger 不重复 grant、清理不 forget/不入 claim）；sandbox 全绿/core 定向/api 全绿 | PASS（2026-12-18 复审） | 项目根 8 项 / worktree 5 项 deny-write；共享根每仓首次持久 GrantWrite + JSON ledger，不入 LeasePlan；真机写越界/工作流/共享根顺序留 3.2 |
 | 2.2 布局规则 | PASS | `673c491` + `a2df109` | 修复 `a2df109` + supervisor 独立复跑；Attempt+1 复制 `Worktree`/重置路径；git-backed `WorktreePath!=ProjectPath` 判 worktree；project_root overlay 锚定 ProjectPath；ensureTaskWorktree 已存在目录校验指针；API worktree=true 落库、EnsureTaskReady 预检、Attempt+1 单测全绿 | PASS（2026-12-18 复审） | 两布局真机端到端留 3.2 |
 | 2.3 同仓单会话锁 | PASS | `9b4bd91` + `f122b33` + `681b9be` + `46f1948` + `ec12840` + `52222c2` | 六审 supervisor 独立复跑：sandbox 16.719s/pipe 2.820s；context -count=20 20/20 PASS；core 定向 132 PASS/0 FAIL（46.498s）；vet 无输出；合并锁内核（canonical common-dir/跨进程文件锁/排队 busy/ctx 语义/释放）+ EnsureTaskReady 提前拿锁/自有 provisioning 放行/新建 worktree 第二会话排队+宿主 git 分类 fail-closed（branch/config/symbolic-ref/tag/stash/merge-tree/--output） | PASS（2026-12-18 六审） | 真机第二会话/宿主 git 工作流/清理留 3.2；非阻塞：config 其余 scope/tag --list pattern 补表、--attr-source、--ext-diff/--textconv/grep -O 边角、onAgentSessionClosed 非终态释放留 2.4 |
-| 2.4 生命周期与取消 | BLOCKED（待架构裁决） | — | 计划冲突事实：冻结计划 §0.5 与 0.1 commit `9934fcb` 要求终态 completed/failed/cancelled 必须「先 Close/确认进程树退出 → 再 Cleanup（revoke ACL/lease、关 fs-helper、reap、retire）」；当前 `transition` 终态调 `finalizeSandboxTaskResources`（`task_runner.go:2967`），0.1 四项 `TestSandboxCleanupOrder_*` 断言 `adapter_close_done→close_done→cleanup` 且独立复跑 PASS（ok 0.826s）。但 2.4 行要求「completed/failed/cancelled 只回 idle 不清理；销毁=显式/TTL（与 ACP idle reaper 对齐 15m）/重启孤儿/环境失效」；且当前 cleanup 会 `RetireByTask`（`sandbox_prod_wiring.go:1093`），Resume 再进 `run`/`runACP` 的 `runSandboxPreStartGate`→`EnsureTaskReady` `attempts.Activate`（`sandbox_prod_wiring.go:1035`）被 retired 拒绝（`attempt_binding.go:121`），即按现状「取消后续问复用」走不通；计划所需 cancel settle 状态机（RUNNING→CANCELLING→SETTLING→IDLE）与 TTL 销毁重建无现成实现，现有 Close 上限为 `closeSessionWait=3s`/`closeGracefulWait=5s`（`acp.go:1748-1750`）与 `sandboxLiveProcExitWait=5s`（`sandbox_task_hooks.go:149`），非计划所述 2s | 无（未提交；待裁决后再实现/审计） | 需裁决：A 保持 §0.5/0.1 终态清理（推荐），把「只回 idle 不清理」限定为取消竞态内部 settle 状态，另定 Resume 语义（新 Attempt 或允许重激活）；B 按 2.4 字面改为终态仅回 idle 保留会话/租约/ACL 供复用、仅显式/TTL 15m/重启孤儿/环境失效销毁，需修订 §0.5 与 0.1 测试/门禁；2.5/2.6 未开始（不跳步） |
+| 2.4 生命周期与取消 | submitted | `138e0cf` | 实现：`sandbox_lifecycle.go` 状态机（running/cancelling/settling/idle/destroyed）；终态 completed/failed/cancelled 只回 idle（不 Close/不 revoke ACL/lease/secret/fs-helper/worktree/同仓锁）；取消只取消当前轮并保留资源，settle 有界可配置（默认 5s，options/env 覆盖），超时强制关会话不清理；销毁触发=显式删除/CloseAgentSession(delete)、空闲 TTL（默认 15m 对齐 ACP idle reaper；runtime reaper + onAgentSessionClosed reaper）、重启孤儿对账（含孤儿私有根清理）、环境/provider 失效；销毁严格 0.1 顺序 Close/确认退出→释放锁→cleanup(revoke/ACL/secret/fs-helper/reap/retire)→私有根/worktree，幂等串行；复用快路径 `IsPlanMaterialized`+`SecretDenyManager.HolderMatches` 不重复 Grant/Deny 后端调用；Resume 复用原 ACP 会话/租约；Attempt+1 API 销毁旧资源。自测：core 全量 179.418s、sandbox/pipe 全绿、api 全量 36.453s、config example PASS、vet 无输出、改动文件 gofmt 干净 | pending（待 supervisor 审计） | 真机多轮续问/TTL/孤儿/取消 settle 留 3.2；说明：TTL/重启孤儿销毁后同任务 Resume 按 fail-closed 提示需新建 Attempt+1/任务重建（`ResumeRich` 返回 `errSandboxDestroyed`）；若产品要求终态已完成/取消任务 TTL 后同任务自动重建需另定 Attempt 世代语义 |
 | 2.5 ACP 回调沙箱化 | pending | — | — | — | — |
 | 2.6 标题生成/doctor | pending | — | — | — | — |
 | 3.1 单测/race/契约 | pending | — | — | — | — |
@@ -39,7 +39,7 @@
 | G2 沙箱管道 | PASS（2026-12-18） | OUTBOUND 实际 DACL FR 实测、单实例/抢占拒绝、overlapped connect+CancelIoEx 超时取消、复用、身份链+内核创建时间写前校验、拒绝后合法重连；真实 srt-win echo/Kill 探针通过 |
 | G3 ACP 全流程 | PARTIAL / blocked-to-3.2 | 真实 srt-win echo/Kill 已过；真实 CodeBuddy initialize/session/new/prompt 与 request_permission/fs 回调、大输出背压待 3.2 真机端到端 |
 | G4 安全边界 | PARTIAL / PENDING | 已关闭管道 DACL/身份校验；越界写/deny overlay/SecretDeny/外连/同仓锁/PID 抢占等留 Phase 2/3 |
-| G5 生命周期 | pending | Phase 2 |
+| G5 生命周期 | PARTIAL（待 supervisor/3.2 真机） | 2.4 实现与单测：终态只回 idle 保留资源/取消后续问复用/取消 settle 状态机可配置/TTL 销毁重建 Attempt+1/重启孤儿（含私有根）/环境失效销毁/0.1 销毁顺序/cleanup 幂等；真机多轮取消/TTL/孤儿无残留留 3.2 |
 | G6 布局 | PARTIAL | 2.1/2.2 单测与布局规则 PASS（项目根/worktree/需求强制 worktree/元任务不误拦/Attempt+1）；真机两布局端到端待 3.2 |
 | G7 清理 | pending | 每个真机门后核对 |
 
@@ -63,6 +63,7 @@
 - 2026-12-18 2.3 四审 REJECT（`46f1948`）：三审问题已修（branch 位置参数仅 --list 模式、context 20/20 等）；新发现 3 个 fail-open——`branch --sort --list newbranch` 值选项吞掉 `--list` 后仍进 listMode、`stash -m list` 隐式 push 被判只读（及裸 stash）、`merge-tree` 无条件只读但 `--write-tree` 写对象库；已在 `ec12840` 修复（branch 含值选项缺值/选项值 fail-closed；stash 仅首 token list/show；merge-tree 仅非 --write-tree/--stdin 放行；只读白名单对 --output/--filters 判写）并补分类表用例。
 - 2026-12-18 2.3 六审 PASS（commit `52222c2`）：五审 2 项阻塞（merge-tree 默认写模式/缩写、tag `--` 分隔符写绕过）已修并有分类表断言；独立复跑 sandbox 全量/context -count=20/core 定向 132 项/vet 全绿；允许进入 2.4。详见 supervision。
 - 2026-12-18 2.4 BLOCKED（待架构裁决，无代码提交）：计划行「completed/failed/cancelled 只回 idle 不清理；销毁=显式/TTL/重启孤儿/环境失效」与冻结 §0.5/0.1「终态必须 Close→Cleanup」及 0.1 测试（`TestSandboxCleanupOrder_*` 当前 PASS）直接冲突；且当前终态 cleanup `RetireByTask` + EnsureTaskReady `Activate` 拒绝 retired 使「取消后续问复用」不可达；详见任务表/待裁决节。
+- 2026-12-18 2.4 用户裁决：采用「保留 0.1 清理顺序、清理移到真正销毁」方案（终态只回 idle 复用；销毁=显式删除/TTL 15m/重启孤儿/环境失效；取消 settle 状态机可配置等待；0.1 测试改为销毁路径触发）。实现提交 `138e0cf`；自测 core 全量/sandbox/api/config/vet 全绿，待 supervisor 审计。
 - 2026-12-18 2.3 五审 REJECT（`ec12840`）：四审 branch/stash 已修；新阻塞——`merge-tree` 默认现代模式即 `--write-tree` 且接受缩写（`--write-tre/--write/--std`）仍判只读，`tag` 忽略 `--` 分隔符（`tag -- -l HEAD` 写被当只读）；已在 `52222c2` 修复（merge-tree 整体判写；tag 只解析 `--` 前选项且仅精确 -l/--list 放行，`--` 后位置参数判写；config 放行只读 scope 选项）并补分类表断言待六审。
 - 2026-12-18 2.1+2.2 修复提交 `a2df109`（Attempt+1/Worktree、布局/overlay 根一致、已有 worktree 指针校验、CheckGrant 三分支+引用计数、真实 git 集成/API/预检测试）；supervisor 复审 PASS。
 
@@ -72,9 +73,15 @@
 - 1.4 非阻塞风险：终态任务保留 auth 副本至显式删除；env.go 注释陈旧；core 新单测未覆盖 USERPROFILE/CODEBUODY_CONFIG_DIR。
 - 2.1+2.2 审计挂账（非阻塞，3.2/后续处理）：WorktreeOverlay `repoRoot` 未使用/空 repoRoot 放行；PlanLeaseForTask 规划阶段创建占位副作用；SharedRootLedger 并发读写无跨实例锁、key 未含 SID、grant 中途失败未持久化；真实 ACL 顺序（persistent grant 不削弱 `.git/objects/info` deny）留 3.2 真机。
 
-## 2.4 待架构裁决（阻塞）
+## 2.4 架构裁决与实现（原 BLOCKED，已按用户确认方案实施）
 - **事实 A**：冻结计划 §0.5 + 0.1（commit `9934fcb`）要求沙箱任务终态 completed/failed/cancelled 先关闭会话/确认进程退出再 Cleanup；当前实现 `task_runner.go:2967→finalizeSandboxTaskResources`、`TestSandboxCleanupOrder_{CancelACPPath,CompletedPath,FailPath,ForceFailPath}` 均按此断言并通过。
 - **事实 B**：2.4 计划行要求「completed/failed/cancelled 只回 idle 不清理；销毁=显式/TTL（与 ACP idle reaper 对齐 15m）/重启孤儿/环境失效」，与事实 A 直接冲突；当前 cleanup `RetireByTask`（`sandbox_prod_wiring.go:1093`）后 EnsureTaskReady `Activate`（`:1035`）被 `attempt_binding.go:121` 拒绝，Resume 复用当前不可行；cancel settle 状态机（RUNNING→CANCELLING→SETTLING→IDLE）无现成类型/字段；`onAgentSessionClosed` 仅在终态释放锁，非终态进程退出仍持锁。
 - **选项 A（推荐）**：维持 §0.5/0.1 终态 Close→Cleanup 语义与现有 0.1/2.3 测试；把「completed/failed/cancelled 只回 idle 不清理」解释为取消竞态内部 settle 状态（不额外清理/回到 idle），不改变终态清理；另行明确「取消后续问复用」：为 Resume 设计新 Attempt/可重激活路径（与 M4-1 显式 Attempt+1 对齐）或重新物化；TTL idle reaper 可用于非沙箱/手动销毁路径。
 - **选项 B（按 2.4 字面）**：终态任务仅回 idle，不关闭会话/不撤销 lease/ACL/fs-helper；销毁仅发生在显式 delete/cleanup、15m idle reaper、重启孤儿对账、环境失效；需同步修订 §0.5、0.1 四项清理顺序测试与相关门禁/安全挂账（空闲期授权与 ACL 保留最长 15m），并设计取消竞态 RUNNING→CANCELLING→SETTLING→IDLE 状态机与可配置 settle 时长。
 - **建议**：暂停 2.4 实现等待用户/架构裁决；在裁决前不猜测修改清理顺序、不删改 0.1 门禁测试。
+- **裁决结果（2026-12-18 用户确认）**：采用「方案 A + 清理后移」——保留 0.1 清理顺序断言，但把沙箱销毁从每轮终态后移到真正销毁时：
+  1. 多轮复用：completed/failed/cancelled 轮末只回 idle，不执行沙箱 Close→Cleanup；保留 LeasePlan/ACL/secret deny/fs-helper/worktree/同仓锁（ACP 保活会话继续复用）；Resume 不重开沙箱；`MaterializeTaskLease` 走真正幂等快路径不重复 Grant/Deny。
+  2. 真正销毁才走 0.1 顺序：显式删除/CloseAgentSession(delete)、15m 空闲 TTL（对齐 ACP idle reaper）、重启孤儿对账、环境/provider 失效；销毁严格 Close/确认退出→释放锁→cleanup(revoke/ACL/secret/fs-helper/reap/retire)，幂等。
+  3. 取消状态机：RUNNING→CANCELLING→SETTLING→IDLE，可配置有界等待（默认 5s，不硬编码仅 2s）；取消后资源保留供续问，仅显式删除/TTL 等销毁。
+  4. 0.1 测试调整：`TestSandboxCleanupOrder_*` 从每次终态触发改为销毁路径触发。
+- **实现落点（commit `138e0cf`）**：`internal/core/sandbox_lifecycle.go`、`task_runner.go`、`sandbox_prod_wiring.go`、`internal/sandbox/lease_apply.go`、`secret.go`、`internal/api/task_attempts.go`、`cmd/pieqi/sandbox_wiring.go` 及测试；详见任务表与 supervision 待审。
