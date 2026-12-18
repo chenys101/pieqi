@@ -481,3 +481,104 @@ LOCK_TESTS_EXIT=1
 - 结论：**REJECT**；不得进入 2.4。首审问题 1 的主路径修复与首审要求的多数补测（跨进程、新建 worktree busy/owner provisioning、物化失败/Close 释放、ReleaseTask 定向、终态顺序+worktree 清理、holder 上下文放行）成立且定向单测在非竞争路径全绿，但四.1 的 ctx deadline 竞争导致 6/10 失败、四.2 的写分类仍有实际写命令漏拦（`git config edit` 为无技巧合法写命令，另有 `--del`/`-dq` 与 config 缩写）、四.3 的 core 错误语义仍以 busy 覆盖 ctx，均为阻断项。
 - 修复后复审要求：新 commit（不混入 docs 其它改动）提交 stat/diff/提交信息 WHY；复跑 `go test ./internal/sandbox/... -count=1` 并额外 `go test ./internal/sandbox -run '^TestRepoSessionLockSet_ContextCancelAndNonGitFallback$' -count=20 -v` 必须 20/20 通过；补分类表与 core ctx 语义断言；复跑 core 定向与 `go vet ./internal/sandbox/... ./internal/core/...`；确认无 push/无 `config`/`cmd`/`services`/`web` 改动、`.mvp-probe` 状态与 `.tmp-g3c-optin-run/` 未进 commit、`gofmt` 干净。
 - 非阻塞风险/后续：真机第二会话锁与真实宿主 git 工作流/清理端到端仍挂账 3.2；`onAgentSessionClosed` 仅终态释放锁（非终态如 `waiting_input(choice)` 仍持锁至终态清理）留 2.4 生命周期设计；`ReleaseTaskRepoSessionLock` 按 taskID 释放全部 attempt（迟到回调可能误放新 attempt）建议后续按 attempt 精确；`withHostGitAllowedTask` 对 holder task 的放行范围应尽量限定 provisioning 内部窗口；`TestSandboxRepoSessionLock_FailureReleaseAndCloseRelease` 建议断言 Materialize 错误来源/无 lease 残留并直接覆盖 `MaterializeTaskLease` 自持锁失败释放分支。
+
+## 2026-12-18 任务 2.3 三审（commit 681b9be）
+
+裁决：**REJECT**（上一轮 3 个阻塞项——ctx deadline 竞争、宿主 git config/symbolic-ref 缩写与子命令漏拦、core ctx 取消/超时被包成 busy——均已修复并通过独立复跑：context 用例 `-count=20` 为 20/20 PASS、sandbox 全量与 core 定向 99 项全绿、vet 无输出；但对抗复核在宿主 git 写分类中发现新的实际写绕过：`branchArgsReadOnly` 对 `-v/--verbose/-vv/--color/--no-color/--abbrev/--no-abbrev/-i/--ignore-case/--omit-empty/--no-column/--sort=.../--format=...` 等非 list-only 选项一律置 `read=true` 并放行其后的位置参数，`git branch -v <newbranch>` 被判只读、跳过硬闸而可在活沙箱会话期间宿主创建分支。修复并补分类表断言前不得进入 2.4。）
+
+已复核证据（命令 + 原始输出摘录 + 文件:行号；本轮只读审计，未运行 git 写操作/未启停服务/未改 D:\pieqi 配置/未杀进程；唯一写入为本记录追加）
+
+一、提交范围、红线与台账核对
+1. `git log --oneline -6`：
+```
+56a1c91 docs(sandbox): 记录 2.3 复审 REJECT 与二次修复提交待审
+681b9be fix(sandbox): 修复同仓锁 ctx 语义与宿主 git 分类缩写漏拦
+9c52c89 docs(sandbox): 记录 2.3 首审 REJECT 与修复提交待复审
+f122b33 fix(sandbox): 修复同仓锁新建 worktree 排队与宿主 git 写分类漏拦
+2382648 docs(sandbox): 记录 2.3 提交待审
+9b4bd91 feat(sandbox): 实现同仓单会话锁与宿主 git 写保护
+```
+`git show --stat 681b9be`：`5 files changed, 128 insertions(+), 30 deletions(-)`；`git show --numstat --format= 681b9be`：
+```
+36	26	internal/core/host_git_write_guard.go
+9	1	internal/core/sandbox_prod_wiring.go
+76	3	internal/core/sandbox_repo_session_lock_test.go
+6	0	internal/sandbox/repo_session_lock.go
+1	0	internal/sandbox/repo_session_lock_test.go
+```
+仅相关代码/测试，无配置/服务/前端/无关文件。文档提交 `56a1c91` 仅 `docs/notes/sandbox-mvp-progress.md`（2/1）与本 `docs/notes/sandbox-mvp-supervision.md`（109/0）。
+2. **台账笔误核对**：`docs/notes/sandbox-mvp-progress.md:24` 把最新修复 commit 写成 `0ca01dc`；实测 `git cat-file -t 0ca01dc` → `fatal: Not a valid object name 0ca01dc`（rc=128），`git cat-file -t 681b9be` → `commit`。实际代码修复提交为 `681b9be`（`56a1c91` 的 diff 亦只改台账/监督文档），请协调者更正台账。
+3. 红线：
+```
+STATUS: ?? .tmp-g3c-optin-run/
+HEAD=56a1c91 BRANCH=sandbox-mvp/mvp
+UPSTREAM: fatal: no upstream configured for branch 'sandbox-mvp/mvp'
+REMOTE_CONTAINS_681=0
+LSREMOTE bytes=0
+CHECK_BYTES=0
+FORBIDDEN_DIFF=0
+PROBE_REPO=128
+PROBE_SCRATCH: ls: cannot access '/d/pieqi/data/.mvp-probe': No such file or directory
+OPTIN_IN_GIT: fatal: path '.tmp-g3c-optin-run' exists on disk, but not in '681b9be' rc=128
+```
+即仅 `?? .tmp-g3c-optin-run/`（未进 commit）、无 upstream/远端未含 681b9be/`ls-remote` 空、`git show --check --format= 681b9be | wc -c` = 0、对 `internal/config config.example.yaml config.yaml cmd services web` 的 diff 字节数 0、scratch `.mvp-probe` 不存在。
+4. blob 格式：对 5 个改动文件逐一 `git show 681b9be:<file> | tr -d '\r' | gofmt -d | wc -c` 全为 0（`host_git_write_guard.go`/`sandbox_prod_wiring.go`/`sandbox_repo_session_lock_test.go`/`repo_session_lock.go`/`repo_session_lock_test.go`）。
+
+二、上一轮 3 个阻塞项逐条验证（已修复）
+
+1. ctx deadline 竞争（上轮四.1）——修复成立，20/20 稳定通过
+   - `internal/sandbox/repo_session_lock.go:351-354` 仍取 `min(now+timeout, ctx.Deadline())`；`:385-395` 到 deadline 分支先取 `ctx.Err()`（`:386-389`，覆盖已取消/已置位超时），再新增 `if d, ok := ctx.Deadline(); ok && !time.Now().Before(d) { ... return nil, context.DeadlineExceeded }`（`:390-395`），与锁 timeout 先到的 busy 分支（`:396-405`）分离；`select <-ctx.Done()` 立即返回 `ctx.Err()`（`:415-420`）保留。
+   - `internal/sandbox/repo_session_lock_test.go:188` 增加 `defer l.Release()`；`:192-201` 断言取消等待错误 `errors.Is(err, context.DeadlineExceeded)` 且耗时 ≤1s。
+   - 独立复跑（未设 `GOTMPDIR`，`GOTMPDIR_ENV:` 空）：`go test ./internal/sandbox -run '^TestRepoSessionLockSet_ContextCancelAndNonGitFallback$' -count=20 -v` → `T20_EXIT=0`，`grep -c '^--- PASS'`=20、`grep -c '^--- FAIL'`=0，末行 `ok pieqi/internal/sandbox 2.100s`。上轮 6/10 失败不再出现。
+2. 宿主 git 分类漏拦（上轮四.2 指定的 config/symbolic-ref）——指定形态已修，但仍有新阻塞漏拦（见四）
+   - `internal/core/host_git_write_guard.go:90-123` `configArgsReadOnly`：`--edit/-e/--unset/--unset-all/--add/--replace-all/--remove-section/--rename-section/--set` 精确拒绝（`:96-100`）；`--file/-f/--type/--default` 消费值且缺值判写（`:104-108`）；任何其他 `-` 开头选项一律 `return false`（`:110-112`，覆盖 `--edi`/`--unset-a`/`--remove-s` 等缩写）；无读标志时仅 `positional == 1 && isConfigKeyArg(lastPos)`（带 `.` 的单键读）放行（`:118-123`），故 `config edit`/`--file f edit` 判写。
+   - `internal/core/host_git_write_guard.go:136-149` `symbolic-ref`：仅精确 `--short/--quiet/-q/--` 跳过，其余任何 `-` 开头（`-d`/`-dq`/`--del`/`--delete` 及其它未知/缩写）直接判写；其余位置参数 `>=2` 判写。
+   - 断言：`internal/core/sandbox_repo_session_lock_test.go:78-84` 含 `config edit`、`config --file f edit`、`config --edi`、`config --unset-a`、`config --remove-s`、`symbolic-ref --del`、`symbolic-ref -dq`；`:19-48` 只读表含 `symbolic-ref -q --short`/`config --get`/`config user.name`/`config --file f user.name` 等。定向测试 `TestGitArgsMutateRepo_Classifier` PASS（见三.3）。
+3. core ctx 错误语义（上轮四.3）——修复成立
+   - `internal/core/sandbox_prod_wiring.go:47-48` 新增 `SandboxWiringCodeRepoSessionCanceled="sandbox_repo_session_canceled"`、`SandboxWiringCodeRepoSessionTimeout="sandbox_repo_session_timeout"`；`:763-775` 对 Acquire 错误按 `code != ""`、`errors.Is(err, context.Canceled)`、`errors.Is(err, context.DeadlineExceeded)`、default 分支处理，ctx 两类不再落 `sandbox_repo_session_busy`，且 `Err: err` 保留 `errors.Is` 链（`Unwrap` 既有实现）。
+   - 测试 `internal/core/sandbox_repo_session_lock_test.go:495-536` `TestSandboxRepoSessionLock_CoreContextErrorsNotBusy`：真实 fake `.git` 目录持锁后，`context.WithTimeout(80ms)` 穿 `EnsureTaskReady` 断言 `errors.Is(err, context.DeadlineExceeded)` 且 `SandboxWiringErrorCode(err)==SandboxWiringCodeRepoSessionTimeout`（非 busy）；已取消 ctx 走 `acquireRepoSessionLock` 断言 `errors.Is(err, context.Canceled)` 且 code 为 `SandboxWiringCodeRepoSessionCanceled`。定向复跑 PASS（见三.3）。
+
+三、独立复跑（未设 GOTMPDIR；工作目录 `/d/code/go/pieqi-v5`）
+1. `env | grep -E '^GOTMPDIR='` → 无输出。
+2. `go test ./internal/sandbox -run '^TestRepoSessionLockSet_ContextCancelAndNonGitFallback$' -count=20 -v` → `T20_EXIT=0`，`--- PASS`=20 / `--- FAIL`=0（见二.1）。
+3. `go test ./internal/core -run "TestGitArgsMutateRepo_Classifier|TestSandboxRepoSessionLock_|TestHostGitGuard_AllowsOnlyHolderTaskContext|TestSandbox|TestEnsure|TestCreateNextAttempt|TestAttempt|TestWorktree|TestHostGit" -count=1 -v` → `CORE_EXIT=0`，`PASS_CNT=99` / `FAIL_CNT=0`，`ok pieqi/internal/core 47.137s`；关键项：
+```
+--- PASS: TestGitArgsMutateRepo_Classifier (0.00s)
+--- PASS: TestSandboxRepoSessionLock_MaterializeBusyHostGitAndRelease (1.70s)
+--- PASS: TestSandboxRepoSessionLock_NewWorktreeSecondSessionBusyAndOwnerProvisioning (1.22s)
+--- PASS: TestSandboxRepoSessionLock_FailureReleaseAndCloseRelease (0.41s)
+--- PASS: TestSandboxRepoSessionLock_ReleaseTaskDirectional (0.21s)
+--- PASS: TestSandboxRepoSessionLock_CloseOrderReleasesBeforeWorktreeCleanup (1.43s)
+--- PASS: TestHostGitGuard_AllowsOnlyHolderTaskContext (0.78s)
+--- PASS: TestSandboxRepoSessionLock_CoreContextErrorsNotBusy (0.29s)
+```
+4. `go test ./internal/sandbox/... -count=1` → `SANDBOX_EXIT=0`：`ok pieqi/internal/sandbox 16.056s`、`ok pieqi/internal/sandbox/pipe 2.676s`。
+5. `go vet ./internal/sandbox/... ./internal/core/...` → `VET_EXIT=0`，无输出。
+
+四、新发现的阻塞问题（必须修复后再审）
+
+**阻塞：`branchArgsReadOnly` 把 `git branch -v <newbranch>` 等实际创建分支的写命令判为只读，宿主 git 写闸被绕过**
+- 代码：`internal/core/host_git_write_guard.go:48-84`。`-v/-vv/--verbose/--no-color/--color/--no-abbrev/--abbrev/-i/--ignore-case/--omit-empty/--no-column`（`:56-57,70-74`）及 `--sort=.../--format=...` 等（`:67-73`）均置 `read=true`；`:75-79` default 在 `read` 为真时对后续非 `-` 位置参数直接 `i++; continue`，循环结束 `:83` 返回 `read`（true）→ `gitArgsMutateRepo` 在 `:134-135` 返回 `false` → `internal/core/host_git.go:81-86` 跳过 `ensureNoActiveSandboxSessionForHostGit`。
+- 本地 git 2.56.0.windows.4 只读探针（未执行任何写命令；用非法 refname 回避真分支创建）：
+```
+branch [-v] rc=128 :: fatal: 'bad..name' is not a valid branch name|hint: See 'git help check-ref-format'|
+branch [--verbose] rc=128 :: fatal: 'bad..name' is not a valid branch name|...
+branch [-vv] rc=128 :: fatal: 'bad..name' is not a valid branch name|...
+branch [--no-color] rc=128 :: fatal: 'bad..name' is not a valid branch name|...
+branch [--color] rc=128 :: fatal: 'bad..name' is not a valid branch name|...
+branch [--no-abbrev] rc=128 :: fatal: 'bad..name' is not a valid branch name|...
+branch [--abbrev] rc=128 :: fatal: 'bad..name' is not a valid branch name|...
+branch [-i] rc=128 :: fatal: 'bad..name' is not a valid branch name|...
+branch [--ignore-case] rc=128 :: fatal: 'bad..name' is not a valid branch name|...
+branch [--omit-empty] rc=128 :: fatal: 'bad..name' is not a valid branch name|...
+branch [--no-column] rc=128 :: fatal: 'bad..name' is not a valid branch name|...
+branch [--sort=-committerdate] rc=128 :: fatal: 'bad..name' is not a valid branch name|...
+branch [--format=%(refname)] rc=128 :: fatal: 'bad..name' is not a valid branch name|...
+```
+对照：`git branch --list 'bad..name'` rc=0 输出空；`--contains HEAD`/`--merged HEAD`/`--no-merged HEAD`/`--points-at HEAD` 加位置参数均 rc=0（list-only 过滤，不尝试建分支）；`-a`/`-r` 加 branch name 报 `fatal: the -a, and -r, options to 'git branch' do not take a branch name.`（rc=128）。上述 `fatal: ... is not a valid branch name` 来自 create_branch 路径，且 `git branch -h` 的创建语法 `git branch [<options>] [-f] [--recurse-submodules] <branch-name> [<start-point>]` 的 `<options>` 含 `-v`/颜色等。即 `git branch -v newbranch`（合法新名）会实际创建分支，却被分类表判只读放行；活沙箱会话期间宿主分支创建不受同仓锁守卫拦截，违反任务 2.3「宿主 git 写操作前检查无活沙箱会话」与分类函数注释的 fail-closed 原则。
+- 修复要求：`branch` 分类中位置参数只能在明确的只读列表语义下放行（例如要求 `-l/--list` 或经 `git branch -h`/实测确认 list-only 的过滤选项；`-v`/颜色/`--abbrev`/`-i`/`--sort`/`--format` 等与非空位置参数共存时判写）；补分类表用例（至少 `{"branch","-v","newbranch"}`、`{"branch","-vv","newbranch"}`、`{"branch","--no-color","newbranch"}`、`{"branch","-i","newbranch"}`、`{"branch","--omit-empty","newbranch"}`、`{"branch","--sort=-committerdate","newbranch"}`、`{"branch","--format=%(refname)","newbranch"}`），并保留现有只读列表形式（`branch -l feat*`、`--show-current`、`-a`/`-r` 无位置参数等）断言。
+
+五、结论与放行条件
+- 结论：**REJECT**；不得进入 2.4。上轮 3 个阻塞项均已实修并独立复跑通过，但新发现 `branch` 分类的 fail-open 实际写绕过（`git branch -v <name>` 等会创建分支却跳过宿主 git 写闸），属任务 2.3 安全边界阻塞项。
+- 修复后复审要求：新 commit（仅代码/测试，说明 WHY）；修正后分类表须覆盖上述 branch 写形态并保留只读列表断言；复跑 `go test ./internal/sandbox/... -count=1`、`go test ./internal/sandbox -run '^TestRepoSessionLockSet_ContextCancelAndNonGitFallback$' -count=20 -v`（须 20/20 PASS）、core 定向（含 `TestGitArgsMutateRepo_Classifier`）、`go vet ./internal/sandbox/... ./internal/core/...`；确认无 push/无 `config`/`cmd`/`services`/`web` 改动、`.tmp-g3c-optin-run/` 未进 commit、`.mvp-probe` 状态与 `gofmt` 干净；同时更正进度台账 `progress.md:24` 的 `0ca01dc` 笔误为 `681b9be`。
+- 非阻塞风险/后续（沿用上轮）：真机第二会话锁与宿主 git 工作流/清理端到端仍挂账 3.2；`onAgentSessionClosed` 仅终态释放锁留 2.4 生命周期设计；`ReleaseTaskRepoSessionLock` 按 taskID 全 attempt 释放建议按 attempt 精确；`withHostGitAllowedTask` 放行窗口宜收敛到 provisioning 内部；`Acquire` 仅在等待 deadline 分支显式校验 ctx deadline，未竞争时仍依赖 `ctx.Err()`（标准语义，可留意）；已放行只读子命令如 `diff/log` 的 `--output=<file>` 等输出型选项会写宿主文件但非仓库元数据写入，是否纳入写闸范围可后续澄清。

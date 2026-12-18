@@ -21,7 +21,7 @@
 | 1.4 私有配置与 env 预置 | PASS | `82f5c93` + `f42c7d6` | supervisor 独立复跑 sandbox/agent/core 定向全绿、vet 无输出；新增 env 单测 3 项、core 销毁与 agent 门控测试、iOA 跳过测试 | PASS（2026-12-18，附真机缺口） | 仅 codebuddy 任务拷贝 auth/models/settings；真实 CodeBuddy 缺 auth/完整预置→initialize/session/new/prompt 留待 3.2 强制门；终态保留 auth 副本至显式删除 |
 | 2.1 写根/deny overlay/占位 | PASS | `673c491` + `a2df109` | 修复 `a2df109` + supervisor 独立复跑；CheckGrant overlay 祖先允许/等值或子路径拒绝+引用计数+释放；真实 `.git` 项目根/worktree Materialize/Cleanup（8/5 deny、占位不覆盖、共享根 ledger 不重复 grant、清理不 forget/不入 claim）；sandbox 全绿/core 定向/api 全绿 | PASS（2026-12-18 复审） | 项目根 8 项 / worktree 5 项 deny-write；共享根每仓首次持久 GrantWrite + JSON ledger，不入 LeasePlan；真机写越界/工作流/共享根顺序留 3.2 |
 | 2.2 布局规则 | PASS | `673c491` + `a2df109` | 修复 `a2df109` + supervisor 独立复跑；Attempt+1 复制 `Worktree`/重置路径；git-backed `WorktreePath!=ProjectPath` 判 worktree；project_root overlay 锚定 ProjectPath；ensureTaskWorktree 已存在目录校验指针；API worktree=true 落库、EnsureTaskReady 预检、Attempt+1 单测全绿 | PASS（2026-12-18 复审） | 两布局真机端到端留 3.2 |
-| 2.3 同仓单会话锁 | submitted（二修后待复审） | `9b4bd91` + `f122b33` + `0ca01dc` | 修复：EnsureTaskReady 提前以 ProjectPath 拿锁并失败释放；自有 provisioning ctx 仅 holder task 放行；新建 worktree 第二会话排队 busy；宿主 git 分类 fail-closed（config 精确只读/拒绝 edit 与缩写、symbolic-ref 严格白名单、branch 写选项）；ctx deadline 返回 DeadlineExceeded、core 使用 canceled/timeout 独立码不再 busy；跨进程/终态顺序/失败与 Close/定向释放/分类表/core ctx 测试；`go test ./internal/sandbox/...` 全绿（16.450s/2.750s）、context 用例 -count=20 通过、core 定向 45.929s、vet 无输出 | 首审 REJECT，复审 REJECT（3 项已修，待三审） | 真机第二会话/宿主 git 工作流留 3.2 复验 |
+| 2.3 同仓单会话锁 | submitted（二修后待复审） | `9b4bd91` + `f122b33` + `681b9be` + `46f1948` | 修复：EnsureTaskReady 提前以 ProjectPath 拿锁并失败释放；自有 provisioning ctx 仅 holder task 放行；新建 worktree 第二会话排队 busy；宿主 git 分类 fail-closed（config 精确只读/拒绝 edit 与缩写、symbolic-ref 严格白名单、branch 写选项）；ctx deadline 返回 DeadlineExceeded、core 使用 canceled/timeout 独立码不再 busy；跨进程/终态顺序/失败与 Close/定向释放/分类表/core ctx 测试；`go test ./internal/sandbox/...` 全绿（16.450s/2.750s）、context 用例 -count=20 通过、core 定向 45.929s、vet 无输出 | 首审 REJECT，复审/三审 REJECT（三审问题已修，待四审） | 真机第二会话/宿主 git 工作流留 3.2 复验 |
 | 2.4 生命周期与取消 | pending | — | — | — | — |
 | 2.5 ACP 回调沙箱化 | pending | — | — | — | — |
 | 2.6 标题生成/doctor | pending | — | — | — | — |
@@ -58,6 +58,8 @@
 - 2026-12-18 2.3 首审 REJECT（commit `9b4bd91`）：必须修复（1）新建 worktree/需求类第二会话未在锁处排队、被宿主 git 写守卫在建 worktree 阶段误拒，及 WorktreePath 不存在时锁键回退 path 不能 canonical；（2）宿主 git 写分类漏拦 `branch --set-upstream-to/--unset-upstream/--edit-description`、`symbolic-ref -d`、`config --edit`；另补测跨进程锁/终态顺序/释放与失败/上下文放行。
 - 2026-12-18 2.3 修复提交 `f122b33`：EnsureTaskReady 提前拿锁+持有者 provisioning 上下文放行+分类默认拒绝白名单+补测全绿；已提交复审，通过前不进入 2.4。
 - 2026-12-18 2.3 复审 REJECT（`f122b33`）：3 项阻塞——ctx deadline 竞争仍返回 busy（-count=10 失败 6 次）、分类漏拦 `git config edit`/长选项缩写/`symbolic-ref --del`/`-dq`、core 把 ctx 取消/超时包成 `sandbox_repo_session_busy`；三项已在后续提交修复并补测复跑全绿，待三审。
+- 2026-12-18 2.3 三审 REJECT（`681b9be`）：旧 3 项已修（context 用例 -count=20 20/20 PASS、config/symbolic-ref 收紧、core ctx 独立码）；新发现 `branchArgsReadOnly` 对 `-v/--color/--sort=.../--format=...` 等选项后的位置参数误放行（`git branch -v newbranch` 实为写）→ 已在最新提交收紧为仅 `-l/--list` 模式允许位置模式串并补分类表断言。
+- 台账笔误修正：实际修复提交 `681b9be`（原误写 `0ca01dc` 不存在）；三审分支分类问题修复提交见上表。
 - 2026-12-18 2.1+2.2 修复提交 `a2df109`（Attempt+1/Worktree、布局/overlay 根一致、已有 worktree 指针校验、CheckGrant 三分支+引用计数、真实 git 集成/API/预检测试）；supervisor 复审 PASS。
 
 ## 待裁决/风险清单
