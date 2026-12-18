@@ -129,8 +129,12 @@ func TestLocalTransport_CloseUnblocksReadAndIsIdempotent(t *testing.T) {
 	}
 	readErr := make(chan error, 1)
 	go func() {
-		_, err := br.ReadString('\n')
-		readErr <- err
+		for {
+			if _, err := br.ReadString(10); err != nil {
+				readErr <- err
+				return
+			}
+		}
 	}()
 	if err := tr.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
