@@ -117,7 +117,9 @@ func configArgsReadOnly(rest []string) bool {
 				return false
 			}
 			i++
-		case a == "--bool" || a == "--int" || a == "--path" || a == "--expiry-date":
+		case a == "--bool" || a == "--int" || a == "--path" || a == "--expiry-date" ||
+			a == "--global" || a == "--system" || a == "--local" || a == "--worktree" ||
+			a == "--includes" || a == "--no-includes":
 		case strings.HasPrefix(a, "-"):
 			// Unknown/abbreviated option: fail closed (git accepts long-option prefixes).
 			return false
@@ -162,12 +164,37 @@ func gitArgsMutateRepo(args []string) bool {
 		sc := firstGitPositional(rest)
 		return sc != "" && sc != "get-url" && sc != "show"
 	case "tag":
-		for _, a := range rest {
-			if a == "-l" || a == "--list" {
-				return false
+		// Parse only options before "--"; everything after "--" is a tag/ref
+		// positional (never an option). Fail closed on any option other than
+		// exact -l/--list, and on positional creation forms.
+		sep := len(rest)
+		for i, a := range rest {
+			if a == "--" {
+				sep = i
+				break
 			}
 		}
-		return firstGitPositional(rest) != ""
+		listMode := false
+		for _, a := range rest[:sep] {
+			if a == "-l" || a == "--list" {
+				listMode = true
+				continue
+			}
+			if strings.HasPrefix(a, "-") {
+				return true
+			}
+			if listMode {
+				continue // pattern for explicit --list
+			}
+			return true // tag <name> [commit] creates a tag
+		}
+		if listMode {
+			return false // tag -l/--list [patterns] including after --
+		}
+		if sep < len(rest) {
+			return len(rest)-sep-1 > 0
+		}
+		return false
 	case "config":
 		return !configArgsReadOnly(rest)
 	case "stash":
@@ -178,12 +205,10 @@ func gitArgsMutateRepo(args []string) bool {
 		// values (e.g. -m list) must not be mistaken for subcommands.
 		return !(rest[0] == "list" || rest[0] == "show")
 	case "merge-tree":
-		for _, a := range rest {
-			if a == "--write-tree" || strings.HasPrefix(a, "--write-tree=") || a == "--stdin" {
-				return true // may write tree objects into the object database
-			}
-		}
-		return false
+		// Modern merge-tree defaults to --write-tree (writes tree/conflict
+		// objects into the object database); abbreviations are accepted by git.
+		// Fail closed for all forms.
+		return true
 	case "reflog":
 		sc := firstGitPositional(rest)
 		return sc != "" && sc != "show"
