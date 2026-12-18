@@ -1925,3 +1925,196 @@ EXIT2=0
 - 裁决：**PASS（2026-12-19）**。
 - 理由：2.6 三个入口的沙箱标题跳过真实落地且不误伤普通任务；原生 token/Job/probe CLI、doctor 的 SID/restricted/Medium/non-elevated/Job/write-root/marker/holder grant 与 `srt-win status` 对账、cleanup 后根消失校验、宿主负对照均已在代码中实现；TokenProbeExe 接线（execPath→helper 回退、缺失/非法 fail-closed）完整；单测定向与全量 sandbox/sandboxd、cmd/core 定向、`go vet` 独立复跑全绿；真机 doctor 输出 10/10 healthy 且与当前代码一致。
 - 允许进入 2.7/Phase 2 门禁审计；上述非阻断观察项建议在后续任务或 3.x 真机门顺带处理（不要求为 2.6 返工）。
+
+
+---
+
+## Phase 2 门禁独立审计（2026-12-19）
+
+- 审计对象：仓库 `D:\code\go\pieqi-v5`，分支 `sandbox-mvp/mvp`，本轮基线 `d247b62`，HEAD `ac69196`
+- 审计范围：Phase 2 任务 2.1–2.6 台账/提交/证据一致性、G0–G7 门禁复核、sandboxd 与 `go vet`、2.6 真机证据核对，以及 Phase 3 前挂账清单
+- 审计方式：全新上下文、只读审计；未修改业务代码/测试、未运行 git 写操作、未 push、未启动/停止/访问 3000/3001、未改 `D:\pieqi` 配置、未运行真实 srt-win 写操作、未删除文件；仅向本文件追加本次记录（未 commit）
+
+### 一、提交与工作区合规（独立命令 + 原始输出摘录）
+
+```
+$ cd D:/code/go/pieqi-v5 && git branch --show-current && git rev-parse HEAD
+sandbox-mvp/mvp
+ac69196b0f471282c0c5e13d3bedcf2ac3d41454
+
+$ git log --oneline d247b62..HEAD
+ac69196 docs(sandbox): 记录 2.6 审计 PASS（1158e40+c4593bc）
+cdd25f7 docs(sandbox): 记录 2.6 实现提交待审计
+c4593bc feat(sandbox): 2.6 doctor 原生 token 断言与状态对账
+1158e40 feat(sandbox): 2.6 沙箱任务跳过标题生成
+
+$ git log --stat --format="%h %s" d247b62..HEAD
+ac69196 ... docs/notes/sandbox-mvp-progress.md | 6 +- ; docs/notes/sandbox-mvp-supervision.md | 168 +++++
+cdd25f7 ... docs/notes/sandbox-mvp-progress.md | 8 +++++---
+c4593bc ... 16 files changed, 1149 insertions(+), 29 deletions(-)
+1158e40 ... 2 files changed, 58 insertions(+), 2 deletions(-)
+
+$ git diff --name-only d247b62..HEAD
+cmd/pieqi/main.go
+cmd/pieqi/sandbox_wiring.go
+cmd/pieqi/sandbox_wiring_doctor_test.go
+cmd/pieqi/token_probe_cli.go
+cmd/pieqi/token_probe_cli_windows_test.go
+docs/notes/sandbox-mvp-progress.md
+docs/notes/sandbox-mvp-supervision.md
+internal/core/sandbox_doctor_wiring_test.go
+internal/core/sandbox_prod_wiring.go
+internal/core/title.go
+internal/core/title_test.go
+internal/sandbox/token_facts.go
+internal/sandbox/token_facts_other.go
+internal/sandbox/token_facts_windows.go
+internal/sandbox/token_facts_windows_test.go
+sandboxd/doctor/real.go
+sandboxd/doctor/real_m5_4_test.go
+sandboxd/doctor/real_test.go
+sandboxd/doctor/real_token_test.go
+sandboxd/doctor/real_windows_test.go
+
+$ git diff --name-only 9934fcb..HEAD | grep -E '^(config|config\.example|web/|services/|build/|scripts/)'
+（无匹配，rc=1）
+
+$ git status --porcelain
+?? .tmp-g3c-optin-run/
+
+$ git status --porcelain --ignored=matching web/dist
+!! web/dist/
+
+$ git check-ignore -v web/dist/index.html
+.gitignore:5:web/dist/	web/dist/index.html
+
+$ git ls-tree -r --name-only HEAD | grep -c 'tmp-g3c'   # 0
+$ git ls-tree -r --name-only HEAD | grep -c 'web/dist'  # 0
+
+$ git rev-parse --abbrev-ref --symbolic-full-name @{u}
+fatal: no upstream configured for branch 'sandbox-mvp/mvp'
+
+$ for c in 1158e40 c4593bc cdd25f7 ac69196; do git show --check --oneline $c >/dev/null && echo "$c check OK"; done
+1158e40 check OK
+c4593bc check OK
+cdd25f7 check OK
+ac69196 check OK
+git diff --stat 为空
+```
+
+- 本轮 4 个提交范围干净：`1158e40` 仅 `internal/core/title.go` + `title_test.go`；`c4593bc` 全部为 `cmd/pieqi`/`internal/core`/`internal/sandbox`/`sandboxd/doctor` 的 2.6 接线、token probe/断言及测试；`cdd25f7`/`ac69196` 仅台账与 supervision 文档。
+- 无 push/service/配置/前端改动；无无关文件入库；既有未跟踪 `.tmp-g3c-optin-run/` 未入库（`ls-tree` 计数 0）；临时 `web/dist/index.html` 被 `.gitignore:5` 忽略、未跟踪未入库。
+- 工作区无未提交的已跟踪业务改动（`git status --porcelain` 仅既有 `?? .tmp-g3c-optin-run/`）。
+
+### 二、Phase 2 任务台账与实际 git 历史一致性
+
+- 台账 2.1–2.6 状态均为 PASS；所列提交均在仓库历史且位于 `9934fcb..HEAD` 区间内（逐个 `git cat-file -e`/`git log` 核对通过）：
+  - 2.1 写根/deny overlay/占位：`673c491` + `a2df109`
+  - 2.2 布局规则：`673c491` + `a2df109`
+  - 2.3 同仓单会话锁：`9b4bd91` + `f122b33` + `681b9be` + `46f1948` + `ec12840` + `52222c2`
+  - 2.4 生命周期与取消：`138e0cf` + `741166c` + `5ae4845`
+  - 2.5 ACP 回调沙箱化：`8b01274` + `dc222db`
+  - 2.6 标题生成/doctor：`1158e40` + `c4593bc`（台账记录提交 `cdd25f7` + `ac69196`）
+- 未发现漏审任务、未审提交或遗留半成品；`ac69196` 仅追加 2.6 审计记录并更新进度台账。
+- 文档同步观察（非阻塞）：进度台账门禁表 G4 文案仍写「PARTIAL（2.5 单测待审）」，2.5 已 PASS，建议协调者在落盘本次门禁结果时同步更新该措辞（本次审计仅允许追加 supervision，未改 progress.md）。
+
+### 三、G0 非沙箱零回归与 cmd/pieqi 既有 staging 失败核实
+
+```
+$ cd D:/code/go/pieqi-v5 && go test ./internal/agent/... ./internal/sandbox/... ./internal/core/... ./internal/api/... ./internal/config/... -count=1
+ok  	pieqi/internal/agent	19.253s
+ok  	pieqi/internal/agent/claude	4.296s
+ok  	pieqi/internal/agent/claude/bridge	2.641s
+ok  	pieqi/internal/agent/transport	1.236s
+ok  	pieqi/internal/sandbox	24.604s
+ok  	pieqi/internal/sandbox/pipe	2.969s
+ok  	pieqi/internal/core	187.303s
+ok  	pieqi/internal/api	40.429s
+ok  	pieqi/internal/config	3.510s
+G0_EXIT=0
+```
+
+- 以上 G0 命令全部 PASS，exit=0；关键单测（0.1 清理顺序、2.1–2.5 写根/overlay/锁/生命周期/ACP 回调、2.6 标题跳过与 doctor token 等）均包含在全量包内通过。
+- `cmd/pieqi` 全量独立复跑与既有日志 `/d/pieqi/data/.mvp-probe/t3/phase2_full.log` 完全一致：
+
+```
+$ cd D:/code/go/pieqi-v5 && go test ./cmd/pieqi -count=1
+--- FAIL: TestResolveStagingDir_DerivesFromConfigLocation (0.01s)
+    staging_test.go:45: resolveStagingDir()="", want "...\build"
+--- FAIL: TestResolveStagingDir_IndependentOfExecPath (0.01s)
+    staging_test.go:65: resolveStagingDir()="", want "...\build"（与 execPath 无关）
+--- FAIL: TestResolveStagingDir_RelativeConfigPathIsAbsolutized (0.01s)
+    staging_test.go:131: resolveStagingDir()="", want 绝对路径
+--- FAIL: TestStagingDirSource (0.01s)
+    staging_test.go:142: stagingDirSource()="convention:dataRoot/bin", want "convention:dir(config.yaml)/build"
+--- FAIL: TestResolveStagingDir_RelativePathDoesNotLandInCwd (0.00s)
+    staging_test.go:249: resolveStagingDir(绝对)="", want "...\build"
+FAIL
+FAIL	pieqi/cmd/pieqi	77.634s
+CMDPIEQI_EXIT=1
+```
+
+- 独立核实失败根因与 Phase 2/2.6 无关（既有基线失败）：
+  - `git diff d247b62..HEAD -- cmd/pieqi/staging_test.go` 为空；`git diff --stat 9934fcb..HEAD -- cmd/pieqi/staging_test.go` 为空（该测试自基线起未改）。
+  - `cmd/pieqi/main.go` 在本轮范围仅新增 5 行 `sandbox-token-probe` 子命令分派（`main.go:59-63`）；staging 函数未改：`cmd/pieqi/main.go:1082 func resolveStagingDir(dataRoot string) string`（返回 `<dataRoot>/bin`）、`cmd/pieqi/main.go:1093 func stagingDirSource(dataRoot string) string`（返回 `convention:dataRoot/bin`）。
+  - 而 `cmd/pieqi/staging_test.go:43,64,129,142,241,247` 仍按旧约定 `resolveStagingDir(configPath)` / `dir(config.yaml)/build` 断言。
+  - 历史追溯：`git log -1` 显示 `staging_test.go` 最后修改于 `c533fbe`（2026-10-21，`fix(selfrestart)`）；签名改为 `resolveStagingDir(dataRoot string)` 来自 `e4f03cf`（2026-10-22，`git blame -L 1082,1097 cmd/pieqi/main.go` 均指向 `e4f03cf`）；`git merge-base --is-ancestor c533fbe 9934fcb` 与 `e4f03cf 9934fcb` 均成立（均早于 Phase 2 基线 `9934fcb`）。
+  - 结论：该 5 项失败属于**既有基线失败**，非 Phase 2/2.6 引入或影响；不构成 REJECT 项，建议作为独立仓库清理事项（如 3.4）另行修复，不得记入 Phase 2 回归。
+- `cmd/pieqi` 其余测试均 PASS（本次输出仅列出上述 5 项失败，无其他 FAIL）。
+
+### 四、sandboxd 全量与 go vet
+
+```
+$ cd D:/code/go/pieqi-v5/sandboxd && go test ./... -count=1
+ok  	github.com/chenys101/pieqi/sandboxd/cmd/sandboxd	8.258s
+ok  	github.com/chenys101/pieqi/sandboxd/config	9.840s
+ok  	github.com/chenys101/pieqi/sandboxd/contract	1.958s
+ok  	github.com/chenys101/pieqi/sandboxd/controlpipe	2.344s
+ok  	github.com/chenys101/pieqi/sandboxd/controlpipe/doctoradapter	1.016s
+ok  	github.com/chenys101/pieqi/sandboxd/daemon	8.698s
+ok  	github.com/chenys101/pieqi/sandboxd/doctor	12.272s
+ok  	github.com/chenys101/pieqi/sandboxd/drill	7.147s
+ok  	github.com/chenys101/pieqi/sandboxd/installer	18.701s
+ok  	github.com/chenys101/pieqi/sandboxd/lifecycle	9.960s
+?   	github.com/chenys101/pieqi/sandboxd/version	[no test files]
+SANDBOXD_EXIT=0
+
+$ cd D:/code/go/pieqi-v5 && go vet ./internal/agent/... ./internal/sandbox/... ./internal/core/... ./internal/api/... ./internal/config/... ./cmd/pieqi/...
+VET_MAIN_EXIT=0   # 无输出
+$ cd D:/code/go/pieqi-v5/sandboxd && go vet ./...
+VET_SANDBOXD_EXIT=0   # 无输出
+```
+
+### 五、门禁 G0–G7 复核
+
+- **G0 非沙箱零回归**：**PASS**（本次 HEAD 独立复跑 G0 集合 exit=0；core 187.303s、agent 19.253s、api 40.429s 等全绿）。`cmd/pieqi` 5 项 staging 失败经核实为既有基线失败（见第三节），不影响 G0 结论。
+- **G1 Transport 契约**：**PASS**（`internal/agent/transport` 1.236s、`internal/agent` 19.253s 全绿，含 local/bounded Close/并发幂等/非 HalfCloser/Start 失败释放等；0.2/0.3/0.4/1.3 已 PASS，真实 Kill 树探针为前述真机证据；2.1–2.6 范围未改 `internal/agent`）。
+- **G2 沙箱管道**：**PASS**（`internal/sandbox/pipe` 2.969s、`internal/sandbox` 24.604s 全绿；1.1–1.3 真实 DACL/echo/Kill/身份链探针已 PASS；2.6 未改 `internal/sandbox/pipe`）。
+- **G3 ACP 全流程**：**PARTIAL / blocked-to-3.2**（真实 srt-win echo/Kill 已过；真实 CodeBuddy initialize/session/new/prompt、request_permission/fs 回调闭环、大输出背压待 3.2 真机端到端；与台账/监督文档一致，未发现未记录阻塞或与 Phase 2 完成冲突）。
+- **G4 安全边界**：**PARTIAL**（Phase 2 单测门已过：2.1–2.6 相关写根/deny overlay/CheckRead/SecretDeny/同仓锁/ACP 回调/doctor 原生 token 断言均在 G0 复跑通过；真机越界写/外连/权限请求闭环留 3.2；继承挂账：`.git` 读未拒、`readAllowed` 未筛 grant `Operation`、生产 `TransportFactory` 未接线）。
+- **G5 生命周期**：**PARTIAL**（2.4 单测门 PASS：终态回 idle/取消 settle/0.1 销毁顺序/幂等/TTL/重启孤儿 fail-closed/Attempt+1 销毁同步；实测 core 全量 187.303s 通过；真机多轮/TTL/孤儿/取消 settle 留 3.2）。
+- **G6 布局**：**PARTIAL**（2.1/2.2 单测门 PASS：项目根/worktree/需求强制 worktree/元任务不误拦/Attempt+1/API worktree=true；真机两布局端到端留 3.2）。
+- **G7 清理**：**pending（按计划留 3.2）**（每个真机门后核对清理/持久 grant 不残留；当前无未记录阻塞或与 Phase 2 完成冲突）。
+- Phase 2 单测门与真机门区分：**单测门（G0/G1/G2 及 G4/G5/G6/G7 的 Phase 2 单测覆盖）已过**；**真机门 G3/G4/G5/G6/G7 仍为 PARTIAL/pending，按冻结计划挂账 3.2**，不得据此提前标 PASS。
+
+### 六、2.6 真机证据核对
+
+- `/d/pieqi/data/.mvp-probe/t3/real_doctor_out2.txt` 仍存在（18215 字节，mtime 2026-12-19 07:23），内容与当前 HEAD 代码一致：
+  - 原始摘录：`--- PASS: TestRealWindowsProbes_Gated (14.44s)`、`ok github.com/chenys101/pieqi/sandboxd/doctor 16.566s`；report_id `doctor-7255bdf3d9686f38cf85dc3b6e6d853a`，`checked_at 2026-12-19T07:23:26.3613901+08:00`，`duration_ms 14190`，`health: healthy`，`summary: total=10 passed=10 failed=0 skipped=0 required_total=10 required_failed=0`（`grep -c '"status": "pass"'`=10，fail=0）。
+  - `backend.available` `status=pass`，evidence 与 6 个样本（`token_identity`、`token_integrity`、`token_job`、`write_root_capability`、`holder_grant_status`、`host_negative_control`）的 name/expected/observed/ok 与 `sandboxd/doctor/real.go:644-655` 当前代码逐字一致。
+  - 末尾清理证据：`post-run status: persistent_grants=none profile_grant=none`、`probe subdirs cleaned inside D:\pieqi\data\.mvp-probe\t3\.tmp-m5-4-real`、`cleaned temp root ...`。
+- 按只读约束本次未重新运行真实 srt-win 写操作/opt-in 真机探针；证据文件存在且与代码一致。
+
+### 七、挂账到 Phase 3 的门禁与前置待办
+
+1. **3.2 前必办（前置，非 Phase 2 门禁阻断）**：生产 `TransportFactory` 接线缺失仍成立——`grep -rn "TransportFactory" --include="*.go" cmd internal | grep -v _test.go` 显示 `cmd/pieqi`/生产装配无 `TransportFactory:` 赋值，仅 `internal/agent/sessionadapter.go:91` 在 `OpenParams` 传递；`internal/sandbox/pipe/transport.go:45 NewSandboxFactory` 及 `SandboxPipeTransport` 在生产代码中无引用（仅定义/测试）。3.2 真机端到端前必须把沙箱传输工厂接入 `ManagerConfig`/生产启动装配，并复验沙箱任务确实走 Named Pipe 而非回退 `LocalFactory`。
+2. **3.2 真机强制门**：G3 真实 CodeBuddy `initialize/session/new/prompt` + `request_permission`/fs 回调 + 大输出背压；1.4 真实 CodeBuddy 认证/完整预置；G4 真实两布局写越界/git 工作流/共享根首次持久 grant 与清理不 `forget`/SecretDeny/外连与权限请求闭环；G5 真机多轮复用/TTL/重启孤儿/取消 settle/无残留；G6 项目根与 worktree 两布局/API `worktree=true` 端到端；G7 每个真机门后清理核对。
+3. **3.1**：`-race` 仍因本机无 gcc / `CGO_ENABLED=0` 无法运行（沿用既有环境限制记录），列为 3.1 遗留/环境前置；Transport 契约与关键单测继续全量复跑。
+4. **3.3/3.4 遗留**：2.1–2.6 各轮监督记录中的非阻塞观察项继续挂账（如 `.git` 读未拒、`readAllowed` 未筛 grant Operation、Mode/MCP 未进 OpenParams、测试全局 provider 名未清理、标题早退断言偏弱、doctor 直路错误分支覆盖不全、`hasWriteCapabilitySID` 偏宽、`tok.IsElevated` 错误返回 false、`-race` 环境缺失等）。
+5. **独立仓库清理建议（非 Phase 2 回归）**：`cmd/pieqi/staging_test.go` 5 项失败为基线既有（`staging_test.go` 旧 `configPath` 约定与 `main.go:1082` `dataRoot` 实现不一致，两者均早于 `9934fcb`），建议在 3.4/后续单独修复并复跑 `go test ./cmd/pieqi`，不要归因于 Phase 2 或作为本轮 REJECT 依据。
+6. **台账同步**：协调者落盘本次裁决时更新进度台账门禁表 G4 的陈旧措辞并把 Phase 2 门禁审计记为 PASS（本次审计只追加本文件，未改 `sandbox-mvp-progress.md`）。
+
+### 八、裁决
+
+- **裁决：PASS（2026-12-19）**。Phase 2 任务 2.1–2.6 全部单项 PASS 且台账/提交/证据一致；本轮 `d247b62..ac69196` 提交范围干净、无无关文件/配置/前端/服务改动、无未提交业务改动；G0 独立复跑 exit=0，sandboxd 全量与两模块 `go vet` 全绿；`cmd/pieqi` 5 项 staging 失败已独立核实为既有基线失败，与 Phase 2/2.6 无关；2.6 真机 doctor 证据存在且与代码逐字一致。
+- **允许进入 Phase 3**，但 G3/G4/G5/G6/G7 真机门仍为 PARTIAL/pending，必须按第七节挂账在 3.2/3.3 关闭；其中生产 `TransportFactory` 接线为 3.2 真机端到端前置必办项。本次针对 Phase 2 无必须修复（REJECT）项，无 BLOCKED 项。

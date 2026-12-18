@@ -4,7 +4,7 @@
 - 工作分支：`sandbox-mvp/mvp`（自 `sandbox-mvp/cleanup-order-fix` 切出，保留 `9934fcb`）
 - 基线：`9934fcb fix(sandbox): 终态清理前先同步关闭 ACP 会话并保证清理幂等`
 - 监督机制：每任务提交后由独立 `supervisor` subagent（新上下文、只读审计，不写业务代码、不运行 git 写操作）复核证据并给出 PASS/REJECT/BLOCKED；协调者将裁决原文落盘到 `docs/notes/sandbox-mvp-supervision.md` 并更新本台账。
-- 当前进度：Phase 1（1.1–1.4）已完成并审计通过；Phase 2（2.1+2.2/2.3/2.4/2.5/2.6）全部 PASS；Phase 2 门禁审计进行中（Phase 3 前）
+- 当前进度：Phase 1 与 Phase 2（含 Phase 2 全门禁审计）已 PASS；进入 Phase 3（3.1 起）
 - 最近更新：2026-12-19
 
 ## 任务表
@@ -34,14 +34,14 @@
 
 | 门禁 | 状态 | 最近验证证据 |
 |---|---|---|
-| G0 非沙箱零回归 | PASS（2026-12-18） | supervisor 独立复跑：agent 14.228s、core 183.843s、sandbox 15.492s 全绿，EXIT=0；vet 无输出；关键用例与 0.1 清理顺序 10 项全 PASS |
-| G1 Transport 契约 | PASS（2026-12-18） | local/acp bounded/并发幂等/非 HalfCloser 单测 + 1.3 真实 Kill 树探针；Close 仅 I/O、打断阻塞读写、Kill 同步确认、Wait 缓存、Start 失败清理 |
-| G2 沙箱管道 | PASS（2026-12-18） | OUTBOUND 实际 DACL FR 实测、单实例/抢占拒绝、overlapped connect+CancelIoEx 超时取消、复用、身份链+内核创建时间写前校验、拒绝后合法重连；真实 srt-win echo/Kill 探针通过 |
+| G0 非沙箱零回归 | PASS（2026-12-19 Phase 2 门禁复审） | Phase 2 supervisor 独立复跑 agent/sandbox/pipe/core/api/config 全绿 exit=0；sandboxd 全量全绿；vet 无输出；cmd/pieqi 5 项 staging 失败为基线既有（staging_test.go 旧 configPath 断言 vs main.go `resolveStagingDir(dataRoot)`，基线 d247b62 前已存在，非 Phase 2 引入） |
+| G1 Transport 契约 | PASS（Phase 2 门禁复审保持） | local/acp bounded/并发幂等/非 HalfCloser 单测 + 1.3 真实 Kill 树探针；Close 仅 I/O、打断阻塞读写、Kill 同步确认、Wait 缓存、Start 失败清理；3.1 再补/复核 |
+| G2 沙箱管道 | PASS（Phase 2 门禁复审保持） | OUTBOUND 实际 DACL FR 实测、单实例/抢占拒绝、overlapped connect+CancelIoEx 超时取消、复用、身份链+内核创建时间写前校验、拒绝后合法重连；真实 srt-win echo/Kill 探针通过；3.1 再补/复核 |
 | G3 ACP 全流程 | PARTIAL / blocked-to-3.2 | 真实 srt-win echo/Kill 已过；真实 CodeBuddy initialize/session/new/prompt 与 request_permission/fs 回调、大输出背压待 3.2 真机端到端 |
-| G4 安全边界 | PARTIAL（2.5 单测待审） | 已关闭管道 DACL/身份校验；2.1-2.5 单测覆盖写边界/overlay/锁/ACP 读写回调 CheckRead+SecretDeny；真机越界/外连/权限闭环留 3.2 |
+| G4 安全边界 | PARTIAL（2.1–2.6 单测门 PASS；真机留 3.2） | 2.1-2.6 单测覆盖写边界/overlay/锁/ACP 读写回调 CheckRead+SecretDeny/doctor 原生 token+write-root+status 对账+宿主负对照；真机越界/外连/权限闭环留 3.2 |
 | G5 生命周期 | PARTIAL（2.4 三审 PASS；真机留 3.2） | 2.4 三审通过：终态 idle 复用/取消 settle/0.1 销毁顺序/幂等/TTL/孤儿/环境失效/Attempt+1 销毁/同步 fail-closed；真机多轮/TTL/孤儿无残留留 3.2 |
-| G6 布局 | PARTIAL | 2.1/2.2 单测与布局规则 PASS（项目根/worktree/需求强制 worktree/元任务不误拦/Attempt+1）；真机两布局端到端待 3.2 |
-| G7 清理 | pending | 每个真机门后核对 |
+| G6 布局 | PARTIAL（2.1/2.2 PASS；真机留 3.2） | 2.1/2.2 单测与布局规则 PASS（项目根/worktree/需求强制 worktree/元任务不误拦/Attempt+1）；真机两布局端到端待 3.2 |
+| G7 清理 | pending | 每个真机门后核对；3.2/各阶段结束后确认 srt-win 状态无残留 |
 
 ## 审计记录
 
@@ -97,3 +97,6 @@
 - 2026-12-19 2.6 提交待审计（commit `1158e40` 标题跳过 + `c4593bc` doctor 原生 token 断言）：无未跟踪残留带入 commit（既有 `.tmp-g3c-optin-run/` 仍未跟踪）；自测 `go test ./internal/sandbox/...` PASS、`cd sandboxd && go test ./...` PASS、core/cmd 定向 PASS、`go vet` 无输出；真机 doctor 10/10 healthy 输出见 `/d/pieqi/data/.mvp-probe/t3/real_doctor_out2.txt`。注意：T2 半成品（title.go/title_test.go、token_facts*.go、token_probe_cli*.go、main.go 分派）经核对保留并补完 doctor 接线与测试，已分两个 feat commit 提交。
 
 - 2026-12-19 2.6 审计 PASS（commit `1158e40` + `c4593bc`，台账 `cdd25f7`）：独立 supervisor 复核标题跳过三处入口、token facts/CLI、doctor backend.available 原生 token 断言（SID/restricted/Medium/非提升/Job）+ write-root capability/marker + holder grant 与 status 对账 + 清理后对账 + 宿主负对照、core/cmd TokenProbeExe 接线 fail-closed；独立复跑 sandbox/core 定向/cmd 定向/sandboxd 全量/vet 全绿，doctor 新单测通过+22 失败子用例；真机 opt-in doctor 10/10 healthy，输出与代码一致（`real_doctor_out2.txt`）。允许进入 Phase 2 门禁审计/Phase 3；非阻塞项见 supervision。详见 `docs/notes/sandbox-mvp-supervision.md`。
+
+- 2026-12-19 Phase 2 门禁审计 PASS（基线 `d247b62`，HEAD `ac69196`）：独立 supervisor 复跑 `go test ./internal/agent/... ./internal/sandbox/... ./internal/core/... ./internal/api/... ./internal/config/... -count=1` exit=0、`sandboxd go test ./...` exit=0、两处 `go vet` 无输出；提交范围干净无 push/服务/配置改动；`cmd/pieqi` 5 项 staging 失败确认为基线既有（staging_test.go 旧 configPath 断言 vs `resolveStagingDir(dataRoot)`，均在 `9934fcb` 前存在，本轮 main.go 仅加 token-probe 分派），不阻断。G0/G1/G2 PASS；G4/G5/G6 单测门 PASS、真机门 PARTIAL；G3 PARTIAL；G7 pending。允许进入 Phase 3。
+- Phase 2 挂账到 Phase 3：**3.2 前必须完成生产 TransportFactory 接线**（`ManagerConfig`/启动装配注入 `NewSandboxFactory`，当前生产回退 `LocalFactory`）；3.1 需补/复核 transport Close/Kill/Wait 幂等并发、阻塞读写取消、PID 校验 fake、清理顺序四路径及 `-race` 环境（本机无 gcc/CGO_ENABLED=0 无法运行，记录遗留）；3.2 真机门（G3/G4/G5/G6/G7 + 1.4 认证/doctor/两布局/SecretDeny/多轮/TTL/孤儿/5 并发/抢占/杀树/背压）；3.3 文档；3.4 遗留含 `cmd/pieqi/staging_test.go` 既有失败清理建议。
