@@ -21,7 +21,7 @@
 | 1.4 私有配置与 env 预置 | PASS | `82f5c93` + `f42c7d6` | supervisor 独立复跑 sandbox/agent/core 定向全绿、vet 无输出；新增 env 单测 3 项、core 销毁与 agent 门控测试、iOA 跳过测试 | PASS（2026-12-18，附真机缺口） | 仅 codebuddy 任务拷贝 auth/models/settings；真实 CodeBuddy 缺 auth/完整预置→initialize/session/new/prompt 留待 3.2 强制门；终态保留 auth 副本至显式删除 |
 | 2.1 写根/deny overlay/占位 | PASS | `673c491` + `a2df109` | 修复 `a2df109` + supervisor 独立复跑；CheckGrant overlay 祖先允许/等值或子路径拒绝+引用计数+释放；真实 `.git` 项目根/worktree Materialize/Cleanup（8/5 deny、占位不覆盖、共享根 ledger 不重复 grant、清理不 forget/不入 claim）；sandbox 全绿/core 定向/api 全绿 | PASS（2026-12-18 复审） | 项目根 8 项 / worktree 5 项 deny-write；共享根每仓首次持久 GrantWrite + JSON ledger，不入 LeasePlan；真机写越界/工作流/共享根顺序留 3.2 |
 | 2.2 布局规则 | PASS | `673c491` + `a2df109` | 修复 `a2df109` + supervisor 独立复跑；Attempt+1 复制 `Worktree`/重置路径；git-backed `WorktreePath!=ProjectPath` 判 worktree；project_root overlay 锚定 ProjectPath；ensureTaskWorktree 已存在目录校验指针；API worktree=true 落库、EnsureTaskReady 预检、Attempt+1 单测全绿 | PASS（2026-12-18 复审） | 两布局真机端到端留 3.2 |
-| 2.3 同仓单会话锁 | pending | — | — | — | — |
+| 2.3 同仓单会话锁 | submitted | `9b4bd91` | 新增 `internal/sandbox/repo_session_lock*`：canonical git-common-dir 跨进程文件锁+进程内注册，worktree commondir 解析、非 git 路径回退、重入/排队超时 `sandbox_repo_session_busy`（带 holder task）/取消/幂等释放；SandboxRuntime 物化前获取、终态清理与会话退出钩子释放；hostGitCommand 写子命令检查无活会话（`sandbox_repo_session_active`）；sandbox 全绿（15.650s/2.593s）、core 定向 `TestSandbox|TestEnsure|TestCreateNextAttempt|TestAttempt|TestWorktree|TestHostGit` 全绿（41.268s）、vet 无输出 | pending | 真机第二会话/宿主 git 写越界与工作流留 3.2 复验 |
 | 2.4 生命周期与取消 | pending | — | — | — | — |
 | 2.5 ACP 回调沙箱化 | pending | — | — | — | — |
 | 2.6 标题生成/doctor | pending | — | — | — | — |
@@ -54,6 +54,7 @@
 - 2026-12-18 1.4 终态 + Phase 1 门禁审计 PASS（commit `f42c7d6`）：仅 codebuddy 拷贝配置；G1/G2 PASS，G3 PARTIAL、G4 PARTIAL/PENDING，允许进入 Phase 2。
 - 2026-12-18 2.1+2.2 首审 REJECT（commit `673c491` + `d1f3e29`）：范围/红线/主路径通过，但存在 Attempt+1 丢失 Worktree 字段与 overlay 根不一致的阻塞缺陷，且 CheckGrant overlay 分支/带 `.git` 的 Materialize 集成/API worktree=true/布局校验关键测试缺失；必须修复并重新提交审计，通过前不进入 2.3。详见 supervision。
 - 2026-12-18 2.1+2.2 复审 PASS（commit `a2df109`）：上一轮 REJECT 两项必须修复（Attempt+1 丢 Worktree + overlay 根不一致；CheckGrant overlay 分支与带 `.git` 集成零单测）均已修复并有有效断言；允许进入 2.3；真机 G4/G6 缺口继续挂账 3.2。详见 supervision。
+- 2026-12-18 2.3 提交待审计（commit `9b4bd91`）：同仓单会话锁 + 宿主 git 写保护；自测 sandbox 全绿、core 定向全绿、vet 无输出。
 - 2026-12-18 2.1+2.2 修复提交 `a2df109`（Attempt+1/Worktree、布局/overlay 根一致、已有 worktree 指针校验、CheckGrant 三分支+引用计数、真实 git 集成/API/预检测试）；supervisor 复审 PASS。
 
 ## 待裁决/风险清单
