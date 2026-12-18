@@ -709,3 +709,137 @@ tag -l --create-reflog bad..name -> rc=0 无输出；tag -l --cleanup strip bad.
 六、结论与放行条件
 - 结论：**REJECT**；不得进入 2.4。三审 branch `-v/-vv/--color/... + newbranch` 阻塞项确已修复，独立复跑（sandbox 全量、context -count=20 20/20、core 定向 99/99、vet 无输出）全部通过；但复审新发现 3 个实际写分类 fail-open：`branch` 含值选项吞掉 `-l/--list` 后的创建分支绕过、`stash` 隐式 push 被 `firstGitPositional` 误判只读、`merge-tree --write-tree` 对象库写绕过。三者均违反任务 2.3「宿主 git 写操作前检查无活沙箱会话」安全边界，必须修复并补分类表断言。
 - 修复后复审要求：新 commit（仅代码/测试并写 WHY，不混入无关改动）；修复上述三处并补对应分类表写/只读用例；复跑 `go test ./internal/sandbox/... -count=1`、`go test ./internal/sandbox -run '^TestRepoSessionLockSet_ContextCancelAndNonGitFallback$' -count=20 -v`（须 20/20 PASS）、core 定向（含 `TestGitArgsMutateRepo_Classifier`）、`go vet ./internal/sandbox/... ./internal/core/...`；确认无 push/无 `config`/`cmd`/`services`/`web` 改动、`.tmp-g3c-optin-run/` 未进 commit、`.mvp-probe` 状态与 `gofmt` 干净；同步更正 `progress.md` 中 2.3 状态文案与四审记录。
+
+## 2026-12-18 任务 2.3 五审（commit ec12840）
+
+裁决：**REJECT**（四审 3 项中 `branch` 值选项与 `stash` 两项已实修并有分类表断言；但 `merge-tree` 阻塞项未真正修复：本地 git 2.56.0.windows.4 实测**普通 `git merge-tree b1 b2` 默认就是 `--write-tree` 现代写对象库模式**，且接受长选项缩写 `--write-tre/--write/--std/--stdi`，分类器均判只读；另对抗复核发现 `tag` 忽略 `--` 分隔符，`git tag -- -l <commit>` 等实际写命令被判只读。修复并更正测试断言前不得进入 2.4。）
+
+已复核证据（命令 + 原始输出摘录 + 文件:行号；本轮只读审计：未执行 git 写命令/未 push/未启停服务/未改 D:\pieqi 配置/未杀进程；探针只用非法 refname 或不存在的 commit/ref 触发错误路径，未创建对象/分支/tag；执行前后 `git status --short` 均仅 `?? .tmp-g3c-optin-run/`）
+
+一、提交范围、红线、格式与台账
+1. `git show --stat ec12840`：
+```
+ec12840 fix(sandbox): 修复宿主 git 分类剩余写绕过（branch 值选项/stash/merge-tree）
+ internal/core/host_git_write_guard.go           | 32 +++++++++++++++++++++----
+ internal/core/sandbox_repo_session_lock_test.go | 24 +++++++++++++++++++
+ 2 files changed, 51 insertions(+), 5 deletions(-)
+```
+`git show --numstat --format= ec12840`：`27 5 internal/core/host_git_write_guard.go`、`24 0 internal/core/sandbox_repo_session_lock_test.go`。文档提交 `bfc52b7`：`docs/notes/sandbox-mvp-progress.md`、`docs/notes/sandbox-mvp-supervision.md`。范围红线：
+```
+$ git diff 46f1948 ec12840 -- internal/config config.example.yaml config.yaml cmd services web | wc -c
+0
+$ git diff 4f45916 bfc52b7 -- internal/config config.example.yaml config.yaml cmd services web | wc -c
+0
+$ git show ec12840 --check --format= | wc -c
+0
+$ git show bfc52b7 --check --format= | wc -c
+0
+$ git show ec12840:internal/core/host_git_write_guard.go | tr -d '\r' | gofmt -d | wc -c
+0
+$ git show ec12840:internal/core/sandbox_repo_session_lock_test.go | tr -d '\r' | gofmt -d | wc -c
+0
+```
+2. 红线：`HEAD=bfc52b7`、分支 `sandbox-mvp/mvp`；`git status --short` 前后均仅 `?? .tmp-g3c-optin-run/`；`git rev-parse --abbrev-ref --symbolic-full-name @{u}` → `fatal: no upstream configured for branch 'sandbox-mvp/mvp'` rc=128；`ls /d/pieqi/data/.mvp-probe` → `No such file or directory`，`git cat-file -t .mvp-probe` rc=128（`fatal: Not a valid object name .mvp-probe`）；`git cat-file -t .tmp-g3c-optin-run` rc=128（未入库）；`git ls-remote 2>/dev/null | wc -c`=656（远端可达，列出 main 等 10 行），`git ls-remote 2>/dev/null | grep -cE 'ec12840|bfc52b7|sandbox-mvp'`=0（无 push）。
+3. 台账：`docs/notes/sandbox-mvp-progress.md:24` 2.3 提交列含 `9b4bd91 + f122b33 + 681b9be + 46f1948 + ec12840`，状态 `submitted（四修后待复审）`、裁决列 `首审/复审/三审/四审 REJECT（四审 3 项已修，待五审）`；`:63` 记录 `ec12840` 修复四审 3 项并补用例；与 `bfc52b7` 在 `ec12840` 之后且记录本次提交待审一致。非阻塞：`docs/notes/sandbox-mvp-progress.md:7` 当前进度仍写「准备进入 2.3」，文案陈旧。
+
+二、四审 3 个阻塞项复核
+
+1. `branch` 含值选项 —— **已修复**。`internal/core/host_git_write_guard.go:67-76` 对 `--contains/--no-contains/--merged/--no-merged/--points-at/--sort/--format` 值选项一律消费下一 token，且缺值或下一 token 以 `-` 开头直接 `return false`（判写 fail-closed），被吞作值的 `-l/--list` 不能再置 `listMode`；仅显式 `-l/--list`（`:57-60`）置 `listMode=true`，位置参数只在该模式放行（`:83-90`）。分类表断言 `internal/core/sandbox_repo_session_lock_test.go:112-117`（`--contains -l`、`--merged -l`、`--sort --list`、`--format --list`、`--sort -l`、`--format -l`）判写，`:24-33` 保留 `branch`、`-l`、`-l feat*`、`-a`、`-r`、`-v`、`--contains main`、`--merged main`、`--sort=-committerdate` 判只读；`TestGitArgsMutateRepo_Classifier` PASS。非阻塞兼容副作用（实测）：
+```
+$ git branch --sort -committerdate ; echo rc=$?
+* sandbox-mvp/mvp
+  ...（分支列表省略）
+rc=0
+```
+即合法只读列表形式因值以 `-` 开头现按四审要求 fail-closed 判写；core 生产代码无 `branch --sort` 调用（`grep -rn '"branch"' internal/core --include='*.go'` 仅 `branch <name> <base>` 与 `branch -D`）。
+
+2. `stash` —— **已修复**。`internal/core/host_git_write_guard.go:173-179`：空参数（裸 `git stash` 隐式 push）判写；仅 `rest[0]` 严格等于 `list`/`show` 放行；`-u`、`-m list`、`--message show` 等首 token 非 `list/show` 判写。分类表 `internal/core/sandbox_repo_session_lock_test.go:46-51`（`stash list`、`stash show`、`stash list -n 5` 只读）与 `:119-122`（裸 `stash`、`-u`、`-m list`、`--message show` 判写）覆盖，`TestGitArgsMutateRepo_Classifier` PASS。
+
+3. `merge-tree` —— **未修复（阻塞 1）**。`internal/core/host_git_write_guard.go:180-186` 仅在 token 精确为 `--write-tree` / 前缀 `--write-tree=` / 精确 `--stdin` 时返回 true（写），其余返回 false（只读）。
+- 本地 git 2.56.0.windows.4 只读探针（非法 refname 避免真实写对象）：
+```
+$ git merge-tree no-such-ref-a no-such-ref-b
+merge-tree: no-such-ref-a - not something we can merge
+rc=1
+$ git merge-tree --write-tree no-such-ref-a no-such-ref-b
+merge-tree: no-such-ref-a - not something we can merge
+rc=1
+$ git merge-tree --trivial-merge no-such-ref-a no-such-ref-b
+usage: git merge-tree [--write-tree] [<options>] <branch1> <branch2>
+   or: git merge-tree [--trivial-merge] <base-tree> <branch1> <branch2>
+rc=129
+```
+普通 2-arg 形式与显式 `--write-tree` 走完全相同的现代模式错误路径，而 `--trivial-merge` 要求 3 个 tree-ish（2-arg 报 usage）。本地安装文档 `D:/program_dev/others/Git/ucrt64/share/doc/git-doc/git-merge-tree.html` 原文：`git merge-tree [--write-tree] [<options>] <branch1> <branch2>`；`This command has a modern --write-tree mode and a deprecated --trivial-merge mode. With the exception of the DEPRECATED DESCRIPTION section at the end, the rest of this documentation describes the modern --write-tree mode.` 即**不带 `--trivial-merge` 的普通 `git merge-tree b1 b2` 就是会写 tree/冲突对象的现代 `--write-tree` 模式**。分类器对 `{"merge-tree","main","feature"}` 返回 false（只读），`internal/core/sandbox_repo_session_lock_test.go:52` 还把该实际写形态列为只读用例，测试期望本身错误。
+- 长选项缩写绕过（git parse-options 接受无歧义前缀；对照 `--bogus-opt` 报 unknown option）：
+```
+OPT=--bogus-opt -> error: unknown option `bogus-opt' rc=129
+OPT=--write-tre -> merge-tree: no-such-ref-a - not something we can merge rc=1
+OPT=--write-t   -> merge-tree: no-such-ref-a - not something we can merge rc=1
+OPT=--write     -> merge-tree: no-such-ref-a - not something we can merge rc=1
+OPT=--std       -> rc=0
+OPT=--stdi      -> rc=0
+```
+`--write-tre`/`--write-t`/`--write` 等价 `--write-tree`，`--std`/`--stdi` 等价 `--stdin`；分类器精确匹配均漏判为只读，直接绕过宿主 git 写闸（`internal/core/host_git.go:82-86`）。
+- 修复要求：`merge-tree` 默认 fail-closed 判写（普通/缩写/`--write-tree`/`--stdin` 全部写）；如要保留只读，仅可显式放行 `--trivial-merge` 且 3 个非选项 tree-ish 的精确只读形态（或整体判写，最保守）。更正 `sandbox_repo_session_lock_test.go:52` 的只读断言，补 `{"merge-tree","main","feature"}`、`{"merge-tree","--write-tre","main","feature"}`、`{"merge-tree","--write","main","feature"}`、`{"merge-tree","--std","HEAD"}` 判写用例及（若保留）`--trivial-merge` 只读用例。
+
+三、额外对抗复核
+
+1. **阻塞 2：`tag` 忽略 `--` 分隔符，实际写命令被判只读**。`internal/core/host_git_write_guard.go:164-170` 无状态扫描整个 `rest`，任意位置出现 `-l`/`--list` 即 `return false`（只读），不考虑 `--` 之后皆为位置参数。探针：
+```
+$ git check-ref-format refs/tags/-l ; echo rc=$?
+rc=0
+$ git check-ref-format refs/tags/--list ; echo rc=$?
+rc=0
+$ git tag -- -l no-such-commit-zzz
+fatal: Failed to resolve 'no-such-commit-zzz' as a valid ref.
+rc=128
+$ git tag -- --list no-such-commit-zzz
+fatal: Failed to resolve 'no-such-commit-zzz' as a valid ref.
+rc=128
+$ git tag -l no-such-commit-zzz ; echo rc=$?
+rc=0
+```
+对照：列表模式 `tag -l <pattern>` rc=0 空输出；`tag -- -l <commit>` 把 `-l` 当合法 tag 名（`check-ref-format refs/tags/-l` rc=0）进入创建分支并解析第二位置参数为 commitish（失败仅因不存在的 commit），若给有效 commit 即创建 tag `-l`；`git tag -d -- -l`/`tag -- --list <commit>` 同理为写。分类器见到 `-l`/`--list` 即判只读并跳过写闸。修复要求：仅解析 `--` 之前的选项；`--` 之后 token 一律视为位置参数，非显式 list 模式（且无写选项）存在位置参数即判写；补 `{"tag","--","-l","HEAD"}`、`{"tag","--","--list","HEAD"}`、`{"tag","-d","--","-l"}` 判写用例并保留 `{"tag","-l","v*"}` 只读断言。
+
+2. `--output[=]` / `cat-file --filters` 收紧复核：`internal/core/host_git_write_guard.go:195-201` 对白名单只读子命令的 `--output`/`--output=` 与 `cat-file` 的 `--filters`/`--filters=` 返回 true（判写）；分类表 `internal/core/sandbox_repo_session_lock_test.go:126-129` 覆盖 `show --output=`、`diff --output`、`log --output=`、`cat-file --filters`，PASS。core 生产 git 调用全量核对（`grep -rn 'runGit(' internal/core`、`grep -rn 'gitOut(' internal/core`）：仅 `rev-parse/status/diff --name-only/worktree list/merge-base/rev-list/show-ref/symbolic-ref --quiet --short/cat-file -e|-p/check-ignore/ls-files/remote/merge/worktree add|remove|prune|move/branch <name> <base>|branch -D`，无 `--output`、无 `cat-file --filters`，不误伤 core 只读调用。另实测 `git diff --out=...` 直接报 `error: invalid option: --out=...` rc=129。
+3. 其余指定子命令：`worktree list` 只读、其余 worktree 子命令写；`remote` 仅 `get-url/show` 读；`symbolic-ref` 只读形态严格；`config` 精确只读/缩写 fail-closed；分类表用例 PASS。core 不调用 `stash`/`merge-tree`/`tag`（`grep -rnE '"stash"|"merge-tree"|"tag"' internal --include='*.go' | grep -v _test.go` 仅 `host_git_write_guard.go` 分类代码与 `internal/agent/git_kind.go`）。
+
+四、独立复跑（未设 GOTMPDIR，cwd `/d/code/go/pieqi-v5`）
+```
+GOTMPDIR_ENV=[]
+$ go test ./internal/sandbox/... -count=1
+ok  	pieqi/internal/sandbox	16.678s
+ok  	pieqi/internal/sandbox/pipe	2.662s
+SANDBOX_EXIT=0
+$ go test ./internal/sandbox -run '^TestRepoSessionLockSet_ContextCancelAndNonGitFallback$' -count=20 -v
+--- PASS: TestRepoSessionLockSet_ContextCancelAndNonGitFallback (0.08s)  # PASS=20 FAIL=0
+PASS
+ok  	pieqi/internal/sandbox	2.068s
+CTX20_EXIT=0
+$ go test ./internal/core -run "TestGitArgsMutateRepo_Classifier|TestSandboxRepoSessionLock_|TestHostGitGuard_AllowsOnlyHolderTaskContext|TestSandbox|TestEnsure|TestCreateNextAttempt|TestAttempt|TestWorktree|TestHostGit" -count=1 -v
+--- PASS: TestGitArgsMutateRepo_Classifier (0.00s)
+--- PASS: TestSandboxRepoSessionLock_MaterializeBusyHostGitAndRelease (1.87s)
+--- PASS: TestSandboxRepoSessionLock_NewWorktreeSecondSessionBusyAndOwnerProvisioning (1.26s)
+--- PASS: TestSandboxRepoSessionLock_FailureReleaseAndCloseRelease (0.36s)
+--- PASS: TestSandboxRepoSessionLock_ReleaseTaskDirectional (0.17s)
+--- PASS: TestSandboxRepoSessionLock_CloseOrderReleasesBeforeWorktreeCleanup (1.43s)
+--- PASS: TestHostGitGuard_AllowsOnlyHolderTaskContext (0.77s)
+--- PASS: TestSandboxRepoSessionLock_CoreContextErrorsNotBusy (0.30s)
+PASS_CNT=99 FAIL_CNT=0
+ok  	pieqi/internal/core	44.593s
+CORE_EXIT=0
+$ go vet ./internal/sandbox/... ./internal/core/...
+VET_EXIT=0  # 输出 0 字节
+```
+复跑全绿，但 `TestGitArgsMutateRepo_Classifier` 通过只说明实现与当前（含错误的 merge-tree 只读期望）一致，不抵消上述实际写 fail-open。
+
+五、非阻塞风险/挂账（沿袭）
+- 真机第二会话锁、宿主 git 工作流与清理端到端仍挂账 3.2（按协调者要求注明非阻塞）。
+- `onAgentSessionClosed` 仅终态释放锁留 2.4；`ReleaseTaskRepoSessionLock` 按 taskID 全 attempt 释放建议按 attempt 精确；`withHostGitAllowedTask` 放行窗口宜收敛到 provisioning 内部；`Acquire` 仅在等待分支校验 ctx deadline 依赖标准 `ctx.Err()`。
+- `branch --sort -committerdate` 等以 `-` 开头值的合法只读列表形式会按 fail-closed 判写（保守，无 core 调用，已实测 rc=0）。
+- `diff/log/show --output=<file>` 写宿主文件与 `cat-file --filters` 触发外部 filter 已按写判；`stash list/show` 未做紧化但无 push 能力。
+- `progress.md:7` 进度摘要仍写「准备进入 2.3」（文案陈旧，非阻塞）。
+
+六、结论与放行条件
+- 结论：**REJECT**；不得进入 2.4。四审 `branch`/`stash` 两项确已修复、独立复跑（sandbox 全量、context 20/20、core 定向 99/99、vet 无输出）全部通过；但 `merge-tree` 阻塞项未真实修复（普通 2-arg 默认写对象库 + 长选项缩写漏判，且测试把普通形态断言为只读），并新确认 `tag -- -l/--list` 实际写 fail-open。
+- 修复后复审要求：新 commit（仅代码/测试并写 WHY，不混入无关改动）；修复 `merge-tree` 默认/缩写判写与 `tag --` 判写并更正/补分类表用例；复跑 `go test ./internal/sandbox/... -count=1`、`go test ./internal/sandbox -run '^TestRepoSessionLockSet_ContextCancelAndNonGitFallback$' -count=20 -v`（须 20/20 PASS）、core 定向（含 `TestGitArgsMutateRepo_Classifier`）、`go vet ./internal/sandbox/... ./internal/core/...`；确认无 push/无 `config`/`cmd`/`services`/`web` 改动、`.tmp-g3c-optin-run/` 未进 commit、`.mvp-probe` 状态与 blob gofmt/`git show --check` 干净；同步更新进度台账（含当前进度摘要文案）。

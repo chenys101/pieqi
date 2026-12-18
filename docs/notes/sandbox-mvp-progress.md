@@ -4,7 +4,7 @@
 - 工作分支：`sandbox-mvp/mvp`（自 `sandbox-mvp/cleanup-order-fix` 切出，保留 `9934fcb`）
 - 基线：`9934fcb fix(sandbox): 终态清理前先同步关闭 ACP 会话并保证清理幂等`
 - 监督机制：每任务提交后由独立 `supervisor` subagent（新上下文、只读审计，不写业务代码、不运行 git 写操作）复核证据并给出 PASS/REJECT/BLOCKED；协调者将裁决原文落盘到 `docs/notes/sandbox-mvp-supervision.md` 并更新本台账。
-- 当前进度：Phase 1（1.1–1.4）已完成并审计通过；Phase 2 进行中（2.1+2.2 已复审 PASS；准备进入 2.3）
+- 当前进度：Phase 1（1.1–1.4）已完成并审计通过；Phase 2 进行中（2.1+2.2 已复审 PASS；2.3 多轮复审修复中；2.4–2.6 未开始）
 - 最近更新：2026-12-18
 
 ## 任务表
@@ -21,7 +21,7 @@
 | 1.4 私有配置与 env 预置 | PASS | `82f5c93` + `f42c7d6` | supervisor 独立复跑 sandbox/agent/core 定向全绿、vet 无输出；新增 env 单测 3 项、core 销毁与 agent 门控测试、iOA 跳过测试 | PASS（2026-12-18，附真机缺口） | 仅 codebuddy 任务拷贝 auth/models/settings；真实 CodeBuddy 缺 auth/完整预置→initialize/session/new/prompt 留待 3.2 强制门；终态保留 auth 副本至显式删除 |
 | 2.1 写根/deny overlay/占位 | PASS | `673c491` + `a2df109` | 修复 `a2df109` + supervisor 独立复跑；CheckGrant overlay 祖先允许/等值或子路径拒绝+引用计数+释放；真实 `.git` 项目根/worktree Materialize/Cleanup（8/5 deny、占位不覆盖、共享根 ledger 不重复 grant、清理不 forget/不入 claim）；sandbox 全绿/core 定向/api 全绿 | PASS（2026-12-18 复审） | 项目根 8 项 / worktree 5 项 deny-write；共享根每仓首次持久 GrantWrite + JSON ledger，不入 LeasePlan；真机写越界/工作流/共享根顺序留 3.2 |
 | 2.2 布局规则 | PASS | `673c491` + `a2df109` | 修复 `a2df109` + supervisor 独立复跑；Attempt+1 复制 `Worktree`/重置路径；git-backed `WorktreePath!=ProjectPath` 判 worktree；project_root overlay 锚定 ProjectPath；ensureTaskWorktree 已存在目录校验指针；API worktree=true 落库、EnsureTaskReady 预检、Attempt+1 单测全绿 | PASS（2026-12-18 复审） | 两布局真机端到端留 3.2 |
-| 2.3 同仓单会话锁 | submitted（四修后待复审） | `9b4bd91` + `f122b33` + `681b9be` + `46f1948` + `ec12840` | 修复：EnsureTaskReady 提前以 ProjectPath 拿锁并失败释放；自有 provisioning ctx 仅 holder task 放行；新建 worktree 第二会话排队 busy；宿主 git 分类 fail-closed（config 精确只读/拒绝 edit 与缩写、symbolic-ref 严格白名单、branch 写选项）；ctx deadline 返回 DeadlineExceeded、core 使用 canceled/timeout 独立码不再 busy；跨进程/终态顺序/失败与 Close/定向释放/分类表/core ctx 测试；`go test ./internal/sandbox/...` 全绿（16.450s/2.750s）、context 用例 -count=20 通过、core 定向 45.929s、vet 无输出 | 首审/复审/三审/四审 REJECT（四审 3 项已修，待五审） | 真机第二会话/宿主 git 工作流留 3.2 复验 |
+| 2.3 同仓单会话锁 | submitted（五修后待复审） | `9b4bd91` + `f122b33` + `681b9be` + `46f1948` + `ec12840` | 修复：EnsureTaskReady 提前以 ProjectPath 拿锁并失败释放；自有 provisioning ctx 仅 holder task 放行；新建 worktree 第二会话排队 busy；宿主 git 分类 fail-closed（config 精确只读/拒绝 edit 与缩写、symbolic-ref 严格白名单、branch 写选项）；ctx deadline 返回 DeadlineExceeded、core 使用 canceled/timeout 独立码不再 busy；跨进程/终态顺序/失败与 Close/定向释放/分类表/core ctx 测试；`go test ./internal/sandbox/...` 全绿（16.450s/2.750s）、context 用例 -count=20 通过、core 定向 45.929s、vet 无输出 | 首审/复审/三审/四审/五审 REJECT（五审 2 项已修，待六审） | 真机第二会话/宿主 git 工作流留 3.2 复验 |
 | 2.4 生命周期与取消 | pending | — | — | — | — |
 | 2.5 ACP 回调沙箱化 | pending | — | — | — | — |
 | 2.6 标题生成/doctor | pending | — | — | — | — |
