@@ -461,6 +461,7 @@ type Task struct {
 	ProjectID       string       `json:"project_id"`
 	ProjectPath     string       `json:"project_path"`             // repo root，REQ-01 分组依据
 	WorktreePath    string       `json:"worktree_path"`            // worktree 建好后填
+	Worktree        bool         `json:"worktree,omitempty"`       // 单任务可选强制 worktree 布局
 	ClaudeSessionID string       `json:"claude_session_id"`        // uuid.New()，--resume 目标
 	ACPSessionID    string       `json:"acp_session_id,omitempty"` // ACP 路径：真实协议 sessionId（session/load/resume 目标）。PrintAgent 回退路径仍用 ClaudeSessionID。
 	Status          TaskStatus   `json:"status"`

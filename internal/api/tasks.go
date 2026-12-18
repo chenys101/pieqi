@@ -39,6 +39,8 @@ type createTaskReq struct {
 	// Mode 可选的 ACP 运行模式（见 GET /api/agents 的 modes；空 = agent 协商默认）。
 	// 取值是 SessionModeId，必须原样回传；Open 时经 SessionConfig.Mode → session/set_mode。
 	Mode string `json:"mode"`
+	// Worktree 单任务可选强制 worktree 布局（默认项目根布局）；需求交付任务恒强制 worktree。
+	Worktree bool `json:"worktree,omitempty"`
 	// SandboxMode / SandboxEnabled / Sandbox：M1-7 沙箱任务标记（默认关闭，不影响现有任务）。
 	// 接受 sandbox_mode="sandbox"/"on" 或 sandbox_enabled/sandbox=true；显式值覆盖配置默认。
 	SandboxMode    string `json:"sandbox_mode,omitempty"`
@@ -133,7 +135,10 @@ func (s *Server) createTask(c *gin.Context) {
 	}
 	projectID := deriveProjectID(abs)
 	projectPath := abs
-	worktreePath := abs // 直接用原路径，run 里跳过 worktree 创建
+	worktreePath := abs // 默认项目根布局；worktree=true 时留空由 runner 创建 worktree
+	if req.Worktree {
+		worktreePath = ""
+	}
 
 	// 预置首条 user 事件（seq=1）：POST 返回即带该事件，前端立刻渲染用户气泡，
 	// 且已持久化，WS 推送不会丢。续问事件由 Resume 以 EventUser 追加，风格一致。
@@ -152,6 +157,7 @@ func (s *Server) createTask(c *gin.Context) {
 		ProjectID:     projectID,
 		ProjectPath:   projectPath,
 		WorktreePath:  worktreePath,
+		Worktree:      req.Worktree,
 		Prompt:        req.Prompt,
 		SandboxMode:   sandboxModeForCreate(sandboxOn),
 		Events: []model.TaskEvent{{

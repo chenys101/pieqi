@@ -21,6 +21,10 @@ import (
 //     只有所有持有者都释放才撤销 deny；
 //   - 宿主协调 ACL 变更（任务侧没有改 ACL 接口）；apply/revoke 失败均 fail-closed。
 
+// overlayDenyReason marks layout deny-overlay targets (task 2.1) that may sit
+// inside an allowed write root.
+const overlayDenyReason = "sandbox_overlay_deny"
+
 const (
 	// SecretDenyPrincipal 后端 ACL 主体标识（真实后端忽略该值，按 SandboxSID 落 ACE；
 	// fake 用它证明同一 SID 的 deny 条目只物化一份、由宿主侧 holders 引用计数）。
@@ -779,6 +783,27 @@ func (m *SecretDenyManager) CheckGrant(g LeaseGrant) error {
 			continue
 		}
 		if wantWrite && len(t.writeHolders) == 0 {
+			continue
+		}
+		if t.reason == overlayDenyReason {
+			// Layout deny overlay targets live inside an allowed write root
+			// (e.g. .git/config inside the task worktree). A grant that is an
+			// ancestor of the overlay path is allowed; a grant equal to or
+			// inside the denied path is still rejected.
+			grantPath := res.CanonicalPath
+			if grantPath == "" {
+				grantPath = res.AbsolutePath
+			}
+			denyPath := t.canonicalPath
+			if denyPath == "" {
+				denyPath = t.path
+			}
+			if grantPath != "" && denyPath != "" {
+				if pathWithin(grantPath, denyPath) {
+					return newReasonError(ReasonSecretDenied, g.Resource.Value,
+						fmt.Sprintf("grant %q intersects deny-write overlay target %q", g.LeaseID, t.path), nil)
+				}
+			}
 			continue
 		}
 		if resolvedIntersectsDenyTarget(res, t) {

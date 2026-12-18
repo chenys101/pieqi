@@ -377,6 +377,17 @@ func (tr *TaskRunner) ensureTaskWorktree(ctx context.Context, task *model.Task, 
 	if task == nil {
 		return nil, fmt.Errorf("nil task")
 	}
+	forceWorktree := sandboxRequiresWorktree(task)
+	if forceWorktree {
+		if !tr.useWorktrees {
+			return nil, &sandbox.LayoutError{Code: sandbox.LayoutCodeWorktreeRequired,
+				Detail: "sandbox task requires worktree but use_worktrees=false"}
+		}
+		if task.WorktreePath != "" && sameLayoutPath(task.WorktreePath, task.ProjectPath) {
+			return nil, &sandbox.LayoutError{Code: sandbox.LayoutCodeWorktreeRequired,
+				Detail: "sandbox task WorktreePath equals project root"}
+		}
+	}
 	if task.WorktreePath != "" {
 		if worktreeDirPresent(task.WorktreePath) {
 			return task, nil
@@ -426,9 +437,19 @@ func (tr *TaskRunner) ensureTaskWorktree(ctx context.Context, task *model.Task, 
 	if updated == nil {
 		// 路径未变（重建到同一目录）仍返回当前 task。
 		if t, ok := tr.store.Get(task.ID); ok && t != nil {
-			return t, nil
+			updated = t
+		} else {
+			updated = task
 		}
-		return task, nil
+	}
+	if forceWorktree {
+		if sameLayoutPath(updated.WorktreePath, updated.ProjectPath) {
+			return nil, &sandbox.LayoutError{Code: sandbox.LayoutCodeWorktreeRequired,
+				Detail: "sandbox task worktree resolved to project root"}
+		}
+		if err := sandbox.ValidateWorktreeGitDirPointer(updated.WorktreePath, updated.ProjectPath); err != nil {
+			return nil, err
+		}
 	}
 	return updated, nil
 }

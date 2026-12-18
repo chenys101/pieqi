@@ -1,0 +1,86 @@
+package core
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"pieqi/internal/model"
+	"pieqi/internal/sandbox"
+)
+
+func makeWorktreePointer(t *testing.T, repo, id string) string {
+	t.Helper()
+	gitDir := filepath.Join(repo, ".git", "worktrees", id)
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "commondir"), []byte("../..\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wt := filepath.Join(repo, "wt-"+id)
+	if err := os.MkdirAll(wt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: "+gitDir+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return wt
+}
+
+func TestSandboxTaskLayout_ProjectRootAndWorktree(t *testing.T) {
+	repo := t.TempDir()
+	wt := makeWorktreePointer(t, repo, "t1")
+
+	// 单任务默认项目根布局。
+	plain := &model.Task{ID: "single-default", ProjectPath: repo, WorktreePath: repo, SandboxMode: model.SandboxModeSandbox}
+	layout, err := sandboxTaskLayout(plain, false)
+	if err != nil || layout != sandbox.LayoutProjectRoot {
+		t.Fatalf("plain layout=%q err=%v want project_root", layout, err)
+	}
+	// 单任务 worktree=true 强制 worktree 且需有效 gitdir 指针。
+	wtTask := &model.Task{ID: "single-wt", ProjectPath: repo, WorktreePath: wt, Worktree: true, SandboxMode: model.SandboxModeSandbox}
+	layout, err = sandboxTaskLayout(wtTask, false)
+	if err != nil || layout != sandbox.LayoutWorktree {
+		t.Fatalf("wt task layout=%q err=%v want worktree", layout, err)
+	}
+	badWT := &model.Task{ID: "single-wt-bad", ProjectPath: repo, WorktreePath: filepath.Join(repo, "missing"), Worktree: true, SandboxMode: model.SandboxModeSandbox}
+	if _, err := sandboxTaskLayout(badWT, false); sandbox.LayoutErrorCode(err) != sandbox.LayoutCodeWorktreeRequired {
+		t.Fatalf("bad worktree err=%v want sandbox_worktree_required", err)
+	}
+}
+
+func TestSandboxTaskLayout_RequirementWorktreeRequiredAndMetaAllowed(t *testing.T) {
+	repo := t.TempDir()
+	wt := makeWorktreePointer(t, repo, "req1")
+	// 需求交付任务无 worktree（WorktreePath==ProjectPath）→ 拒。
+	reqNoWT := &model.Task{ID: "req-no-wt", RequirementID: "r1", ProjectPath: repo, WorktreePath: repo, SandboxMode: model.SandboxModeSandbox}
+	if _, err := sandboxTaskLayout(reqNoWT, true); sandbox.LayoutErrorCode(err) != sandbox.LayoutCodeWorktreeRequired {
+		t.Fatalf("req no-wt err=%v want sandbox_worktree_required", err)
+	}
+	// 预检阶段空 WorktreePath 允许通过（等待 ensureTaskWorktree 创建）。
+	reqPre := &model.Task{ID: "req-pre", RequirementID: "r1", ProjectPath: repo, SandboxMode: model.SandboxModeSandbox}
+	if layout, err := sandboxTaskLayout(reqPre, true); err != nil || layout != sandbox.LayoutWorktree {
+		t.Fatalf("req pre layout=%q err=%v", layout, err)
+	}
+	if _, err := sandboxTaskLayout(reqPre, false); sandbox.LayoutErrorCode(err) != sandbox.LayoutCodeWorktreeRequired {
+		t.Fatalf("req pre materialize err=%v want sandbox_worktree_required", err)
+	}
+	// 有效 worktree 通过。
+	reqWT := &model.Task{ID: "req-wt", RequirementID: "r1", ProjectPath: repo, WorktreePath: wt, SandboxMode: model.SandboxModeSandbox}
+	if layout, err := sandboxTaskLayout(reqWT, false); err != nil || layout != sandbox.LayoutWorktree {
+		t.Fatalf("req wt layout=%q err=%v", layout, err)
+	}
+	// 元任务不误拦（[plan] 允许项目根布局）。
+	meta := &model.Task{ID: "req-plan", RequirementID: "r1", Title: planSessionTitlePrefix + " demo", ProjectPath: repo, WorktreePath: repo, SandboxMode: model.SandboxModeSandbox}
+	if layout, err := sandboxTaskLayout(meta, false); err != nil || layout != sandbox.LayoutProjectRoot {
+		t.Fatalf("meta layout=%q err=%v want project_root", layout, err)
+	}
+	// ensureTaskWorktree：use_worktrees=false 时需求交付沙箱任务必须拒绝。
+	tr, _, _, _ := newTestTaskRunner(t)
+	tr.SetUseWorktrees(false)
+	if _, err := tr.ensureTaskWorktree(context.Background(), reqPre, &model.Project{ID: "p", RepoPath: repo}); sandbox.LayoutErrorCode(err) != sandbox.LayoutCodeWorktreeRequired {
+		t.Fatalf("ensureTaskWorktree use_worktrees=false err=%v want sandbox_worktree_required", err)
+	}
+}

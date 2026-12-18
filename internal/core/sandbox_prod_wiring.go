@@ -694,6 +694,9 @@ func (rt *SandboxRuntime) leasePlanPolicy(specs []sandbox.DenySpec) sandbox.Leas
 	fetched := append([]sandbox.DenySpec(nil), specs...)
 	return sandbox.LeasePlanPolicy{
 		WriteRoots: rt.leaseWriteRoots,
+		Layout: func(task *model.Task) (sandbox.LayoutKind, error) {
+			return sandboxTaskLayout(task, false)
+		},
 		SecretDenies: func(*model.Task) ([]sandbox.DenySpec, error) {
 			return append([]sandbox.DenySpec(nil), fetched...), nil
 		},
@@ -750,6 +753,34 @@ func (rt *SandboxRuntime) MaterializeTaskLease(ctx context.Context, task *model.
 	if err != nil {
 		return &SandboxWiringError{Code: SandboxWiringCodeSecretPolicyFailed, Detail: "resolve sandbox secret deny policy failed", Err: redactSandboxPolicyError(err)}
 	}
+	layout, err := sandboxTaskLayout(task, false)
+	if err != nil {
+		code := sandbox.LayoutCodeWorktreeRequired
+		if le, ok := err.(*sandbox.LayoutError); ok && le.Code != "" {
+			code = le.Code
+		}
+		return &SandboxWiringError{Code: code, Detail: "sandbox task layout invalid", Err: err}
+	}
+	overlay, err := sandbox.OverlayForTask(task, layout)
+	if err != nil {
+		return &SandboxWiringError{Code: sandbox.LayoutCodeWorktreeRequired, Detail: "resolve sandbox write overlay failed", Err: err}
+	}
+	applyOverlay := layout == sandbox.LayoutWorktree
+	if !applyOverlay {
+		root := task.ProjectPath
+		if strings.TrimSpace(root) == "" {
+			root = task.WorktreePath
+		}
+		if st, serr := os.Stat(filepath.Join(root, ".git")); serr == nil && st.IsDir() {
+			applyOverlay = true
+		}
+	}
+	if applyOverlay {
+		if err := overlay.EnsurePlaceholders(); err != nil {
+			return &SandboxWiringError{Code: SandboxWiringCodeLeasePlanFailed, Detail: "ensure sandbox deny overlay placeholders failed", Err: err}
+		}
+		specs = append(specs, overlay.DenySpecs()...)
+	}
 	attempt := task.EffectiveAttempt()
 	secretsMap := map[string][]sandbox.DenySpec{}
 	if len(specs) > 0 {
@@ -758,6 +789,9 @@ func (rt *SandboxRuntime) MaterializeTaskLease(ctx context.Context, task *model.
 	if existing, perr := rt.PlanForTask(task); perr == nil {
 		if _, aerr := apply.ApplyPlanWithSecrets(existing, secretsMap); aerr != nil {
 			return &SandboxWiringError{Code: SandboxWiringCodeLeaseMaterialize, Detail: "materialize existing sandbox lease plan failed", Err: redactSandboxPolicyError(aerr)}
+		}
+		if err := rt.ensureSharedRoots(task); err != nil {
+			return &SandboxWiringError{Code: SandboxWiringCodeLeaseMaterialize, Detail: "ensure sandbox shared roots failed", Err: err}
 		}
 		return nil
 	} else if SandboxWiringErrorCode(perr) != SandboxWiringCodeLeaseMissing {
@@ -770,7 +804,37 @@ func (rt *SandboxRuntime) MaterializeTaskLease(ctx context.Context, task *model.
 	if _, merr := apply.MaterializePlanWithSecrets(plan, secretsMap); merr != nil {
 		return &SandboxWiringError{Code: SandboxWiringCodeLeaseMaterialize, Detail: "materialize sandbox lease plan failed", Err: redactSandboxPolicyError(merr)}
 	}
+	if err := rt.ensureSharedRoots(task); err != nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeLeaseMaterialize, Detail: "ensure sandbox shared roots failed", Err: err}
+	}
 	return nil
+}
+
+// ensureSharedRoots persistently grants repo shared git roots once per repo
+// (ledger under dataRoot). Shared roots are not part of task LeasePlan, not
+// claimed by AttemptRegistry, and never forgotten by task cleanup.
+func (rt *SandboxRuntime) ensureSharedRoots(task *model.Task) error {
+	if rt == nil || task == nil || rt.apply == nil || rt.apply.Backend == nil {
+		return nil
+	}
+	repo := strings.TrimSpace(task.ProjectPath)
+	if repo == "" {
+		return nil
+	}
+	if st, err := os.Stat(filepath.Join(repo, ".git")); err != nil || !st.IsDir() {
+		return nil
+	}
+	ledger, err := sandbox.OpenSharedRootLedger(filepath.Join(rt.dataRoot, "sandbox", "shared_roots.json"))
+	if err != nil {
+		return err
+	}
+	absRepo, err := filepath.Abs(repo)
+	if err != nil {
+		return err
+	}
+	principal := "shared-root:" + strings.ToLower(filepath.Clean(absRepo))
+	_, err = ledger.EnsureSharedRoots(context.Background(), rt.apply.Backend, absRepo, principal)
+	return err
 }
 
 // EnsureTaskReady 任务运行前重验 doctor（EnsureFreshForStartup）、激活 Attempt 身份并确保
@@ -818,6 +882,13 @@ func (rt *SandboxRuntime) EnsureTaskReady(ctx context.Context, task *model.Task)
 	}
 	if policy == nil {
 		return &SandboxWiringError{Code: SandboxWiringCodeSecretPolicyMissing, Detail: "sandbox explicit secret deny policy is not configured"}
+	}
+	if _, err := sandboxTaskLayout(task, true); err != nil {
+		code := sandbox.LayoutCodeWorktreeRequired
+		if le, ok := err.(*sandbox.LayoutError); ok && le.Code != "" {
+			code = le.Code
+		}
+		return &SandboxWiringError{Code: code, Detail: "sandbox task layout precheck failed", Err: err}
 	}
 	if strings.TrimSpace(task.WorktreePath) != "" {
 		if err := rt.MaterializeTaskLease(ctx, task); err != nil {

@@ -83,6 +83,8 @@ type LeasePlanPolicy struct {
 	SecretDenies func(task *model.Task) ([]DenySpec, error)
 	// ResolveOptions 秘密 deny 路径解析上下文（可选）。
 	ResolveOptions ResolveOptions
+	// Layout 可选：返回任务布局（project_root / worktree）；nil 时按任务字段推断。
+	Layout func(task *model.Task) (LayoutKind, error)
 	// TTL / MaxUses 写入每条租约；TTL 需为整秒（M5-1 wire ttl_seconds）；0 = 无期限/不限次。
 	TTL           time.Duration
 	MaxUses       int
@@ -177,6 +179,36 @@ func PlanLeaseForTask(task *model.Task, policy LeasePlanPolicy) (LeasePlan, []De
 		return LeasePlan{}, nil, &LeasePlanError{Code: LeasePlanCodeSecretPolicyFailed, Detail: "resolve explicit secret deny policy failed", Err: err}
 	}
 	specs = append([]DenySpec(nil), specs...)
+	layout := LayoutProjectRoot
+	if policy.Layout != nil {
+		layout, err = policy.Layout(task)
+		if err != nil {
+			return LeasePlan{}, nil, err
+		}
+	} else if task.RequirementID != "" && task.WorktreePath != "" && !samePathForOverlay(task.WorktreePath, task.ProjectPath) {
+		layout = LayoutWorktree
+	}
+	overlay, err := OverlayForTask(task, layout)
+	if err != nil {
+		return LeasePlan{}, nil, err
+	}
+	applyOverlay := layout == LayoutWorktree
+	if !applyOverlay {
+		// 仅对 git 仓库项目根应用 deny overlay；非 git 临时目录保持原行为。
+		root := task.ProjectPath
+		if strings.TrimSpace(root) == "" {
+			root = task.WorktreePath
+		}
+		if st, serr := os.Stat(filepath.Join(root, ".git")); serr == nil && st.IsDir() {
+			applyOverlay = true
+		}
+	}
+	if applyOverlay {
+		if err := overlay.EnsurePlaceholders(); err != nil {
+			return LeasePlan{}, nil, &LeasePlanError{Code: LeasePlanCodeScopeInvalid, Detail: "ensure deny overlay placeholders failed", Err: err}
+		}
+		specs = append(specs, overlay.DenySpecs()...)
+	}
 	if len(specs) > 0 {
 		// 规划阶段预检：规格合法性 + 双路径登记 + 硬链接 fail-closed（不触碰任何 ACL/状态）。
 		if _, err := (&SecretPolicy{Specs: specs, ResolveOptions: policy.ResolveOptions}).ResolveTargets(); err != nil {
