@@ -84,3 +84,22 @@ exit=0
 4. PrintAgent 暂不消费 Attempt；
 5. `TestManagerConfig_TransportFactoryUsed` else 分支偏宽，后续可收紧；
 6. NewACPAgent 变参多 factory 只取第一个，轻微 API 歧义。
+
+## 2026-12-18 任务 1.1（commit `71a7886` + `a4fb3cc`）
+
+裁决：PASS（附明确验收缺口与后续强制复验项；不判 REJECT/BLOCKED）
+
+已复核证据（命令 + 关键原始输出摘录 + 文件:行号）
+1. 范围：`git show --stat 71a7886` 仅 6 个 `internal/sandbox/pipe/` 新文件；`git show --stat a4fb3cc` 仅 `server_windows_test.go` +38；中间 dd8526b/2caf453 仅 docs；无 push/配置/服务改动；未跟踪 `.tmp-g3c-optin-run/` 未入库。
+2. 实现：`win32_windows.go:28-43` 常量正确（PIPE_ACCESS_OUTBOUND=0x2、FIRST_PIPE_INSTANCE=0x80000、REJECT_REMOTE_CLIENTS=0x8）；`server_windows.go:69-92` 创建参数与失败释放 SD；`server.go:178-196` SDDL；`server.go:169-176` 128-bit 随机名；`server_windows.go:98-155` overlapped Connect + 535 + ERROR_IO_PENDING + CancelIoEx 超时 + Disconnect 复用；`server_windows.go:167-177` Disconnect 容忍 233；`server_windows.go:179-247` WriteContext 完整写循环/取消/事件释放；`server_windows.go:249-265` Close 释放 handle+SD。
+3. 实际 DACL：`server_windows_test.go:227` GetSecurityInfo 实测 SDDL `D:P(A;;FA;;;BA)(A;;FA;;;S-1-5-21-...-1001)(A;;FR;;;S-1-5-21-...-4242)`；断言 BA/user FA、沙箱只读 FR/GR、沙箱无 FA/GA。
+4. 独立复跑（未加 GOTMPDIR）：`go test ./internal/sandbox/pipe -count=3 -v` 每轮 10 项全 PASS，`ok pieqi/internal/sandbox/pipe 2.053s`，exit 0；`go vet ./internal/sandbox/pipe/...` 无输出；`gofmt -l` 无输出。
+5. 验收缺口：真机连通用当前用户（FA）客户端；实际 DACL 已实测含沙箱只读 ACE，但尚未用真实沙箱令牌客户端读取。判定可由 DACL 实测 + 后续 1.3/3.2 真机探针强制补齐，不阻塞 1.1。
+
+发现的问题/风险（非阻塞）：
+1. 真实沙箱令牌 GR/FR 客户端端到端读取须在 Phase 1.3/3.2 真机探针补齐（并断言 GENERIC_WRITE 被拒），G2/G4 关闭前记录；
+2. Server.Close 与在途 Connect/writeOnce 对 b.handle 存在并发关闭竞态风险（1.3 需同步/CancelIoEx 后再关闭）；
+3. 非 Windows stub canonicalSID 未校验 SID 语法，跨平台跑 server_test 会失败；
+4. 抢占拒绝测试对错误类别仅 log；ActualPipeDACL 断言偏宽；WriteContext 真机取消未覆盖阻塞写；
+5. PIPE_REJECT_REMOTE_CLIENTS/未授权 SID 仅间接覆盖；
+6. BuildSDDL 未拒绝沙箱 SID 等于当前用户/BA/宽泛主体，建议配置层防御。
