@@ -19,8 +19,8 @@
 | 1.2 客户端身份校验 | PASS | `70ddd11` | supervisor 独立复跑 `go test ./internal/sandbox/pipe -count=3 -timeout 60s` 全绿；9 项 identity 单测 + 2 项 Windows 真机测试 PASS | PASS（2026-12-18） | 使用 Toolhelp32 + 内核创建时间；fail-open 与沙箱进程时间获取已在 1.3 修复 |
 | 1.3 SandboxPipeTransport | PASS | `16c2697` | supervisor 独立复跑 agent/pipe count=3 全绿、vet/gofmt 无输出；真实 srt-win echo 与 Kill 树门控探针通过；清理核验通过 | PASS（2026-12-18，附非阻塞风险） | 修复 identity fail-open 与沙箱进程创建时间；KillTree PID 复用窗口等风险见 supervision |
 | 1.4 私有配置与 env 预置 | PASS | `82f5c93` + `f42c7d6` | supervisor 独立复跑 sandbox/agent/core 定向全绿、vet 无输出；新增 env 单测 3 项、core 销毁与 agent 门控测试、iOA 跳过测试 | PASS（2026-12-18，附真机缺口） | 仅 codebuddy 任务拷贝 auth/models/settings；真实 CodeBuddy 缺 auth/完整预置→initialize/session/new/prompt 留待 3.2 强制门；终态保留 auth 副本至显式删除 |
-| 2.1 写根/deny overlay/占位 | pending | — | — | — | — |
-| 2.2 布局规则 | pending | — | — | — | — |
+| 2.1 写根/deny overlay/占位 | submitted | `673c491` | 与 2.2 合并提交；`go test ./internal/sandbox` 全绿（overlay 8/5 项、占位不覆盖、共享根 ledger 幂等且任务清理不 forget、PlanLeaseForTask 附加 overlay）；core 沙箱相关测试全绿 | pending | 项目根 8 项 / worktree 5 项 deny-write；共享根每仓首次持久 GrantWrite + JSON ledger，不入 LeasePlan；真实 ACL 写越界/工作流/共享根 forget 真机门未跑，留 3.2 |
+| 2.2 布局规则 | submitted | `673c491` | 与 2.1 合并提交；`TestSandboxTaskLayout_*`、`TestBuildSandboxTaskEnv_*`、`TestSandboxAutoLease*` 通过；model.Task/API 增 worktree 字段，需求交付/`worktree=true` 强制有效 gitdir 指针，元任务不误拦 | pending | API worktree=true 端到端真机两布局未跑；3.2 复验 |
 | 2.3 同仓单会话锁 | pending | — | — | — | — |
 | 2.4 生命周期与取消 | pending | — | — | — | — |
 | 2.5 ACP 回调沙箱化 | pending | — | — | — | — |
