@@ -1620,3 +1620,140 @@ ok  	pieqi/internal/sandbox	1.698s
 八、结论
 - 裁决：**REJECT**。阻塞项 F1：默认生产多 Agent/session 路径丢弃 `SessionConfig.SandboxFS`，导致 2.5 的 `ReadTextFile`（及既有 `WriteTextFile`）在默认生产 ACP 沙箱会话中全部 fail-closed，2.5「SandboxFS 全链透传」不成立；其余 2.5 读写边界/SecretDeny/同句柄读实现与单测成立，独立复跑 sandbox/agent/core 定向+全量/api/vet/交叉编译全绿。
 - 不可进入 2.6；修复 F1、补默认链路集成测试并复审 PASS 后再推进（非阻塞项挂账 3.2/后续）。
+
+## 2026-12-18 任务 2.5 复审（commit dc222db）
+
+独立 Supervisor 只读复审（新上下文；未改业务代码/测试、未执行 git 写操作、未启停服务、未改配置、未杀进程；仅追加本节到本文件，未 commit）。
+审计对象：`8b01274`（2.5 实现）+ `dc222db`（F1 修复）+ `7581cd0`（docs 记录）；计划 `C:/Users/13631/.codebuddy/mvp_plan_prompt.md:106`；台账 `docs/notes/sandbox-mvp-progress.md`。
+
+一、裁决
+- **PASS**。首审阻塞项 F1（默认多 agent 链路丢 SandboxFS）已真实修复且有有效默认链路集成测试；2.5 其余语义未被破坏；独立复跑全绿；范围/红线/格式合规。
+- 可进入 **2.6**。真机 Write/Edit/Read/权限请求闭环、越界/SecretDeny 实测仍归 3.2；非阻塞项见第六节（其中 TransportFactory 生产接线为 3.2 前置待办）。
+
+二、F1 修复核验（代码链路）
+1. 字段与透传：
+   - `internal/agent/session.go:160-161`：`OpenParams` 新增 `SandboxFS SandboxFileSystem`。
+   - `internal/agent/sessionadapter.go:91`：`sessionBackedAdapter.NewSession` 组装 `OpenParams{... SandboxFS: cfg.SandboxFS ...}`。
+   - `internal/agent/provider.go:403`：`openACPSession` 构造 `SessionConfig{... SandboxFS: p.SandboxFS ...}`。
+   - `internal/agent/claude/factory.go:128`：`openPrintFallback` 传给 `PrintAgent.NewSession`（PrintAgent 不消费该字段，对沙箱无行为影响）。
+2. 默认生产链路逐跳：
+   - `cmd/pieqi/main.go:336-343`：默认 `NewMultiAgentSessionManager(...)` → `runner.SetAgentManager`。
+   - `internal/agent/sessionadapter.go:480-489` → `NewAgentSessionManager` + `SetAvailableAgents`；`manager.go:337-351` 每个 agent 工厂 `newSessionBackedAdapter(n, nil)`（open=nil → `agent.Open`）。
+   - `manager.go:173-238` Open → `createAdapterWithFallback`（:256-298）→ `primaryFor`（:308-331）→ `primaryAdapter.NewSession(ctx, cfg)` → `sessionadapter.go:83-101` → `agent.Open`（`session.go:187-195`）→ registry（`provider.go:237-247` init）→ `openACPSession` → `NewACPAgent` + `adapter.NewSession`（`provider.go:402-403`）→ `ACPAgent.NewSession`（`acp.go:734-741`）在 `cfg.Sandbox` 时 `a.sandboxFS = cfg.SandboxFS`。
+   - `internal/core/task_runner.go:1679-1689` 仍先注入 `cfg.SandboxFS = sandboxFileSystemAdapter{fs: fs}`（仅 helper-backed 时非 nil，`sandbox_task_fs.go:92-103`）。
+3. 其它生产/回退路径：
+   - 旧 `NewAgentManager`（UseACP）：`manager.go:119-142` primary=NewACPAgent，`primaryAdapter.NewSession(ctx, cfg)` 直接接收含 SandboxFS 的 SessionConfig，保持可用。
+   - claude provider：sdk-bridge 路径不消费 SessionConfig，且沙箱 gate（`core/sandbox_gate.go:14-24` + `agent/capability.go:81-90`）拒绝 sdk-bridge；print fallback 只透传字段无 ACP 回调；无回归。
+   - 模型探测 `model_catalog.go:476-481` 仅非沙箱 `SessionConfig{Cwd}`；无影响。
+   - 标题生成 `core/title.go:382-411` 的 `OpenParams{Agent,Cwd,Model}` 不带 Sandbox/SandboxFS/SandboxEnv（既有行为；计划 2.6 明确「沙箱任务跳过标题生成」，非本轮回归，见非阻塞 4）。
+   - `SessionConfig` 既有字段 `Mode`/`MCP` 不在 `OpenParams`/`openACPSession`（`task_runner.go:1681` 设 Mode；`adapter.go:106,139-141`），属既有缺口非本次引入（见非阻塞 2）。
+
+三、新测试有效性与旧代码必败论证
+- 测试 `internal/agent/sessionadapter_sandbox_test.go:21-115`：
+  - 真实走 `NewMultiAgentSessionManager([]string{agentName}, agentName, ManagerConfig{}, nil)`（:34），provider 注册 `sandbox-chain-test-agent` 直接包 `openACPSession`（:27-33），`SpawnCommand` 重入本测试二进制 `-test.run=^TestFakeACPHelperProcess$`（:30，真实子进程；helper 实现在 `acp_test.go:809-845`）。
+  - 断言类型逐层 `*sessionBackedAdapter` → `*sessionAdapter` → `*ACPAgent`（:56-70），`acpAgent.sandboxFS == fs` 同一指针（:71-73）。
+  - `ReadTextFile` 经注入 fake 返回 `via-sandbox-fs`、`readCalls==1`，磁盘诱饵 "from-disk" 未被读（:75-82）；`WriteTextFile` 调 fake 收到 "new\n"、`calls==1`、磁盘内容仍 "from-disk"（:83-92）。
+  - 缺 SandboxFS 第二会话：`acpAgent2.sandboxFS==nil`（:106-108），读/写均返回含 `read_text_file`/`write_text_file` 的错误（fail-closed，:109-114）。
+  - 旧代码必败：8b01274 的 `OpenParams` 无 SandboxFS/不透传，测试仅用既有 `SessionConfig.SandboxFS` 故可编译，但 `acpAgent.sandboxFS` 必为 nil → :72 `t.Fatalf`；不可能假通过。
+  - 环境依赖/稳定性：真实子进程握手，无端口/固定名；`-v -count=3` 3/3 PASS（1.16s/0.11s/0.12s），`-count=10` 全 PASS（4.479s）；`internal/agent` 全量 `-count=1` PASS（14.241s）。包内无 `t.Parallel()`，全局 provider 表使用唯一名；未清理注册项（非阻塞 3）。
+- 语义回归：`git diff 52e0c92 dc222db -- internal/agent/acp.go` 仅 `ReadTextFile` 一个 hunk（`acp.go:2402-2440`）；`WriteTextFile`（:2452-2493）、`CheckRead`/`ReadFile`（`internal/sandbox/fs_read.go:19-56,102-134`）、`RequestPermission` 未改；非沙箱分支未改；`ReadRoots` 生产配置（`sandbox_prod_wiring.go:577-603` 的 :595-600、`sandbox_task_fs.go:348-350`）未改。
+
+四、范围/红线/格式
+- 命令与原始摘录：
+```
+$ git show --numstat --format="" dc222db
+1	1	internal/agent/claude/factory.go
+1	1	internal/agent/provider.go
+2	0	internal/agent/session.go
+1	1	internal/agent/sessionadapter.go
+115	0	internal/agent/sessionadapter_sandbox_test.go
+$ git show --numstat --format="" 7581cd0
+3	2	docs/notes/sandbox-mvp-progress.md
+136	0	docs/notes/sandbox-mvp-supervision.md
+$ git status --short
+?? .tmp-g3c-optin-run/
+$ git rev-parse @{u}
+fatal: no upstream configured for branch 'sandbox-mvp/mvp'
+$ git branch -r --contains dc222db; git branch -r --contains 7581cd0
+(empty)
+$ git ls-files | grep -c 'tmp-g3c'
+0
+$ ls -ld .mvp-probe; ls -la web/dist
+ls: cannot access '.mvp-probe': No such file or directory
+ls: cannot access 'web/dist': No such file or directory
+$ git show --check dc222db; echo dc_check_exit=$?
+...
+dc_check_exit=0
+$ git show --check 7581cd0; echo docs_check_exit=$?
+...
+docs_check_exit=0
+```
+- 5 个改动 Go 文件逐个 `git show dc222db:<f> | tr -d '\r' | gofmt -d`：`GOFMT_OK` ×5。
+- `git show --name-only dc222db | grep -E '^(config|config\.example|cmd/|web/|services/|internal/config/)'` 无匹配（exit 1）；`git diff --name-only 8b01274 dc222db -- internal/config config.example.yaml config.yaml cmd services web internal/api` 为空。无配置模板/服务/前端/命令入口改动。
+- 测试后无残留 `agent.test/fs-helper` 进程（`tasklist | grep -iE ...` → `none`）。
+
+五、独立复跑（cwd `/d/code/go/pieqi-v5`，未设 GOTMPDIR；`go env GOTMPDIR GOFLAGS` 为空；`go version go1.27.3 windows/amd64`）
+```
+$ go test ./internal/agent -count=1
+ok  	pieqi/internal/agent	14.241s
+AGENT_EXIT=0
+
+$ go test ./internal/agent -run '^TestDefaultMultiAgentChain_SandboxFSEndToEnd$' -count=3 -v -timeout 120s
+--- PASS: TestDefaultMultiAgentChain_SandboxFSEndToEnd (1.16s)
+--- PASS: TestDefaultMultiAgentChain_SandboxFSEndToEnd (0.11s)
+--- PASS: TestDefaultMultiAgentChain_SandboxFSEndToEnd (0.12s)
+ok  	pieqi/internal/agent	4.402s
+NEW_TEST_EXIT=0
+
+$ go test ./internal/agent -run '^TestDefaultMultiAgentChain_SandboxFSEndToEnd$' -count=10 -timeout 120s
+ok  	pieqi/internal/agent	4.479s
+NEW_TEST_COUNT10_EXIT=0
+
+$ go test ./internal/agent -run 'TestACP(ReadTextFile|WriteTextFile)|TestACPAgentNewSession_SandboxFSPropagated|TestACPAgent_ProcessSurvivesCallerCtxCancel' -count=1 -v
+... TestACPWriteTextFile_RejectsFileSymlinkEscape SKIP (A required privilege is not held by the client，环境既有)
+--- PASS: TestACPWriteTextFile_SandboxRoutesThroughFilesystemService (0.02s)
+--- PASS: TestACPWriteTextFile_SandboxNilServiceFailsClosed (0.02s)
+--- PASS: TestACPWriteTextFile_SandboxServiceRejectionPropagates (0.02s)
+--- PASS: TestACPWriteTextFile_SandboxRestoresCRLFBeforeServiceWrite (0.02s)
+--- PASS: TestACPWriteTextFile_SandboxPrivateConfigRootsFromEnv (0.03s)
+--- PASS: TestACPAgentNewSession_SandboxFSPropagated (0.05s)
+--- PASS: TestACPReadTextFile_SandboxRoutesThroughSandboxFS (0.02s)
+--- PASS: TestACPReadTextFile_SandboxNilServiceFailsClosed (0.02s)
+--- PASS: TestACPReadTextFile_SandboxServiceRejectionPropagates (0.01s)
+--- PASS: TestACPReadTextFile_SandboxPathGuardRejectsOutsideBeforeService (0.01s)
+--- PASS: TestACPAgent_ProcessSurvivesCallerCtxCancel (1.60s)
+ok  	pieqi/internal/agent	5.041s
+AGENT25_TESTS_EXIT=0
+
+$ go test ./internal/sandbox/... -count=1
+ok  	pieqi/internal/sandbox	15.828s
+ok  	pieqi/internal/sandbox/pipe	2.592s
+SANDBOX_EXIT=0
+
+$ go test ./internal/core -run "TestACP|TestSandbox|TestTaskRunner_ACP|TestAgentPerm|TestSandboxFileSystemAdapter_" -count=1 -v
+PASS_COUNT=128 FAIL_COUNT=0
+--- PASS: TestSandboxFileSystemAdapter_ReadTextFileAndNilFailClosed (0.01s)
+ok  	pieqi/internal/core	34.557s
+CORE_TARGETED_EXIT=0
+
+$ go test ./internal/core -count=1
+ok  	pieqi/internal/core	188.435s
+CORE_FULL_EXIT=0
+
+$ go vet ./internal/agent/... ./internal/sandbox/... ./internal/core/... ./internal/api/...
+VET_EXIT=0   # 无输出
+```
+- `-race`：`which gcc/clang/cc` 均无；`go env CGO_ENABLED CC` → `0` / `gcc`，无法运行（沿用遗留验证项，非阻塞）。
+
+六、非阻塞观察/风险（本次不阻断 2.5；新增项 1–4）
+1. **TransportFactory 尚无生产注入（既有，非 dc222db 引入；3.2 前必须处置）**：`ManagerConfig.TransportFactory`（`manager.go:54-56`）由 `SetAvailableAgents`（`manager.go:342,347` → `sessionadapter.go:91` → `openACPSession` → `NewACPAgent`）传递；但 `cmd/pieqi/main.go:337-341` 构造 ManagerConfig 未设 TransportFactory，`grep -rn "TransportFactory:" --include="*.go" cmd internal | grep -v _test.go` 仅命中 `sessionadapter.go:91`（OpenParams 字面量），生产无 `NewSandboxFactory`/`SandboxPipeTransport` 接线；`ACPAgent.startInternal` 回退 `transport.LocalFactory`（`acp.go:585-588`）。因此当前生产默认链路下沙箱任务不会自动走沙箱 Named Pipe 传输。属 0.4/1.3 遗留的 seam 接线缺口，不在 F1（仅要求 SandboxFS）范围；建议列为 3.2 真机端到端前置必办项。
+2. 同链路既有字段缺口（非安全关键）：`SessionConfig.Mode`（`task_runner.go:1681` 设置；`adapter.go:139-141`）与 `MCP`（`adapter.go:106`）未进 `OpenParams` 与 `openACPSession` 的 SessionConfig 字面量（`provider.go:403`），默认多 agent 链路会丢弃 Mode；当前 TaskRunner 未设 MCP（丢弃侧为 fail-closed）。既有问题，非 dc222db 引入，建议后续单列修复。
+3. 新测试全局注册 `sandbox-chain-test-agent`（`sessionadapter_sandbox_test.go:27`）后未清理；包内无 `t.Parallel()`，唯一名且重复运行稳定，不构成阻塞，建议 defer 恢复/删除注册项（参考 `session_test.go:235-237`）。
+4. 标题生成 `titleOpenParams`（`title.go:382-390`）只带 Agent/Cwd/Model，沙箱任务当前仍可能以非沙箱参数开标题会话；属既有行为，计划 2.6「沙箱任务跳过标题生成」应闭环，不构成本次回归。
+5. 新测试用 `fakeSandboxFS`（非真实 `TaskFilesystem`）验证默认链路的 SandboxFS 透传；真实 TaskFilesystem 的 CheckRead/同句柄读仍由 sandbox/core 单测与 3.2 真机覆盖（沿用首审非阻塞项）。
+6. 首审非阻塞风险仍存续（未由 dc222db 改变）：`.git` 读未拒、`readAllowed` 未筛 grant `Operation`、私有读根含 auth 副本属已接受边界、`ReadFile` 错误文案含 resolved 路径等；另 `WriteTextFile` 的 `restoreLineEndings` 仍会在调用 SandboxFS 前对已解析目标 `os.ReadFile` 探测行尾（既有行为，仅读取风格、不回传内容）。
+7. `-race` 环境缺失；真机项归 3.2。
+
+七、结论
+- 裁决：**PASS**。F1 真实修复（默认 `NewMultiAgentSessionManager → sessionBackedAdapter → Open → openACPSession → 真实 ACPAgent` 收到 SandboxFS）；新集成测试有效、能钉住旧缺陷且连续复跑稳定；其余 2.5 语义/范围/红线/格式合规；独立复跑 agent/sandbox/core 定向+全量与 vet 全绿。
+- 允许进入 **2.6**；上述非阻塞项与 3.2 真机门（含 TransportFactory 生产接线）继续挂账。
