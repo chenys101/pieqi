@@ -25,11 +25,13 @@ func TestSandboxDoctorPortConfigInjectsListeners(t *testing.T) {
 		t.Fatalf("port config=%+v", pc)
 	}
 	l := pc.Listeners[0]
-	if l.Address != "127.0.0.1:3000" || l.Port != 3000 || !l.Sensitive || l.AuthMode != "cf_access" {
+	if l.Address != ":3000" || l.Port != 3000 || !l.Sensitive || l.AuthMode != "cf_access" {
 		t.Fatalf("listener=%+v", l)
 	}
-	if warnings := doctor.AnalyzeListeners(*pc); len(warnings) != 0 {
-		t.Fatalf("loopback authenticated listener should not warn: %+v", warnings)
+	// 档 A（lean）：回到 main 的 :port 通配监听；doctor 应给出敏感端口暴露告警（非 fail）。
+	warnings := doctor.AnalyzeListeners(*pc)
+	if len(warnings) != 1 || warnings[0].Code != "sensitive_port_exposed" {
+		t.Fatalf("wildcard listener warnings=%+v, want 1 sensitive_port_exposed", warnings)
 	}
 }
 

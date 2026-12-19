@@ -128,7 +128,7 @@ func TestSandboxWiring_DoctorProbeConfigInjectionMapping(t *testing.T) {
 			}
 			if captured.DoctorListeners == nil || len(captured.DoctorListeners.Listeners) != 1 ||
 				captured.DoctorListeners.Listeners[0].Port != 3999 ||
-				captured.DoctorListeners.Listeners[0].Address != "127.0.0.1:3999" {
+				captured.DoctorListeners.Listeners[0].Address != ":3999" {
 				t.Fatalf("DoctorListeners=%+v", captured.DoctorListeners)
 			}
 			if calls := runner.Calls(); len(calls) != 0 {
