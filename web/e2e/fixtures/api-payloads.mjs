@@ -141,6 +141,11 @@ export const tasks = [
     project_id: 'pieqi',
     project_path: 'D:/code/go/pieqi',
     worktree_path: 'D:/code/go/pieqi',
+    // 沙箱 P0 夹具：沙箱任务 + worktree 布局 + Attempt 2，审批条需显示边界提示。
+    sandbox_mode_at_start: 'sandbox',
+    sandbox_layout: 'worktree',
+    attempt: 2,
+    logical_task_id: 'e2e-long-logical',
     claude_session_id: 'sess-e2e-1',
     status: 'waiting_input',
     prompt: '把时间线的 12 轮交互都补上',
@@ -224,7 +229,14 @@ export const tasks = [
     title:
       '修复在超长标题下侧栏任务行溢出并挤压时间戳、以及移动端底栏被遮挡导致主行动按钮不可见的问题（这是一条刻意超长的标题）',
     events: [{ seq: 1, type: 'user', text: '为超长标题做溢出验证', at: ago(90) }],
-    error: 'agent 进程退出码 1',
+    // 沙箱 P0 夹具：失败通知 + 审批条同屏，量二者与输入条的互不遮挡。
+    // 错误文本刻意带 holder task id 与 Windows 绝对路径，用来验脱敏与站内跳转。
+    sandbox_mode_at_start: 'sandbox',
+    sandbox_layout: 'project_root',
+    failure_class: 'sandbox_denied',
+    attempt: 2,
+    logical_task_id: 'e2e-long-title-logical',
+    error: 'sandbox wiring failed [sandbox_repo_session_busy]: cannot lock D:\\Users\\Alice\\workspace\\project\\.git\\index.lock (active task e2e-holder-1)',
     created_at: ago(90),
     updated_at: ago(88),
   },

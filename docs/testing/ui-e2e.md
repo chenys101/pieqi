@@ -411,3 +411,53 @@ git commit -m "feat(approval): ..."
 ```
 
 **关键点：整个循环里没有一张图进入模型上下文。**
+
+
+---
+
+## 12. 沙箱 P0 页面验收（FE-IMPL-B，2026-12-19）
+
+> 这一节只补 P0 新增页面的**用例与命令**；结论数字与线上取证写在
+> `D:/pieqi-mvp/evidence/fe-impl-b-report.md`，历史行式记录不改。
+
+### 12.1 夹具口径
+
+- `web/e2e/fixtures/api-payloads.mjs`：长会话任务加 `sandbox_mode_at_start=sandbox` /
+  `sandbox_layout=worktree` / `attempt=2`；失败长标题任务加 `failure_class=sandbox_denied` /
+  `attempt=2` 与带 `[sandbox_repo_session_busy]` + Windows 绝对路径 + `(active task e2e-holder-1)` 的 error。
+- `web/e2e/fixtures/page-fixture.ts` 增加 `?mode=taskcards`（挂生产 TaskCard 本体，量徽标不撑破卡片）。
+- `web/e2e/mock-api.mjs` 的 `/__writes` 原样记录 POST body，三态语义直接断言请求体。
+- **真实状态机**：`decision` 只在 `waiting_input` 存在，`failed` 任务没有审批条。
+  所以「失败通知 vs 审批条」不伪造同屏：失败屏量通知对输入条，等待审批屏量审批条对输入条，两屏都不溢出。
+
+### 12.2 用例与判据
+
+| 层 | 文件 | 判据 |
+|---|---|---|
+| layout | `web/e2e/layout/sandbox.spec.ts` | 390×844 / 834×1112 / 1440×900：整页 `hOverflow=0`、可点元素 `blocked=[]`、卡片底部 ≤ 提交按钮顶部；失败通知底部 ≤ 发送按钮顶部；徽标在卡片内且高 ≤ 24px |
+| interaction | `web/e2e/interaction/sandbox.spec.ts` | 未触碰提交无 `sandbox_enabled`/`worktree`；显式开 + 选 worktree → `sandbox_enabled:true` + `worktree:true`；显式关 → `sandbox_enabled:false` 且无 worktree；沙箱审批条显示边界提示、非沙箱 L3 不显示且二次确认仍生效；仅沙箱卡片有徽标；失败通知码表文案 + holder 站内跳转 |
+| visual | `web/e2e/visual/fixture.spec.ts` | 新增 `taskcards`、`sandbox-failure` 两个场景 × 三视口 × 双主题；因共享 Shell 头部新增沙箱布局/Attempt 徽标，既有场景基线一并重拍 |
+
+### 12.3 命令
+
+```bash
+cd web
+npm run test:e2e:safe          # health → layout → visual → interaction；结论只读 SUMMARY.md
+npm run test:e2e:summary
+# 数值/视觉确认是设计变更后才回写，不允许用更新命令消红
+npm run test:e2e:update-baseline
+npm run test:e2e:update-snapshots
+```
+
+### 12.4 线上复量（只指 3001，绝不指 3000）
+
+```bash
+curl --noproxy '*' -s -o /dev/null -w "root http=%{http_code} bytes=%{size_download}
+" http://127.0.0.1:3001/
+curl --noproxy '*' -s http://127.0.0.1:3001/ | grep -o 'id="app"'
+curl --noproxy '*' -s http://127.0.0.1:3001/build-fingerprint.txt   # 与本地 web/dist/build-fingerprint.txt 逐字一致
+ONLINE_ONLY=1 ONLINE_BASE_URL=http://127.0.0.1:3001 npm run test:e2e:online
+```
+
+`test:e2e:online` 在用例层拦掉所有非 GET，只能验证只读页面；写交互（三态请求体、审批点击）
+必须在 :3101 夹具的 interaction 层验证，不能拿线上复量冒充。

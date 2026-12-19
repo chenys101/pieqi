@@ -22,6 +22,7 @@ import FeedbackPanel from '@/features/feedback/components/FeedbackPanel.vue'
 import DashboardPage from '@/pages/DashboardPage.vue'
 import AgentsPage from '@/pages/AgentsPage.vue'
 import SettingsPage from '@/pages/SettingsPage.vue'
+import TaskCard from '@/components/task/TaskCard.vue'
 import NewTaskPage from '@/pages/NewTaskPage.vue'
 import SessionPage from '@/pages/SessionPage.vue'
 // 需求详情自动推进页：N4（375 视口不回退）、N5（1440 完成态 / 阶段条）、
@@ -130,7 +131,7 @@ const Shell = defineComponent({
      * 而且因为 session 分支要 `route.params.id`，页面只剩一句「加载中…」。
      * 2026-10-24 实测踩过（点了"新建任务"看起来没反应）。
      */
-    const currentMode = (): 'session' | 'approval' | 'dashboard' | 'agents' | 'settings' | 'newtask' | 'sessionpage' | 'autopilot' => {
+    const currentMode = (): 'session' | 'approval' | 'dashboard' | 'agents' | 'settings' | 'newtask' | 'sessionpage' | 'autopilot' | 'taskcards' => {
       const raw = new URLSearchParams(location.search).get('mode')
       // 需求详情页走独立路径 `/__e2e/requirement/<id>`：路径本身就是模式判据。
       if (location.pathname.startsWith('/__e2e/requirement/')) return 'autopilot'
@@ -154,6 +155,7 @@ const Shell = defineComponent({
       if (raw === 'settings') return 'settings'
       if (raw === 'newtask') return 'newtask'
       if (raw === 'sessionpage') return 'sessionpage'
+      if (raw === 'taskcards') return 'taskcards'
       return 'session'
     }
     const decisions = FIXTURE_TASKS.filter((t) => t.current_decision)
@@ -239,6 +241,16 @@ const Shell = defineComponent({
                 // GET /api/agents）。夹具页这里显式拉一次并等它落地，避免截到"还没加载"
                 // 的空态 —— 那种截图看起来"页面正常"，实际什么都没验证。
                 h('div', { 'data-e2e': 'agents' }, [h(AgentsPage)]),
+              ]
+            : m === 'taskcards'
+            ? [
+                // 生产 TaskCard 本体：沙箱/非沙箱两张并列，量长标题下徽标是否撑破卡片。
+                h('div', { class: 'space-y-3 p-4', 'data-e2e': 'taskcards' }, [
+                  ...['e2e-long-title', 'e2e-l3']
+                    .map((id) => useTaskStore().byId(id))
+                    .filter((t) => !!t)
+                    .map((t) => h(TaskCard, { task: t! })),
+                ]),
               ]
             : m === 'dashboard'
             ? [
