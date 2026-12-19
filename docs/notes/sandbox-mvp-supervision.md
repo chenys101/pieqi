@@ -2659,3 +2659,90 @@ $ git diff a1262f3 6d427e3 -- docs/adr/0026-task-sandbox-and-workspace-isolation
 
 - **裁决：REJECT（2026-12-19，任务 3.3 文档交付 commit 6d427e3）。**
 - 依据：范围干净（仅两份文档、ADR-0026 零改动、无 push/代码/配置/探针/scratch），ADR-0027 五类主题与代码主体一致；但存在两项文档硬性事实缺陷：① 两处遗留指引指向仓库中不存在的 `docs/notes/sandbox-mvp-leftovers.md`，与台账「挂 3.4」不一致；② onepage 结论宣称「完成 Phase 0–3 交付/门禁记录」而台账仍为 3.2 真机端到端 blocked、G3 PARTIAL/blocked、G4–G6 PARTIAL、G7 pending、3.3/3.4 pending。必须修复上述两处并重新提交（补台账/memory 与 `git diff` 说明）后复审。
+
+## 2026-12-19 任务 3.3 文档复审（6d427e3 + bea5139）
+
+审计对象：`bea5139` `docs(sandbox): 修正 3.3 文档事实口径与遗留指引`（修复首审 REJECT 对 `6d427e3`）；分支 `sandbox-mvp/mvp`。只读审计，除本段追加外未改任何文件、未执行 git 写操作。
+
+### 一、提交范围与无 push（A）
+
+```bash
+$ git status --short
+?? .tmp-g3c-optin-run/
+$ git branch --show-current
+sandbox-mvp/mvp
+$ git show --stat bea5139
+ .../adr/0027-sandbox-mvp-transport-and-boundary.md |  4 +-
+ docs/notes/sandbox-mvp-supervision.md              | 64 ++++++++++++++++++++++
+ docs/notes/sandbox-mvp-v6-onepage.md               |  4 +-
+ 3 files changed, 68 insertions(+), 4 deletions(-)
+$ git diff --name-status 6d427e3 bea5139
+M	docs/adr/0027-sandbox-mvp-transport-and-boundary.md
+M	docs/notes/sandbox-mvp-supervision.md
+M	docs/notes/sandbox-mvp-v6-onepage.md
+$ git branch -r --contains bea5139
+（无输出）
+$ git rev-parse --abbrev-ref --symbolic-full-name @{u}
+fatal: no upstream configured for branch 'sandbox-mvp/mvp'
+$ git status --short --untracked-files=all | head -14
+?? .tmp-g3c-optin-run/data/sandbox/audit/sandbox_audit.db
+... （仅旧未跟踪 scratch 目录 .tmp-g3c-optin-run/，非本次提交）
+```
+
+- bea5139 仅改 2 份文档 + 追加首审监督记录，无代码/配置/探针/scratch 入库；工作树唯一未跟踪项为旧 `.tmp-g3c-optin-run/`（首审时已存在）；分支无上游、远端无包含 bea5139 的 ref，未 push。
+
+### 二、首审必须修复项复核（B）
+
+1. **遗留指引指向不存在的 leftovers 文件**（已修）：
+   - `docs/adr/0027-sandbox-mvp-transport-and-boundary.md:19`：改为「……列为 3.4 遗留（见台账 3.4 行，3.4 落地时建立 leftovers 清单）」——不再给不存在的文件路径，且与台账 `docs/notes/sandbox-mvp-progress.md:33`（3.4 遗留 pending）、`:30`/`:31`「见 3.4 挂账」「挂 3.4/后续」一致。
+   - `docs/notes/sandbox-mvp-v6-onepage.md:13`：改为「明确遗留：3.4 行挂账（8–10 并发压测、宿主 ACP SDK 集成、sandboxd Exec 替换 transport、auth 短期凭据、-race 环境、3.2 计划项中本次未独立重复执行的真机复验等；3.4 落地时建立 leftovers 清单）」——不引用死路径（允许的「3.4 落地时建立」措辞）。
+   - 核查：
+     ```bash
+     $ git grep -n "sandbox-mvp-leftovers.md" -- docs/adr docs/notes/sandbox-mvp-v6-onepage.md docs/notes/sandbox-mvp-progress.md
+     rc=1
+     $ git grep -n "leftovers" -- docs/
+     （仅命中 ADR-0027:19 / onepage:13 的「3.4 落地时建立 leftovers 清单」及 supervision 审计记录中的历史引用，无死路径引用）
+     $ ls docs/notes/sandbox-mvp-leftovers.md
+     ls: cannot access 'docs/notes/sandbox-mvp-leftovers.md': No such file or directory
+     ```
+     ADR-0027:19 与 onepage:13 已无 `sandbox-mvp-leftovers.md` 路径引用；文件不存在不再被指向为现状。
+
+2. **onepage 结论 overclaim**（已修）：
+   - 旧 `6d427e3` onepage:3：「完成 Phase 0–3 交付/门禁记录」。
+   - 新 `bea5139` `docs/notes/sandbox-mvp-v6-onepage.md:3`：「Phase 0–2 已 PASS，Phase 3 已完成 3.1/3.2 前置/3.2 方案 B 状态写根与探针/3.3 文档，3.2 计划项中未在本次独立重跑的真机复验与 3.4 遗留/Phase 3 门禁待完成（台账状态为准）」。
+   - 与台账 `docs/notes/sandbox-mvp-progress.md` 对照：`:7`「Phase 1 与 Phase 2 已 PASS；Phase 3：3.1 PASS，3.2 前置 ef1db3d PASS，3.2 方案 B … PASS，3.3/3.4 进行中」；`:31` 3.2 真机端到端 blocked（历史，已由方案 B 落地替换，余项挂 3.4/后续）；`:32` 3.3 pending、`:33` 3.4 pending；`:42-46` G3 `PARTIAL / blocked-to-3.2`、G4/G5/G6 `PARTIAL`、G7 `pending`。新表述不再宣称完成 Phase 3 门禁，明确「Phase 3 门禁待完成」「台账状态为准」，与台账口径一致。
+
+3. **沙箱 SID FR/GR 表述**（已精确）：
+   - 新 `docs/adr/0027-sandbox-mvp-transport-and-boundary.md:9`：「SDDL 宿主用户 `FA` + 沙箱 SID `FR`（`BuildSDDL` 输出 `GR`，实际 DACL 归一为只读 FR）」。
+   - 源码 `internal/sandbox/pipe/server.go:199-211`：`return fmt.Sprintf("D:P(A;;FA;;;BA)(A;;FA;;;%s)(A;;GR;;;%s)", user, sandbox), nil`（输出 GR）。
+   - 测试 `internal/sandbox/pipe/server_windows_test.go:241-246`：「Windows 会把 ACE 中的 GENERIC_READ 归一为文件只读掩码 FR（等价 GR）；关键是沙箱 SID 存在且不是 FA/GA 全权」，断言接受 `(A;;FR;;;<sandbox>)` 或 `(A;;GR;;;<sandbox>)`。
+   - 结论：ADR 表述与源码/实测一致，准确。
+
+### 三、五类主题覆盖与路径/命令有效性（C）
+
+- 五类主题在 ADR-0027 均覆盖：传输接口（`:8` Transport/HalfCloser/Close/Kill/Wait + 默认 LocalStdioTransport、`:10` 生产 TransportFactory 分派）、布局（`:11` LeasePlan/8+5 deny overlay/共享 git roots/同仓锁/终态销毁、`:13` 方案 B 私有根写面与只读边界）、安全边界（`:9` OUTBOUND 单实例/PIPE_REJECT_REMOTE_CLIENTS/身份与创建时间校验/overlapped+CancelIoEx/KillTree、`:11`、`:12` ACP 回调 SandboxFS fail-closed + CheckRead + SecretDeny、`:13`）、认证配置边界（`:13` 仅 `home/.codebuddy/projects`、`tmp` 可写，auth/models/settings 与 `gitconfig*` 等只读，凭据值不落日志；`:10` 配置/租约/身份缺失 fail-closed）、Transport 接口（`:8` 接口定义、`:10` 生产接线）。ADR-0026 未被 bea5139 改动。
+- 路径核查（均存在）：
+  ```bash
+  $ ls -d internal/agent/transport internal/sandbox/pipe sandboxd/doctor internal/sandbox/lease_plan.go internal/sandbox/write_overlay.go internal/sandbox/shared_roots.go internal/sandbox/repo_session_lock.go internal/sandbox/attempt_binding.go internal/core/sandbox_lifecycle.go internal/core/sandbox_task_fs.go internal/agent/acp_fs_sandbox.go
+  （全部列出，exit=0）
+  $ ls cmd/pieqi/sandbox_transport_wiring.go cmd/pieqi/sandbox_wiring.go internal/core/sandbox_transport_wiring.go internal/core/sandbox_prod_wiring.go docs/notes/sandbox-mvp-option-b-write-roots.md
+  （全部列出）
+  $ ls internal/sandbox/token_facts*.go
+  internal/sandbox/token_facts.go
+  internal/sandbox/token_facts_other.go
+  internal/sandbox/token_facts_windows.go
+  internal/sandbox/token_facts_windows_test.go
+  ```
+- onepage:12 验证命令指向包均已存在；`go test ./cmd/pieqi` 需 `web/dist` 的注记与台账 2.6/3.1 记录一致。
+
+### 四、非阻塞观察项
+
+1. 台账 `docs/notes/sandbox-mvp-progress.md:32` 3.3 行仍为 `pending`（`—` 证据/裁决）、`:7` 仍写「3.3/3.4 进行中」：按协调者约定在复审 PASS 后更新，属收尾项，不构成 REJECT。
+2. 工作树旧未跟踪目录 `.tmp-g3c-optin-run/`（含 audit/evidence/isolated-config）不在 bea5139 内，非本次提交产生；如需保持工作树干净可由协调者另行清理。
+3. `docs/adr/0026-task-sandbox-and-workspace-isolation.md:3` 仍标「提案（Proposed）」而 ADR-0027 标 Accepted 并承接之；按计划未改 0026，沿用首审观察，不影响本次修复结论。
+4. 新 onepage:3 仍写「3.3 文档」已在 Phase 3 完成列表中，与台账 3.3 行更新时序相关（见观察 1）；因标注「台账状态为准」且 3.3 交付本身即本次审计对象，不判 overclaim。
+
+### 五、裁决
+
+- **裁决：PASS（2026-12-19，任务 3.3 文档复审，`6d427e3` + `bea5139`）。**
+- 依据：首审两项必须修复均已真实闭环——ADR-0027:19 与 onepage:13 不再引用不存在的 `docs/notes/sandbox-mvp-leftovers.md`，改指台账 3.4 挂账并注明 3.4 落地时建立清单（`git grep` 证实文档无死路径引用）；onepage:3 结论改为 Phase 0–2 PASS、Phase 3 已完成 3.1/3.2 前置/3.2 方案 B/3.3 文档、真机复验与 3.4 遗留及 Phase 3 门禁待完成，与台账 3.2/3.3/3.4 行及 G3–G7 表一致，不再 overclaim；ADR-0027:9 精确说明 `BuildSDDL` 输出 GR、实际 DACL 归一 FR，与 `internal/sandbox/pipe/server.go:211` 及 `server_windows_test.go:241-246` 相符；ADR-0027 仍完整覆盖传输接口/布局/安全边界/认证配置边界/Transport 接口五类主题，所引路径与验证命令有效；提交仅含 2 份文档 + 监督记录，无代码/探针/scratch 入库、无 push。非阻塞项：台账 3.3 行由协调者在 PASS 后补齐、旧未跟踪 `.tmp-g3c-optin-run/` 与 ADR-0026/0027 状态差异沿用既有观察。
