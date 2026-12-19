@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -15,11 +14,11 @@ import (
 
 // M4-2 核心侧跨 Attempt 不继承探针：
 //   - Attempt+1 仅复制规划上下文/Node 依赖/AC/AttemptBaseRef，不继承旧 Attempt 运行态；
-//   - 旧 Attempt hook token 失效且新 Attempt token 独立；scoped session 绑 (LogicalTaskID, TaskID, Attempt)；
+//   - scoped session 绑 (LogicalTaskID, TaskID, Attempt)；
 //   - 事件/审计归属 (LogicalTaskID, Attempt) 正确；
 //   - 非沙箱路径行为不变（不涉及真实 agent 进程/3000/e2e/真实 ~/.pieqi）。
 
-func TestM42_CreateNextAttempt_NoRuntimeInheritanceAndOldCredentialRetired(t *testing.T) {
+func TestM42_CreateNextAttempt_NoRuntimeInheritance(t *testing.T) {
 	t.Setenv("PIEQI_HOME", testTempDir(t))
 	store := newTestTaskStoreDir(t, testTempDir(t))
 	defer func() { _ = store.Close() }()
@@ -61,12 +60,6 @@ func TestM42_CreateNextAttempt_NoRuntimeInheritanceAndOldCredentialRetired(t *te
 		t.Fatalf("old event identity wrong: %+v", oldEvent)
 	}
 
-	hooks := NewHookService(2 * time.Second)
-	oldToken, err := hooks.IssueHookToken(old.ID, 1)
-	if err != nil || oldToken == "" {
-		t.Fatalf("issue old hook token: %q %v", oldToken, err)
-	}
-
 	res, err := CreateNextAttempt(context.Background(), store, nil, old.ID, AttemptCreateOptions{IdempotencyKey: "m42-key"})
 	if err != nil {
 		t.Fatalf("CreateNextAttempt: %v", err)
@@ -90,37 +83,6 @@ func TestM42_CreateNextAttempt_NoRuntimeInheritanceAndOldCredentialRetired(t *te
 	if next.AttemptBaseRef == nil || next.AttemptBaseRef.SourceTaskID != old.ID ||
 		next.AttemptBaseRef.SourceAttempt != 1 || next.AttemptBaseRef.NodeStatus != model.TaskFailed {
 		t.Fatalf("AttemptBaseRef wrong: %+v", next.AttemptBaseRef)
-	}
-
-	// 旧 Attempt 保持 failed 且标记被接替；旧 token 回收后不可用，新 Attempt token 独立。
-	oldAfter, ok := store.Get(old.ID)
-	if !ok || oldAfter.Status != model.TaskFailed || oldAfter.SupersededByTaskID != next.ID {
-		t.Fatalf("old attempt mutated wrong: %+v", oldAfter)
-	}
-	hooks.RetireAttempt(old.ID, oldAfter.EffectiveAttempt())
-	if _, _, ok := hooks.AuthenticateHookToken(oldToken); ok {
-		t.Fatal("old attempt hook token still authenticates after retire")
-	}
-	if _, err := hooks.RegisterPendingWithToken(oldToken, HookPayload{RequestID: "old-req", ToolName: "Bash"}); !errors.Is(err, ErrHookTokenInvalid) {
-		t.Fatalf("old hook token register err=%v want ErrHookTokenInvalid", err)
-	}
-	newToken, err := hooks.IssueHookToken(next.ID, next.Attempt)
-	if err != nil || newToken == "" || newToken == oldToken {
-		t.Fatalf("new attempt hook token wrong: %q err=%v", newToken, err)
-	}
-	taskID, attempt, ok := hooks.AuthenticateHookToken(newToken)
-	if !ok || taskID != next.ID || attempt != 2 {
-		t.Fatalf("new token binding=(%q,%d,%v) want (%q,2,true)", taskID, attempt, ok, next.ID)
-	}
-	// 跨 Attempt token 精确回收：同 taskID 的不同 attempt token 互不影响。
-	tokA1, _ := hooks.IssueHookToken("task-same", 1)
-	tokA2, _ := hooks.IssueHookToken("task-same", 2)
-	hooks.RevokeHookTokensForAttempt("task-same", 1)
-	if _, _, ok := hooks.AuthenticateHookToken(tokA1); ok {
-		t.Fatal("attempt1 token not revoked by precise revoke")
-	}
-	if _, _, ok := hooks.AuthenticateHookToken(tokA2); !ok {
-		t.Fatal("attempt2 token wrongly revoked by attempt1 precise revoke")
 	}
 
 	// 新 Attempt 事件与审计归属 (LogicalTaskID, Attempt=2)。

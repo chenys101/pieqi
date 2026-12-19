@@ -1,9 +1,6 @@
 package core
 
 import (
-	"crypto/rand"
-	"encoding/base64"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -13,13 +10,10 @@ import (
 )
 
 // HookService 管理 PreToolUse hook 的待决策注册与阻塞等待。
-// M0-4：hook token create-only + pending 按 (taskID, decisionID) 隔离。
+// pending 按 (taskID, attempt, decisionID) 隔离；print 路径回到 main 语义（无 hook token）。
 type HookService struct {
 	mu         sync.Mutex
 	pending    map[pendingKey]*pendingDecision
-	tokens     map[string]hookTokenBinding
-	attempts   map[string]string
-	seen       map[string]struct{}
 	timeout    time.Duration
 	onPending  func(taskID, toolUseID, toolName, summary string)
 	onDecision func(taskID, decisionID, toolName, decision, reason string)
@@ -29,11 +23,6 @@ type pendingKey struct {
 	taskID     string
 	attempt    int
 	decisionID string
-}
-
-type hookTokenBinding struct {
-	taskID  string
-	attempt int
 }
 
 type pendingDecision struct {
@@ -47,22 +36,12 @@ type pendingDecision struct {
 	registered chan struct{}
 }
 
-var (
-	ErrHookTokenInvalid      = errors.New("invalid hook token")
-	ErrHookTaskMismatch      = errors.New("hook task mismatch")
-	ErrHookRequestIDRequired = errors.New("hook request_id required")
-	ErrHookReplay            = errors.New("hook request replay rejected")
-)
-
 func NewHookService(timeout time.Duration) *HookService {
 	if timeout <= 0 {
 		timeout = 2 * time.Hour
 	}
 	return &HookService{
 		pending:  make(map[pendingKey]*pendingDecision),
-		tokens:   make(map[string]hookTokenBinding),
-		attempts: make(map[string]string),
-		seen:     make(map[string]struct{}),
 		timeout:  timeout,
 	}
 }
@@ -96,99 +75,6 @@ type HookResult struct {
 	Reason             string `json:"reason"`
 }
 
-func randomHookToken() (string, error) {
-	b := make([]byte, 24)
-	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("generate hook token: %w", err)
-	}
-	return base64.RawURLEncoding.EncodeToString(b), nil
-}
-
-// IssueHookToken 为 print 路径的 (taskID, attempt) 生成独立随机 hook token。
-func (h *HookService) IssueHookToken(taskID string, attempt int) (string, error) {
-	if h == nil || strings.TrimSpace(taskID) == "" {
-		return "", fmt.Errorf("issue hook token: task_id required")
-	}
-	attempt = normalizeAttempt(attempt)
-	key := fmt.Sprintf("%s|%d", taskID, attempt)
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if tok, ok := h.attempts[key]; ok {
-		return tok, nil
-	}
-	raw, err := randomHookToken()
-	if err != nil {
-		return "", err
-	}
-	tok := fmt.Sprintf("hook:%d:%s", attempt, raw)
-	h.tokens[tok] = hookTokenBinding{taskID: taskID, attempt: attempt}
-	h.attempts[key] = tok
-	return tok, nil
-}
-
-// AuthenticateHookToken 校验 token 并返回绑定的 TaskID+Attempt。
-func (h *HookService) AuthenticateHookToken(token string) (taskID string, attempt int, ok bool) {
-	if h == nil || token == "" {
-		return "", 0, false
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	b, ok := h.tokens[token]
-	if !ok {
-		return "", 0, false
-	}
-	return b.taskID, b.attempt, true
-}
-
-// RevokeHookTokens 回收某任务的全部 hook token（任务终态/删除时调用）。
-func (h *HookService) RevokeHookTokens(taskID string) {
-	h.RevokeHookTokensForAttempt(taskID, 0)
-}
-
-// RevokeHookTokensForAttempt 精确回收某 (TaskID, Attempt) 的 hook token（attempt<=0 表示全部 Attempt）。
-// M4-2：旧 Attempt 失效后其 token 不可再用，新 Attempt 也不能复用旧 token。
-func (h *HookService) RevokeHookTokensForAttempt(taskID string, attempt int) {
-	if h == nil || taskID == "" {
-		return
-	}
-	targetAttempt := 0
-	if attempt > 0 {
-		targetAttempt = normalizeAttempt(attempt)
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	var revokedTokens []string
-	for tok, b := range h.tokens {
-		if b.taskID != taskID {
-			continue
-		}
-		if targetAttempt > 0 && b.attempt != targetAttempt {
-			continue
-		}
-		revokedTokens = append(revokedTokens, tok)
-		delete(h.tokens, tok)
-	}
-	if targetAttempt > 0 {
-		delete(h.attempts, fmt.Sprintf("%s|%d", taskID, targetAttempt))
-	} else {
-		prefix := taskID + "|"
-		for key := range h.attempts {
-			if strings.HasPrefix(key, prefix) {
-				delete(h.attempts, key)
-			}
-		}
-	}
-	// 清理该任务 token 前缀下的重放记录，避免 seen 无限增长（内存泄漏）。
-	for _, tok := range revokedTokens {
-		seenPrefix := tok + "|"
-		for key := range h.seen {
-			if strings.HasPrefix(key, seenPrefix) {
-				delete(h.seen, key)
-			}
-		}
-	}
-}
-
 // AbandonTask 让该任务所有 pending hook 立即 deny 并清掉（任务终态/取消时防悬挂）。
 func (h *HookService) AbandonTask(taskID string) {
 	h.AbandonAttempt(taskID, 0)
@@ -215,21 +101,6 @@ func (h *HookService) AbandonAttempt(taskID string, attempt int) {
 		victims = append(victims, pd)
 		delete(h.pending, k)
 	}
-	// 任务结束时也按该任务 token 前缀清理重放表（即使调用方只调 AbandonTask）。
-	for tok, b := range h.tokens {
-		if b.taskID != taskID {
-			continue
-		}
-		if targetAttempt > 0 && b.attempt != targetAttempt {
-			continue
-		}
-		seenPrefix := tok + "|"
-		for key := range h.seen {
-			if strings.HasPrefix(key, seenPrefix) {
-				delete(h.seen, key)
-			}
-		}
-	}
 	h.mu.Unlock()
 	for _, pd := range victims {
 		select {
@@ -239,9 +110,8 @@ func (h *HookService) AbandonAttempt(taskID string, attempt int) {
 	}
 }
 
-// RetireAttempt 回收某 (TaskID, Attempt) 的 hook token 并放弃其 pending（M4-2 Attempt 失效边界）。
+// RetireAttempt 放弃某 (TaskID, Attempt) 的 pending（M4-2 Attempt 失效边界）。
 func (h *HookService) RetireAttempt(taskID string, attempt int) {
-	h.RevokeHookTokensForAttempt(taskID, attempt)
 	h.AbandonAttempt(taskID, attempt)
 }
 
@@ -304,38 +174,6 @@ func (h *HookService) RegisterPending(p HookPayload) HookResult {
 		h.notifyDecision(p.TaskID, decisionID, p.ToolName, "deny", "decision timeout")
 		return HookResult{PermissionDecision: "deny", Reason: "decision timeout"}
 	}
-}
-
-// RegisterPendingWithToken 是 /internal/hook 的唯一入口：token create-only，
-// 只允许创建 pending；从 token 派生 TaskID+Attempt，不信任 body task_id；
-// request_id 一次性防重放。
-func (h *HookService) RegisterPendingWithToken(token string, p HookPayload) (HookResult, error) {
-	bindingTask, bindingAttempt, ok := h.AuthenticateHookToken(token)
-	if !ok {
-		return HookResult{PermissionDecision: "deny", Reason: "invalid hook token"}, ErrHookTokenInvalid
-	}
-	if strings.TrimSpace(p.TaskID) != "" && p.TaskID != bindingTask {
-		return HookResult{PermissionDecision: "deny", Reason: "hook task mismatch"}, ErrHookTaskMismatch
-	}
-	reqID := strings.TrimSpace(p.RequestID)
-	if reqID == "" {
-		return HookResult{PermissionDecision: "deny", Reason: "request_id required"}, ErrHookRequestIDRequired
-	}
-	seenKey := token + "|" + reqID
-	h.mu.Lock()
-	if _, used := h.seen[seenKey]; used {
-		h.mu.Unlock()
-		return HookResult{PermissionDecision: "deny", Reason: "replayed hook request"}, ErrHookReplay
-	}
-	h.seen[seenKey] = struct{}{}
-	h.mu.Unlock()
-
-	p.TaskID = bindingTask
-	p.Attempt = bindingAttempt
-	if strings.TrimSpace(p.ToolUseID) == "" {
-		p.ToolUseID = reqID
-	}
-	return h.RegisterPending(p), nil
 }
 
 // Resolve 投递用户决策。返回 error 若任务无待决策或 decisionID 不匹配。

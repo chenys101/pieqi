@@ -73,8 +73,7 @@ func TestSandboxWiring_DoctorProbeConfigInjectionMapping(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg := cmdWiringConfig(secretDir)
-			cfg.Server.ListenAddr = "127.0.0.1"
-			cfg.Server.Port = 3999
+					cfg.Server.Port = 3999
 			cfg.Sandbox.ControlPlanePipeName = tc.cfgPipe
 			env := map[string]string{
 				sandboxEnvUserSID:      cmdDoctorTestSID,

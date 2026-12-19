@@ -18,7 +18,6 @@ import (
 
 func TestSandboxDoctorPortConfigInjectsListeners(t *testing.T) {
 	cfg := &config.Config{}
-	cfg.Server.ListenAddr = "127.0.0.1"
 	cfg.Server.Port = 3000
 	cfg.Auth.Access.Enabled = true
 	pc := sandboxDoctorPortConfig(cfg)

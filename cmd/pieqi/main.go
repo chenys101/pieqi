@@ -8,8 +8,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -495,10 +493,8 @@ func main() {
 
 	// --- Gin ---
 	gin.SetMode(cfg.Server.Mode)
-	// M0-2b：URL ?token= 访问日志脱敏必须在 gin.Logger 之前生效。
 	r := gin.New()
 	r.Use(gin.Recovery())
-	r.Use(auth.RedactTokenQueryMiddleware())
 	r.Use(gin.Logger())
 
 	// 渠道：lark 走控制器（多机器人 + 配置热应用）；wechat 保持原样
@@ -543,14 +539,6 @@ func main() {
 	}
 	authTokens := auth.NewTokenStore()
 
-	// M0-2b：宿主凭据（主秘密仅宿主可读；按角色派生 admin/tunnel/health）。
-	// dataRoot 支持 PIEQI_HOME 注入（测试用临时目录，不写真实 ~/.pieqi）。
-	hostCreds, err := auth.NewHostCredentials(dataRoot)
-	if err != nil {
-		logger.Fatal("init host credentials", zap.Error(err))
-	}
-	hostSessions := auth.NewHostSessionStore()
-
 	// Cloudflare Access（可选）：外网主鉴权。源站必须自行验签
 	// Cf-Access-Jwt-Assertion，否则伪造同名头即可绕过（见 internal/auth/access.go）。
 	// 配置不全时**不静默降级**：警告并保持未启用，让 token 兜底继续生效。
@@ -575,16 +563,8 @@ func main() {
 	if accessVerifier == nil && tokenDisabled {
 		// 两道凭据通道都关掉 = 外网全拒。宁可响亮地警告，也不静默裸奔或静默锁死。
 		logger.Warn("外网无任何可用凭据通道：cloudflare_access 未生效且 token_fallback=false，" +
-			"所有外网请求将返回 401（内网/本机不再匿名放行，需宿主凭据）")
+			"所有外网请求将返回 401（内网/本机不受影响）")
 	}
-	// M0-8：LAN 直连保留但不再匿名放行。监听非回环且外链 token 关闭、Access 未启用 ⇒
-	// LAN 无可用凭据入口，启动时显式告警（不阻断启动，但不要让人以为 LAN 还能匿名进）。
-	if !config.IsLoopbackListenAddr(cfg.Server.ListenAddr) && tokenDisabled && !accessVerifier.Enabled() {
-		logger.Warn("LAN 直连无可用凭据入口：监听非回环但外链 token 已关闭且 Cloudflare Access 未启用；"+
-			"LAN 请求将全部 401（可开启 token_fallback 或配置 Access，或设置 pieqi.server.listen_addr=127.0.0.1）",
-			zap.String("listen_addr", cfg.Server.ListenAddress()))
-	}
-
 	authSvc := &auth.Service{
 		Debug:           auth.NewDebugSwitch(cfg.Auth.DebugSkipAllAuth),
 		Bindings:        authBindings,
@@ -593,8 +573,6 @@ func main() {
 		Audit:           auth.NewAuditLogger(logger),
 		Access:          accessVerifier,
 		TokenDisabled:   tokenDisabled,
-		HostCredentials: hostCreds,
-		HostSessions:    hostSessions,
 	}
 	// 隧道凭据解析：优先配置值（含 PIEQI_AUTH_CLOUDFLARED_TUNNEL_TOKEN 覆盖），
 	// 其次仓外 token 文件（默认 ~/.pieqi/cloudflared_token）。
@@ -615,13 +593,11 @@ func main() {
 	} else {
 		logger.Info("quick tunnel mode (trycloudflare 临时域名)")
 	}
-	tunnelCredential, _ := hostCreds.RoleToken(auth.HostRoleTunnel)
 	tunnelMgr := auth.NewTunnelManager(auth.TunnelConfig{
 		BinaryPath:       cfg.Auth.Cloudflared.BinaryPath,
 		LocalURL:         internalBaseURL(cfg.Server.Port),
 		Tokens:           authTokens,
 		Logger:           logger,
-		OriginCredential: tunnelCredential,
 		// 隧道模式：quick = trycloudflare 随机域名（默认）；named = 固定域名
 		// （Zero Trust named tunnel，域名永不回收）。named 需 tunnel_token +
 		// public_hostname，见 config.yaml cloudflared 段注释。
@@ -755,7 +731,7 @@ func main() {
 			selfRestart.SetInitiator(initiator)
 			// 端口在这里自己算，而不是捕获后面的 addr —— 那个变量在本次闭包之后
 			// 才声明，闭包里读它虽然能编译，但依赖声明顺序会让这段很脆。
-			selfRestart.RestartAndExit(cfg.Server.ListenAddress(), os.Exit)
+			selfRestart.RestartAndExit(fmt.Sprintf(":%d", cfg.Server.Port), os.Exit)
 		}, selfRestart.StagingHint)
 		// 只重启（不换二进制）：见 internal/api/admin.go 的 postRestartOnly。
 		//
@@ -765,7 +741,7 @@ func main() {
 		// 因此新进程校验通过 ⇒ 在途会话照常被接回，行为与换版重启一致。
 		apiServer.SetRestartOnly(func(initiator string) {
 			selfRestart.SetInitiator(initiator)
-			selfRestart.RestartAndExitNoSwap(cfg.Server.ListenAddress(), os.Exit)
+			selfRestart.RestartAndExitNoSwap(fmt.Sprintf(":%d", cfg.Server.Port), os.Exit)
 		})
 		// 机器人记录增删后重建运行中的实例（删除一台必须真的让它停止收发）。
 		// 钩子是 func()（HTTP 处理流程不宜携带渠道内部错误）；重建失败只记日志，
@@ -816,12 +792,8 @@ func main() {
 		os.Exit(0)
 	}()
 
-	addr := cfg.Server.ListenAddress()
-	logger.Info("pieqi starting",
-		zap.String("addr", addr),
-		zap.String("listen_addr", cfg.Server.ListenAddr),
-		zap.Bool("loopback_only", config.IsLoopbackListenAddr(cfg.Server.ListenAddr)),
-		zap.String("mode", cfg.Server.Mode))
+	addr := fmt.Sprintf(":%d", cfg.Server.Port)
+	logger.Info("pieqi starting", zap.String("addr", addr), zap.String("mode", cfg.Server.Mode))
 
 	// 自重启接续：判定成功时才动手（见上面 restartOutcome 的取值逻辑）。
 	//
@@ -1177,13 +1149,6 @@ func runPreToolUse(args []string) {
 		return
 	}
 
-	// M0-4：hook token 仅经环境变量传入（不落盘/不进 argv）；缺失即 fail-closed。
-	hookToken := strings.TrimSpace(os.Getenv("PIEQI_HOOK_TOKEN"))
-	if hookToken == "" {
-		outputHookResult("deny", "missing hook token")
-		return
-	}
-
 	// 解析 hook 输入
 	var hookInput struct {
 		SessionID string          `json:"session_id"`
@@ -1197,27 +1162,16 @@ func runPreToolUse(args []string) {
 		}
 	}
 
-	// 一次性请求 ID（防重放）；ToolUseID 缺失时用它作为 decision ID。
-	reqBytes := make([]byte, 16)
-	if _, err := rand.Read(reqBytes); err != nil {
-		outputHookResult("deny", "generate request id failed")
-		return
-	}
-	requestID := hex.EncodeToString(reqBytes)
 	toolUseID := strings.TrimSpace(hookInput.ToolUseID)
-	if toolUseID == "" {
-		toolUseID = requestID
-	}
 
 	summary := buildToolSummary(hookInput.ToolName, hookInput.ToolInput)
 
-	// POST 到主进程 /internal/hook（token 放 header，不放 URL/日志）
+	// POST 到主进程 /internal/hook（仅本地回环，main 语义）
 	payload := core.HookPayload{
 		TaskID:    *taskID,
 		ToolName:  hookInput.ToolName,
 		ToolUseID: toolUseID,
 		Summary:   summary,
-		RequestID: requestID,
 	}
 	payloadBytes, _ := json.Marshal(payload)
 
@@ -1228,7 +1182,6 @@ func runPreToolUse(args []string) {
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Pieqi-Hook-Token", hookToken)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		outputHookResult("deny", "pieqi server unreachable: "+err.Error())

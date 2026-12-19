@@ -88,8 +88,8 @@ func TestTunnelPath_ExternalAuth_NoToken(t *testing.T) {
 		// 追加的那一段，客户端控制不了它（线上实测：客户端发
 		// `X-Forwarded-For: 10.0.0.1, 1.2.3.4` 时源站解析出的是真实公网出口
 		// 116.22.3.237，而非 1.2.3.4）。末跳是私网 ⇒ 该请求真的来自私网。
-		{"隧道/XFF 末跳私网（无凭据仍拒）", "127.0.0.1:5555",
-			map[string]string{"X-Forwarded-For": "10.0.0.1, 192.168.1.1"}, 401},
+		{"隧道/XFF 末跳私网（外部无法构造）", "127.0.0.1:5555",
+			map[string]string{"X-Forwarded-For": "10.0.0.1, 192.168.1.1"}, 200},
 		{"隧道/CF 头优先于伪造 XFF", "127.0.0.1:5555",
 			map[string]string{"CF-Connecting-IP": "4.4.4.4", "X-Forwarded-For": "127.0.0.1"}, 401},
 
@@ -101,10 +101,12 @@ func TestTunnelPath_ExternalAuth_NoToken(t *testing.T) {
 		{"直连/公网对端伪造 XFF 私网", "203.0.113.9:5555",
 			map[string]string{"X-Forwarded-For": "192.168.1.1, 203.0.113.9"}, 401},
 
-		// —— M0-2b：本机/内网匿名一律拒绝（loopback 不再是认证边界）——
-		{"本机进程/无转发头", "127.0.0.1:5555", nil, 401},
-		{"本机进程/IPv6 回环", "[::1]:5555", nil, 401},
-		{"内网/局域网对端", "192.168.1.50:5555", nil, 401},
+		// —— 本机进程直连 API（回环对端、无转发头）→ 内网放行 ——
+		{"本机进程/无转发头", "127.0.0.1:5555", nil, 200},
+		{"本机进程/IPv6 回环", "[::1]:5555", nil, 200},
+
+		// —— 真内网直连 → 放行（内网语义不变）——
+		{"内网/局域网对端", "192.168.1.50:5555", nil, 200},
 	}
 
 	for _, c := range cases {
@@ -163,15 +165,15 @@ func TestTunnelPath_BindGate_SpoofedInternalRejected(t *testing.T) {
 		want    int
 	}{
 		{"隧道/伪造 XFF 回环", "127.0.0.1:5555",
-			map[string]string{"X-Forwarded-For": "127.0.0.1, 4.4.4.4"}, 401},
+			map[string]string{"X-Forwarded-For": "127.0.0.1, 4.4.4.4"}, 403},
 		{"隧道/伪造 XFF 私网", "127.0.0.1:5555",
-			map[string]string{"X-Forwarded-For": "192.168.1.1, 4.4.4.4"}, 401},
+			map[string]string{"X-Forwarded-For": "192.168.1.1, 4.4.4.4"}, 403},
 		{"隧道/真外部", "127.0.0.1:5555",
-			map[string]string{"CF-Connecting-IP": "4.4.4.4"}, 401},
+			map[string]string{"CF-Connecting-IP": "4.4.4.4"}, 403},
 		{"直连/公网对端伪造回环", "203.0.113.9:5555",
-			map[string]string{"X-Forwarded-For": "127.0.0.1"}, 401},
-		{"本机进程/无转发头", "127.0.0.1:5555", nil, 401},
-		{"内网/局域网对端", "192.168.1.50:5555", nil, 401},
+			map[string]string{"X-Forwarded-For": "127.0.0.1"}, 403},
+		{"本机进程/无转发头", "127.0.0.1:5555", nil, 200},
+		{"内网/局域网对端", "192.168.1.50:5555", nil, 200},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

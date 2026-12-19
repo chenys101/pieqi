@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"pieqi/internal/agent"
-	"pieqi/internal/auth"
 	"pieqi/internal/core"
 	"pieqi/internal/model"
 	"pieqi/internal/sandbox"
@@ -79,19 +78,8 @@ func TestAPI_CreateAttempt_AuthAndValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := seedFailedAttemptTask(t, env, work)
-	admin := env.hostHeader(t, auth.HostRoleAdmin)
+	admin := env.hostHeader(t)
 
-	// 鉴权：匿名/错误凭据/hook token 不能创建 Attempt（沿用 /api 组鉴权）。
-	if code, _ := env.do(t, "POST", "/api/tasks/"+src.ID+"/attempts", `{"start":false}`, nil); code != http.StatusUnauthorized {
-		t.Fatalf("anonymous status=%d want 401", code)
-	}
-	hookTok, err := env.hooks.IssueHookToken(src.ID, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if code, _ := env.do(t, "POST", "/api/tasks/"+src.ID+"/attempts", `{"start":false}`, map[string]string{"X-Pieqi-Hook-Token": hookTok}); code != http.StatusUnauthorized && code != http.StatusForbidden {
-		t.Fatalf("hook token status=%d want 401/403", code)
-	}
 	if code, body := env.do(t, "POST", "/api/tasks/"+src.ID+"/attempts", `{"start":false}`, admin); code != http.StatusCreated {
 		t.Fatalf("create attempt status=%d body=%s", code, body)
 	}
@@ -122,7 +110,7 @@ func TestAPI_CreateAttempt_AuthAndValidation(t *testing.T) {
 		t.Fatalf("idempotent retry mismatch: %+v", second)
 	}
 	// 幂等键可通过 Idempotency-Key 请求头传入。
-	hdr := env.hostHeader(t, auth.HostRoleAdmin)
+	hdr := env.hostHeader(t)
 	hdr["Idempotency-Key"] = "api-k1"
 	if code, _ := env.do(t, "POST", "/api/tasks/"+src2.ID+"/attempts", `{"start":false}`, hdr); code != http.StatusOK {
 		t.Fatalf("header idempotency retry status=%d want 200", code)
@@ -154,7 +142,7 @@ func TestAPI_CreateAttempt_AuthAndValidation(t *testing.T) {
 
 func TestAPI_CreateAttempt_RequirementCopiesNodeAndSandboxGate(t *testing.T) {
 	env := newG5G6APITestEnv(t, 5*time.Second)
-	admin := env.hostHeader(t, auth.HostRoleAdmin)
+	admin := env.hostHeader(t)
 	rs := core.NewRequirementStore(env.store.Backend())
 	rs.SetTaskStore(env.store)
 	env.srv.SetRequirementStore(rs)
@@ -272,7 +260,7 @@ func apiWiringHealthyProbes() []doctor.Probe {
 
 func TestAPI_CreateAttempt_DestroysPreviousSandboxResources(t *testing.T) {
 	env := newG5G6APITestEnv(t, 5*time.Second)
-	admin := env.hostHeader(t, auth.HostRoleAdmin)
+	admin := env.hostHeader(t)
 	// 沙箱任务准入需要 claude print transport（与生产 capability 矩阵一致）。
 	env.srv.runner.SetClaudeTransport(agent.TransportPrint)
 	if _, err := env.srv.settings.Patch(core.SettingsPatch{Agents: &core.AgentSelection{ClaudeTransport: agent.TransportPrint}}); err != nil {

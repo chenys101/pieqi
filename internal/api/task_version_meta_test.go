@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"pieqi/internal/auth"
 	"pieqi/internal/model"
 )
 
@@ -19,7 +18,7 @@ func TestAPI_TaskVersionMeta_CreateDetailList(t *testing.T) {
 	if err := os.MkdirAll(work, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	admin := env.hostHeader(t, auth.HostRoleAdmin)
+	admin := env.hostHeader(t)
 	body := `{"project_path":` + quoteJSON(work) + `,"prompt":"meta create","version_meta":{"contract_version":999,"backend":"fs-helper","payload_hash":"forged"}}`
 	code, respBody := env.do(t, "POST", "/api/tasks", body, admin)
 	if code != http.StatusCreated {
@@ -114,7 +113,7 @@ func TestAPI_TaskVersionMeta_AttemptNext(t *testing.T) {
 	}
 	oldHash := src.VersionMeta.PayloadHash
 	oldMeta := *src.VersionMeta
-	admin := env.hostHeader(t, auth.HostRoleAdmin)
+	admin := env.hostHeader(t)
 
 	code, respBody := env.do(t, "POST", "/api/tasks/"+src.ID+"/attempts",
 		`{"start":false,"sandbox_mode":"off","confirm_sandbox_downgrade":true,"idempotency_key":"meta-attempt"}`, admin)

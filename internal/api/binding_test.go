@@ -21,27 +21,12 @@ func newAuthSvcForTest(t *testing.T) *auth.Service {
 	if err != nil {
 		t.Fatalf("binding store: %v", err)
 	}
-	hostCreds, err := auth.NewHostCredentials(apiTestTempDir(t))
-	if err != nil {
-		t.Fatalf("host creds: %v", err)
-	}
 	return &auth.Service{
-		Debug:           auth.NewDebugSwitch(false),
-		Bindings:        bindings,
-		Tokens:          auth.NewTokenStore(),
-		Limiter:         auth.NewIPLimiter(5, 10*time.Minute),
-		HostCredentials: hostCreds,
-		HostSessions:    auth.NewHostSessionStore(),
+		Debug:    auth.NewDebugSwitch(false),
+		Bindings: bindings,
+		Tokens:   auth.NewTokenStore(),
+		Limiter:  auth.NewIPLimiter(5, 10*time.Minute),
 	}
-}
-
-func addHostAdminHeader(t *testing.T, svc *auth.Service, req *http.Request) {
-	t.Helper()
-	tok, err := svc.HostCredentials.RoleToken(auth.HostRoleAdmin)
-	if err != nil {
-		t.Fatalf("host admin token: %v", err)
-	}
-	req.Header.Set(auth.HostCredentialHeader, tok)
 }
 
 func TestBind_Success_Internal(t *testing.T) {
@@ -56,7 +41,6 @@ func TestBind_Success_Internal(t *testing.T) {
 	req, _ := http.NewRequest("POST", "/api/auth/bind", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.RemoteAddr = "192.168.1.10:1234" // internal
-	addHostAdminHeader(t, srv.auth, req)
 	w := httptest.NewRecorder()
 	g.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
@@ -86,8 +70,8 @@ func TestBind_RejectsExternal(t *testing.T) {
 	req.Header.Set("X-Feishu-Openid", "ou_x")
 	w := httptest.NewRecorder()
 	g.ServeHTTP(w, req)
-	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("external anonymous bind → 401, got %d", w.Code)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("external bind → 403, got %d", w.Code)
 	}
 }
 
@@ -99,7 +83,6 @@ func TestUnbind_Success_Internal(t *testing.T) {
 	g.DELETE("/api/auth/bind", srv.auth.BindOpGateMiddleware(), srv.unbind)
 	req, _ := http.NewRequest("DELETE", "/api/auth/bind", nil)
 	req.RemoteAddr = "127.0.0.1:1234"
-	addHostAdminHeader(t, srv.auth, req)
 	w := httptest.NewRecorder()
 	g.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
@@ -174,7 +157,6 @@ func TestBind_MissingOpenID_400(t *testing.T) {
 	req, _ := http.NewRequest("POST", "/api/auth/bind", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.RemoteAddr = "127.0.0.1:1"
-	addHostAdminHeader(t, srv.auth, req)
 	w := httptest.NewRecorder()
 	g.ServeHTTP(w, req)
 	if w.Code != http.StatusBadRequest {

@@ -325,25 +325,12 @@ func TestAPI_AuthMiddleware(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("with token status=%d, want 200", w.Code)
 	}
-	// M0-4：/internal/hook 必须带 create-only hook token；无 token 一律 401。
-	w = httptest.NewRecorder()
-	req, _ = http.NewRequest("POST", "/internal/hook", bytes.NewReader([]byte(`{"task_id":"x"}`)))
-	req.Header.Set("Content-Type", "application/json")
-	r.ServeHTTP(w, req)
-	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("internal/hook without hook token = %d, want 401", w.Code)
-	}
 }
 
 func TestAPI_HookCallback(t *testing.T) {
-	srv, store, r := setupAPITest(t)
-	hooks := srv.hooks
+	_, store, r := setupAPITest(t)
 	task, _ := store.Create(&model.Task{ProjectID: "cb"})
 
-	hookTok, err := hooks.IssueHookToken(task.ID, 1)
-	if err != nil {
-		t.Fatalf("issue hook token: %v", err)
-	}
 	// 异步发起 hook 回调（会阻塞），用 goroutine + 超时
 	resultCh := make(chan int, 1)
 	go func() {
@@ -351,7 +338,6 @@ func TestAPI_HookCallback(t *testing.T) {
 		w := httptest.NewRecorder()
 		req, _ := http.NewRequest("POST", "/internal/hook", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Pieqi-Hook-Token", hookTok)
 		r.ServeHTTP(w, req)
 		resultCh <- w.Code
 	}()

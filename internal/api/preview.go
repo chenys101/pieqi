@@ -22,7 +22,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"pieqi/internal/auth"
 	"regexp"
 	"sort"
 	"strings"
@@ -93,13 +92,7 @@ func (s *Server) previewRoute(c *gin.Context) {
 		// 避免请求落进被预览项目自身的 /api 代理规则而形成回环。
 		if strings.HasPrefix(c.FullPath(), "/api/") {
 			target := core.PreviewBasePath(c.Param("id")) + path
-			// 脱敏中间件把 URL 中 ?token= 替换成 REDACTED；旧路径跳转必须用原始 query，
-			// 否则外链预览子资源会因 token 变成 REDACTED 而 401。
-			q := auth.OriginalRawQueryFromContext(c)
-			if q == "" {
-				q = c.Request.URL.RawQuery
-			}
-			if q != "" {
+			if q := c.Request.URL.RawQuery; q != "" {
 				target += "?" + q
 			}
 			c.Redirect(http.StatusFound, target)

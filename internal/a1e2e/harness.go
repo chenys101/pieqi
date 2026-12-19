@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -228,18 +227,11 @@ func New(cfg Config) (*Harness, error) {
 		_ = store.Close()
 		return nil, fmt.Errorf("binding store: %w", err)
 	}
-	hostCreds, err := auth.NewHostCredentials(dataRoot)
-	if err != nil {
-		_ = store.Close()
-		return nil, fmt.Errorf("host credentials: %w", err)
-	}
 	authSvc := &auth.Service{
 		Debug:           auth.NewDebugSwitch(false),
 		Bindings:        bindings,
 		Tokens:          auth.NewTokenStore(),
 		Limiter:         auth.NewIPLimiter(1000, time.Minute),
-		HostCredentials: hostCreds,
-		HostSessions:    auth.NewHostSessionStore(),
 	}
 
 	cfgAPI := &config.Config{}
@@ -274,7 +266,6 @@ func New(cfg Config) (*Harness, error) {
 	ctrl := r.Group("/__a1", h.controlAuthMiddleware())
 	ctrl.GET("/meta", h.handleMeta)
 	ctrl.GET("/samples", h.handleSamples)
-	ctrl.POST("/bootstrap", h.handleBootstrap)
 	ctrl.POST("/prepare", h.handlePrepare)
 	ctrl.GET("/observe", h.handleObserve)
 	ctrl.POST("/cleanup", h.handleCleanup)
@@ -397,7 +388,7 @@ func (h *Harness) handleMeta(c *gin.Context) {
 		"sandbox_enabled_default": false,
 		"control_header":          ControlHeader,
 		"control_endpoints": []string{
-			"GET /__a1/meta", "GET /__a1/samples", "POST /__a1/bootstrap",
+			"GET /__a1/meta", "GET /__a1/samples",
 			"POST /__a1/prepare", "GET /__a1/observe", "POST /__a1/cleanup",
 			"POST /__a1/cleanup-all",
 		},
@@ -406,17 +397,6 @@ func (h *Harness) handleMeta(c *gin.Context) {
 
 func (h *Harness) handleSamples(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"samples": a1fixture.Samples()})
-}
-
-func (h *Harness) handleBootstrap(c *gin.Context) {
-	code, err := h.authSvc.HostSessions.IssueBootstrap(auth.HostRoleAdmin, 2*time.Minute)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{
-		"path": "/__host_bootstrap?token=" + url.QueryEscape(code),
-	})
 }
 
 type prepareRequest struct {

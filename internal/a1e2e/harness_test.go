@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"pieqi/internal/a1fixture"
-	"pieqi/internal/auth"
 	"pieqi/internal/model"
 )
 
@@ -89,18 +88,10 @@ func TestA1Harness_IsolationAnd20Samples(t *testing.T) {
 		t.Fatalf("meta port=%v, want %d (not 3000)", meta["port"], h.Port())
 	}
 
-	code, _ = httpJSON(t, "GET", h.BaseURL()+"/api/tasks", nil, nil, nil)
-	if code != http.StatusUnauthorized && code != http.StatusForbidden {
-		t.Fatalf("anonymous GET /api/tasks = %d, want 401/403", code)
-	}
-	adminTok, err := h.authSvc.HostCredentials.RoleToken(auth.HostRoleAdmin)
-	if err != nil {
-		t.Fatalf("admin token: %v", err)
-	}
-	admin := map[string]string{auth.HostCredentialHeader: adminTok}
-	code, raw = httpJSON(t, "GET", h.BaseURL()+"/api/tasks", admin, nil, nil)
+	// 档 A（lean）：main 语义，loopback 匿名放行。
+	code, raw = httpJSON(t, "GET", h.BaseURL()+"/api/tasks", nil, nil, nil)
 	if code != http.StatusOK {
-		t.Fatalf("admin GET /api/tasks = %d body=%s", code, raw)
+		t.Fatalf("anonymous GET /api/tasks = %d body=%s", code, raw)
 	}
 
 	var samplesResp struct {
@@ -159,7 +150,7 @@ func TestA1Harness_IsolationAnd20Samples(t *testing.T) {
 			var res struct {
 				OK bool `json:"ok"`
 			}
-			code, raw = httpJSON(t, "POST", h.BaseURL()+"/api/tasks/"+prep.TaskID+"/intervene", admin, map[string]any{
+			code, raw = httpJSON(t, "POST", h.BaseURL()+"/api/tasks/"+prep.TaskID+"/intervene", nil, map[string]any{
 				"kind": "decision", "decision_id": prep.ReqID, "choice": s.Action,
 			}, &res)
 			if code != http.StatusOK || !res.OK {

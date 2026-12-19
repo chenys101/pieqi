@@ -2,7 +2,6 @@ package config
 
 import (
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -67,52 +66,7 @@ type Config struct {
 // ServerConfig HTTP 服务配置
 type ServerConfig struct {
 	Port int `mapstructure:"port"`
-	// ListenAddr 监听地址（M0-8）：空 = 全接口（等价 :port，平台通配）；
-	// "0.0.0.0" = 仅 IPv4 全接口；"127.0.0.1" = 只绑回环；"::1" = 仅 IPv6 回环。
-	// LAN 直连保持可用，必须携带外链 token / CF Access，不恢复任何匿名放行。
-	ListenAddr string `mapstructure:"listen_addr"`
 	Mode       string `mapstructure:"mode"`
-}
-
-// ServerListenAddr 把 listen_addr 与 port 合成为 net.Listen 地址。
-//
-// 语义（M0-8）：
-//   - listen_addr 空：":<port>"（系统通配，Windows/Linux 上通常同时覆盖 IPv4/IPv6）；
-//   - listen_addr "0.0.0.0"："0.0.0.0:<port>"（仅 IPv4 全接口）；
-//   - listen_addr "127.0.0.1" / "::1"：回环地址（IPv6 用 net.JoinHostPort 加方括号）。
-func ServerListenAddr(listenAddr string, port int) string {
-	host := strings.TrimSpace(listenAddr)
-	if host == "" {
-		return fmt.Sprintf(":%d", port)
-	}
-	if _, _, err := net.SplitHostPort(host); err == nil {
-		return host // 允许显式 host:port 形态，原样使用
-	}
-	host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
-	return net.JoinHostPort(host, strconv.Itoa(port))
-}
-
-// ListenAddress 返回当前配置对应的监听地址。
-func (c ServerConfig) ListenAddress() string {
-	return ServerListenAddr(c.ListenAddr, c.Port)
-}
-
-// IsLoopbackListenAddr 报告 listen_addr 是否仅绑定回环。
-// 空 / 0.0.0.0 / :: 等通配都是非回环（LAN 可直连），用于启动告警判断。
-func IsLoopbackListenAddr(listenAddr string) bool {
-	host := strings.TrimSpace(listenAddr)
-	if host == "" {
-		return false
-	}
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
-	host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 // ReconcileConfig 周期补拉（R3 调度自愈）参数。
@@ -638,7 +592,6 @@ func Load(configPath string) (*Config, error) {
 
 	// 默认值
 	v.SetDefault("server.port", 3000)
-	v.SetDefault("server.listen_addr", "")
 	v.SetDefault("server.mode", "debug")
 	v.SetDefault("api.enabled", true)
 	v.SetDefault("pieqi.enabled", false)

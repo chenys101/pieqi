@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"pieqi/internal/agent"
-	"pieqi/internal/auth"
 	"pieqi/internal/core"
 	"pieqi/internal/model"
 )
@@ -29,7 +28,7 @@ func enablePrintTransportForM43(t *testing.T, env *g5g6APITestEnv) {
 func TestAPI_M43_TaskCreationSandboxModeSnapshotAndConfigIndependence(t *testing.T) {
 	env := newG5G6APITestEnv(t, 5*time.Second)
 	enablePrintTransportForM43(t, env)
-	admin := env.hostHeader(t, auth.HostRoleAdmin)
+	admin := env.hostHeader(t)
 	work := apiTestTempDir(t)
 
 	// 非沙箱任务创建：默认 off，不写 sandbox_mode_at_start / failure_class。
@@ -116,7 +115,7 @@ func TestAPI_M43_TaskCreationSandboxModeSnapshotAndConfigIndependence(t *testing
 func TestAPI_M43_SandboxDowngradeRequiresExplicitConfirmation(t *testing.T) {
 	env := newG5G6APITestEnv(t, 5*time.Second)
 	enablePrintTransportForM43(t, env)
-	admin := env.hostHeader(t, auth.HostRoleAdmin)
+	admin := env.hostHeader(t)
 	work := filepath.Join(env.home, "work")
 	if err := os.MkdirAll(work, 0o755); err != nil {
 		t.Fatal(err)

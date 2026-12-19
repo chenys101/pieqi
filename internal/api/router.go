@@ -188,20 +188,14 @@ func (s *Server) Register(r gin.IRouter) {
 		}
 	}
 
-	// M0-2b：URL ?token= 访问日志/错误信息脱敏（与 main 的 Logger 前中间件幂等叠加）。
-	r.Use(auth.RedactTokenQueryMiddleware())
+	// 档 A（lean）G5 最小沙箱适配：沙箱身份不得调用管理/绑定类端点；
+	// 非沙箱 loopback 保持 main 的匿名放行。
+	r.Use(auth.SandboxGuardMiddleware())
 
 	// 全局 gzip：`GET /api/tasks` 实测 5.42 MB 且原先完全不压缩（见 gzip.go 顶部）。
 	// 挂在这里而不是各子组：/api 与 /preview 是分别 Group 出来的，挂一处才不会有
 	// "某条路径忘了加"；不该压的路径（/api/ws、preview、file）在 shouldGzip 里集中排除。
 	r.Use(GzipMiddleware())
-
-	// M0-2b：健康探活只接受 host:health；本机 UI/PWA 用一次性 bootstrap 换会话 cookie。
-	r.GET("/ready", s.readyAuthMiddleware(), func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"ok": true})
-	})
-	r.GET("/__host_bootstrap", corsMiddleware(corsAll, corsOrigins), s.hostBootstrap)
-	r.GET("/api/auth/host-bootstrap", corsMiddleware(corsAll, corsOrigins), s.hostBootstrap)
 
 	// 业务 API：wired 了 auth 走 ExternalAuthMiddleware（外网身份+token；内网放行），
 	// 否则回退 legacy Bearer token（旧测试与本地 dev 兼容）。
@@ -343,7 +337,7 @@ func (s *Server) Register(r gin.IRouter) {
 		authGrp := r.Group("/api/auth", corsMiddleware(corsAll, corsOrigins), s.auth.BindOpGateMiddleware())
 		authGrp.POST("/bind", s.bind)
 		authGrp.DELETE("/bind", s.unbind)
-		r.GET("/api/auth/status", corsMiddleware(corsAll, corsOrigins), s.apiAuthMiddleware(token), s.authStatus)
+		r.GET("/api/auth/status", corsMiddleware(corsAll, corsOrigins), s.authStatus)
 	}
 
 	// Tunnel 路由（D3-c 定案：收口匿名 bootstrap，见 IMPLEMENTATION-PLAN §4.2.1）。
@@ -370,8 +364,8 @@ func (s *Server) Register(r gin.IRouter) {
 		tunnelMutate.POST("/reset", s.tunnelReset)
 		tunnelMutate.POST("/renew", s.tunnelRenew)
 
-		r.GET("/api/tunnel/status", corsMiddleware(corsAll, corsOrigins), s.apiAuthMiddleware(token), s.tunnelStatus)
-		r.GET("/api/tunnel/qrcode", corsMiddleware(corsAll, corsOrigins), s.apiAuthMiddleware(token), s.tunnelQRCode)
+		r.GET("/api/tunnel/status", corsMiddleware(corsAll, corsOrigins), s.tunnelStatus)
+		r.GET("/api/tunnel/qrcode", corsMiddleware(corsAll, corsOrigins), s.tunnelQRCode)
 	}
 
 	// Lark Device Flow 路由:扫码一键创建飞书应用。
@@ -404,8 +398,8 @@ func (s *Server) Register(r gin.IRouter) {
 		}
 	}
 
-	// hook 子进程回连：只接受 create-only hook token（M0-4），不走业务/远程凭据。
-	r.POST("/internal/hook", s.hookAuthMiddleware(), s.hookCallback)
+	// hook 子进程回连（仅本地，不走 auth）
+	r.POST("/internal/hook", s.hookCallback)
 
 	// 全局偏好（审批自动放行 / 免打扰 / 事件保留上限）。
 	// 读写同套鉴权（内网放行 / 外网需有效 token）—— 它是一组不含秘密的偏好值，
@@ -465,19 +459,3 @@ func (s *Server) listCommands(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"commands": s.commands.Scan()})
 }
 
-// readyAuthMiddleware 给 /ready 套 host:health 鉴权（未接线 auth 时保持旧行为 200）。
-func (s *Server) readyAuthMiddleware() gin.HandlerFunc {
-	if s.auth != nil {
-		return s.auth.ReadyAuthMiddleware()
-	}
-	return func(c *gin.Context) { c.Next() }
-}
-
-// hostBootstrap 把一次性 bootstrap code 换成 HttpOnly 会话 cookie。
-func (s *Server) hostBootstrap(c *gin.Context) {
-	if s.auth == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "auth not configured"})
-		return
-	}
-	s.auth.HostBootstrapHandler(c)
-}

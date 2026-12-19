@@ -21,25 +21,18 @@ func TestAPI_InterveneAuthAndStrictDecisionOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	post := func(body string, admin bool) *httptest.ResponseRecorder {
+	post := func(body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("POST", "/api/tasks/"+task.ID+"/intervene", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.RemoteAddr = "127.0.0.1:1234"
-		if admin {
-			h, tok := adminHeader(t, srv.auth)
-			req.Header.Set(h, tok)
-		}
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		return w
 	}
 
-	// loopback 匿名拒绝（M0-2b/M0-3）。
-	if w := post(`{"kind":"decision","decision_id":"d1","choice":"approve"}`, false); w.Code != http.StatusUnauthorized {
-		t.Fatalf("anonymous intervene = %d, want 401", w.Code)
-	}
+	// 档 A（lean）回到 main：loopback 匿名放行；M0-3 严格归属仍生效。
 	// decision 缺少 decision_id → 400。
-	if w := post(`{"kind":"decision","choice":"approve"}`, true); w.Code != http.StatusBadRequest {
+	if w := post(`{"kind":"decision","choice":"approve"}`); w.Code != http.StatusBadRequest {
 		t.Fatalf("missing decision_id = %d, want 400 body=%s", w.Code, w.Body.String())
 	}
 
@@ -57,13 +50,13 @@ func TestAPI_InterveneAuthAndStrictDecisionOwnership(t *testing.T) {
 	if !srv.hooks.HasPending(task.ID) {
 		t.Fatal("pending not registered")
 	}
-	if w := post(`{"kind":"decision","decision_id":"wrong","choice":"approve"}`, true); w.Code != http.StatusConflict {
+	if w := post(`{"kind":"decision","decision_id":"wrong","choice":"approve"}`); w.Code != http.StatusConflict {
 		t.Fatalf("wrong decision_id = %d, want 409 body=%s", w.Code, w.Body.String())
 	}
 	if !srv.hooks.HasPending(task.ID) {
 		t.Fatal("wrong decision_id must not consume pending")
 	}
-	if w := post(`{"kind":"decision","decision_id":"c1","choice":"approve"}`, true); w.Code != http.StatusOK {
+	if w := post(`{"kind":"decision","decision_id":"c1","choice":"approve"}`); w.Code != http.StatusOK {
 		t.Fatalf("correct decision_id = %d body=%s", w.Code, w.Body.String())
 	}
 	select {

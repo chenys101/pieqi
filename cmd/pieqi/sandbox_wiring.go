@@ -39,14 +39,14 @@ func sandboxDoctorPortConfig(cfg *config.Config) *doctor.PortConfig {
 	if cfg == nil {
 		return nil
 	}
-	authMode := "host_credential"
+	authMode := "loopback"
 	if cfg.Auth.Access.Enabled {
 		authMode = "cf_access"
 	} else if strings.TrimSpace(cfg.Auth.Cloudflared.Mode) != "" {
 		authMode = "token"
 	}
 	mode := strings.TrimSpace(cfg.Auth.Cloudflared.Mode)
-	addr := cfg.Server.ListenAddress()
+	addr := fmt.Sprintf(":%d", cfg.Server.Port)
 	return &doctor.PortConfig{
 		Listeners: []doctor.ListenerInfo{{
 			Name:      "server",

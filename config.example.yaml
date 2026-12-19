@@ -18,7 +18,6 @@ server:
   # 监听地址（M0-8）：空 = 全接口（等价 :port）；127.0.0.1 = 只绑回环；
   # 0.0.0.0 = 仅 IPv4 全接口。LAN 直连保留：必须携带外链 ?token= 或经 CF Access，
   # 匿名 loopback/LAN 一律 401；LAN 走明文 HTTP 有被窃听风险（后续可加 HTTPS/设备配对）。
-  listen_addr: ""
   mode: debug                      # debug | release
 
 # ── IM 渠道 ──────────────────────────────────────────────────────────────────
