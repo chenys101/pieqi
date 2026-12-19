@@ -146,7 +146,7 @@ func (s *Server) createTask(c *gin.Context) {
 	// —— 理由见 model.TaskEvent.Images。
 	// 短路径任务：LogicalTaskID = TaskID（沙箱 v5 身份模型；Attempt 缺省按 1）。
 	taskID := uuid.New().String()
-	task, err := s.store.Create(&model.Task{
+	newTask := &model.Task{
 		ID:            taskID,
 		LogicalTaskID: taskID,
 		Source:        model.SourceHTTP,
@@ -164,7 +164,11 @@ func (s *Server) createTask(c *gin.Context) {
 			Type: model.EventUser, Text: req.Prompt, Seq: 1, At: time.Now(),
 			Images: core.ImageMeta(reqImages),
 		}},
-	})
+	}
+	// 固化实际生效布局（预检阶段 allowMissingWorktree=true）：与 sandbox_mode_at_start
+	// 同为创建时快照，运行期不随 worktree 建成而改写；非沙箱任务留空。
+	newTask.SandboxLayout = core.SandboxLayoutSnapshot(newTask)
+	task, err := s.store.Create(newTask)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return

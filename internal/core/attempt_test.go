@@ -592,3 +592,36 @@ func TestCreateNextAttempt_CopiesWorktreeFlagAndResetsWorktreePath(t *testing.T)
 		t.Fatalf("root layout next attempt wrong: %+v", res2.Task)
 	}
 }
+
+func TestBuildNextAttemptTask_SandboxLayoutSnapshot(t *testing.T) {
+	repo := t.TempDir()
+	now := time.Now()
+
+	rootSrc := &model.Task{
+		ID: "a1", ProjectPath: repo, WorktreePath: repo, Status: model.TaskFailed,
+		SandboxMode: model.SandboxModeSandbox, SandboxLayout: "project_root",
+	}
+	if next := buildNextAttemptTask(rootSrc, "", "", AttemptCreateOptions{}, now); next.SandboxLayout != "project_root" {
+		t.Fatalf("inherited sandbox layout=%q want project_root", next.SandboxLayout)
+	}
+
+	wtSrc := &model.Task{
+		ID: "b1", ProjectPath: repo, Worktree: true, Status: model.TaskFailed,
+		SandboxMode: model.SandboxModeSandbox, SandboxLayout: "worktree",
+	}
+	if next := buildNextAttemptTask(wtSrc, "", "", AttemptCreateOptions{}, now); next.SandboxLayout != "worktree" {
+		t.Fatalf("worktree sandbox layout=%q want worktree", next.SandboxLayout)
+	}
+
+	// 显式降级：新 Attempt 的模式与布局都在同一时点按新值固化，不沿用旧 worktree 布局。
+	off := model.SandboxModeOff
+	nextOff := buildNextAttemptTask(wtSrc, "", "", AttemptCreateOptions{SandboxMode: &off, ConfirmSandboxDowngrade: true}, now)
+	if nextOff.IsSandbox() || nextOff.SandboxLayout != "" {
+		t.Fatalf("downgraded attempt mode=%q layout=%q want off/empty", nextOff.SandboxMode, nextOff.SandboxLayout)
+	}
+
+	plain := &model.Task{ID: "c1", ProjectPath: repo, WorktreePath: repo, Status: model.TaskFailed}
+	if next := buildNextAttemptTask(plain, "", "", AttemptCreateOptions{}, now); next.SandboxLayout != "" {
+		t.Fatalf("non-sandbox attempt layout=%q want empty", next.SandboxLayout)
+	}
+}

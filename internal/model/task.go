@@ -543,6 +543,10 @@ type Task struct {
 	// SandboxMode 沙箱模式快照（JSON 字段 sandbox_mode_at_start，M1-6 字段冻结）。
 	// 每个 Attempt 创建/启动时快照，启动后不可修改；默认空/off（旧任务兼容）。
 	SandboxMode SandboxMode `json:"sandbox_mode_at_start,omitempty"`
+	// SandboxLayout 沙箱实际生效布局快照（project_root | worktree；非沙箱任务留空）。
+	// 创建 / Attempt+1 时按 core.SandboxLayoutSnapshot 固化，与 SandboxMode 同属快照语义：
+	// 运行期不改，旧任务无该字段（omitempty）→ 前端按 undefined 兼容。
+	SandboxLayout string `json:"sandbox_layout,omitempty"`
 	// FailureClass 失败分类（M1-6 字段冻结；M4-3 行为：仅沙箱任务可携带沙箱失败分类，
 	// 与 sandbox_mode_at_start 对齐；非沙箱任务该字段视为空）。取值见 FailureClass* 常量。
 	FailureClass string `json:"failure_class,omitempty"`

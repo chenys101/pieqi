@@ -81,3 +81,19 @@ func sandboxTaskLayout(task *model.Task, allowMissingWorktree bool) (sandbox.Lay
 	}
 	return sandbox.LayoutProjectRoot, nil
 }
+
+// SandboxLayoutSnapshot 返回创建 / Attempt+1 时应固化的沙箱布局快照。
+// 非沙箱任务返回空串（omitempty 不下发）；沙箱任务复用 sandboxTaskLayout(task, true)
+// 的同一份判定（需求任务强制 worktree、.git 探测、预建 worktree 允许空路径），
+// 不复制第二份口径。注意 sandboxTaskLayout 对非沙箱任务会返回 project_root，
+// 这里按契约刻意留空 —— 布局只对沙箱任务有意义。
+func SandboxLayoutSnapshot(task *model.Task) string {
+	if task == nil || !task.IsSandbox() {
+		return ""
+	}
+	layout, err := sandboxTaskLayout(task, true)
+	if err != nil || layout == "" {
+		return ""
+	}
+	return string(layout)
+}

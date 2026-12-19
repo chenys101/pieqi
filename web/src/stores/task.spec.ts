@@ -229,7 +229,7 @@ describe('TaskStore', () => {
     await s.createTask('G:/ws/erp', '看图', 'qoder', 'qwen', imgs)
 
     // 第 6 位是 mode：这里没传，显式写 undefined，钉住 images 仍在第 5 位
-    expect(api.createTask).toHaveBeenCalledWith('G:/ws/erp', '看图', 'qoder', 'qwen', imgs, undefined)
+    expect(api.createTask).toHaveBeenCalledWith('G:/ws/erp', '看图', 'qoder', 'qwen', imgs, undefined, undefined)
     // 本地乐观插入也要发生（详情页靠它立刻渲染）
     expect(s.tasks.map((t) => t.id)).toEqual(['t1'])
   })
@@ -245,5 +245,6 @@ describe('TaskStore', () => {
     const last = vi.mocked(api.createTask).mock.calls.at(-1)!
     expect(last[1]).toBe('纯文本')
     expect(last[4]).toBeUndefined()
+    expect(last[6]).toBeUndefined() // 第 7 位 opts：未触碰不发
   })
 })

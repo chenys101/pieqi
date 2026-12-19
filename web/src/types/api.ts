@@ -126,6 +126,8 @@ export interface TaskDto {
   project_id: string
   project_path: string
   worktree_path: string
+  /** 单任务强制 worktree 标记（输入标记，不是实际布局；实际布局看 sandbox_layout） */
+  worktree?: boolean
   /** 所属需求；空/缺省 = 短路径 */
   requirement_id?: string
   /**
@@ -147,6 +149,8 @@ export interface TaskDto {
   superseded_by_task_id?: string
   /** 沙箱模式快照（默认 off/缺省） */
   sandbox_mode_at_start?: string
+  /** 沙箱实际生效布局快照（project_root | worktree；非沙箱/旧任务缺省） */
+  sandbox_layout?: string
   failure_class?: string
   claude_session_id: string
   acp_session_id?: string

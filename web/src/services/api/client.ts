@@ -222,6 +222,10 @@ export function adaptTask(dto: TaskDto | TaskSummaryDto): Task {
       : undefined,
     supersededByTaskId: dto.superseded_by_task_id || undefined,
     sandboxMode: dto.sandbox_mode_at_start || undefined,
+    sandboxLayout:
+      dto.sandbox_layout === 'project_root' || dto.sandbox_layout === 'worktree'
+        ? dto.sandbox_layout
+        : undefined,
     failureClass: dto.failure_class || undefined,
     status: dto.status,
     // 后端 agent 业务名（claude / qoder）。

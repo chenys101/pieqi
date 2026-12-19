@@ -66,6 +66,8 @@ export interface Task {
   supersededByTaskId?: string
   /** 沙箱模式快照（off/sandbox） */
   sandboxMode?: string
+  /** 沙箱实际生效布局（后端快照；旧任务/非沙箱缺省 undefined，前端不猜） */
+  sandboxLayout?: 'project_root' | 'worktree'
   failureClass?: string
   status: TaskStatus
   /** 执行 Agent 业务名（claude / qoder，取值见 GET /api/agents） */

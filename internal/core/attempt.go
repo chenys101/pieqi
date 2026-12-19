@@ -274,7 +274,7 @@ func buildNextAttemptTask(src *model.Task, baseRef, commit string, opts AttemptC
 	if source == "" {
 		source = model.SourceHTTP
 	}
-	return &model.Task{
+	next := &model.Task{
 		ID:             uuid.New().String(),
 		Source:         source,
 		Agent:          src.Agent,
@@ -314,6 +314,10 @@ func buildNextAttemptTask(src *model.Task, baseRef, commit string, opts AttemptC
 		},
 		AttemptIdempotencyKey: strings.TrimSpace(opts.IdempotencyKey),
 	}
+	// Attempt+1 按**新** Attempt 自身的模式/布局固化（继承或降级都在同一时点判定）：
+	// 不能沿用旧 Attempt 的布局快照，否则显式降级后布局仍写着 worktree。
+	next.SandboxLayout = SandboxLayoutSnapshot(next)
+	return next
 }
 
 // resolveAttemptBaseRef 解析新 Attempt 的 worktree 起点：需求集成分支（合入 tip）优先，

@@ -123,3 +123,27 @@ func TestEnsureTaskWorktree_ExistingDirValidatesPointerAndRejectsMalformed(t *te
 		t.Fatalf("valid existing worktree got=%+v want path %q", got, wt)
 	}
 }
+
+func TestSandboxLayoutSnapshot(t *testing.T) {
+	repo := t.TempDir()
+	wt := makeWorktreePointer(t, repo, "snap")
+
+	cases := []struct {
+		name string
+		task *model.Task
+		want string
+	}{
+		{"non-sandbox leaves empty", &model.Task{ID: "off", ProjectPath: repo, WorktreePath: repo}, ""},
+		{"sandbox project root", &model.Task{ID: "root", ProjectPath: repo, WorktreePath: repo, SandboxMode: model.SandboxModeSandbox}, "project_root"},
+		{"sandbox worktree flag", &model.Task{ID: "wt-flag", ProjectPath: repo, Worktree: true, SandboxMode: model.SandboxModeSandbox}, "worktree"},
+		{"sandbox existing worktree", &model.Task{ID: "wt-existing", ProjectPath: repo, WorktreePath: wt, SandboxMode: model.SandboxModeSandbox}, "worktree"},
+		{"requirement forces worktree", &model.Task{ID: "req", RequirementID: "r1", ProjectPath: repo, SandboxMode: model.SandboxModeSandbox}, "worktree"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SandboxLayoutSnapshot(tc.task); got != tc.want {
+				t.Fatalf("SandboxLayoutSnapshot=%q want %q", got, tc.want)
+			}
+		})
+	}
+}
