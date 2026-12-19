@@ -6,7 +6,7 @@
 
 | 目录 | 用途 | 证据 |
 |---|---|---|
-| `home/.codebuddy/projects` | CodeBuddy ACP 会话 JSONL / 项目状态（`<projects>/<slug>/<session>.jsonl`） | 探针先前 `session/new` 报 `EPERM mkdir '~\.codebuddy\projects'`；仅加入该写根后 `initialize/session/new/prompt` 与 Write/Read/Bash 工具通过 |
+| `home/.codebuddy/projects` | CodeBuddy ACP 会话 JSONL / 项目状态（`<projects>/<slug>/<session>.jsonl`） | 探针先前 `session/new` 报 `EPERM mkdir '~\.codebuddy\projects'`；仅加入该写根后 `initialize/session/new/prompt` 与 Write/Read 工具通过（最终日志）；Bash 工具另一次探针迭代通过（未留日志） |
 | `tmp` | 任务临时目录（`BuildTaskEnv` 的 `TEMP/TMP/TMPDIR` 合同），仅任务内临时文件 | 探针 `srt-win exec` 写入验证可写；不属于只读配置 |
 
 实现：`internal/sandbox/state_write_roots.go`（`TaskStateWriteRoots` 预建目录 0700 并返回绝对路径），生产 `cmd/pieqi/sandbox_wiring.go` 注入 `LeaseWriteRoots` = `WorktreePath` + 上述状态目录；既有 `TransportFactory` 从 LeasePlan write grants 自动生成 `--write-root`。清理：这些写根属于本 Attempt 的 LeasePlan，`CleanupTask` 随租约/ACL 一并 revoke；私有根销毁仍整根删除。
@@ -20,6 +20,6 @@
 ## 真机探针证据（2026-12-19）
 
 - 临时 gated 探针（未入库，跑后已删）；scratch 日志 `D:/pieqi/data/.mvp-probe/optb-final.log`（访问结束后清理）。
-- 写根仅 `workDir` + `home/.codebuddy/projects` + `tmp`：`agent.Open(codebuddy, Model=group/wb-df-flash)` `OPEN_OK`（约 6.94s）；`session/prompt` 成功（`PROMPT_ERR=<nil>`），Write/Read 工具返回 `PROBE_OPTION_B_OK`，Bash 工具返回 `PROBE_TOOL_OK`；permission request 自动放行成功。
-- `srt-win exec --write-restricted-token --held-by <holder> --write-root ...` 边界核验：projects/tmp 写入成功；models.json/settings.json/auth 副本写入被拒且内容未变。
+- 写根仅 `workDir` + `home/.codebuddy/projects` + `tmp`：最终探针日志（`optb-final.log`，已随 scratch 清理）记录 `OPEN_OK`（约 6.94s）、`PROMPT_ERR=<nil>`、Write/Read 工具返回 `PROBE_OPTION_B_OK`、permission `Write` 自动放行成功；Bash 工具（`echo PROBE_TOOL_OK`）在前一探针迭代观测通过但未留存日志，不列为最终日志证据。
+- `srt-win exec --write-restricted-token --held-by <holder> --write-root ...` 边界核验（日志 `EXEC_CHECK write-projects-allowed/write-tmp-allowed ok=true`、`write-readonly-denied-models.json/settings.json/Tencent-Cloud.coding-copilot.info ok=false`）：projects/tmp 写入成功；只读副本写入被拒；内容未变为探针程序内断言（日志未单列字节比对）。
 - 清理：探针 `RevokeWrite` 全部成功；`srt-win status` `persistent_grants.state=none`、`roots=[]`、`profile_grant.state=none`。

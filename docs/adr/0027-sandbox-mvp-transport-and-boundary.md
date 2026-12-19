@@ -16,5 +16,5 @@
 ## 后果与限制
 
 - 写隔离依赖 srt-win ACL/受限令牌；`--allow-loopback` 为全域 loopback 放通（威胁模型已知边界）。
-- MVP 真机 CodeBuddy 验证覆盖 Option B 写根下的 `initialize/session/new/prompt`、Write/Read/Bash 工具、permission 与只读边界；未在 3.2 期间独立重复执行的多轮/TTL/孤儿/两布局/5 并发/抢占/大输出压测等列为 3.4 遗留（见台账 3.4 行，3.4 落地时建立 leftovers 清单）。
+- MVP 真机 CodeBuddy 验证覆盖 Option B 写根下的 `initialize/session/new/prompt`、Write/Read 工具、permission 与只读边界（Bash 工具另一次未留日志迭代通过；内容未变为程序断言）；未在 3.2 期间独立重复执行的多轮/TTL/孤儿/两布局/5 并发/抢占/大输出压测等列为 3.4 遗留（`docs/notes/sandbox-mvp-leftovers.md`）。
 - 本机无 gcc/CGO，`-race` 留待具备 cgo 环境补跑。

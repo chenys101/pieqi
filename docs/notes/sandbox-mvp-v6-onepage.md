@@ -8,6 +8,6 @@
   - 装配/生命周期/回调：`internal/core/sandbox_prod_wiring.go`、`sandbox_transport_wiring.go`、`sandbox_lifecycle.go`、`sandbox_task_fs.go`、`internal/agent/acp_fs_sandbox.go`。
   - Doctor/CLI：`internal/sandbox/token_facts*.go`、`cmd/pieqi/sandbox_wiring.go`、`sandboxd/doctor/`。
 - 私有根允许写：`home/.codebuddy/projects`、`tmp`；只读：auth 副本、`models.json`、`settings.json`、`gitconfig*` 及其他私有目录（`docs/notes/sandbox-mvp-option-b-write-roots.md`）。
-- 真机证据：Option B 探针（临时未入库）日志记录于台账/监督；`initialize/session/new/prompt`、Write/Read/Bash 工具、permission 放行、只读副本写入拒绝、清理后 `srt-win status persistent/profile=none`。既有 1.1/1.3 真实 pipe echo/Kill、2.6 真实 doctor 10/10 证据见台账。
+- 真机证据：Option B 探针（临时未入库，日志已随 scratch 清理）记录 `initialize/session/new/prompt`、Write/Read 工具、permission 放行、projects/tmp 可写、只读副本写入拒绝（内容不变为程序断言）、清理后 `srt-win status persistent/profile=none`；Bash 工具另一次未留日志迭代通过。既有 1.1/1.3 真实 pipe echo/Kill、2.6 真实 doctor 10/10 证据见台账。
 - 验证命令：`go test ./internal/agent/... ./internal/sandbox/... ./internal/core/... ./internal/api/... ./internal/config/... -count=1`、`cd sandboxd && go test ./...`、`go test ./cmd/pieqi -count=1`（需 `web/dist` 占位或前端构建）、`go vet ./...`。
 - 明确遗留：3.4 行挂账（8–10 并发压测、宿主 ACP SDK 集成、sandboxd Exec 替换 transport、auth 短期凭据、-race 环境、3.2 计划项中本次未独立重复执行的真机复验等；3.4 落地时建立 leftovers 清单）。

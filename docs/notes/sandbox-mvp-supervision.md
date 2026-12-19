@@ -2793,3 +2793,169 @@ $ git status --short --untracked-files=all | head -14
   2. `sandbox-mvp-leftovers.md:3` 称汇总「0.1–3.3 审计挂账的非阻塞项」，但「审计挂账（非阻塞）」节（`:23-30`）为代表性汇总，未逐条列入 2.4 台账 `progress.md:25` 仍挂账的部分项目（如 cancel destroyed 入口早退、`SyncHolder` 非原子/rollback 重授失败忽略、API 测试覆盖、`buildSandboxTaskEnv` 用 `DefaultDataRoot`、cleanup 失败不重试等，均仍保留在原台账/supervision 中）。建议后续标注为「非穷尽汇总」或补齐，避免误读为全量清单；不影响四项指定遗留与清理核验结论。
 - 必须修复项：无。
 - **裁决：PASS（2026-12-19，任务 3.4 遗留与清理，`494ab54`）。** 四项计划遗留均覆盖且无过度宣称，3.2 未独立重跑项表述与台账/ADR/onepage/Option B 笔记一致，scratch/占位/临时探针清理及 `srt-win status` 无残留均经只读实测确认，提交仅 1 份文档、无 push；台账 3.4 行待协调者更新。
+
+## 2026-12-19 Phase 3 全门禁审计
+
+- 审计对象：仓库 `D:/code/go/pieqi-v5`，分支 `sandbox-mvp/mvp`，HEAD `101836d`（`101836dd7cb05da8cc7609d78059496125eb5267`）；范围：Phase 3 全部任务与门禁（3.1 `561f7e7`；3.2 前置 `ef1db3d`；3.2 方案 B `28d4abd`；3.3 `6d427e3`+`bea5139`；3.4 `494ab54`；台账/监督至 `101836d`）。
+- 审计模式：全新独立 supervisor，只读审计；未改业务代码/测试、未运行 git 写操作、未启停/访问 3000/3001、未改 `D:/pieqi` 配置；仅向本文件追加本段。`cmd/pieqi` 测试与 `go vet` 期间临时创建被忽略的 `web/dist/index.html` 占位，结束后已删除（最终 `web/dist` 不存在，未提交）。全程未传 `GOTMPDIR`（环境未设置）。
+
+### A. 提交范围、分支与红线
+
+```text
+$ git log --oneline 6246ca2..101836d
+101836d docs(sandbox): 记录 3.4 审计 PASS 并更新门禁表
+494ab54 docs(sandbox): 3.4 遗留清单与清理核验
+a4305d8 docs(sandbox): 记录 3.3 文档审计 PASS
+bea5139 docs(sandbox): 修正 3.3 文档事实口径与遗留指引
+6d427e3 docs(sandbox): 3.3 ADR-0027 与 MVP 收口一页
+a1262f3 docs(sandbox): 记录 3.2 方案 B 裁决落地与探针证据
+28d4abd feat(sandbox): 3.2 方案 B 私有根状态子目录写根
+6246ca2 docs(sandbox): 记录 3.2 前置传输接线审计 PASS（ef1db3d）
+ef1db3d feat(sandbox): 3.2 前置接入沙箱 ACP 传输工厂
+b7f8e52 docs(sandbox): 同步 scratch 清理后的台账表述
+c84771e docs(sandbox): 记录 3.2 真机探针 BLOCKED 待架构裁决
+2e95f2e docs(sandbox): 记录 3.1 审计 PASS（561f7e7）
+b923ab5 docs(sandbox): 记录 3.1 实现提交待审计
+561f7e7 test(sandbox): 3.1 补齐 transport 并发契约并同步 staging 测试
+
+$ git status --short
+?? .tmp-g3c-optin-run/
+
+$ git branch --show-current
+sandbox-mvp/mvp
+
+$ git rev-parse --abbrev-ref --symbolic-full-name '@{u}'
+fatal: no upstream configured for branch 'sandbox-mvp/mvp'
+
+$ git branch -r --contains 101836d
+（无输出）
+
+$ git for-each-ref --contains 101836d --format='%(refname)' refs/heads refs/remotes
+refs/heads/sandbox-mvp/mvp
+
+$ git ls-files | grep -c '\.tmp-g3c-optin-run' || true
+0
+
+$ git log --all --oneline -- '.tmp-g3c-optin-run'
+（无输出）
+
+$ git show --stat --oneline 561f7e7
+ cmd/pieqi/staging_test.go               | 170 ++++++++++++++------------------
+ internal/agent/transport/local_test.go  |  44 +++++++++
+ internal/sandbox/pipe/transport_test.go |  47 +++++++++
+ 3 files changed, 164 insertions(+), 97 deletions(-)
+
+$ git diff --name-only 28d4abd^ 28d4abd
+cmd/pieqi/sandbox_transport_wiring_test.go
+cmd/pieqi/sandbox_wiring.go
+internal/core/sandbox_transport_wiring_test.go
+internal/sandbox/state_write_roots.go
+internal/sandbox/state_write_roots_test.go
+
+$ git diff 6246ca2 101836d -- internal/sandbox/env.go internal/sandbox/lease_plan.go internal/sandbox/shared_roots.go | wc -l
+0
+
+$ git diff 6246ca2 101836d --stat -- internal/sandbox/env.go internal/sandbox/lease_plan.go internal/sandbox/shared_roots.go internal/sandbox/write_overlay.go internal/agent internal/core internal/sandbox/pipe
+ internal/core/sandbox_transport_wiring_test.go | 105 +++++++++++++++++++++++++
+ 1 file changed, 105 insertions(+)
+
+$ test -e /d/pieqi/data/.mvp-probe && echo EXISTS || echo ABSENT
+ABSENT
+
+$ test -e web/dist && echo EXISTS || echo ABSENT
+ABSENT
+
+$ /c/ProgramData/pqsrt/srt-win.exe status | grep -oE '"persistent_grants":\{[^}]*\}|"profile_grant":\{[^}]*\}'
+"persistent_grants":{"pending":[],"roots":[],"state":"none"}
+"profile_grant":{"state":"none"}
+```
+
+- 各提交范围与预期一致：3.1 仅 3 个测试文件；3.2 前置仅 9 个接线/测试文件；3.2 方案 B 仅 5 个代码/测试文件；3.3 仅 ADR/onepage/监督记录；3.4 仅 leftovers；台账/监督提交仅改 docs。无 `.tmp-g3c-optin-run/`、探针、scratch、配置、服务改动入库。
+- 方案 B 红线复核：`internal/sandbox/state_write_roots.go:26-29` 允许清单仅 `home/.codebuddy/projects` 与 `tmp`；`cmd/pieqi/sandbox_wiring.go:255-269,372` 将 worktree + 两状态目录注入 `LeaseWriteRoots`；未把整个 `TaskPrivateRoot`、auth/models/settings/gitconfig 纳入写根。`env.go`/`lease_plan.go`/`shared_roots.go` 在 `6246ca2..101836d` 零 diff。分支无 upstream、远端无包含提交的 ref，未 push。
+- 工作树残留说明：`.tmp-g3c-optin-run/` 为 2026-12-17 既有未跟踪目录（`find` 时间戳 10:00，早于本 Phase 3），未入库；`docs/notes/sandbox-mvp-leftovers.md:30,36` 已诚实记录。清理核验 `D:/pieqi/data/.mvp-probe` 不存在、`web/dist` 最终不存在、`srt-win status` persistent/profile 均为 none，与台账 3.4/G7 一致。
+
+### B. 门禁与证据一致性核对
+
+- **可接受部分**：3.2 前置（`ef1db3d`）与方案 B（`28d4abd`）的提交范围、fail-closed 接线、写根最小化与测试证据与监督记录一致；3.3 文档复审已修复死路径引用与 overclaim；3.4 leftovers 覆盖计划四项（8–10 并发压测、Go 宿主真实 ACP SDK、sandboxd Exec、auth 短期凭据）与 3.2 未独立重跑项（多轮/取消 settle/TTL/孤儿、两布局+需求门、真实 fs-helper 回调/越界/SecretDeny、5 并发/抢占/杀树/大输出背压、status 对账）。按用户 2026-12-19 指示（方案 B 探针 PASS 后继续 3.3/3.4/Phase 3 门禁），**「MVP 范围 PASS + leftovers 明确挂账」这一框架本身可接受**，不把未独立重跑项视为未挂账硬缺口；但证据表述必须与实际执行/日志一致（见下）。
+- **必须修复 1（G1/3.1 并发契约不稳定）**：`561f7e7` 新增的 `TestLocalTransport_CloseKillWaitConcurrentIdempotent` 存在可复现偶发失败（见 C 节原始输出）：并发 Close 关闭 stdin 使 helper 退出（`internal/agent/transport/local_test.go:31-34` helper 读到 EOF 即返回），并发 Kill 调用 `Process.Kill()` 时 Windows 返回 `TerminateProcess: Access is denied.`，`internal/agent/transport/local.go:146-156` 仅忽略 `os.ErrProcessDone`，故 `Kill[0]` 非 nil，测试在 `local_test.go:224` 失败。该测试 50 次压测失败 2 次（另有单次 `-count=1` 失败），与台账 3.1 行「新增 ... 并发幂等单测」PASS、G1 行「幂等/并发安全」PASS 及监督记录「-count=10 10/10 PASS」不一致；G1 当前不能视为稳定通过。必须修复 `LocalStdioTransport.Kill` 的并发/进程已退出竞态（或将测试改为确定性断言并证明产品语义满足契约），并以 `-count=50` 复验全绿。
+- **必须修复 2（方案 B 探针证据口径不符）**：台账与文档把「Bash 工具返回 `PROBE_TOOL_OK`」「只读副本内容不变」写成已证事实——`docs/notes/sandbox-mvp-progress.md:30,42,43,111,118`、`docs/notes/sandbox-mvp-option-b-write-roots.md:9,23,24`、`docs/notes/sandbox-mvp-leftovers.md:16,29`、`docs/notes/sandbox-mvp-v6-onepage.md:11`、`docs/adr/0027-sandbox-mvp-transport-and-boundary.md:19` 及提交 `28d4abd` message；但监督记录 3.2 方案 B 审计明确记载：`optb-final.log` 中 `grep -in "bash"` 无输出、仅直接佐证 ACP Write/Read 与 `srt-win exec` 边界检查，且无「只读文件内容不变」的哈希/字节比对行（本文件 `:2530`、`:2587`），并明确提示这两项「不应直接归因于本日志」。当前 scratch 已删（`D:/pieqi/data/.mvp-probe` ABSENT），台账所称「另有工具运行 PASS 记录」在仓库/监督记录中无对应证据可复核。必须二选一：保留/补充可复核的 Bash 工具与只读文件内容比对证据，或统一更正台账/ADR/onepage/leftovers/option-b 与 G3/G4 行，仅陈述日志可证内容（Write/Read 工具、permission 放行、只读写入被拒），将 Bash 工具与「内容不变」标为未独立验证/挂账；不得继续以未证实结论作为 G3/G4 证据。
+- **必须修复 3（台账证据陈旧）**：`docs/notes/sandbox-mvp-progress.md:39` G0「最近验证证据」仍写 Phase 2 的「cmd/pieqi 5 项 staging 失败为基线既有」，而 3.1 已对齐 `staging_test.go` 并称全量 PASS；本次独立复跑 `cmd/pieqi` 定向也通过。应更新为 Phase 3 独立复跑证据（非沙箱 agent/sandbox/core/cmd 定向/vet 结果），避免与 3.1 行自相矛盾。
+- **其余口径**：3.3/3.4 行状态与监督记录一致；G2（pipe 50 次并发压测通过）、G5/G6（MVP 范围+leftovers）、G7（清理实测）证据链基本一致；ADR-0026 仍为 Proposed、`.tmp-g3c-optin-run/` 未清理、leftovers 为代表性汇总等沿用既有非阻塞观察。
+
+### C. 独立复跑命令、exit 与原始输出摘录
+
+```text
+$ go test ./internal/sandbox/... -count=1
+ok      pieqi/internal/sandbox        16.391s
+ok      pieqi/internal/sandbox/pipe   2.737s
+EXIT=0 elapsed=18s
+
+$ go test ./internal/core -run 'TestSandbox' -count=1
+ok      pieqi/internal/core   29.147s
+EXIT=0 elapsed=32s
+
+$ go test ./internal/agent/... -count=1
+ok      pieqi/internal/agent            14.827s
+ok      pieqi/internal/agent/claude     3.696s
+ok      pieqi/internal/agent/claude/bridge 3.006s
+ok      pieqi/internal/agent/transport  1.976s
+EXIT=0 elapsed=18s
+
+$ go test ./internal/agent/transport -count=1
+--- FAIL: TestLocalTransport_CloseKillWaitConcurrentIdempotent (0.04s)
+    local_test.go:224: Kill[0]=TerminateProcess: Access is denied.
+FAIL
+FAIL    pieqi/internal/agent/transport    2.075s
+RC=1
+
+$ for i in 1 2 3 4 5; do go test ./internal/agent/transport -count=1; done
+5 次均 ok pieqi/internal/agent/transport（约 2.10-2.27s），EXIT=0
+
+$ go test ./internal/agent/transport -run '^TestLocalTransport_CloseKillWaitConcurrentIdempotent$' -count=50
+--- FAIL: TestLocalTransport_CloseKillWaitConcurrentIdempotent (0.04s)
+    local_test.go:224: Kill[0]=TerminateProcess: Access is denied.
+--- FAIL: TestLocalTransport_CloseKillWaitConcurrentIdempotent (0.04s)
+    local_test.go:224: Kill[0]=TerminateProcess: Access is denied.
+FAIL
+FAIL    pieqi/internal/agent/transport    4.173s
+EXIT=1 elapsed=6s
+
+$ go test ./internal/sandbox/pipe -run '^TestSandboxTransport_CloseKillWaitConcurrentIdempotent$' -count=50
+ok      pieqi/internal/sandbox/pipe   1.640s
+EXIT=0 elapsed=4s
+
+# 临时创建被 .gitignore 忽略的 web/dist/index.html 占位后：
+$ go test ./cmd/pieqi -run 'TestAssembleSandboxRuntimeForServer|TestSandboxTransportFactoryFor' -count=1 -v
+--- PASS: TestSandboxTransportFactoryFor_DisabledReturnsNil (0.00s)
+--- PASS: TestSandboxTransportFactoryFor_Dispatch (0.11s)
+--- PASS: TestAssembleSandboxRuntimeForServer_TransportWiring (0.12s)
+--- PASS: TestAssembleSandboxRuntimeForServer_HostUserSIDFailClosed (0.07s)
+--- PASS: TestAssembleSandboxRuntimeForServer_DisabledNoSideEffects (0.00s)
+--- PASS: TestAssembleSandboxRuntimeForServer_MissingSIDFailClosed (0.06s)
+--- PASS: TestAssembleSandboxRuntimeForServer_MissingSecretDenyConfigUnconfigured (0.05s)
+--- PASS: TestAssembleSandboxRuntimeForServer_DisabledIgnoresSecretDenyConfig (0.00s)
+--- PASS: TestAssembleSandboxRuntimeForServer_BuildsSecretPolicyFromConfig (0.05s)
+--- PASS: TestAssembleSandboxRuntimeForServer_LifecycleTimingsFromConfigAndEnv (0.44s，5 子用例全 PASS)
+PASS
+ok      pieqi/cmd/pieqi 1.397s
+EXIT=0 elapsed=7s
+
+$ go vet ./internal/sandbox/... ./internal/core ./cmd/pieqi
+（无输出）
+VET_EXIT=0 elapsed=2s
+# 注：不创建 web/dist 占位时 go vet 报 web/embed.go:7:12: pattern all:dist: no matching files found（VET_EXIT=1）；占位创建后通过，结束后已删除。
+
+$ go env CGO_ENABLED
+0
+# -race 仍受本机无 gcc/cgo 限制，沿用台账/leftovers 环境遗留。
+```
+
+### D. 发现项与裁决
+
+- **必须修复项**：
+  1. 修复 `LocalStdioTransport.Kill` 在并发 `Close` 使子进程退出时的竞态（`internal/agent/transport/local.go:146-156` / `local_test.go:224`），使 `TestLocalTransport_CloseKillWaitConcurrentIdempotent` 确定性通过，并复跑 `-count=50` 与 `./internal/agent/... -count=1`；同步更新 3.1/G1 证据。
+  2. 修正方案 B 探针证据口径（台账/G3/G4/ADR-0027/onepage/leftovers/option-b 笔记）：删除或降级无日志支撑的「Bash 工具 `PROBE_TOOL_OK`」「只读副本内容不变」断言，或补充可复核证据；「另有工具运行 PASS 记录」需有落盘依据。
+  3. 更新 G0 最近验证证据，去掉与 3.1 修复后事实矛盾的 Phase 2 5 项 staging 失败表述。
+- **非阻塞观察**：`.tmp-g3c-optin-run/` 为既有未跟踪目录（未入库，leftovers 已记）；ADR-0026 状态仍 Proposed；leftovers 为代表性汇总；`state_write_roots_test.go:41-44` 只读排除断言偏弱；`sandboxTaskLeaseWriteRoots` 先预建状态目录再校验空 worktree；`cmd/pieqi` 测试/vet 依赖 `web/dist` 占位；`-race` 无 cgo/gcc 环境。
+- **裁决：REJECT（2026-12-19 Phase 3 全门禁审计，HEAD `101836d`）。**
+- 依据：提交范围、分支/无 push、红线、方案 B 最小写面、清理状态与大部分测试（sandbox/core/agent 全量一次、cmd 定向、vet）均通过；但存在两项实质性阻塞：① 3.1 新增的 Local transport 并发幂等测试可复现偶发失败（50 次失败 2 次，`Kill[0]=TerminateProcess: Access is denied.`），G1/3.1 PASS 不成立；② 方案 B 探针的 Bash 工具与只读内容不变断言与监督记录所载日志事实不符且无补充证据，G3/G4 证据口径不实。须按上述必须修复项修复并重新提交审计（含 `-count=50` 复验与文档口径更正）后方可判定 Phase 3 门禁 PASS。本次审计未修改代码/测试/台账，仅追加本段。

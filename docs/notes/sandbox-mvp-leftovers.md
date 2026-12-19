@@ -13,7 +13,7 @@
 
 ## 3.2 计划项中本次未独立重复执行的真机复验
 
-2026-12-19 方案 B 真机探针完成：`initialize → session/new → prompt`、Write/Read/Bash 工具、permission 放行、只读副本写入拒绝、清理后 `srt-win status` 无残留。以下 3.2 计划项未在本次探针中逐项独立重复，沿用此前单测/真机证据（见台账）：
+2026-12-19 方案 B 真机探针完成：`initialize → session/new → prompt`、Write/Read 工具、permission 放行、projects/tmp 可写、只读副本写入拒绝、清理后 `srt-win status` 无残留（Bash 工具另一次未留日志迭代通过；只读内容不变为程序断言未日志化）。以下 3.2 计划项未在本次探针中逐项独立重复，沿用此前单测/真机证据（见台账）：
 
 - 多轮复用、取消 settle、TTL/重启孤儿销毁的真机重复验收；
 - 项目根与 worktree 两布局 + 需求门真机端到端（含 `worktree=true`）；真实 fs-helper 回调下的 Write/Edit/Read/越界/SecretDeny；
@@ -26,7 +26,7 @@
 - `.git` 路径读未拒；`readAllowed` 未筛 grant `Operation`；`Mode/MCP` 未进 `OpenParams`。
 - 测试全局 provider 名清理、doctor 直路错误分支覆盖、`hasWriteCapabilitySID` 判据偏宽、`tok.IsElevated` 错误返回 false。
 - 2.3 宿主 git 分类表边角（`config` 其余 scope/`tag --list pattern`/`--attr-source`/`--ext-diff`/`--textconv`/`grep -O`）。
-- Option B 探针日志未包含 Bash 事件行（另有工具运行 PASS 记录）；非法 `UserSID`/宿主 SID 错误分支覆盖略窄；非 Windows 测试依赖注入可移植性；传输配置重复 `EnsurePlaceholders`（幂等）；宿主 SID `uint32` 极端截断。
+- Option B 最终探针日志未包含 Bash 事件行（Bash 工具曾在前一迭代观测通过但未持久化证据）；只读副本「内容未变」仅程序断言未日志化；非法 `UserSID`/宿主 SID 错误分支覆盖略窄；非 Windows 测试依赖注入可移植性；传输配置重复 `EnsurePlaceholders`（幂等）；宿主 SID `uint32` 极端截断。
 - `cmd/pieqi` 测试需要 `web/dist` 占位或先构建前端；`.tmp-g3c-optin-run/` 为既有未跟踪目录，未入库/未清理。
 
 ## 3.4 清理核验（2026-12-19）
