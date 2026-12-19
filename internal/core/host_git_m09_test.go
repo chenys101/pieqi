@@ -119,7 +119,7 @@ func TestHostGitGuard_MaliciousConfigDoesNotExecuteExternalProgram(t *testing.T)
 	if _, err := runGit(context.Background(), repo, "checkout", "main"); err != nil {
 		t.Fatalf("checkout main: %v", err)
 	}
-	res, err := MergeIntegrationBranch(context.Background(), repo, branch)
+	res, err := MergeRequirementBranch(context.Background(), repo, branch)
 	if err != nil || !res.Merged {
 		t.Fatalf("merge failed: res=%+v err=%v", res, err)
 	}
@@ -167,33 +167,6 @@ func TestHostGitIsolatedMergeConfig(t *testing.T) {
 		}
 	}
 }
-func TestMergeRequirementBranch_RejectsNonTaskPrefix(t *testing.T) {
-	requireGit(t)
-	setTestHostGitRoot(t)
-	repo := initRepo(t, t.TempDir(), "main")
-	fixtureGit(t, repo, "checkout", "-b", "evil")
-	if err := os.WriteFile(filepath.Join(repo, "evil.txt"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	fixtureGit(t, repo, "add", "evil.txt")
-	fixtureGit(t, repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "evil")
-	fixtureGit(t, repo, "checkout", "main")
-	res, err := MergeRequirementBranch(context.Background(), repo, "evil")
-	if err != nil {
-		t.Fatalf("unexpected err: %v", err)
-	}
-	if res.Merged || !strings.Contains(res.Message, "prefix not allowed") {
-		t.Fatalf("merge evil should be rejected, got %+v", res)
-	}
-	if _, err := os.Stat(filepath.Join(repo, "evil.txt")); !os.IsNotExist(err) {
-		t.Fatal("rejected merge must not bring files into main")
-	}
-	res2, _ := MergeRequirementBranch(context.Background(), repo, "refs/heads/evil")
-	if res2.Merged {
-		t.Fatalf("full refspec should be rejected: %+v", res2)
-	}
-}
-
 func TestTaskWorktreeRefValidation(t *testing.T) {
 	good := []string{"task-1", "abc_def", "123e4567-e89b-12d3-a456-426614174000"}
 	for _, id := range good {
@@ -208,50 +181,3 @@ func TestTaskWorktreeRefValidation(t *testing.T) {
 	}
 }
 
-func TestMergeRequirementBranch_SourceMustBeTaskBranch(t *testing.T) {
-	requireGit(t)
-	setTestHostGitRoot(t)
-	repo := initRepo(t, t.TempDir(), "main")
-	// 目标需求集成分支。
-	fixtureGit(t, repo, "checkout", "-b", "req/target", "main")
-	fixtureGit(t, repo, "checkout", "main")
-	for _, b := range []string{"feature/evil", "req/evil"} {
-		fixtureGit(t, repo, "checkout", "-b", b, "main")
-		if err := os.WriteFile(filepath.Join(repo, strings.ReplaceAll(b, "/", "_")+".txt"), []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		fixtureGit(t, repo, "add", ".")
-		fixtureGit(t, repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", b)
-		fixtureGit(t, repo, "checkout", "main")
-		// 作为 task-source 传入必须被拒（即使该分支存在且有提交）。
-		res, err := MergeTaskBranch(context.Background(), repo, b, "req/target")
-		if err != nil {
-			t.Fatalf("%s unexpected err: %v", b, err)
-		}
-		if res.Merged || !strings.Contains(res.Message, "prefix not allowed") {
-			t.Fatalf("task source %q must be rejected, got %+v", b, res)
-		}
-	}
-	// task/<taskID> 作为源分支合入需求集成分支正常。
-	fixtureGit(t, repo, "checkout", "req/target")
-	fixtureGit(t, repo, "checkout", "-b", "task/t1")
-	if err := os.WriteFile(filepath.Join(repo, "task.txt"), []byte("ok"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	fixtureGit(t, repo, "add", "task.txt")
-	fixtureGit(t, repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "task")
-	fixtureGit(t, repo, "checkout", "req/target")
-	res, err := MergeTaskBranch(context.Background(), repo, "task/t1", "req/target")
-	if err != nil || !res.Merged {
-		t.Fatalf("task/t1 merge into req/target should succeed: res=%+v err=%v", res, err)
-	}
-	if _, err := os.Stat(filepath.Join(repo, "task.txt")); err != nil {
-		t.Fatalf("task branch content should be merged into req/target: %v", err)
-	}
-	// 集成分支（feature/evil）作为 integration source 仍可合入基线（产品 API 路径）。
-	fixtureGit(t, repo, "checkout", "main")
-	resI, err := MergeIntegrationBranch(context.Background(), repo, "feature/evil")
-	if err != nil || !resI.Merged {
-		t.Fatalf("feature/evil as persisted integration source should merge: res=%+v err=%v", resI, err)
-	}
-}

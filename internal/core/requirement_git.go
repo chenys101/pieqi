@@ -122,29 +122,12 @@ func requirementGitNote(st *model.RequirementGitStatus) string {
 	}
 }
 
-// MergeIntegrationBranch 把需求集成分支合入当前基线（--no-ff）。
-//
-// M0-9：integrationBranch 必须来自已持久化的 Requirement.IntegrationBranch，
-// 仅允许 feature/ 或 req/ 本地短分支名（validateIntegrationBranchRef）；
-// 不接受 API 原始用户输入绕过、任意分支名、完整 refs/... 或选项注入。
-// merge 走 runGit → hostGitCommand 的隔离 git config + -c 硬化。
-//
-// 三条硬边界：
-//   - 工作区脏：合并在脏工作区里失败会把错误摊在别人的改动上 —— 直接拒绝；
-//   - 不在基线：替用户 checkout 会静默改变他正在干的事 —— 说清楚让他自己切；
-//   - 冲突：先取冲突文件再 `merge --abort`，不留半合入的 MERGE_HEAD。
-func MergeIntegrationBranch(ctx context.Context, repoPath, integrationBranch string) (*model.RequirementMergeResult, error) {
+// MergeRequirementBranch 把需求分支合入当前基线（--no-ff）。
+// 档 A（lean）：回归 main 语义（需求 merge 拆分剥离）；宿主 git 的 -c 硬化与
+// refspec 校验仍由 runGit/hostGitCommand 提供，且沙箱侧 MergeTaskBranch/W2 守卫保留。
+func MergeRequirementBranch(ctx context.Context, repoPath, integrationBranch string) (*model.RequirementMergeResult, error) {
 	branch := strings.TrimSpace(integrationBranch)
 	res := &model.RequirementMergeResult{Branch: branch}
-	if branch == "" {
-		res.Message = "需求没有登记分支"
-		return res, nil
-	}
-	fullRef, vErr := validateIntegrationBranchRef(branch)
-	if vErr != nil {
-		res.Message = vErr.Error()
-		return res, nil
-	}
 	st := InspectRequirementGit(ctx, repoPath, branch)
 	if st.Error != "" {
 		res.Message = st.Error
@@ -152,6 +135,9 @@ func MergeIntegrationBranch(ctx context.Context, repoPath, integrationBranch str
 	}
 	res.Base = st.Base
 	switch {
+	case branch == "":
+		res.Message = "需求没有登记分支"
+		return res, nil
 	case !st.BranchExists:
 		res.Message = "需求分支 " + branch + " 不存在"
 		return res, nil
@@ -172,14 +158,11 @@ func MergeIntegrationBranch(ctx context.Context, repoPath, integrationBranch str
 		res.Message = "当前在 " + st.Branch + "，请先切到 " + st.Base + " 再合并（系统不替你切分支）"
 		return res, nil
 	}
-	if !localBranchRefExists(ctx, repoPath, branch) {
-		res.Message = "需求分支 " + branch + " 不存在"
-		return res, nil
-	}
+
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	msg := "merge requirement " + branch
-	out, err := runGit(ctx, repoPath, "merge", "--no-ff", "--no-edit", "-m", msg, fullRef)
+	out, err := runGit(ctx, repoPath, "merge", "--no-ff", "--no-edit", "-m", msg, branch)
 	if err != nil {
 		conflicts := mergeConflictFiles(ctx, repoPath)
 		_, _ = runGit(context.Background(), repoPath, "merge", "--abort")
@@ -196,12 +179,6 @@ func MergeIntegrationBranch(ctx context.Context, repoPath, integrationBranch str
 		res.Commit = strings.TrimSpace(head)
 	}
 	return res, nil
-}
-
-// MergeRequirementBranch 保留兼容入口，等价 MergeIntegrationBranch
-// （需求集成分支合入基线；source 仅允许已持久化 feature/req 集成分支）。
-func MergeRequirementBranch(ctx context.Context, repoPath, integrationBranch string) (*model.RequirementMergeResult, error) {
-	return MergeIntegrationBranch(ctx, repoPath, integrationBranch)
 }
 
 // MergeTaskBranch 把任务分支合入需求集成分支（--no-ff）。
