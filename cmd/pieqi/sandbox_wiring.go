@@ -249,6 +249,25 @@ func resolveSandboxDoctorWiringConfig(cfg *config.Config, getenv func(string) st
 	}, nil
 }
 
+// sandboxTaskLeaseWriteRoots 返回任务 LeasePlan 的写根：worktree（默认写根）+ 私有根内
+// 允许写的 CodeBuddy 状态子目录（方案 B，最小写面）。回调执行时宿主预建状态目录，
+// 使后续 LeasePlan 物化与生产 TransportFactory 的 --write-root 自动覆盖它们。
+func sandboxTaskLeaseWriteRoots(dataRoot string) func(task *model.Task) ([]string, error) {
+	return func(task *model.Task) ([]string, error) {
+		if task == nil {
+			return nil, errors.New("sandbox lease write roots: task is nil")
+		}
+		stateRoots, err := sandbox.TaskStateWriteRoots(dataRoot, task.ID, task.EffectiveAttempt())
+		if err != nil {
+			return nil, err
+		}
+		roots := make([]string, 0, 1+len(stateRoots))
+		roots = append(roots, strings.TrimSpace(task.WorktreePath))
+		roots = append(roots, stateRoots...)
+		return roots, nil
+	}
+}
+
 // sandboxSecretPolicyBuilder 可注入（测试可替换）；生产默认为配置驱动构建器。
 var sandboxSecretPolicyBuilder = core.BuildSandboxSecretDenyPolicy
 
@@ -348,6 +367,9 @@ func assembleSandboxRuntimeForServerWithDeps(ctx context.Context, cfg *config.Co
 		HostEnv:                    os.Environ(),
 		Now:                        nowFn,
 		SecretDenyPolicy:           secretPolicy,
+		// 3.2 架构裁决（方案 B）：写根 = 任务 worktree + 私有根内 CodeBuddy 必需状态子目录；
+		// 不授写整个私有根，auth/models/settings 等只读副本保持不可写。
+		LeaseWriteRoots: sandboxTaskLeaseWriteRoots(dataRoot),
 		// 3.2 前置：沙箱 ACP Named Pipe 传输配置（srt-win 路径/SID/holder 与 ACL 后端同源）。
 		TransportSrtWinPath: doctorCfg.SrtWinPath,
 		TransportUserSID:    userSID,

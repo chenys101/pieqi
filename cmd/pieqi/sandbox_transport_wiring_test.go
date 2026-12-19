@@ -12,6 +12,7 @@ import (
 	"pieqi/internal/agent/transport"
 	"pieqi/internal/core"
 	"pieqi/internal/model"
+	"pieqi/internal/sandbox"
 
 	"github.com/chenys101/pieqi/sandboxd/doctor"
 	"go.uber.org/zap"
@@ -99,6 +100,36 @@ func TestAssembleSandboxRuntimeForServer_TransportWiring(t *testing.T) {
 		captured.TransportSandboxSID != cmdDoctorTestSID ||
 		captured.TransportHolderPID != 4242 {
 		t.Fatalf("transport options=%+v", captured)
+	}
+	if captured.LeaseWriteRoots == nil {
+		t.Fatal("production wiring must inject LeaseWriteRoots for Option B state dirs")
+	}
+	work := t.TempDir()
+	task := &model.Task{ID: "optb-task", WorktreePath: work, SandboxMode: model.SandboxModeSandbox}
+	roots, err := captured.LeaseWriteRoots(task)
+	if err != nil {
+		t.Fatalf("LeaseWriteRoots: %v", err)
+	}
+	state, err := sandbox.TaskStateWriteRoots(dataRoot, task.ID, task.EffectiveAttempt())
+	if err != nil || len(state) != 2 {
+		t.Fatalf("TaskStateWriteRoots=%v err=%v", state, err)
+	}
+	wantRoots := []string{work, state[0], state[1]}
+	if len(roots) != len(wantRoots) {
+		t.Fatalf("LeaseWriteRoots=%v want %v", roots, wantRoots)
+	}
+	for i, want := range wantRoots {
+		if !strings.EqualFold(filepath.Clean(roots[i]), filepath.Clean(want)) {
+			t.Fatalf("LeaseWriteRoots[%d]=%q want %q", i, roots[i], want)
+		}
+		st, serr := os.Stat(want)
+		if serr != nil || !st.IsDir() {
+			t.Fatalf("state root not host-precreated: %s (%v)", want, serr)
+		}
+	}
+	if !strings.HasSuffix(filepath.ToSlash(state[0]), "home/.codebuddy/projects") ||
+		!strings.HasSuffix(filepath.ToSlash(state[1]), "/tmp") {
+		t.Fatalf("unexpected state allowlist: %v", state)
 	}
 }
 

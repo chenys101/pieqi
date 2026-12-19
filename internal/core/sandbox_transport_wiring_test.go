@@ -202,3 +202,108 @@ func TestSandboxTransportFactory_FailClosedMatrix(t *testing.T) {
 		}
 	})
 }
+
+func TestSandboxLeaseWriteRoots_OptionBStateDirsManagedAndTransport(t *testing.T) {
+	store, dataRoot := newWiringTestStore(t)
+	work := t.TempDir()
+	_, secretSpec := newAutoLeaseSecretDir(t)
+	backend := sandbox.NewFakeACLBackend()
+	opts := transportWiringOpts(store, dataRoot, backend, autoLeaseTestPolicy(secretSpec))
+	opts.LeaseWriteRoots = func(task *model.Task) ([]string, error) {
+		state, err := sandbox.TaskStateWriteRoots(dataRoot, task.ID, task.EffectiveAttempt())
+		if err != nil {
+			return nil, err
+		}
+		roots := []string{task.WorktreePath}
+		roots = append(roots, state...)
+		return roots, nil
+	}
+	var captured pipe.SandboxConfig
+	opts.NewSandboxTransportFactory = func(cfg pipe.SandboxConfig) transport.Factory {
+		captured = cfg
+		return func(context.Context, transport.Spec) (transport.Transport, error) {
+			return nil, errors.New("stop")
+		}
+	}
+	rt, err := AssembleSandboxRuntime(context.Background(), opts)
+	if err != nil || rt == nil {
+		t.Fatalf("assemble rt=%v err=%v", rt, err)
+	}
+	defer rt.Close()
+	task := makeAutoLeaseTask(t, store, work)
+	if err := rt.EnsureTaskReady(context.Background(), task); err != nil {
+		t.Fatalf("EnsureTaskReady: %v", err)
+	}
+	state, err := sandbox.TaskStateWriteRoots(dataRoot, task.ID, task.EffectiveAttempt())
+	if err != nil || len(state) != 2 {
+		t.Fatalf("state roots=%v err=%v", state, err)
+	}
+	wantRoots := []string{filepath.Clean(work), state[0], state[1]}
+	for _, r := range wantRoots {
+		st, serr := os.Stat(r)
+		if serr != nil || !st.IsDir() {
+			t.Fatalf("write root not host-precreated dir: %s (%v)", r, serr)
+		}
+	}
+	plan, err := rt.PlanForTask(task)
+	if err != nil {
+		t.Fatalf("PlanForTask: %v", err)
+	}
+	if len(plan.Grants) != 3*len(wantRoots) {
+		t.Fatalf("plan grants=%d want %d (roots=%v)", len(plan.Grants), 3*len(wantRoots), wantRoots)
+	}
+	for _, want := range wantRoots {
+		found := false
+		for _, g := range plan.Grants {
+			if g.Operation == sandbox.OperationWrite && strings.EqualFold(filepath.Clean(g.Resource.Value), filepath.Clean(want)) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("plan missing write grant for %s: %+v", want, plan.Grants)
+		}
+	}
+	if _, err := rt.SandboxTransportFactory(task); err != nil {
+		t.Fatalf("SandboxTransportFactory: %v", err)
+	}
+	if len(captured.WriteRoots) != len(wantRoots) {
+		t.Fatalf("transport WriteRoots=%v want %v", captured.WriteRoots, wantRoots)
+	}
+	for _, want := range wantRoots {
+		if !containsPathFold(captured.WriteRoots, want) {
+			t.Fatalf("transport WriteRoots=%v missing %s", captured.WriteRoots, want)
+		}
+	}
+	// 只读配置副本绝不进入写根（最小写面）。
+	privateRoot := filepath.Dir(filepath.Dir(filepath.Dir(state[0]))) // <privateRoot> from .../home/.codebuddy/projects
+	for _, r := range captured.WriteRoots {
+		clean := filepath.Clean(r)
+		if strings.EqualFold(clean, filepath.Clean(privateRoot)) || strings.EqualFold(clean, filepath.Join(privateRoot, "home", ".codebuddy")) {
+			t.Fatalf("transport write root too broad: %s", r)
+		}
+		for _, forbidden := range []string{"models.json", "settings.json", "auth"} {
+			if strings.Contains(strings.ToLower(clean), strings.ToLower(forbidden)) {
+				t.Fatalf("transport write root includes readonly path %q: %s", forbidden, r)
+			}
+		}
+	}
+	// 销毁时多写根租约/ACL 一并回收（不能只回收 worktree）。
+	if err := rt.CleanupTask(task); err != nil {
+		t.Fatalf("CleanupTask: %v", err)
+	}
+	if rt.HasTaskResources(task) {
+		t.Fatal("task resources still present after cleanup")
+	}
+	revoked := map[string]bool{}
+	for _, c := range backend.Calls() {
+		if c.Op == sandbox.ACLOpRevokeWrite {
+			revoked[strings.ToLower(filepath.Clean(c.Path))] = true
+		}
+	}
+	for _, want := range wantRoots {
+		if !revoked[strings.ToLower(filepath.Clean(want))] {
+			t.Fatalf("cleanup did not revoke state/work write root %s; revoked=%v", want, revoked)
+		}
+	}
+}
