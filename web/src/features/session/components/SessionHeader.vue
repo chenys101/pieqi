@@ -32,6 +32,7 @@ import SessionStatusPopover from './SessionStatusPopover.vue'
 import SessionOtherTasksPopover from './SessionOtherTasksPopover.vue'
 import { otherRunningTasks, otherWaitingCount } from '../otherTasks'
 import { isSandboxMode } from '@/types/task'
+import { failureClassTitle, failureCodeOf } from '@/features/sandbox/messages'
 import type { Task } from '@/types/task'
 import { STATUS_DOT, STATUS_LABELS, shortId } from '@/utils/format'
 import { timeAgo } from '@/utils/date'
@@ -101,6 +102,20 @@ const statusDotClass = computed(() => STATUS_DOT[props.task.status])
 const statusDotRing = computed(() => (props.task.status === 'waiting_input' ? 'ring-4 ring-warning/15' : ''))
 /** 无沙箱/未隔离徽标（M4-3）：sandbox_mode_at_start 非 sandbox（含降级为 off/旧任务缺省）时显示 */
 const noSandbox = computed(() => !isSandboxMode(props.task.sandboxMode))
+/** 沙箱任务补充元数据：旧任务/非沙箱/缺省字段一律不渲染新元素。 */
+const sandbox = computed(() => isSandboxMode(props.task.sandboxMode))
+const sandboxLayoutLabel = computed(() =>
+  props.task.sandboxLayout === 'worktree'
+    ? '独立 worktree'
+    : props.task.sandboxLayout === 'project_root'
+      ? '项目目录（就地）'
+      : '',
+)
+const sandboxFailureLabel = computed(() =>
+  props.task.status === 'failed' && props.task.failureClass
+    ? failureClassTitle(props.task.failureClass, failureCodeOf(props.task))
+    : '',
+)
 
 /**
  * 其他运行中任务：规则在 otherTasks.ts（待决策 → 运行中 → 待运行，同档 updatedAt 倒序）。
@@ -217,6 +232,18 @@ function goBack() {
             title="未隔离：该任务在无沙箱模式下运行"
             data-testid="session-no-sandbox"
           >无沙箱</span>
+          <span
+            v-if="sandbox && sandboxLayoutLabel"
+            class="shrink-0 rounded-[var(--radius-xs)] border border-border/70 bg-surface px-1 py-0.5 text-[10px] font-medium text-text-secondary"
+            :title="`任务执行沙箱布局：${sandboxLayoutLabel}`"
+            data-testid="session-sandbox-layout"
+          >{{ sandboxLayoutLabel }}</span>
+          <span
+            v-if="sandboxFailureLabel"
+            class="shrink-0 text-[10px] font-medium text-error"
+            :title="`错误码：${failureCodeOf(task) || '未知'}`"
+            data-testid="session-sandbox-failure"
+          >{{ sandboxFailureLabel }}</span>
           <button
             v-if="canDowngradeRetry"
             type="button"
@@ -406,6 +433,18 @@ function goBack() {
               title="未隔离：该任务在无沙箱模式下运行"
               data-testid="session-no-sandbox"
             >无沙箱</span>
+            <span
+              v-if="sandbox && sandboxLayoutLabel"
+              class="shrink-0 rounded-[var(--radius-xs)] border border-border/70 bg-surface px-1 py-0.5 text-[10px] font-medium text-text-secondary"
+              :title="`任务执行沙箱布局：${sandboxLayoutLabel}`"
+              data-testid="session-sandbox-layout"
+            >{{ sandboxLayoutLabel }}</span>
+            <span
+              v-if="sandboxFailureLabel"
+              class="shrink-0 text-[10px] font-medium text-error"
+              :title="`错误码：${failureCodeOf(task) || '未知'}`"
+              data-testid="session-sandbox-failure"
+            >{{ sandboxFailureLabel }}</span>
             <span class="shrink-0 text-[10px] text-text-tertiary/50" aria-hidden="true">·</span>
             <!-- agent：本任务跑在哪个 agent 上（与项目名同级、同一行）。
                  放在项目名**之前**：换了 agent 往往比换了项目更能解释"行为为什么不一样"。 -->

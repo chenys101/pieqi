@@ -6,6 +6,8 @@
 // 定位由父级（header）决定：它必须挂在 header 上右对齐，见 SessionHeader 的注释。
 import { computed } from 'vue'
 import type { Task } from '@/types/task'
+import { isSandboxMode } from '@/types/task'
+import { failureClassTitle, failureCodeOf } from '@/features/sandbox/messages'
 import { STATUS_DOT, STATUS_LABELS } from '@/utils/format'
 import { timeAgo } from '@/utils/date'
 
@@ -18,6 +20,19 @@ const props = defineProps<{
 const statusLabel = computed(() => STATUS_LABELS[props.task.status])
 const statusDotClass = computed(() => STATUS_DOT[props.task.status])
 const statusDotRing = computed(() => (props.task.status === 'waiting_input' ? 'ring-4 ring-warning/15' : ''))
+const sandbox = computed(() => isSandboxMode(props.task.sandboxMode))
+const layoutLabel = computed(() =>
+  props.task.sandboxLayout === 'worktree'
+    ? '独立 worktree'
+    : props.task.sandboxLayout === 'project_root'
+      ? '项目目录（就地）'
+      : '',
+)
+const failureLabel = computed(() =>
+  props.task.status === 'failed' && props.task.failureClass
+    ? failureClassTitle(props.task.failureClass, failureCodeOf(props.task))
+    : '',
+)
 </script>
 
 <template>
@@ -50,6 +65,31 @@ const statusDotRing = computed(() => (props.task.status === 'waiting_input' ? 'r
     >
       <span class="shrink-0 text-text-tertiary">项目</span>
       <span class="min-w-0 truncate text-text" :title="task.projectPath || task.project">{{ task.project }}</span>
+    </div>
+    <!-- 沙箱元信息：只出现在 sandbox 任务；旧任务/缺省字段不渲染，避免空壳行 -->
+    <div
+      v-if="sandbox && layoutLabel"
+      class="mt-1 flex items-center justify-between gap-3 border-t border-border-subtle pt-1.5 text-[10px]"
+      data-testid="session-status-layout"
+    >
+      <span class="shrink-0 text-text-tertiary">执行布局</span>
+      <span class="min-w-0 truncate text-text">{{ layoutLabel }}</span>
+    </div>
+    <div
+      v-if="task.attempt && task.attempt > 1"
+      class="mt-1 flex items-center justify-between gap-3 text-[10px]"
+      data-testid="session-status-attempt"
+    >
+      <span class="shrink-0 text-text-tertiary">Attempt</span>
+      <span class="min-w-0 truncate text-text">{{ task.attempt }}</span>
+    </div>
+    <div
+      v-if="failureLabel"
+      class="mt-1 flex items-center justify-between gap-3 text-[10px]"
+      data-testid="session-status-failure"
+    >
+      <span class="shrink-0 text-text-tertiary">失败类别</span>
+      <span class="min-w-0 truncate text-error">{{ failureLabel }}</span>
     </div>
   </div>
 </template>

@@ -20,6 +20,7 @@ import { useNotificationStore } from '@/stores/notification'
 import { paneForDecision } from './decisionReveal'
 import type { PendingImage } from '@/types/image'
 import { isSandboxMode } from '@/types/task'
+import { isSandboxFailureTask } from '@/features/sandbox/messages'
 
 /**
  * @param taskId 当前路由的任务 id（由页面从 `route.params.id` 传入）。
@@ -360,6 +361,10 @@ export function useSessionPage(taskId: ComputedRef<string>) {
   const canDowngradeRetry = computed(
     () => !!task.value && task.value.status === 'failed' && isSandboxMode(task.value.sandboxMode),
   )
+  /** 沙箱失败通知的展示判据：沙箱 + failed + 有 failureClass 或可解析错误码。 */
+  const isSandboxFailure = computed(() => isSandboxFailureTask(task.value))
+  /** 沙箱任务：审批条/卡的边界提示判据（非沙箱、旧任务不显示）。 */
+  const isSandboxModeTask = computed(() => !!task.value && isSandboxMode(task.value.sandboxMode))
 
   function askRetry() {
     if (canRetry.value) {
@@ -467,5 +472,7 @@ export function useSessionPage(taskId: ComputedRef<string>) {
     canDowngradeRetry,
     askDowngrade,
     doDowngrade,
+    isSandboxFailure,
+    isSandboxModeTask,
   }
 }

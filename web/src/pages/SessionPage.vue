@@ -24,6 +24,7 @@ import Drawer from '@/components/ui/Drawer.vue'
 import ContentColumn from '@/components/layout/ContentColumn.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import Button from '@/components/ui/Button.vue'
+import SandboxFailureNotice from '@/features/sandbox/SandboxFailureNotice.vue'
 import { isPlanSessionTitle } from '@/utils/metaTask'
 
 const route = useRoute()
@@ -82,6 +83,8 @@ const {
   canDowngradeRetry,
   askDowngrade,
   doDowngrade,
+  isSandboxFailure,
+  isSandboxModeTask,
 } = useSessionPage(taskId)
 
 const promoteOpen = ref(false)
@@ -116,6 +119,13 @@ const showPromote = computed(() => canPromoteToRequirement(task.value))
 
         <!-- 移动端切到「变更反馈」时，时间线整段让位（v-show：不卸载，切回来保留滚动位置） -->
         <div v-show="!isMobile || mobilePane === 'timeline'" class="flex min-h-0 flex-1 flex-col">
+          <!-- 沙箱失败通知：只增强失败提示，不替换既有降级确认流程（确认条仍在下方） -->
+          <div v-if="isSandboxFailure" class="shrink-0 px-3 pb-2 md:px-4" data-testid="session-sandbox-failure-dock">
+            <ContentColumn :resizable="false">
+              <SandboxFailureNotice :task="task!" :retrying="retrying" @retry="askRetry" />
+            </ContentColumn>
+          </div>
+
           <!-- Attempt+1 确认条：显式用户动作；旧 Attempt 保持 failed，新任务以新 TaskID 运行 -->
           <div v-if="retryConfirming" class="shrink-0 px-3 pb-2 md:px-4" data-testid="attempt-retry-confirm">
             <ContentColumn :resizable="false">
@@ -191,6 +201,7 @@ const showPromote = computed(() => canPromoteToRequirement(task.value))
               <div class="max-h-[45vh] overflow-y-auto overscroll-contain">
                 <ApprovalBanner
                   :decision="decision"
+                  :sandbox="isSandboxModeTask"
                   :loading="approvalBusy"
                   @approve="onApprove"
                   @approve-turn="onApproveTurn"
