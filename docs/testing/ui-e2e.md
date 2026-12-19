@@ -8,6 +8,32 @@
 
 ---
 
+## 0. 硬 Gate：真实构建产物 + 指纹（2026-12-19）
+
+**没有真实构建产物，就没有前端验收。** 这一节先于下面三层执行；缺任一项都不得判定 UI 改造完成。
+
+- 历史事故：3001 曾返回 `http=200 bytes=12` 的 `placeholder` 页（`GET /` 只有 12 字节），
+  而 jsdom 单测与 `http.3001_root=200` 全绿。状态 200 证明不了页面真身。
+- 硬 Gate 三件套：`npm run build` 产出真实 `web/dist` → 守卫校验并生成指纹 → 嵌入二进制后可被外部读取核对。
+  真机 layout/interaction 数字（§6）必须在这三件套之后才跑。
+
+| 层 | 落点 | 判据 |
+|---|---|---|
+| 构建守卫 | `web/scripts/guard-dist.mjs`（串在 `npm run build` 末尾） | `index.html` 含 `<div id="app">` 与 `/assets/index-*.js`、不含 `placeholder`；`assets` 下 js/css 齐全且总字节 > 10000；引用的每个资源都存在 |
+| 指纹 | `web/dist/build-fingerprint.txt` | 内容含 dist 内容 sha256 / 构建时间 / package version；由守卫生成，`web/dist` 保持 gitignore |
+| 嵌入兜底 | `web/embed_guard_test.go`（`go test ./web/...`） | 断言 `//go:embed all:dist` 嵌进来的仍是真产物；用陈旧 dist 直接 `go build` 会在测试期被抓 |
+
+指纹暴露**零后端改动**：`cmd/pieqi/web.go` 的 `NoRoute` 会把 `dist` 内任意文件按路径 serve，
+所以部署后 `GET /build-fingerprint.txt` 直接拿到与本地 `web/dist/build-fingerprint.txt` 一致的内容。
+若线上读不到或内容与本地不一致，说明部署的不是这次构建的产物 —— 此时一切 UI 结论作废。
+
+验收命令（仓库根 / web 各一次）：
+
+```bash
+cd web && npm run build          # 末尾自动跑 guard-dist.mjs；失败即非零退出，不得继续 go build
+cat dist/build-fingerprint.txt   # 记录 sha256 / built_at / package_version
+cd .. && go test ./web/...       # 嵌入兜底；无真实 dist 时编译期就失败（这正是 Gate 的目的）
+```
 ## 1. 一图流
 
 ```
