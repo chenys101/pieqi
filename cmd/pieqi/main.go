@@ -8,6 +8,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -31,6 +33,7 @@ import (
 	"pieqi/internal/core"
 	"pieqi/internal/larkreg"
 	"pieqi/internal/logging"
+	"pieqi/internal/sandbox"
 	"pieqi/internal/workflow"
 
 	"github.com/gin-gonic/gin"
@@ -48,6 +51,19 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "pre-tool-use" {
 		runPreToolUse(os.Args[2:])
 		return
+	}
+	// sandbox 子命令（M2-1）：路径发现/计划/校验/解释（只读，不依赖 srt-win）
+	if len(os.Args) > 1 && os.Args[1] == "sandbox" {
+		os.Exit(runSandbox(os.Args[2:]))
+	}
+	// sandbox-token-probe 子命令（2.6）：doctor 在 srt-win exec 内运行，原生读取当前进程
+	// token/Job 并验证 --write-root 写能力，输出纯 JSON；不加载配置/env。
+	if len(os.Args) > 1 && os.Args[1] == "sandbox-token-probe" {
+		os.Exit(runSandboxTokenProbe(os.Args[2:]))
+	}
+	// fs-helper 子命令（M2-8）：独立写服务子进程，只走 stdin/stdout 窄帧协议，不加载配置/env
+	if len(os.Args) > 1 && os.Args[1] == "fs-helper" {
+		os.Exit(runFsHelper(os.Args[2:]))
 	}
 
 	// --- 加载配置 ---
@@ -72,12 +88,16 @@ func main() {
 	if err != nil {
 		log.Fatalf("load config: %v", err)
 	}
+	// M2-10：只读 MCP 工具白名单必须显式声明（默认空 = MCP 工具一律 L2 人工）。
+	sandbox.DefaultResolver().SetMCPReadonlyToolAllowlist(cfg.Sandbox.MCPReadonlyTools)
 
 	// 加载运行时渠道配置（扫码/手工落盘的凭据文件，若存在则覆盖 config 默认值）
 	loadLarkChannelConfig(cfg)
 
 	// --- 数据目录（默认 ~/.pieqi，PIEQI_HOME 可覆盖；运行时数据不入仓库） ---
 	dataRoot := config.DefaultDataRoot()
+	// M0-9：宿主 git 硬化（空 hooksPath 目录/隔离 config）落在 dataRoot 下，仓库外且不落租约。
+	core.SetHostGitDataRoot(dataRoot)
 
 	// --- 日志 ---
 	// 同时写控制台与 <dataRoot>/logs/pieqi-YYYY-MM-DD.log。
@@ -198,6 +218,11 @@ func main() {
 	if err != nil {
 		logger.Fatal("init settings store", zap.Error(err))
 	}
+	for _, d := range settingsStore.Deprecations() {
+		if config.WarnDeprecationOnce(d) {
+			logger.Warn("settings deprecated field", zap.String("hint", d))
+		}
+	}
 
 	// 新建任务的**出厂缺省工作目录**：<dataRoot>/workspace。
 	//
@@ -229,6 +254,7 @@ func main() {
 		execPath, cfg.Server.Port, cfg.Pieqi.HookTools, hookTimeoutSec,
 		cfg.Pieqi.MaxConcurrentPerProject,
 	)
+	var sandboxRuntime *core.SandboxRuntime
 	runner.SetUseWorktrees(cfg.Pieqi.UseWorktrees)
 	// 项目级执行锁（UC-6）：bot 对话任务在 ProjectPath 原地执行，同一项目同一时刻
 	// 只允许一个 turn（OS 文件锁，跨进程有效；锁文件在 <dataRoot>/locks/）。
@@ -254,12 +280,35 @@ func main() {
 			zap.Int("trusted_recipes", len(s.TrustedRecipes)),
 			zap.Bool("dnd", s.DNDEnabled),
 			zap.Int("event_retention", s.EventRetention))
+		runner.SetClaudeTransport(agent.AgentRuntimeConfig{ClaudeTransport: s.Agents.ClaudeTransport}.ClaudeTransportOrDefault())
 	})
+
+	// M5-6：生产沙箱装配（sandbox.enabled=false 默认完全不触发）。
+	if cfg.Sandbox.Enabled {
+		sandboxRuntime, err = assembleSandboxRuntimeForServer(context.Background(), cfg, dataRoot, logger, store, execPath)
+		if err != nil {
+			logger.Fatal("sandbox startup wiring failed (fail-closed)",
+				zap.String("code", core.SandboxWiringErrorCode(err)), zap.Error(err))
+		}
+		if sandboxRuntime == nil {
+			logger.Fatal("sandbox enabled but runtime assembly returned nil (fail-closed)")
+		}
+		sandboxRuntime.AttachTaskRunner(runner)
+		defer func() {
+			if err := sandboxRuntime.Close(); err != nil {
+				logger.Error("close sandbox runtime", zap.Error(err))
+			}
+		}()
+		logger.Info("sandbox enabled: doctor/audit/leases/reaper wired")
+	}
 
 	// Feedback P0（p0-design.md）：Checkpoint 存储 + Preview 管理器。
 	// runner 挂钩（baseline / Turn 快照捕获），API 侧经 SetFeedback 接线。
 	feedbackStore := core.NewFeedbackStore(logger, filepath.Join(dataRoot, "checkpoints"))
 	runner.SetFeedbackStore(feedbackStore)
+	if sandboxRuntime != nil {
+		sandboxRuntime.AttachFeedbackStore(feedbackStore)
+	}
 	previewMgr := core.NewPreviewManager(logger)
 	// Task 终态/删除时自动回收 preview 进程
 	previewMgr.WatchBus(bus)
@@ -308,11 +357,14 @@ func main() {
 	// 是否进入 session 驱动路径：claude 走桥，或有任一 ACP 系 agent 被启用。
 	acpProviders := agent.ACPProviderConfigFromRuntime(agentRT)
 	claudeTransportRT := agentRT.ClaudeTransportOrDefault()
+	// 3.2 前置：沙箱启用时注入分派工厂（非沙箱/非任务仍走 LocalFactory）。
+	transportFactory := sandboxTransportFactoryFor(sandboxRuntime, store)
 	if claudeTransportRT == "sdk-bridge" || len(acpProviders.Agents) > 0 {
 		mgr := agent.NewMultiAgentSessionManager(agentNames, defaultAgentName, agent.ManagerConfig{
 			MaxConcurrent: cfg.Pieqi.MaxConcurrentPerProject,
 			// 会话空闲回收阈值：复用旧 acp.idle_timeout（默认 15m），轮间保活上限
-			IdleTimeout: cfg.Pieqi.ACP.IdleTimeout,
+			IdleTimeout:      cfg.Pieqi.ACP.IdleTimeout,
+			TransportFactory: transportFactory,
 		}, logger)
 		acpMgr = mgr
 		runner.SetAgentManager(mgr, true, cfg.Pieqi.HookTimeout)
@@ -323,7 +375,9 @@ func main() {
 		// 后台空闲回收：会话跨轮保活，超过 idle_timeout 无对话优雅关闭（避免孤儿进程累积）。
 		mgr.StartReaper(cfg.Pieqi.ACP.IdleTimeout / 3)
 	} else if cfg.Pieqi.ACP.UseACP {
-		mgr := agent.NewAgentManager(agent.ManagerConfigFromPieqi(cfg.Pieqi), logger)
+		mcfg := agent.ManagerConfigFromPieqi(cfg.Pieqi)
+		mcfg.TransportFactory = transportFactory
+		mgr := agent.NewAgentManager(mcfg, logger)
 		acpMgr = mgr
 		// 透明回退时记录真实 primaryErr（此前只记通用文案"ACP 适配器不可用"，失败原因黑盒）。
 		// 回退本身不阻塞 Open（异步触发）；这里把触发回退的 primary 失败原因落到日志，便于定位。
@@ -337,6 +391,9 @@ func main() {
 		// tick 取 idle_timeout 的 1/3，保证回收延迟上限；idle_timeout<=0 时 StartReaper 为 no-op。
 		mgr.StartReaper(cfg.Pieqi.ACP.IdleTimeout / 3)
 	}
+
+	// M1-7：注入当前 claude 传输（沙箱任务启动门禁用）；运行期设置变更时随 OnChange 更新。
+	runner.SetClaudeTransport(claudeTransportRT)
 
 	// --- Bridge（IM 渠道编排） ---
 	bridge := core.NewBridge(logger)
@@ -406,7 +463,8 @@ func main() {
 	// 只更新 /api/agents 目录是不够的 —— 会出现"目录里新开了 dsh，但任务仍按启动时的
 	// 旧名单分发"，而 primaryFor 的静默兜底会把 dsh 任务交给 claude。
 	settingsStore.OnChange(func(s core.Settings) {
-		rt := agentRuntimeFromSettings(s)
+		// M0-1（P3）：热应用只跟随 enabled/transport；spawn_overrides 永不热应用。
+		rt := agentRuntimeForHotApply(s)
 		avail := agent.AvailableAgents(rt)
 		names := make([]string, 0, len(avail))
 		for _, a := range avail {
@@ -437,7 +495,11 @@ func main() {
 
 	// --- Gin ---
 	gin.SetMode(cfg.Server.Mode)
-	r := gin.Default()
+	// M0-2b：URL ?token= 访问日志脱敏必须在 gin.Logger 之前生效。
+	r := gin.New()
+	r.Use(gin.Recovery())
+	r.Use(auth.RedactTokenQueryMiddleware())
+	r.Use(gin.Logger())
 
 	// 渠道：lark 走控制器（多机器人 + 配置热应用）；wechat 保持原样
 	var larkController *larkChannelController
@@ -481,6 +543,14 @@ func main() {
 	}
 	authTokens := auth.NewTokenStore()
 
+	// M0-2b：宿主凭据（主秘密仅宿主可读；按角色派生 admin/tunnel/health）。
+	// dataRoot 支持 PIEQI_HOME 注入（测试用临时目录，不写真实 ~/.pieqi）。
+	hostCreds, err := auth.NewHostCredentials(dataRoot)
+	if err != nil {
+		logger.Fatal("init host credentials", zap.Error(err))
+	}
+	hostSessions := auth.NewHostSessionStore()
+
 	// Cloudflare Access（可选）：外网主鉴权。源站必须自行验签
 	// Cf-Access-Jwt-Assertion，否则伪造同名头即可绕过（见 internal/auth/access.go）。
 	// 配置不全时**不静默降级**：警告并保持未启用，让 token 兜底继续生效。
@@ -505,17 +575,26 @@ func main() {
 	if accessVerifier == nil && tokenDisabled {
 		// 两道凭据通道都关掉 = 外网全拒。宁可响亮地警告，也不静默裸奔或静默锁死。
 		logger.Warn("外网无任何可用凭据通道：cloudflare_access 未生效且 token_fallback=false，" +
-			"所有外网请求将返回 401（内网/本机不受影响）")
+			"所有外网请求将返回 401（内网/本机不再匿名放行，需宿主凭据）")
+	}
+	// M0-8：LAN 直连保留但不再匿名放行。监听非回环且外链 token 关闭、Access 未启用 ⇒
+	// LAN 无可用凭据入口，启动时显式告警（不阻断启动，但不要让人以为 LAN 还能匿名进）。
+	if !config.IsLoopbackListenAddr(cfg.Server.ListenAddr) && tokenDisabled && !accessVerifier.Enabled() {
+		logger.Warn("LAN 直连无可用凭据入口：监听非回环但外链 token 已关闭且 Cloudflare Access 未启用；"+
+			"LAN 请求将全部 401（可开启 token_fallback 或配置 Access，或设置 pieqi.server.listen_addr=127.0.0.1）",
+			zap.String("listen_addr", cfg.Server.ListenAddress()))
 	}
 
 	authSvc := &auth.Service{
-		Debug:         auth.NewDebugSwitch(cfg.Auth.DebugSkipAllAuth),
-		Bindings:      authBindings,
-		Tokens:        authTokens,
-		Limiter:       auth.NewIPLimiter(cfg.Auth.RateLimit.MaxFailuresPerMin, cfg.Auth.RateLimit.BlacklistDuration),
-		Audit:         auth.NewAuditLogger(logger),
-		Access:        accessVerifier,
-		TokenDisabled: tokenDisabled,
+		Debug:           auth.NewDebugSwitch(cfg.Auth.DebugSkipAllAuth),
+		Bindings:        authBindings,
+		Tokens:          authTokens,
+		Limiter:         auth.NewIPLimiter(cfg.Auth.RateLimit.MaxFailuresPerMin, cfg.Auth.RateLimit.BlacklistDuration),
+		Audit:           auth.NewAuditLogger(logger),
+		Access:          accessVerifier,
+		TokenDisabled:   tokenDisabled,
+		HostCredentials: hostCreds,
+		HostSessions:    hostSessions,
 	}
 	// 隧道凭据解析：优先配置值（含 PIEQI_AUTH_CLOUDFLARED_TUNNEL_TOKEN 覆盖），
 	// 其次仓外 token 文件（默认 ~/.pieqi/cloudflared_token）。
@@ -536,11 +615,13 @@ func main() {
 	} else {
 		logger.Info("quick tunnel mode (trycloudflare 临时域名)")
 	}
+	tunnelCredential, _ := hostCreds.RoleToken(auth.HostRoleTunnel)
 	tunnelMgr := auth.NewTunnelManager(auth.TunnelConfig{
-		BinaryPath: cfg.Auth.Cloudflared.BinaryPath,
-		LocalURL:   fmt.Sprintf("http://localhost:%d", cfg.Server.Port),
-		Tokens:     authTokens,
-		Logger:     logger,
+		BinaryPath:       cfg.Auth.Cloudflared.BinaryPath,
+		LocalURL:         internalBaseURL(cfg.Server.Port),
+		Tokens:           authTokens,
+		Logger:           logger,
+		OriginCredential: tunnelCredential,
 		// 隧道模式：quick = trycloudflare 随机域名（默认）；named = 固定域名
 		// （Zero Trust named tunnel，域名永不回收）。named 需 tunnel_token +
 		// public_hostname，见 config.yaml cloudflared 段注释。
@@ -601,6 +682,9 @@ func main() {
 		reqStore.SetWorkflowRegistry(wfReg)
 		runner.SetRequirementStore(reqStore)
 		apiServer.SetRequirementStore(reqStore)
+		if sandboxRuntime != nil {
+			sandboxRuntime.AttachRequirementStore(reqStore)
+		}
 
 		// R3 周期补拉（reconcile.go）：依赖已齐却长期 planned 的票自愈启动。
 		// 只有在需求/任务会被创建（API 启用、reqStore 已接上 runner）时才有意义；
@@ -671,7 +755,7 @@ func main() {
 			selfRestart.SetInitiator(initiator)
 			// 端口在这里自己算，而不是捕获后面的 addr —— 那个变量在本次闭包之后
 			// 才声明，闭包里读它虽然能编译，但依赖声明顺序会让这段很脆。
-			selfRestart.RestartAndExit(fmt.Sprintf(":%d", cfg.Server.Port), os.Exit)
+			selfRestart.RestartAndExit(cfg.Server.ListenAddress(), os.Exit)
 		}, selfRestart.StagingHint)
 		// 只重启（不换二进制）：见 internal/api/admin.go 的 postRestartOnly。
 		//
@@ -681,7 +765,7 @@ func main() {
 		// 因此新进程校验通过 ⇒ 在途会话照常被接回，行为与换版重启一致。
 		apiServer.SetRestartOnly(func(initiator string) {
 			selfRestart.SetInitiator(initiator)
-			selfRestart.RestartAndExitNoSwap(fmt.Sprintf(":%d", cfg.Server.Port), os.Exit)
+			selfRestart.RestartAndExitNoSwap(cfg.Server.ListenAddress(), os.Exit)
 		})
 		// 机器人记录增删后重建运行中的实例（删除一台必须真的让它停止收发）。
 		// 钩子是 func()（HTTP 处理流程不宜携带渠道内部错误）；重建失败只记日志，
@@ -724,11 +808,20 @@ func main() {
 		}
 		// Feedback P0：服务器关停回收全部 preview dev server 进程
 		previewMgr.CleanupAll()
+		if sandboxRuntime != nil {
+			if err := sandboxRuntime.Close(); err != nil {
+				logger.Error("close sandbox runtime", zap.Error(err))
+			}
+		}
 		os.Exit(0)
 	}()
 
-	addr := fmt.Sprintf(":%d", cfg.Server.Port)
-	logger.Info("pieqi starting", zap.String("addr", addr), zap.String("mode", cfg.Server.Mode))
+	addr := cfg.Server.ListenAddress()
+	logger.Info("pieqi starting",
+		zap.String("addr", addr),
+		zap.String("listen_addr", cfg.Server.ListenAddr),
+		zap.Bool("loopback_only", config.IsLoopbackListenAddr(cfg.Server.ListenAddr)),
+		zap.String("mode", cfg.Server.Mode))
 
 	// 自重启接续：判定成功时才动手（见上面 restartOutcome 的取值逻辑）。
 	//
@@ -884,21 +977,21 @@ func listenWithRetry(addr string, timeout time.Duration, logger *zap.Logger) (ne
 // 为什么放在 main 而不是 agent 或 core 包：agent 包不能 import core（core 用 agent），
 // core 也不该知道 agent 的 manifest 形态。main 是**唯一**同时依赖两者的地方，
 // 转换逻辑放这里既不断开依赖方向，也不制造第三份真相。
+//
+// M0-1（P3）：不携带 settings.json 的 SpawnOverrides（启动期与热应用一律不生效）；
+// 旧字段加载时由 SettingsStore.Deprecations 告警说明已忽略。本批后无 spawn 命令
+// 配置入口，后续 host-only config.yaml 入口需显式接线后再从这里读取。
 func agentRuntimeFromSettings(s core.Settings) agent.AgentRuntimeConfig {
-	rt := agent.AgentRuntimeConfig{
+	return agent.AgentRuntimeConfig{
 		Enabled:         s.Agents.Enabled,
 		ClaudeTransport: s.Agents.ClaudeTransport,
 	}
-	if len(s.Agents.SpawnOverrides) > 0 {
-		rt.Overrides = make(map[string]config.ACPConfig, len(s.Agents.SpawnOverrides))
-		for name, cmd := range s.Agents.SpawnOverrides {
-			if len(cmd) == 0 {
-				continue // 空数组 = 不覆盖，用 manifest 默认（与"显式清空"同义）
-			}
-			rt.Overrides[name] = config.ACPConfig{SpawnCommand: cmd}
-		}
-	}
-	return rt
+}
+
+// agentRuntimeForHotApply 是 OnChange 热应用路径的运行时配置投影；
+// 与启动投影一致，均不携带 legacy spawn_overrides。
+func agentRuntimeForHotApply(s core.Settings) agent.AgentRuntimeConfig {
+	return agentRuntimeFromSettings(s)
 }
 
 // absolutizeConfigPath 把相对路径的 config.yaml 钉成绝对路径；已是绝对路径时原样返回。
@@ -1084,9 +1177,17 @@ func runPreToolUse(args []string) {
 		return
 	}
 
+	// M0-4：hook token 仅经环境变量传入（不落盘/不进 argv）；缺失即 fail-closed。
+	hookToken := strings.TrimSpace(os.Getenv("PIEQI_HOOK_TOKEN"))
+	if hookToken == "" {
+		outputHookResult("deny", "missing hook token")
+		return
+	}
+
 	// 解析 hook 输入
 	var hookInput struct {
 		SessionID string          `json:"session_id"`
+		ToolUseID string          `json:"tool_use_id"`
 		ToolName  string          `json:"tool_name"`
 		ToolInput json.RawMessage `json:"tool_input"`
 	}
@@ -1096,23 +1197,48 @@ func runPreToolUse(args []string) {
 		}
 	}
 
+	// 一次性请求 ID（防重放）；ToolUseID 缺失时用它作为 decision ID。
+	reqBytes := make([]byte, 16)
+	if _, err := rand.Read(reqBytes); err != nil {
+		outputHookResult("deny", "generate request id failed")
+		return
+	}
+	requestID := hex.EncodeToString(reqBytes)
+	toolUseID := strings.TrimSpace(hookInput.ToolUseID)
+	if toolUseID == "" {
+		toolUseID = requestID
+	}
+
 	summary := buildToolSummary(hookInput.ToolName, hookInput.ToolInput)
 
-	// POST 到主进程 /internal/hook
+	// POST 到主进程 /internal/hook（token 放 header，不放 URL/日志）
 	payload := core.HookPayload{
-		TaskID:   *taskID,
-		ToolName: hookInput.ToolName,
-		Summary:  summary,
+		TaskID:    *taskID,
+		ToolName:  hookInput.ToolName,
+		ToolUseID: toolUseID,
+		Summary:   summary,
+		RequestID: requestID,
 	}
 	payloadBytes, _ := json.Marshal(payload)
 
-	url := fmt.Sprintf("http://localhost:%d/internal/hook", *port)
-	resp, err := http.Post(url, "application/json", bytes.NewReader(payloadBytes))
+	url := internalBaseURL(*port) + "/internal/hook"
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(payloadBytes))
+	if err != nil {
+		outputHookResult("deny", "build hook request: "+err.Error())
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Pieqi-Hook-Token", hookToken)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		outputHookResult("deny", "pieqi server unreachable: "+err.Error())
 		return
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		outputHookResult("deny", fmt.Sprintf("hook unauthorized (status %d)", resp.StatusCode))
+		return
+	}
 
 	var result core.HookResult
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
@@ -1151,7 +1277,7 @@ func buildToolSummary(toolName string, toolInput json.RawMessage) string {
 	}
 
 	switch toolName {
-	case "Bash":
+	case "Bash", "PowerShell":
 		if cmd, ok := input["command"].(string); ok {
 			return toolName + ": " + truncateStr(cmd, 200)
 		}
@@ -1180,4 +1306,10 @@ func truncateStr(s string, max int) string {
 		return s
 	}
 	return s[:max] + "..."
+}
+
+// internalBaseURL 是宿主内部回环地址（M0-8）：统一 127.0.0.1，避免 localhost 在
+// Windows 上解析到 ::1 而后端只绑 IPv4 的不一致；LocalURL / hook 回连 / health 共用。
+func internalBaseURL(port int) string {
+	return fmt.Sprintf("http://127.0.0.1:%d", port)
 }

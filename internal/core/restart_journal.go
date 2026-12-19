@@ -123,8 +123,26 @@ func writeRestartJournal(dataRoot string, j *RestartJournal) error {
 //
 // 不存在是**正常路径**（绝大多数启动都不是自重启），所以不当作错误 ——
 // 让调用方用 nil 判断"这只是一次普通启动"。
+//
+// Windows 上读取可能正好撞上旧进程 rename 落盘的瞬间：目标路径被瞬时持有，
+// os.ReadFile 返回 ERROR_SHARING_VIOLATION/ACCESS_DENIED（与 renameWithRetry
+// 注释里同一类杀软/索引器瞬时占用，也是并发读写的正常竞态）。这不是"交接单
+// 损坏"，必须按瞬时占用重试，否则会把一张完整的单子误判成损坏并清掉。
 func readRestartJournal(dataRoot string) (*RestartJournal, error) {
-	data, err := os.ReadFile(journalPath(dataRoot))
+	path := journalPath(dataRoot)
+	var (
+		data []byte
+		err  error
+	)
+	for attempt := 0; attempt < renameAttempts; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * renameBackoffUnit)
+		}
+		data, err = os.ReadFile(path)
+		if err == nil || os.IsNotExist(err) || !isTransientRenameErr(err) {
+			break
+		}
+	}
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -197,8 +215,10 @@ func ResolveRestartHandoffWith(dataRoot, execPath string, attempts int, interval
 	var readErr error
 	for i := 0; i < attempts; i++ {
 		j, readErr = readRestartJournal(dataRoot)
-		// 读到单子、或读到损坏，都立即返回：损坏不是"还没写出来"，等下去不会变好。
-		if j != nil || readErr != nil {
+		// 瞬时文件占用等价于"这一轮还没读成"，留在重试窗口里再试；
+		// 读到单子、或读到非瞬时错误（如 JSON 损坏），都立即停下：
+		// 损坏不是"还没写出来"，等下去不会变好。
+		if j != nil || (readErr != nil && !isTransientRenameErr(readErr)) {
 			break
 		}
 		if i < attempts-1 {
@@ -207,6 +227,11 @@ func ResolveRestartHandoffWith(dataRoot, execPath string, attempts int, interval
 	}
 
 	if readErr != nil {
+		if isTransientRenameErr(readErr) {
+			// 整个窗口内都拿不到句柄：不要清掉一张可能完好的交接单，
+			// 按非自重启处理（宁可不接续，也不能误删/误判成功）。
+			return RestartOutcome{Reason: fmt.Sprintf("交接单持续被占用，按普通启动处理：%v", readErr)}
+		}
 		// 单子损坏：清理并当作"非自重启启动"，宁可少接回也不能据此误接。
 		_ = clearRestartJournal(dataRoot)
 		return RestartOutcome{Reason: fmt.Sprintf("交接单损坏，按普通启动处理：%v", readErr)}

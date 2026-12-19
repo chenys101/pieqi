@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -30,6 +31,7 @@ func TestLarkReg_Start_InternalOK(t *testing.T) {
 	// 内网 IP
 	req := httptest.NewRequest("POST", "/api/larkreg/start", strings.NewReader(`{}`))
 	req.RemoteAddr = "192.168.1.1:1234"
+	addLarkHostAdmin(t, srv, req)
 	w := httptest.NewRecorder()
 	srv.router.ServeHTTP(w, req)
 
@@ -52,8 +54,8 @@ func TestLarkReg_Start_ExternalBlocked(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.router.ServeHTTP(w, req)
 
-	if w.Code != 403 {
-		t.Fatalf("external start → %d, want 403", w.Code)
+	if w.Code != 401 {
+		t.Fatalf("external anonymous start → %d, want 401", w.Code)
 	}
 }
 
@@ -73,6 +75,7 @@ func TestLarkReg_Poll_ReturnsCredentialsAndPersists(t *testing.T) {
 	// 1. 启动 device flow
 	req := httptest.NewRequest("POST", "/api/larkreg/start", strings.NewReader(`{}`))
 	req.RemoteAddr = "192.168.1.1:1234"
+	addLarkHostAdmin(t, srv, req)
 	w := httptest.NewRecorder()
 	srv.router.ServeHTTP(w, req)
 
@@ -81,6 +84,7 @@ func TestLarkReg_Poll_ReturnsCredentialsAndPersists(t *testing.T) {
 	for time.Now().Before(deadline) {
 		req := httptest.NewRequest("GET", "/api/larkreg/poll", nil)
 		req.RemoteAddr = "192.168.1.1:1234"
+		addLarkHostAdmin(t, srv, req)
 		w := httptest.NewRecorder()
 		srv.router.ServeHTTP(w, req)
 		if w.Code == 200 {
@@ -128,11 +132,17 @@ func newLarkRegTestServerWithCredPath(t *testing.T, credPath string, reg *fakeRe
 	cfg.Channels.Lark.CredentialsFile = credPath
 
 	bindings, _ := auth.NewBindingStore(filepath.Join(t.TempDir(), "b.json"))
+	hostCreds, err := auth.NewHostCredentials(t.TempDir())
+	if err != nil {
+		t.Fatalf("host creds: %v", err)
+	}
 	svc := &auth.Service{
-		Debug:    auth.NewDebugSwitch(false),
-		Bindings: bindings,
-		Tokens:   auth.NewTokenStore(),
-		Limiter:  auth.NewIPLimiter(5, 10*time.Minute),
+		Debug:           auth.NewDebugSwitch(false),
+		Bindings:        bindings,
+		Tokens:          auth.NewTokenStore(),
+		Limiter:         auth.NewIPLimiter(5, 10*time.Minute),
+		HostCredentials: hostCreds,
+		HostSessions:    auth.NewHostSessionStore(),
 	}
 	srv := &Server{cfg: cfg, auth: svc}
 	srv.SetLarkReg(reg, credPath)
@@ -145,12 +155,22 @@ type larkRegTestEnv struct {
 	srv    *Server
 }
 
+func addLarkHostAdmin(t *testing.T, env *larkRegTestEnv, req *http.Request) {
+	t.Helper()
+	tok, err := env.srv.auth.HostCredentials.RoleToken(auth.HostRoleAdmin)
+	if err != nil {
+		t.Fatalf("host admin token: %v", err)
+	}
+	req.Header.Set(auth.HostCredentialHeader, tok)
+}
+
 // TestLarkReg_Status_Unregistered 验证未接入时返回 registered=false。
 func TestLarkReg_Status_Unregistered(t *testing.T) {
 	srv := newLarkRegTestServer(t, &fakeReg{}) // credPath 指向不存在的文件
 
 	req := httptest.NewRequest("GET", "/api/larkreg/status", nil)
 	req.RemoteAddr = "192.168.1.1:1234"
+	addLarkHostAdmin(t, srv, req)
 	w := httptest.NewRecorder()
 	srv.router.ServeHTTP(w, req)
 
@@ -180,6 +200,7 @@ func TestLarkReg_Status_Registered(t *testing.T) {
 
 	req := httptest.NewRequest("GET", "/api/larkreg/status", nil)
 	req.RemoteAddr = "192.168.1.1:1234"
+	addLarkHostAdmin(t, srv, req)
 	w := httptest.NewRecorder()
 	srv.router.ServeHTTP(w, req)
 
@@ -213,6 +234,7 @@ func TestLarkReg_Config_GET_Masked(t *testing.T) {
 
 	req := httptest.NewRequest("GET", "/api/larkreg/config", nil)
 	req.RemoteAddr = "192.168.1.1:1234"
+	addLarkHostAdmin(t, srv, req)
 	w := httptest.NewRecorder()
 	srv.router.ServeHTTP(w, req)
 
@@ -259,6 +281,7 @@ func TestLarkReg_Config_POST_SavesAndApplies(t *testing.T) {
 	body := `{"app_id":"cli_manual","app_secret":"sec_manual","event_mode":"longconn"}`
 	req := httptest.NewRequest("POST", "/api/larkreg/config", strings.NewReader(body))
 	req.RemoteAddr = "192.168.1.1:1234"
+	addLarkHostAdmin(t, srv, req)
 	w := httptest.NewRecorder()
 	srv.router.ServeHTTP(w, req)
 
@@ -301,6 +324,7 @@ func TestLarkReg_Config_POST_MergeKeepsBlankSecret(t *testing.T) {
 	body := `{"app_id":"cli_new","event_mode":""}`
 	req := httptest.NewRequest("POST", "/api/larkreg/config", strings.NewReader(body))
 	req.RemoteAddr = "192.168.1.1:1234"
+	addLarkHostAdmin(t, srv, req)
 	w := httptest.NewRecorder()
 	srv.router.ServeHTTP(w, req)
 
@@ -328,6 +352,7 @@ func TestLarkReg_Config_POST_RequiresAppID(t *testing.T) {
 	req := httptest.NewRequest("POST", "/api/larkreg/config",
 		strings.NewReader(`{"app_secret":"sec_only"}`))
 	req.RemoteAddr = "192.168.1.1:1234"
+	addLarkHostAdmin(t, srv, req)
 	w := httptest.NewRecorder()
 	srv.router.ServeHTTP(w, req)
 	if w.Code != 400 {
@@ -343,8 +368,8 @@ func TestLarkReg_Config_POST_ExternalBlocked(t *testing.T) {
 	req.RemoteAddr = "8.8.8.8:1234"
 	w := httptest.NewRecorder()
 	srv.router.ServeHTTP(w, req)
-	if w.Code != 403 {
-		t.Fatalf("external config POST → %d, want 403", w.Code)
+	if w.Code != 401 {
+		t.Fatalf("external anonymous config POST → %d, want 401", w.Code)
 	}
 }
 
@@ -368,6 +393,7 @@ func TestLarkReg_Poll_HotApplies(t *testing.T) {
 	// 启动 device flow
 	req := httptest.NewRequest("POST", "/api/larkreg/start", strings.NewReader(`{}`))
 	req.RemoteAddr = "192.168.1.1:1234"
+	addLarkHostAdmin(t, srv, req)
 	w := httptest.NewRecorder()
 	srv.router.ServeHTTP(w, req)
 
@@ -376,6 +402,7 @@ func TestLarkReg_Poll_HotApplies(t *testing.T) {
 	for time.Now().Before(deadline) {
 		req := httptest.NewRequest("GET", "/api/larkreg/poll", nil)
 		req.RemoteAddr = "192.168.1.1:1234"
+		addLarkHostAdmin(t, srv, req)
 		w := httptest.NewRecorder()
 		srv.router.ServeHTTP(w, req)
 		if w.Code == 200 {

@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "state_dir": "C:\\pieqi-sandboxd-state",
+  "pipe_name": "\\\\.\\pipe\\pieqi-sandboxd-example-0123456789abcdef",
+  "user_sid": "S-1-5-21-0000000000-0000000000-0000000000-1001",
+  "sandbox_sids": [
+    "S-1-5-21-0000000000-0000000000-0000000000-2002"
+  ],
+  "sandbox_accounts": [],
+  "self_test_timeout": "5s",
+  "doctor": {
+    "enabled": true,
+    "probe_timeout": "5s",
+    "cache_enabled": false,
+    "cache_ttl": "5m",
+    "allow_real_probes": false
+  },
+  "lifecycle": {
+    "expect_schema_version": 1,
+    "expect_consent_version": 1,
+    "require_consent": true
+  }
+}

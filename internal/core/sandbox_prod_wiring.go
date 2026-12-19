@@ -1,0 +1,1317 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"pieqi/internal/agent/transport"
+	"pieqi/internal/model"
+	"pieqi/internal/sandbox"
+	"pieqi/internal/sandbox/pipe"
+	"pieqi/internal/store"
+
+	"github.com/chenys101/pieqi/sandboxd/controlpipe"
+	"github.com/chenys101/pieqi/sandboxd/controlpipe/doctoradapter"
+	"github.com/chenys101/pieqi/sandboxd/doctor"
+	"go.uber.org/zap"
+)
+
+// M5-6：生产沙箱装配（启动前 doctor / AuditStore / sandbox_leases 对账 / Reaper / 任务生命周期）。
+// sandbox.enabled=false（默认）不触发本装配；enabled=true 启动前 fail-closed，不静默降级。
+
+const (
+	SandboxWiringCodeDoctorInitFailed      = "sandbox_doctor_init_failed"
+	SandboxWiringCodeDoctorConfigInvalid   = "sandbox_doctor_config_invalid"
+	SandboxWiringCodeDoctorFailed          = "sandbox_doctor_failed"
+	SandboxWiringCodeDoctorUnhealthy       = "sandbox_doctor_unhealthy"
+	SandboxWiringCodeProviderUnavailable   = "sandbox_provider_unavailable"
+	SandboxWiringCodeTransportUnavailable  = "sandbox_transport_unavailable"
+	SandboxWiringCodeAuditPathInvalid      = "sandbox_audit_path_invalid"
+	SandboxWiringCodeAuditOpenFailed       = "sandbox_audit_open_failed"
+	SandboxWiringCodeLeaseStoreFailed      = "sandbox_lease_store_failed"
+	SandboxWiringCodeACLBackendUnavailable = "sandbox_acl_backend_unavailable"
+	SandboxWiringCodeReconcileFailed       = "sandbox_reconcile_failed"
+	SandboxWiringCodeAttemptActivate       = "sandbox_attempt_activate_failed"
+	SandboxWiringCodeLeaseMissing          = "sandbox_lease_missing"
+	SandboxWiringCodeSecretPolicyMissing   = "sandbox_secret_policy_missing"
+	SandboxWiringCodeSecretPolicyFailed    = "sandbox_secret_policy_failed"
+	SandboxWiringCodeLeasePlanFailed       = "sandbox_lease_plan_failed"
+	SandboxWiringCodeLeaseMaterialize      = "sandbox_lease_materialize_failed"
+	SandboxWiringCodeRuntimeClosed         = "sandbox_runtime_closed"
+	SandboxWiringCodeCleanupFailed         = "sandbox_cleanup_failed"
+	SandboxWiringCodeAuditWriteFailed      = "sandbox_audit_write_failed"
+	SandboxWiringCodeRepoSessionBusy       = sandbox.RepoSessionCodeBusy
+	SandboxWiringCodeRepoSessionCanceled   = "sandbox_repo_session_canceled"
+	SandboxWiringCodeRepoSessionTimeout    = "sandbox_repo_session_timeout"
+)
+
+// SandboxWiringError 沙箱生产装配的结构化错误（fail-closed）。
+type SandboxWiringError struct {
+	Code   string `json:"code"`
+	Detail string `json:"detail,omitempty"`
+	Err    error  `json:"-"`
+}
+
+func (e *SandboxWiringError) Error() string {
+	if e == nil {
+		return "sandbox wiring failed"
+	}
+	msg := "sandbox wiring failed [" + e.Code + "]"
+	if e.Detail != "" {
+		msg += ": " + e.Detail
+	}
+	if e.Err != nil {
+		msg += ": " + e.Err.Error()
+	}
+	return sandbox.RedactAuditString(msg)
+}
+
+func (e *SandboxWiringError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+// SandboxWiringErrorCode 提取装配结构化错误码。
+func SandboxWiringErrorCode(err error) string {
+	var we *SandboxWiringError
+	if errors.As(err, &we) {
+		return we.Code
+	}
+	return ""
+}
+
+// SandboxWiringOptions 生产装配输入；所有外部依赖可注入（测试用 fake/临时目录，不跑真实 srt-win）。
+type SandboxWiringOptions struct {
+	Enabled  bool
+	DataRoot string
+	Logger   *zap.Logger
+	// LeaseRepo 必填：pieqi.db 的 sandbox_leases 持久化仓库（TaskStore.Backend() 实现）。
+	LeaseRepo store.SandboxLeaseRepo
+	// ActiveAttempts 启动时仍活跃的 Attempt（不误伤；空表示无活跃，全部租约视为孤儿）。
+	ActiveAttempts []sandbox.ActiveAttempt
+	// AuditDir 默认 <DataRoot>/sandbox/audit。
+	AuditDir string
+	// AuditOpener 可注入（默认 sandbox.OpenAuditStore）。
+	AuditOpener func(sandbox.AuditStoreOptions) (*sandbox.AuditStore, error)
+	// ACLBackend 必填（或通过 ACLBackendFactory 构造）：生产为 srt-win adapter，测试为 FakeACLBackend。
+	// ACLBackendFactory 可注入：ACLBackend 为空时调用；返回 nil/错误 fail-closed（不伪造 SID/不跑真实 srt-win）。
+	ACLBackendFactory func() (sandbox.ACLBackend, error)
+	ACLBackend        sandbox.ACLBackend
+	// DoctorProbes 显式探针集合（测试 fake）；nil 时用 DoctorProbeBuilder 或默认真实探针。
+	DoctorProbes []doctor.Probe
+	// DoctorProbeBuilder 可注入探针构造（生产默认 RealWindowsProbes）。
+	DoctorProbeBuilder func(ctx context.Context, opts SandboxWiringOptions) ([]doctor.Probe, error)
+	// M5-6 真实 doctor 探针配置注入（enabled=true 默认探针构建器使用）：
+	// FSHelperExe/Args 复用 provider 配置（PIEQI_SANDBOX_FSHELPER_PATH 或当前 pieqi exe + fs-helper）；
+	// ControlPlanePipeName 来自 sandbox.control_plane_pipe / PIEQI_SANDBOX_CONTROL_PIPE_NAME；
+	// SrtWinPath/SandboxSID/HolderPID 复用 ACL/provider 配置。缺/非法即 fail-closed。
+	DoctorFSHelperExe          string
+	DoctorFSHelperArgs         []string
+	DoctorTokenProbeExe        string
+	DoctorControlPlanePipeName string
+	DoctorSrtWinPath           string
+	DoctorSandboxSID           string
+	DoctorHolderPID            int
+	// DoctorRealProbeConfig 可选完整覆盖（测试注入 fake runner/reachability/dial）；
+	// 未提供时从上面字段构造，TempRoot 始终落在 <DataRoot>/sandbox/doctor-tmp。
+	DoctorRealProbeConfig *doctor.RealProbeConfig
+	// DoctorProbeTimeout bounds each real doctor probe; <=0 keeps the
+	// RealWindowsProbes default. Production injects
+	// PIEQI_SANDBOX_DOCTOR_PROBE_TIMEOUT (fail-closed on invalid values).
+	DoctorProbeTimeout time.Duration
+	// DoctorRequiredChecks 默认 StandardProbeSpecs 中全部 Required 项。
+	DoctorRequiredChecks []string
+	// DoctorListeners 注入监听/隧道配置（敏感端口告警）。
+	DoctorListeners *doctor.PortConfig
+	// DoctorAuditSink 覆盖 doctor 审计 sink（默认写 AuditStore）。
+	DoctorAuditSink doctor.AuditSink
+	// Provider 直接注入 fs-helper provider；否则用 ProviderFactory / ProviderBuilder / HelperExe 构造
+	// （生产默认用 HelperExe + "fs-helper" 构造真实 fs-helper-backed SandboxFSProvider）。
+	Provider        *SandboxFSProvider
+	ProviderFactory func(ctx context.Context, rt *SandboxRuntime) (*SandboxFSProvider, error)
+	ProviderBuilder func(ctx context.Context, rt *SandboxRuntime) (*SandboxFSProvider, error)
+	HelperExe       string
+	HelperArgs      []string
+	HostEnv         []string
+	Now             func() time.Time
+	// SecretDenyPolicy 必填（任务启动自动物化时）：返回该任务的显式秘密 deny-read/deny-write 规格；
+	// nil 时任务启动 fail-closed（sandbox_secret_policy_missing），不生成/物化 LeasePlan。
+	SecretDenyPolicy func(task *model.Task) ([]sandbox.DenySpec, error)
+	// LeaseWriteRoots 可选：自定义任务写入根；nil 默认 task.WorktreePath。
+	LeaseWriteRoots func(task *model.Task) ([]string, error)
+	// 沙箱 ACP Named Pipe 传输配置（3.2 前置：生产由 cmd/pieqi 从同一 env/当前令牌解析）。
+	// 沙箱任务实际打开 ACP 传输时缺任一项或不合法即 fail-closed（绝不回退 LocalTransport）。
+	TransportSrtWinPath string
+	TransportUserSID    string
+	TransportSandboxSID string
+	TransportHolderPID  uint32
+	// NewSandboxTransportFactory 测试接缝；nil 使用 pipe.NewSandboxFactory。
+	NewSandboxTransportFactory func(pipe.SandboxConfig) transport.Factory
+	// LeaseTTL / LeaseMaxUses 可选：自动生成租约的 TTL（整秒）/次数上限；默认 0。
+	LeaseTTL     time.Duration
+	LeaseMaxUses int
+	// RepoSessionLockTimeout same-repo session lock wait limit (<=0 uses default 30s).
+	RepoSessionLockTimeout time.Duration
+	// SandboxIdleTTL idle sandbox resource destruction TTL (<=0 uses DefaultSandboxIdleTTL 15m,
+	// aligned with ACP idle reaper / pieqi.acp.idle_timeout).
+	SandboxIdleTTL time.Duration
+	// SandboxCancelSettleTimeout cancel settle wait limit (<=0 uses DefaultSandboxCancelSettleTimeout 5s).
+	SandboxCancelSettleTimeout time.Duration
+}
+
+// SandboxRuntime 已装配的沙箱运行时（持有 AuditStore/租约/Reaper/provider/doctor）。
+type SandboxRuntime struct {
+	logger                     *zap.Logger
+	dataRoot                   string
+	doctor                     *doctor.Doctor
+	lastReport                 doctor.Report
+	audit                      *sandbox.AuditStore
+	auditSink                  sandbox.AuditSink
+	leases                     *sandbox.PersistentLeaseManager
+	attempts                   *sandbox.AttemptRegistry
+	secrets                    *sandbox.SecretDenyManager
+	apply                      *sandbox.LeaseApplyService
+	reaper                     *sandbox.Reaper
+	provider                   *SandboxFSProvider
+	helperExe                  string
+	helperArgs                 []string
+	hostEnv                    []string
+	secretDenyPolicy           func(task *model.Task) ([]sandbox.DenySpec, error)
+	leaseWriteRoots            func(task *model.Task) ([]string, error)
+	transportSrtWinPath        string
+	transportUserSID           string
+	transportSandboxSID        string
+	transportHolderPID         uint32
+	newSandboxTransportFactory func(pipe.SandboxConfig) transport.Factory
+	leaseTTL                   time.Duration
+	leaseMaxUses               int
+	repoSessionLocks           *sandbox.RepoSessionLockSet
+	repoSessionMu              sync.Mutex
+	repoSessionHeld            map[string]*repoSessionHold
+	repoSessionTO              time.Duration
+	idleTTL                    time.Duration
+	cancelSettleTO             time.Duration
+	idleReaperMu               sync.Mutex
+	idleReaperStop             chan struct{}
+	idleReaperWG               sync.WaitGroup
+	mu                         sync.Mutex
+	closed                     bool
+}
+
+type repoSessionHold struct {
+	taskID string
+	lease  *sandbox.RepoSessionLock
+}
+
+// doctorAuditAdapter 把 sandboxd/doctor 的 AuditRecord 适配到 internal/sandbox.AuditSink（M2-12b）。
+type doctorAuditAdapter struct {
+	sink sandbox.AuditSink
+}
+
+func (a doctorAuditAdapter) WriteAudit(ctx context.Context, rec doctor.AuditRecord) error {
+	if a.sink == nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeAuditWriteFailed, Detail: "audit sink is nil"}
+	}
+	b, err := json.Marshal(rec.Payload)
+	if err != nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeAuditWriteFailed, Detail: "marshal doctor audit payload", Err: err}
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(b, &payload); err != nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeAuditWriteFailed, Detail: "decode doctor audit payload", Err: err}
+	}
+	srec := sandbox.AuditRecord{
+		EventID:         rec.EventID,
+		Timestamp:       rec.TS,
+		EventType:       rec.EventType,
+		Source:          model.DenialSource(rec.DenialSource),
+		SourceChannel:   rec.SourceChannel,
+		Operation:       rec.Operation,
+		Verdict:         rec.Verdict,
+		ReasonCode:      rec.ReasonCode,
+		Backend:         rec.Backend,
+		ContractVersion: rec.ContractVersion,
+		PolicyVersion:   rec.PolicyVersion,
+		Payload:         payload,
+	}
+	if err := a.sink.Record(srec); err != nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeAuditWriteFailed, Err: err}
+	}
+	return nil
+}
+
+func validateSandboxPrivateDir(dir string) error {
+	if strings.TrimSpace(dir) == "" {
+		return errors.New("private dir is required")
+	}
+	res, err := sandbox.ResolvePath(dir, sandbox.ResolveOptions{})
+	if err != nil {
+		return err
+	}
+	if res.IsReparse {
+		return errors.New("reparse point/junction path rejected for sandbox private dir")
+	}
+	if st, err := os.Lstat(dir); err == nil {
+		if st.Mode()&os.ModeSymlink != 0 {
+			return errors.New("symlink rejected for sandbox private dir")
+		}
+		if !st.IsDir() {
+			return errors.New("sandbox private dir path exists and is not a directory")
+		}
+	}
+	return nil
+}
+
+func doctorReportFailureDetail(rep doctor.Report) string {
+	if rep.Canceled {
+		return "doctor canceled"
+	}
+	if len(rep.Checks) == 0 {
+		return "doctor has no checks"
+	}
+	for _, c := range rep.Checks {
+		if c.Required && c.Status != doctor.StatusPass {
+			reason := c.ReasonCode
+			if reason == "" {
+				reason = "required_check_failed"
+			}
+			return fmt.Sprintf("required probe %s status=%s reason=%s", c.Name, c.Status, reason)
+		}
+	}
+	for _, c := range rep.Checks {
+		if c.Status != doctor.StatusPass {
+			reason := c.ReasonCode
+			if reason == "" {
+				reason = "check_failed"
+			}
+			return fmt.Sprintf("probe %s status=%s reason=%s", c.Name, c.Status, reason)
+		}
+	}
+	return "doctor health=" + rep.Health
+}
+
+func doctorReportHealthy(rep doctor.Report) bool {
+	return !rep.Canceled && rep.Health == doctor.HealthHealthy && rep.Summary.Total > 0 && rep.Summary.RequiredFailed == 0
+}
+
+func defaultSandboxDoctorRequiredChecks() []string {
+	var out []string
+	for _, s := range doctor.StandardProbeSpecs() {
+		if s.Required {
+			out = append(out, s.Name)
+		}
+	}
+	return out
+}
+
+// resolveSandboxDoctorRealProbeConfig 将生产装配配置映射为 doctor.RealWindowsProbes 输入。
+// 缺失/非法配置 fail-closed（错误文本不拼接路径/pipe 原文），且不创建任何目录。
+func resolveSandboxDoctorRealProbeConfig(opts SandboxWiringOptions) (doctor.RealProbeConfig, error) {
+	dataRoot := strings.TrimSpace(opts.DataRoot)
+	if dataRoot == "" {
+		return doctor.RealProbeConfig{}, errors.New("data root required for real doctor probes")
+	}
+	tempRoot := filepath.Join(dataRoot, "sandbox", "doctor-tmp")
+	if opts.DoctorRealProbeConfig != nil {
+		cfg := *opts.DoctorRealProbeConfig
+		cfg.FSHelperArgs = append([]string(nil), cfg.FSHelperArgs...)
+		if cfg.Timeout <= 0 && opts.DoctorProbeTimeout > 0 {
+			cfg.Timeout = opts.DoctorProbeTimeout
+		}
+		if strings.TrimSpace(cfg.TempRoot) == "" {
+			cfg.TempRoot = tempRoot
+		}
+		return cfg, nil
+	}
+	pipeName := strings.TrimSpace(opts.DoctorControlPlanePipeName)
+	if pipeName == "" {
+		return doctor.RealProbeConfig{}, errors.New("doctor control plane pipe name is not configured (fail-closed)")
+	}
+	if err := controlpipe.ValidatePipeName(pipeName); err != nil {
+		// 不回传 err 详情，避免把配置原值写入错误/日志。
+		return doctor.RealProbeConfig{}, errors.New("doctor control plane pipe name is invalid (fail-closed)")
+	}
+	helperExe := strings.TrimSpace(opts.DoctorFSHelperExe)
+	if helperExe == "" {
+		return doctor.RealProbeConfig{}, errors.New("doctor fs-helper executable is not configured (fail-closed)")
+	}
+	if err := sandbox.ValidateExecutable(helperExe); err != nil {
+		return doctor.RealProbeConfig{}, fmt.Errorf("doctor fs-helper executable is unavailable: %w", err)
+	}
+	tokenProbeExe := strings.TrimSpace(opts.DoctorTokenProbeExe)
+	if tokenProbeExe == "" {
+		// 复用同一个 pieqi 可执行文件（其含 sandbox-token-probe 子命令）。
+		tokenProbeExe = helperExe
+	}
+	if err := sandbox.ValidateExecutable(tokenProbeExe); err != nil {
+		return doctor.RealProbeConfig{}, fmt.Errorf("doctor token probe executable is unavailable: %w", err)
+	}
+	return doctor.RealProbeConfig{
+		SrtWinPath:           strings.TrimSpace(opts.DoctorSrtWinPath),
+		TempRoot:             tempRoot,
+		HolderPID:            opts.DoctorHolderPID,
+		SandboxSID:           strings.TrimSpace(opts.DoctorSandboxSID),
+		FSHelperExe:          helperExe,
+		FSHelperArgs:         append([]string(nil), opts.DoctorFSHelperArgs...),
+		TokenProbeExe:        tokenProbeExe,
+		ControlPlanePipeName: pipeName,
+		Timeout:              opts.DoctorProbeTimeout,
+	}, nil
+}
+
+func defaultSandboxDoctorProbes(ctx context.Context, opts SandboxWiringOptions) ([]doctor.Probe, error) {
+	_ = ctx
+	cfg, err := resolveSandboxDoctorRealProbeConfig(opts)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(cfg.TempRoot, 0o700); err != nil {
+		return nil, fmt.Errorf("create doctor temp root: %w", err)
+	}
+	return doctor.RealWindowsProbes(cfg)
+}
+
+func buildSandboxDoctor(ctx context.Context, opts SandboxWiringOptions, auditSink doctor.AuditSink) (*doctor.Doctor, error) {
+	probes := opts.DoctorProbes
+	var err error
+	if probes == nil {
+		if opts.DoctorProbeBuilder != nil {
+			probes, err = opts.DoctorProbeBuilder(ctx, opts)
+		} else {
+			probes, err = defaultSandboxDoctorProbes(ctx, opts)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	reg := doctor.NewRegistry()
+	for _, p := range probes {
+		if p == nil {
+			return nil, errors.New("nil doctor probe")
+		}
+		if err := reg.Register(p); err != nil {
+			return nil, err
+		}
+	}
+	required := opts.DoctorRequiredChecks
+	if required == nil {
+		required = defaultSandboxDoctorRequiredChecks()
+	}
+	cfg := doctor.Config{
+		Registry:            reg,
+		AuditSink:           auditSink,
+		Backend:             string(model.SandboxBackendSrtWin),
+		PolicyVersion:       model.SandboxPolicyVersion,
+		Listeners:           opts.DoctorListeners,
+		RequiredChecks:      required,
+		DefaultProbeTimeout: opts.DoctorProbeTimeout,
+		Now:                 opts.Now,
+	}
+	return doctor.New(cfg)
+}
+
+// AssembleSandboxRuntime 按生产顺序装配沙箱运行时（fail-closed）。
+// Enabled=false 时立即返回 (nil, nil)，不产生任何目录/DB/探针/Reaper 副作用。
+func AssembleSandboxRuntime(ctx context.Context, opts SandboxWiringOptions) (*SandboxRuntime, error) {
+	if !opts.Enabled {
+		return nil, nil
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = zap.NewNop()
+	}
+	dataRoot := strings.TrimSpace(opts.DataRoot)
+	if dataRoot == "" {
+		return nil, &SandboxWiringError{Code: SandboxWiringCodeAuditPathInvalid, Detail: "data root is required"}
+	}
+	auditDir := strings.TrimSpace(opts.AuditDir)
+	if auditDir == "" {
+		auditDir = filepath.Join(dataRoot, "sandbox", "audit")
+	}
+	// 先校验/解析 ACL 后端与默认 provider 可执行文件（失败时不创建审计目录/库，fail-closed 无副作用）。
+	aclBackend := opts.ACLBackend
+	if aclBackend == nil && opts.ACLBackendFactory != nil {
+		b, berr := opts.ACLBackendFactory()
+		if berr != nil {
+			return nil, &SandboxWiringError{Code: SandboxWiringCodeACLBackendUnavailable, Detail: "sandbox acl backend is unavailable", Err: berr}
+		}
+		aclBackend = b
+	}
+	if aclBackend == nil {
+		return nil, &SandboxWiringError{Code: SandboxWiringCodeACLBackendUnavailable, Detail: "sandbox acl backend is not configured"}
+	}
+	if opts.Provider == nil && opts.ProviderFactory == nil && opts.ProviderBuilder == nil {
+		if err := sandbox.ValidateExecutable(opts.HelperExe); err != nil {
+			return nil, &SandboxWiringError{Code: SandboxWiringCodeProviderUnavailable, Detail: "sandbox filesystem provider unavailable", Err: err}
+		}
+	}
+	// 默认真实 doctor 探针配置在创建任何审计目录/临时目录前校验（fail-closed、无落盘副作用）；
+	// 显式注入 DoctorProbes/DoctorProbeBuilder 的测试/自定义接缝跳过真实配置要求。
+	if opts.DoctorProbes == nil && opts.DoctorProbeBuilder == nil {
+		if _, cfgErr := resolveSandboxDoctorRealProbeConfig(opts); cfgErr != nil {
+			return nil, &SandboxWiringError{
+				Code:   SandboxWiringCodeDoctorConfigInvalid,
+				Detail: "sandbox doctor real probe config invalid (fail-closed)",
+				Err:    cfgErr,
+			}
+		}
+	}
+	if err := validateSandboxPrivateDir(auditDir); err != nil {
+		return nil, &SandboxWiringError{Code: SandboxWiringCodeAuditPathInvalid, Detail: "audit dir validation failed", Err: err}
+	}
+	opener := opts.AuditOpener
+	if opener == nil {
+		opener = sandbox.OpenAuditStore
+	}
+	audit, err := opener(sandbox.AuditStoreOptions{Dir: auditDir, Logger: logger})
+	if err != nil {
+		return nil, &SandboxWiringError{Code: SandboxWiringCodeAuditOpenFailed, Detail: "open audit store", Err: err}
+	}
+	cleanupOnErr := func() {
+		if audit != nil {
+			_ = audit.Close()
+		}
+	}
+	if opts.LeaseRepo == nil {
+		cleanupOnErr()
+		return nil, &SandboxWiringError{Code: SandboxWiringCodeLeaseStoreFailed, Detail: "sandbox_leases repository is unavailable"}
+	}
+	leases, err := sandbox.OpenPersistentLeaseManager(opts.LeaseRepo, opts.Now)
+	if err != nil {
+		cleanupOnErr()
+		return nil, &SandboxWiringError{Code: SandboxWiringCodeLeaseStoreFailed, Detail: "open persistent lease manager", Err: err}
+	}
+	attempts := sandbox.NewAttemptRegistry()
+	leases.SetAttemptRegistry(attempts)
+	secrets := sandbox.NewSecretDenyManager(aclBackend)
+	apply := sandbox.NewLeaseApplyService(leases, aclBackend)
+	apply.Secrets = secrets
+	apply.Attempts = attempts
+	reaper := sandbox.NewReaper(aclBackend, leases)
+	reaper.Secrets = secrets
+	reaper.Attempts = attempts
+
+	reconcileCtx := ctx
+	if reconcileCtx == nil {
+		reconcileCtx = context.Background()
+	}
+	reconcileReport, err := sandbox.ReconcileLeasesOnStartup(reconcileCtx, leases, attempts, reaper, opts.ActiveAttempts)
+	if err != nil {
+		cleanupOnErr()
+		return nil, &SandboxWiringError{Code: SandboxWiringCodeReconcileFailed, Detail: "startup lease/attempt reconcile failed", Err: err}
+	}
+	// 2.4：重启孤儿对账同时清理孤儿 Attempt 的私有配置根（auth 副本等），避免残留。
+	for _, id := range reconcileReport.OrphanAttempts {
+		if rerr := sandbox.RemoveTaskPrivateRoot(dataRoot, id.TaskID, id.Attempt); rerr != nil {
+			logger.Warn("sandbox orphan private root cleanup failed",
+				zap.String("task", id.TaskID), zap.Int("attempt", id.Attempt), zap.Error(rerr))
+		}
+	}
+
+	auditSink := opts.DoctorAuditSink
+	if auditSink == nil {
+		auditSink = doctorAuditAdapter{sink: audit}
+	}
+	doc, err := buildSandboxDoctor(reconcileCtx, opts, auditSink)
+	if err != nil {
+		cleanupOnErr()
+		return nil, &SandboxWiringError{Code: SandboxWiringCodeDoctorInitFailed, Detail: "init doctor", Err: err}
+	}
+	rep, err := doc.EnsureFreshForStartup(reconcileCtx)
+	if err != nil {
+		cleanupOnErr()
+		return nil, &SandboxWiringError{Code: SandboxWiringCodeDoctorFailed, Detail: "doctor startup check failed", Err: err}
+	}
+	if !doctorReportHealthy(rep) {
+		cleanupOnErr()
+		return nil, &SandboxWiringError{Code: SandboxWiringCodeDoctorUnhealthy, Detail: doctorReportFailureDetail(rep)}
+	}
+
+	idleTTL := opts.SandboxIdleTTL
+	if idleTTL <= 0 {
+		idleTTL = DefaultSandboxIdleTTL
+	}
+	settleTO := opts.SandboxCancelSettleTimeout
+	if settleTO <= 0 {
+		settleTO = DefaultSandboxCancelSettleTimeout
+	}
+	rt := &SandboxRuntime{
+		logger:                     logger,
+		dataRoot:                   dataRoot,
+		doctor:                     doc,
+		lastReport:                 rep,
+		audit:                      audit,
+		auditSink:                  audit,
+		leases:                     leases,
+		attempts:                   attempts,
+		secrets:                    secrets,
+		apply:                      apply,
+		reaper:                     reaper,
+		helperExe:                  opts.HelperExe,
+		helperArgs:                 append([]string(nil), opts.HelperArgs...),
+		hostEnv:                    append([]string(nil), opts.HostEnv...),
+		secretDenyPolicy:           opts.SecretDenyPolicy,
+		leaseWriteRoots:            opts.LeaseWriteRoots,
+		transportSrtWinPath:        opts.TransportSrtWinPath,
+		transportUserSID:           opts.TransportUserSID,
+		transportSandboxSID:        opts.TransportSandboxSID,
+		transportHolderPID:         opts.TransportHolderPID,
+		newSandboxTransportFactory: opts.NewSandboxTransportFactory,
+		leaseTTL:                   opts.LeaseTTL,
+		leaseMaxUses:               opts.LeaseMaxUses,
+		repoSessionLocks:           sandbox.NewRepoSessionLockSet(dataRoot),
+		repoSessionHeld:            make(map[string]*repoSessionHold),
+		repoSessionTO:              opts.RepoSessionLockTimeout,
+		idleTTL:                    idleTTL,
+		cancelSettleTO:             settleTO,
+	}
+	if opts.Provider != nil {
+		rt.provider = opts.Provider
+	} else if opts.ProviderFactory != nil || opts.ProviderBuilder != nil {
+		factory := opts.ProviderFactory
+		if factory == nil {
+			factory = opts.ProviderBuilder
+		}
+		p, perr := factory(reconcileCtx, rt)
+		if perr != nil || p == nil {
+			cleanupOnErr()
+			if perr == nil {
+				perr = errors.New("provider factory returned nil provider")
+			}
+			return nil, &SandboxWiringError{Code: SandboxWiringCodeProviderUnavailable, Detail: "sandbox filesystem provider unavailable", Err: perr}
+		}
+		rt.provider = p
+	} else {
+		p, perr := rt.buildDefaultProvider()
+		if perr != nil {
+			cleanupOnErr()
+			return nil, &SandboxWiringError{Code: SandboxWiringCodeProviderUnavailable, Detail: "sandbox filesystem provider unavailable", Err: perr}
+		}
+		rt.provider = p
+	}
+	logger.Info("sandbox runtime assembled",
+		zap.String("doctor_health", rep.Health),
+		zap.Uint64("lease_revision", leases.CurrentRevision()),
+		zap.Int("checks", rep.Summary.Total),
+		zap.String("highest_warning", rep.HighestWarningSeverity))
+	return rt, nil
+}
+
+func (rt *SandboxRuntime) buildDefaultProvider() (*SandboxFSProvider, error) {
+	if rt == nil {
+		return nil, errors.New("sandbox runtime is nil")
+	}
+	exe := strings.TrimSpace(rt.helperExe)
+	if err := sandbox.ValidateExecutable(exe); err != nil {
+		return nil, fmt.Errorf("fs-helper executable unavailable: %w", err)
+	}
+	return NewSandboxFSProvider(context.Background(), SandboxFSProviderConfig{
+		HelperExe:  exe,
+		HelperArgs: append([]string(nil), rt.helperArgs...),
+		HostEnv:    append([]string(nil), rt.hostEnv...),
+		PlanFor:    rt.PlanForTask,
+		Attempts:   rt.attempts,
+		BaseDir: func(task *model.Task) string {
+			if task == nil {
+				return ""
+			}
+			return task.WorktreePath
+		},
+		Forbidden: func(task *model.Task) *sandbox.ForbiddenSet {
+			if task == nil {
+				return nil
+			}
+			return sandbox.NewWorktreeForbiddenSet(task.WorktreePath)
+		},
+		ReadRoots: func(task *model.Task) []string {
+			if task == nil {
+				return nil
+			}
+			return []string{sandbox.TaskPrivateRoot(rt.dataRoot, task.ID, task.EffectiveAttempt())}
+		},
+		SecretDenies: rt.secrets,
+	}), nil
+}
+
+// Close 关闭沙箱运行时（provider helper、AuditStore；幂等）。
+func (rt *SandboxRuntime) Close() error {
+	if rt == nil {
+		return nil
+	}
+	rt.mu.Lock()
+	if rt.closed {
+		rt.mu.Unlock()
+		return nil
+	}
+	rt.closed = true
+	provider := rt.provider
+	audit := rt.audit
+	rt.mu.Unlock()
+	rt.stopIdleReaper()
+	rt.releaseAllRepoSessionLocks()
+	if provider != nil {
+		provider.Close()
+	}
+	if audit != nil {
+		return audit.Close()
+	}
+	return nil
+}
+
+// AuditHealth 返回审计库健康（异步丢弃/写失败计数）。
+func (rt *SandboxRuntime) AuditHealth() sandbox.AuditHealth {
+	if rt == nil || rt.audit == nil {
+		return sandbox.AuditHealth{}
+	}
+	return rt.audit.Health()
+}
+
+// DoctorSelfTestProvider 返回可注入 sandboxd controlpipe.Server.Config.SelfTestProvider 的
+// doctor 报告适配器（仅构造，不启动/安装 daemon、不创建命名管道、不访问运行中服务）。
+// 真实控制面宿主启动点（sandboxd daemon/M5-3 安装器）尚未接线；调用方显式注入后才生效，
+// 未注入时 controlpipe 保持 selftest_unavailable fail-closed。runtime 为 nil/已关闭时
+// provider 执行返回结构化错误（由 controlpipe 映射为通用 selftest_failed）。
+func (rt *SandboxRuntime) DoctorSelfTestProvider() *doctoradapter.DoctorSelfTestProvider {
+	runner := doctoradapter.DoctorRunnerFunc(func(ctx context.Context) (doctor.Report, error) {
+		if rt == nil {
+			return doctor.Report{}, &SandboxWiringError{Code: SandboxWiringCodeRuntimeClosed, Detail: "sandbox runtime is nil"}
+		}
+		rt.mu.Lock()
+		closed := rt.closed
+		doc := rt.doctor
+		rt.mu.Unlock()
+		if closed || doc == nil {
+			return doctor.Report{}, &SandboxWiringError{Code: SandboxWiringCodeRuntimeClosed, Detail: "sandbox runtime is closed"}
+		}
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		return doc.Run(ctx)
+	})
+	return doctoradapter.NewDoctorSelfTestProvider(runner)
+}
+
+// AttachTaskRunner 把审计 sink、fs-helper provider、任务前 doctor 门与终态回收接到 runner。
+func (rt *SandboxRuntime) AttachTaskRunner(tr *TaskRunner) {
+	if rt == nil || tr == nil {
+		return
+	}
+	tr.SetAuditSink(rt.audit)
+	if rt.provider != nil {
+		tr.SetSandboxFSProvider(rt.provider)
+	}
+	tr.SetSandboxPreStartGate(rt.EnsureTaskReady)
+	tr.SetSandboxLeaseMaterialize(rt.MaterializeTaskLease)
+	tr.SetSandboxTaskCleanup(rt.CleanupTask)
+	tr.SetSandboxRepoSessionRelease(rt.ReleaseTaskRepoSessionLock)
+	tr.ConfigureSandboxLifecycle(rt.idleTTL, rt.cancelSettleTO)
+	tr.SetSandboxHasResources(rt.HasTaskResources)
+	tr.SetSandboxAttemptRetired(rt.IsTaskAttemptRetired)
+	tr.SetSandboxDataRoot(rt.dataRoot)
+	rt.startIdleReaper(tr)
+}
+
+// AttachFeedbackStore 为 checkpoint/rewind 写入注入 fs-helper-backed provider。
+func (rt *SandboxRuntime) AttachFeedbackStore(fs *FeedbackStore) {
+	if rt == nil || fs == nil || rt.provider == nil {
+		return
+	}
+	fs.SetSandboxFSProvider(rt.provider)
+}
+
+// AttachRequirementStore 为需求 worktree 管理面写入注入 fs-helper-backed provider。
+func (rt *SandboxRuntime) AttachRequirementStore(rs *RequirementStore) {
+	if rt == nil || rs == nil || rt.provider == nil {
+		return
+	}
+	rs.SetSandboxFSProvider(rt.provider)
+}
+
+// SandboxLifecycleTimings returns the effective idle TTL and cancel settle timeout
+// configured on this runtime (diagnostics/tests).
+func (rt *SandboxRuntime) SandboxLifecycleTimings() (idleTTL, cancelSettleTimeout time.Duration) {
+	if rt == nil {
+		return 0, 0
+	}
+	return rt.idleTTL, rt.cancelSettleTO
+}
+
+// IsTaskAttemptRetired reports whether task's current attempt identity is retired
+// (idle TTL/delete/env destroy, superseded Attempt+1, or restart orphan reconcile).
+func (rt *SandboxRuntime) IsTaskAttemptRetired(task *model.Task) bool {
+	if rt == nil || task == nil || !task.IsSandbox() || rt.attempts == nil {
+		return false
+	}
+	id := sandbox.NewAttemptIdentity(task.EffectiveLogicalTaskID(), task.ID, task.EffectiveAttempt())
+	return rt.attempts.IsRetired(id)
+}
+
+// HasTaskResources reports whether the task currently has active lease or secret deny
+// resources retained in this runtime (used for env-invalid destroy decisions).
+func (rt *SandboxRuntime) HasTaskResources(task *model.Task) bool {
+	if rt == nil || task == nil || !task.IsSandbox() {
+		return false
+	}
+	if _, err := rt.PlanForTask(task); err == nil {
+		return true
+	}
+	if rt.secrets != nil && rt.secrets.HasHolder(sandbox.SecretHolder(task.ID, task.EffectiveAttempt())) {
+		return true
+	}
+	return false
+}
+
+// startIdleReaper starts the background idle TTL sweeper for attached task runners
+// (idempotent). Interval is idleTTL/3 (aligned with ACP idle reaper cadence).
+func (rt *SandboxRuntime) startIdleReaper(tr *TaskRunner) {
+	if rt == nil || tr == nil {
+		return
+	}
+	ttl := rt.idleTTL
+	if ttl <= 0 {
+		ttl = DefaultSandboxIdleTTL
+	}
+	rt.idleReaperMu.Lock()
+	if rt.idleReaperStop != nil {
+		rt.idleReaperMu.Unlock()
+		return
+	}
+	stop := make(chan struct{})
+	rt.idleReaperStop = stop
+	rt.idleReaperMu.Unlock()
+	interval := ttl / 3
+	if interval < 10*time.Millisecond {
+		interval = 10 * time.Millisecond
+	}
+	rt.idleReaperWG.Add(1)
+	go func() {
+		defer rt.idleReaperWG.Done()
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case now := <-t.C:
+				tr.ReapIdleSandboxTasks(now)
+			}
+		}
+	}()
+}
+
+func (rt *SandboxRuntime) stopIdleReaper() {
+	if rt == nil {
+		return
+	}
+	rt.idleReaperMu.Lock()
+	stop := rt.idleReaperStop
+	rt.idleReaperStop = nil
+	rt.idleReaperMu.Unlock()
+	if stop != nil {
+		close(stop)
+	}
+	rt.idleReaperWG.Wait()
+}
+
+// PlanForTask 返回任务当前 Attempt 的活跃 LeasePlan（按任务/Attempt/LogicalTaskID 过滤）。
+func (rt *SandboxRuntime) PlanForTask(task *model.Task) (sandbox.LeasePlan, error) {
+	if rt == nil {
+		return sandbox.LeasePlan{}, &SandboxWiringError{Code: SandboxWiringCodeRuntimeClosed, Detail: "sandbox runtime is nil"}
+	}
+	if task == nil || !task.IsSandbox() {
+		return sandbox.LeasePlan{}, errors.New("sandbox lease plan: task is not in sandbox mode")
+	}
+	plan := rt.leases.Plan()
+	attempt := task.EffectiveAttempt()
+	logical := task.EffectiveLogicalTaskID()
+	out := sandbox.LeasePlan{Revision: plan.Revision}
+	for _, g := range plan.Grants {
+		if g.TaskID != task.ID || model.NormalizeAttempt(g.Attempt) != attempt {
+			continue
+		}
+		if logical != "" {
+			gtLogical := g.LogicalTaskID
+			if strings.TrimSpace(gtLogical) == "" {
+				gtLogical = g.TaskID
+			}
+			if gtLogical != logical {
+				continue
+			}
+		}
+		out.Grants = append(out.Grants, g)
+	}
+	if len(out.Grants) == 0 {
+		return sandbox.LeasePlan{}, &SandboxWiringError{
+			Code:   SandboxWiringCodeLeaseMissing,
+			Detail: fmt.Sprintf("no active lease for task %s attempt %d", task.ID, attempt),
+		}
+	}
+	return out, nil
+}
+
+func wrapLeasePlanError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if code := sandbox.LeasePlanErrorCode(err); code != "" {
+		return &SandboxWiringError{Code: code, Detail: "generate sandbox lease plan failed", Err: redactSandboxPolicyError(err)}
+	}
+	if code := sandbox.ReasonCode(err); code != "" {
+		return &SandboxWiringError{Code: SandboxWiringCodeLeasePlanFailed, Detail: "generate sandbox lease plan failed [" + code + "]", Err: redactSandboxPolicyError(err)}
+	}
+	return &SandboxWiringError{Code: SandboxWiringCodeLeasePlanFailed, Detail: "generate sandbox lease plan failed", Err: redactSandboxPolicyError(err)}
+}
+
+func (rt *SandboxRuntime) leasePlanPolicy(specs []sandbox.DenySpec) sandbox.LeasePlanPolicy {
+	var resolveOpts sandbox.ResolveOptions
+	if rt.secrets != nil {
+		resolveOpts = rt.secrets.ResolveOptions
+	}
+	fetched := append([]sandbox.DenySpec(nil), specs...)
+	return sandbox.LeasePlanPolicy{
+		WriteRoots: rt.leaseWriteRoots,
+		Layout: func(task *model.Task) (sandbox.LayoutKind, error) {
+			return sandboxTaskLayout(task, false)
+		},
+		SecretDenies: func(*model.Task) ([]sandbox.DenySpec, error) {
+			return append([]sandbox.DenySpec(nil), fetched...), nil
+		},
+		ResolveOptions: resolveOpts,
+		TTL:            rt.leaseTTL,
+		MaxUses:        rt.leaseMaxUses,
+		PolicyVersion:  model.SandboxPolicyVersion,
+	}
+}
+
+func sandboxRepoSessionAttemptKey(task *model.Task) string {
+	if task == nil {
+		return ""
+	}
+	return fmt.Sprintf("%s#%d", task.ID, task.EffectiveAttempt())
+}
+
+// acquireRepoSessionLock takes the canonical git-common-dir same-repo lock
+// before lease materialization. Re-entrant for the same task/attempt (returns
+// false when already held); a different attempt/task queues and then fails
+// closed with sandbox_repo_session_busy.
+func (rt *SandboxRuntime) acquireRepoSessionLock(ctx context.Context, task *model.Task) (bool, error) {
+	if rt == nil || task == nil || !task.IsSandbox() {
+		return false, nil
+	}
+	key := sandboxRepoSessionAttemptKey(task)
+	rt.repoSessionMu.Lock()
+	if _, ok := rt.repoSessionHeld[key]; ok {
+		rt.repoSessionMu.Unlock()
+		return false, nil
+	}
+	locks := rt.repoSessionLocks
+	timeout := rt.repoSessionTO
+	rt.repoSessionMu.Unlock()
+	if locks == nil {
+		return false, &SandboxWiringError{Code: SandboxWiringCodeRepoSessionBusy, Detail: "sandbox repo session lock set is not configured"}
+	}
+	path := strings.TrimSpace(task.ProjectPath)
+	if path == "" {
+		path = strings.TrimSpace(task.WorktreePath)
+	}
+	if path == "" {
+		return false, &SandboxWiringError{Code: SandboxWiringCodeRepoSessionBusy, Detail: "sandbox task has no path for repo session lock"}
+	}
+	lease, err := locks.Acquire(ctx, path, task.ID, timeout)
+	if err != nil {
+		code := sandbox.RepoSessionErrorCode(err)
+		switch {
+		case code != "":
+		case errors.Is(err, context.Canceled):
+			return false, &SandboxWiringError{Code: SandboxWiringCodeRepoSessionCanceled, Detail: "sandbox repo session lock wait canceled", Err: err}
+		case errors.Is(err, context.DeadlineExceeded):
+			return false, &SandboxWiringError{Code: SandboxWiringCodeRepoSessionTimeout, Detail: "sandbox repo session lock wait context deadline exceeded", Err: err}
+		default:
+			code = SandboxWiringCodeRepoSessionBusy
+		}
+		return false, &SandboxWiringError{Code: code, Detail: "acquire sandbox repo session lock failed", Err: err}
+	}
+	rt.repoSessionMu.Lock()
+	if rt.repoSessionHeld == nil {
+		rt.repoSessionHeld = make(map[string]*repoSessionHold)
+	}
+	if _, exists := rt.repoSessionHeld[key]; exists {
+		rt.repoSessionMu.Unlock()
+		_ = lease.Release()
+		return false, nil
+	}
+	rt.repoSessionHeld[key] = &repoSessionHold{taskID: task.ID, lease: lease}
+	rt.repoSessionMu.Unlock()
+	return true, nil
+}
+
+// releaseRepoSessionLock releases the lock for this task/attempt (idempotent).
+func (rt *SandboxRuntime) releaseRepoSessionLock(task *model.Task) {
+	if rt == nil || task == nil {
+		return
+	}
+	key := sandboxRepoSessionAttemptKey(task)
+	rt.repoSessionMu.Lock()
+	hold := rt.repoSessionHeld[key]
+	delete(rt.repoSessionHeld, key)
+	rt.repoSessionMu.Unlock()
+	if hold != nil && hold.lease != nil {
+		_ = hold.lease.Release()
+	}
+}
+
+// ReleaseTaskRepoSessionLock releases all held same-repo locks belonging to
+// taskID. Called after the agent session process exit is confirmed so terminal
+// cleanup (e.g. host git worktree remove) sees no active sandbox session.
+func (rt *SandboxRuntime) ReleaseTaskRepoSessionLock(taskID string) {
+	if rt == nil || strings.TrimSpace(taskID) == "" {
+		return
+	}
+	var leases []*sandbox.RepoSessionLock
+	rt.repoSessionMu.Lock()
+	for key, hold := range rt.repoSessionHeld {
+		if hold != nil && hold.taskID == taskID {
+			if hold.lease != nil {
+				leases = append(leases, hold.lease)
+			}
+			delete(rt.repoSessionHeld, key)
+		}
+	}
+	rt.repoSessionMu.Unlock()
+	for _, lease := range leases {
+		_ = lease.Release()
+	}
+}
+
+func (rt *SandboxRuntime) releaseAllRepoSessionLocks() {
+	if rt == nil {
+		return
+	}
+	rt.repoSessionMu.Lock()
+	held := rt.repoSessionHeld
+	rt.repoSessionHeld = make(map[string]*repoSessionHold)
+	rt.repoSessionMu.Unlock()
+	for _, hold := range held {
+		if hold != nil && hold.lease != nil {
+			_ = hold.lease.Release()
+		}
+	}
+}
+
+// resolveTaskDenySpecs 组合显式 secret deny 策略与布局 deny overlay（确保占位存在），
+// 供 LeasePlan 物化与沙箱 ACP 传输的 --deny-write/--deny-read 参数共用同一份规格。
+func resolveTaskDenySpecs(task *model.Task, policy func(*model.Task) ([]sandbox.DenySpec, error)) ([]sandbox.DenySpec, error) {
+	if policy == nil {
+		return nil, &SandboxWiringError{Code: SandboxWiringCodeSecretPolicyMissing, Detail: "sandbox explicit secret deny policy is not configured"}
+	}
+	specs, err := policy(task)
+	if err != nil {
+		return nil, &SandboxWiringError{Code: SandboxWiringCodeSecretPolicyFailed, Detail: "resolve sandbox secret deny policy failed", Err: redactSandboxPolicyError(err)}
+	}
+	layout, err := sandboxTaskLayout(task, false)
+	if err != nil {
+		code := sandbox.LayoutCodeWorktreeRequired
+		if le, ok := err.(*sandbox.LayoutError); ok && le.Code != "" {
+			code = le.Code
+		}
+		return nil, &SandboxWiringError{Code: code, Detail: "sandbox task layout invalid", Err: err}
+	}
+	overlay, err := sandbox.OverlayForTask(task, layout)
+	if err != nil {
+		return nil, &SandboxWiringError{Code: sandbox.LayoutCodeWorktreeRequired, Detail: "resolve sandbox write overlay failed", Err: err}
+	}
+	applyOverlay := layout == sandbox.LayoutWorktree
+	if !applyOverlay {
+		root := task.ProjectPath
+		if strings.TrimSpace(root) == "" {
+			root = task.WorktreePath
+		}
+		if st, serr := os.Stat(filepath.Join(root, ".git")); serr == nil && st.IsDir() {
+			applyOverlay = true
+		}
+	}
+	if applyOverlay {
+		if err := overlay.EnsurePlaceholders(); err != nil {
+			return nil, &SandboxWiringError{Code: SandboxWiringCodeLeasePlanFailed, Detail: "ensure sandbox deny overlay placeholders failed", Err: err}
+		}
+		specs = append(specs, overlay.DenySpecs()...)
+	}
+	return append([]sandbox.DenySpec(nil), specs...), nil
+}
+
+// MaterializeTaskLease 在沙箱任务/新 Attempt 启动时自动生成并物化 LeasePlan（M5-6 auto-lease）：
+//   - 已有该 (TaskID, Attempt) 活跃租约：不重新生成，仅幂等重放 secret deny + allow ACL 并校验 revision；
+//   - 尚无租约：按 task/Attempt/worktree/写入范围/显式 secret deny 策略生成 LeasePlan，
+//     经 LeaseApplyService.MaterializePlanWithSecrets 严格按「secret deny → allow ACL/lease」
+//     顺序原子物化并持久化到 sandbox_leases（单 revision；失败不推进 revision、回滚部分资源）；
+//   - 非沙箱任务 no-op（不触发任何沙箱逻辑）；缺 provider/backend/secret policy 结构化 fail-closed。
+func (rt *SandboxRuntime) MaterializeTaskLease(ctx context.Context, task *model.Task) (retErr error) {
+	if task == nil || !task.IsSandbox() {
+		return nil
+	}
+	if rt == nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeRuntimeClosed, Detail: "sandbox runtime is not assembled"}
+	}
+	rt.mu.Lock()
+	closed := rt.closed
+	provider := rt.provider
+	apply := rt.apply
+	leases := rt.leases
+	secrets := rt.secrets
+	policy := rt.secretDenyPolicy
+	rt.mu.Unlock()
+	if closed {
+		return &SandboxWiringError{Code: SandboxWiringCodeRuntimeClosed, Detail: "sandbox runtime is closed"}
+	}
+	if leases == nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeLeaseStoreFailed, Detail: "sandbox lease manager is not configured"}
+	}
+	if apply == nil || apply.Backend == nil || secrets == nil || secrets.Backend == nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeACLBackendUnavailable, Detail: "sandbox acl/lease apply service is not configured"}
+	}
+	if provider == nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeProviderUnavailable, Detail: "sandbox filesystem provider is not configured"}
+	}
+	if verr := provider.ValidateConfigured(task); verr != nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeProviderUnavailable, Detail: "sandbox filesystem provider is not ready", Err: verr}
+	}
+	if policy == nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeSecretPolicyMissing, Detail: "sandbox explicit secret deny policy is not configured"}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	newlyLocked, lerr := rt.acquireRepoSessionLock(ctx, task)
+	if lerr != nil {
+		return lerr
+	}
+	if newlyLocked {
+		defer func() {
+			if retErr != nil {
+				rt.releaseRepoSessionLock(task)
+			}
+		}()
+	}
+	specs, err := resolveTaskDenySpecs(task, policy)
+	if err != nil {
+		return err
+	}
+	attempt := task.EffectiveAttempt()
+	holder := sandbox.SecretHolder(task.ID, attempt)
+	secretsMap := map[string][]sandbox.DenySpec{}
+	if len(specs) > 0 || secrets != nil {
+		// Always include the holder (even empty specs) so policy/spec shrink to empty
+		// reconciles and releases stale secret deny targets instead of fast-pathing.
+		secretsMap[holder] = append([]sandbox.DenySpec(nil), specs...)
+	}
+	if existing, perr := rt.PlanForTask(task); perr == nil {
+		fastPath := apply.IsPlanMaterialized(existing)
+		if fastPath {
+			if secrets != nil {
+				fastPath = secrets.HolderMatches(holder, secretsMap[holder]...)
+			} else if len(secretsMap[holder]) > 0 {
+				fastPath = false
+			}
+		}
+		if !fastPath {
+			if _, aerr := apply.ApplyPlanWithSecrets(existing, secretsMap); aerr != nil {
+				return &SandboxWiringError{Code: SandboxWiringCodeLeaseMaterialize, Detail: "materialize existing sandbox lease plan failed", Err: redactSandboxPolicyError(aerr)}
+			}
+		}
+		if err := rt.ensureSharedRoots(task); err != nil {
+			return &SandboxWiringError{Code: SandboxWiringCodeLeaseMaterialize, Detail: "ensure sandbox shared roots failed", Err: err}
+		}
+		return nil
+	} else if SandboxWiringErrorCode(perr) != SandboxWiringCodeLeaseMissing {
+		return perr
+	}
+	plan, _, gerr := sandbox.PlanLeaseForTask(task, rt.leasePlanPolicy(specs))
+	if gerr != nil {
+		return wrapLeasePlanError(gerr)
+	}
+	if _, merr := apply.MaterializePlanWithSecrets(plan, secretsMap); merr != nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeLeaseMaterialize, Detail: "materialize sandbox lease plan failed", Err: redactSandboxPolicyError(merr)}
+	}
+	if err := rt.ensureSharedRoots(task); err != nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeLeaseMaterialize, Detail: "ensure sandbox shared roots failed", Err: err}
+	}
+	return nil
+}
+
+// ensureSharedRoots persistently grants repo shared git roots once per repo
+// (ledger under dataRoot). Shared roots are not part of task LeasePlan, not
+// claimed by AttemptRegistry, and never forgotten by task cleanup.
+func (rt *SandboxRuntime) ensureSharedRoots(task *model.Task) error {
+	if rt == nil || task == nil || rt.apply == nil || rt.apply.Backend == nil {
+		return nil
+	}
+	repo := strings.TrimSpace(task.ProjectPath)
+	if repo == "" {
+		return nil
+	}
+	if st, err := os.Stat(filepath.Join(repo, ".git")); err != nil || !st.IsDir() {
+		return nil
+	}
+	ledger, err := sandbox.OpenSharedRootLedger(filepath.Join(rt.dataRoot, "sandbox", "shared_roots.json"))
+	if err != nil {
+		return err
+	}
+	absRepo, err := filepath.Abs(repo)
+	if err != nil {
+		return err
+	}
+	principal := "shared-root:" + strings.ToLower(filepath.Clean(absRepo))
+	_, err = ledger.EnsureSharedRoots(context.Background(), rt.apply.Backend, absRepo, principal)
+	return err
+}
+
+// EnsureTaskReady 任务运行前重验 doctor（EnsureFreshForStartup）、激活 Attempt 身份并确保
+// LeasePlan 已生成/物化（有 worktree 时立即物化；worktree 尚未创建时由 post-worktree 钩子物化）；
+// 失败 fail-closed（不启动 agent、不弹卡、不写 hook settings、不降级非沙箱）。
+func (rt *SandboxRuntime) EnsureTaskReady(ctx context.Context, task *model.Task) (retErr error) {
+	if task == nil || !task.IsSandbox() {
+		return nil
+	}
+	if rt == nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeRuntimeClosed, Detail: "sandbox runtime is not assembled"}
+	}
+	rt.mu.Lock()
+	closed := rt.closed
+	doc := rt.doctor
+	provider := rt.provider
+	policy := rt.secretDenyPolicy
+	rt.mu.Unlock()
+	if closed || doc == nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeRuntimeClosed, Detail: "sandbox runtime is closed"}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rep, err := doc.EnsureFreshForStartup(ctx)
+	if err != nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeDoctorFailed, Detail: "doctor pre-task check failed", Err: err}
+	}
+	rt.mu.Lock()
+	rt.lastReport = rep
+	rt.mu.Unlock()
+	if !doctorReportHealthy(rep) {
+		return &SandboxWiringError{Code: SandboxWiringCodeDoctorUnhealthy, Detail: doctorReportFailureDetail(rep)}
+	}
+	// 2.3：在建 worktree/物化前先获取同仓单会话锁（第二会话在此排队，超时返回
+	// sandbox_repo_session_busy；失败则在 Activate Attempt / 建 worktree 之前返回）。
+	newlyLocked, lerr := rt.acquireRepoSessionLock(ctx, task)
+	if lerr != nil {
+		return lerr
+	}
+	if newlyLocked {
+		defer func() {
+			if retErr != nil {
+				rt.releaseRepoSessionLock(task)
+			}
+		}()
+	}
+	id := sandbox.AttemptIdentity{
+		LogicalTaskID: task.EffectiveLogicalTaskID(),
+		TaskID:        task.ID,
+		Attempt:       task.EffectiveAttempt(),
+	}.Normalize()
+	if err := rt.attempts.Activate(id); err != nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeAttemptActivate, Detail: "activate attempt failed", Err: err}
+	}
+	if provider == nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeProviderUnavailable, Detail: "sandbox filesystem provider is not configured"}
+	}
+	if policy == nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeSecretPolicyMissing, Detail: "sandbox explicit secret deny policy is not configured"}
+	}
+	if _, err := sandboxTaskLayout(task, true); err != nil {
+		code := sandbox.LayoutCodeWorktreeRequired
+		if le, ok := err.(*sandbox.LayoutError); ok && le.Code != "" {
+			code = le.Code
+		}
+		return &SandboxWiringError{Code: code, Detail: "sandbox task layout precheck failed", Err: err}
+	}
+	if strings.TrimSpace(task.WorktreePath) != "" {
+		if err := rt.MaterializeTaskLease(ctx, task); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// CleanupTask 任务结束/失败/取消时回收租约/ACL/秘密 holder/Attempt 身份/fs-helper；错误不吞。
+func (rt *SandboxRuntime) CleanupTask(task *model.Task) error {
+	if task == nil || !task.IsSandbox() {
+		return nil
+	}
+	if rt == nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeRuntimeClosed, Detail: "sandbox runtime is not assembled"}
+	}
+	attempt := task.EffectiveAttempt()
+	defer rt.releaseRepoSessionLock(task)
+	var errs []error
+	if rt.provider != nil {
+		rt.provider.CloseTask(task.ID)
+	}
+	hasLease := false
+	for _, g := range rt.leases.Plan().Grants {
+		if g.TaskID == task.ID && model.NormalizeAttempt(g.Attempt) == attempt {
+			hasLease = true
+			break
+		}
+	}
+	if hasLease && rt.apply != nil {
+		if _, err := rt.apply.RevokeTask(task.ID, attempt); err != nil {
+			errs = append(errs, fmt.Errorf("revoke lease/ACL: %w", err))
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	if rt.reaper != nil {
+		if _, err := rt.reaper.ReapAttempt(ctx, task.ID, attempt); err != nil {
+			errs = append(errs, fmt.Errorf("reap acl/secret: %w", err))
+		}
+	}
+	cancel()
+	if rt.attempts != nil {
+		rt.attempts.RetireByTask(task.ID, attempt)
+	}
+	if len(errs) > 0 {
+		return &SandboxWiringError{Code: SandboxWiringCodeCleanupFailed, Detail: "sandbox task cleanup failed", Err: errors.Join(errs...)}
+	}
+	return nil
+}
+
+// ActiveSandboxAttempts 从任务库推导启动时仍活跃的沙箱 Attempt（running/waiting_input）。
+func ActiveSandboxAttempts(store *TaskStore) []sandbox.ActiveAttempt {
+	if store == nil {
+		return nil
+	}
+	var out []sandbox.ActiveAttempt
+	for _, t := range store.List() {
+		if t == nil || !t.IsSandbox() {
+			continue
+		}
+		if t.Status == model.TaskRunning || t.Status == model.TaskWaitingInput {
+			out = append(out, sandbox.ActiveAttempt{TaskID: t.ID, Attempt: t.EffectiveAttempt()})
+		}
+	}
+	return out
+}
+
+// SandboxLeaseRepo 返回任务库底层实现的 sandbox_leases 持久化仓库（未实现返回 nil）。
+func (s *TaskStore) SandboxLeaseRepo() store.SandboxLeaseRepo {
+	if s == nil {
+		return nil
+	}
+	repo, _ := s.Backend().(store.SandboxLeaseRepo)
+	return repo
+}

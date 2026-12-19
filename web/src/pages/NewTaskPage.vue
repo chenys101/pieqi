@@ -12,6 +12,7 @@ import ContentColumn from '@/components/layout/ContentColumn.vue'
 import ModelPicker from '@/features/session/components/ModelPicker.vue'
 import ModePicker from '@/features/session/components/ModePicker.vue'
 import ImagePicker from '@/features/session/components/ImagePicker.vue'
+import SandboxEnvironmentCard from '@/features/sandbox/SandboxEnvironmentCard.vue'
 import Spinner from '@/components/ui/Spinner.vue'
 import { useRouter } from 'vue-router'
 import { groupKey } from '@/utils/format'
@@ -47,6 +48,10 @@ const {
   selectedModelHint,
   canSubmit,
   missingWorkdir,
+  sandboxOn,
+  worktree,
+  setSandboxOn,
+  setWorktree,
   canAttachImages,
   onPaste,
   markPathTouched,
@@ -169,6 +174,16 @@ const {
                 </p>
               </div>
             </div>
+
+            <!-- 运行环境：沙箱开关 + 布局单选。只做拼装；三态与布局映射在 useNewTaskForm 里。
+                 放在项目卡片之后、执行 Agent 之前：先定"在什么边界里跑"，再定"由谁跑"。 -->
+            <SandboxEnvironmentCard
+              :enabled="sandboxOn"
+              :layout="worktree ? 'worktree' : 'project_root'"
+              @update:enabled="setSandboxOn"
+              @update:layout="setWorktree"
+            />
+
             <div class="rounded-lg border border-border bg-surface p-3">
               <div class="mb-1.5 text-xs font-medium text-muted">执行 Agent</div>
               <Select v-model="agent" aria-label="执行 Agent" data-testid="agent-select">

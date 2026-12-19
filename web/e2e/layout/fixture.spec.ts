@@ -732,6 +732,16 @@ for (const sc of SCENES) {
         //    "打开就能决策，不用再进会话"。要滚动才看得见，这条价值就不成立。
         const approve = pendingSection.locator('button', { hasText: '允许一次' }).first()
         await expect(approve).toBeVisible()
+        // 场景判据是「打开首页就能决策」：上面的通用归一化把整页滚到了底（为了量
+        // input/composer 的稳定状态），此时第一张卡自然在视口上方。这里先回到顶部
+        // 再量首屏按钮，量完不回滚（m 已在滚动归一化后采完，基线不受影响）。
+        await page.evaluate(() => {
+          const root = document.scrollingElement ?? document.documentElement
+          root.scrollTop = 0
+          document.querySelectorAll('*').forEach((el) => {
+            if (el.scrollTop) el.scrollTop = 0
+          })
+        })
         const box = await approve.boundingBox()
         expect(box, '「允许一次」没有布局盒').not.toBeNull()
         expect(

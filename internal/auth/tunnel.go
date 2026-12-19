@@ -39,6 +39,10 @@ type TunnelConfig struct {
 	// PublicHostname named 模式对外域名，如 "304456.xyz" 或 "https://304456.xyz"
 	// （不带 scheme 自动补 https://）。quick 模式忽略。
 	PublicHostname string
+	// OriginCredential 是宿主派生的 host:tunnel 凭据（M0-2b）。仅经环境变量传给
+	// cloudflared 子进程（不进 argv/日志），作为回源身份附加证明的注入占位；
+	// 源站仍强制远程用户凭据（CF Access/外链 token），不得仅凭它放行。
+	OriginCredential string
 
 	// PIDFile 可选：cloudflared 子进程 PID 的落盘路径。用于跨重启清理
 	// 孤儿进程 —— 服务被强杀（defer Stop 不执行）时 cloudflared 会残留，
@@ -226,6 +230,9 @@ func (m *TunnelManager) Start(ctx context.Context, ttl time.Duration) (TunnelRes
 
 	subCtx, cancel := context.WithCancel(ctx)
 	cmd := exec.CommandContext(subCtx, m.cfg.BinaryPath, "tunnel", "--url", m.cfg.LocalURL)
+	if m.cfg.OriginCredential != "" {
+		cmd.Env = append(os.Environ(), "PIEQI_TUNNEL_CREDENTIAL="+m.cfg.OriginCredential)
+	}
 	exechide.Command(cmd)
 	// cloudflared 把日志（含 trycloudflare URL）打到 stderr 而非 stdout，
 	// 因此两条管道都要扫。每条管道一个 goroutine，命中 URL 发 urlCh；
@@ -377,6 +384,9 @@ func (m *TunnelManager) startNamed(ctx context.Context, ttl time.Duration, tok s
 	// /proc/<pid>/cmdline），等于把隧道凭据写在明处。
 	cmd := exec.CommandContext(subCtx, m.cfg.BinaryPath, "tunnel", "--no-autoupdate", "run")
 	cmd.Env = append(os.Environ(), "TUNNEL_TOKEN="+m.cfg.TunnelToken)
+	if m.cfg.OriginCredential != "" {
+		cmd.Env = append(cmd.Env, "PIEQI_TUNNEL_CREDENTIAL="+m.cfg.OriginCredential)
+	}
 	exechide.Command(cmd)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

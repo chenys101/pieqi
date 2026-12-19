@@ -15,6 +15,10 @@
 # ── HTTP 服务 ────────────────────────────────────────────────────────────────
 server:
   port: 3000
+  # 监听地址（M0-8）：空 = 全接口（等价 :port）；127.0.0.1 = 只绑回环；
+  # 0.0.0.0 = 仅 IPv4 全接口。LAN 直连保留：必须携带外链 ?token= 或经 CF Access，
+  # 匿名 loopback/LAN 一律 401；LAN 走明文 HTTP 有被窃听风险（后续可加 HTTPS/设备配对）。
+  listen_addr: ""
   mode: debug                      # debug | release
 
 # ── IM 渠道 ──────────────────────────────────────────────────────────────────
@@ -62,7 +66,7 @@ pieqi:
   #     auto_approve_l0 / auto_approve_l1 开关，默认都开）。显式配置它只会得到一条弃用告警。
   cleanup_worktrees: true            # 任务完成即清 worktree（use_worktrees=false 时无操作）
   hook_timeout: 2h                   # 等人类决策的上限（审批卡 / PreToolUse hook）；超时前 5 分钟 IM 提醒
-  hook_tools: [Bash, Write, Edit, NotebookEdit]   # PreToolUse 拦截的工具；读类不拦
+  hook_tools: [Bash, Write, Edit, NotebookEdit, PowerShell]   # PreToolUse 拦截的工具；读类不拦
   max_concurrent_per_project: 4      # 每项目并发上限
   # 注：pieqi.base_branch 已删除 —— 主分支是仓库属性（GitHub 常 main、业务仓常 master），
   #     全局一项无法表达「每项目不同」。worktree 起点按目标仓库现算：
@@ -107,14 +111,15 @@ agents:
   #
   # 于是：
   #   • 接入一个新 agent → 只改 internal/agent/manifest.go，不需要碰任何配置。
-  #   • 开/关某个 agent、或覆盖它的启动命令（例如 qoder 的 -m Qwen3.8-Flash）
-  #     → 改**运行期设置** ~/.pieqi/settings.json 的 agents 段：
+  #   • 开/关某个 agent 与 claude 传输选择 → 改**运行期设置** ~/.pieqi/settings.json
+  #     的 agents 段（或 PATCH /api/settings）：
   #         { "agents": {
   #             "enabled": ["claude", "qoder", "dsh", "codebuddy"],
-  #             "spawn_overrides": { "qoder": ["qodercli","--acp","-m","Qwen3.8-Flash"] },
   #             "claude_transport": "sdk-bridge"
   #         } }
   #       它可热改、不必重启，也不需要改这个文件。
+  #   • 覆盖 agent 启动命令（spawn_overrides）属**宿主本机配置**：PATCH /api/settings
+  #     一律拒绝该字段；旧 settings.json 中的值仅加载兼容但已忽略（启动期也不生效，加载期告警），运行期变更不热应用。
   #   • 默认启用 claude 与 qoder；dsh / codebuddy 属"需额外凭据"的 agent，
   #     默认不进选择器（选了也只会失败），要用需在 enabled 里显式列出。
   #
@@ -133,6 +138,44 @@ agents:
       permission_mode: bypassPermissions
       model: ""                     # 空 = 用 CLI 默认模型
       sys_prompt: ""
+
+# ── 沙箱（v5 M1 骨架）───────────────────────────────────────────────────────
+# 默认关闭（false）。M5-6 起 enabled: true 会在启动前做 fail-closed 装配：
+# doctor 活探（缺 provider/srt-win/探针失败即拒绝启动）、打开 AuditStore、sandbox_leases
+# 重启对账与 Reaper 接线；任何初始化失败都拒绝启动，绝不静默降级到非沙箱。
+# 新配置不提供 on_failure / fallback 语义：失败一律 fail-closed，降级只能用户显式确认后
+# 走 Attempt+1；若配置里出现 sandbox.on_failure（含 fallback），加载期会告警并忽略。
+# enabled=true 时生产 provider/ACL 接线（详见 docs/notes/sandbox-m5-6-provider-wiring.md）：
+#   PIEQI_SANDBOX_USER_SID        必填，Windows 字符串 SID（S-1-...），缺失/非法 fail-closed；
+#   PIEQI_SANDBOX_SRTWIN_PATH     可选，缺省 C:\ProgramData\pqsrt\srt-win.exe，必须存在且非目录；
+#   PIEQI_SANDBOX_FSHELPER_PATH   可选，缺省当前 pieqi 可执行文件（仍以 fs-helper 子命令启动），
+#                                 缺失/不可执行 fail-closed；
+#   PIEQI_SANDBOX_HOLDER_PID      可选，缺省当前进程 PID；
+#   PIEQI_SANDBOX_DENY_HOLDER_PID 可选，缺省复用 HolderPID（独立长存活 holder 服务仍待接线）。
+sandbox:
+  enabled: false
+  # M5-6 真实 doctor 探针 controlplane.reachable 要 dial 的本地命名管道名
+  # （\\.\pipe\...；通常由 sandboxd daemon / M5-3 安装器生成并经
+  # PIEQI_SANDBOX_CONTROL_PIPE_NAME 注入）。默认空 = enabled=true 启动装配
+  # fail-closed（sandbox_doctor_config_invalid）；不伪造管道/服务。
+  control_plane_pipe: ""
+  g3c_audit:
+    enabled: false                   # G3-C Advanced Audit/SACL opt-in 诊断，默认关、不阻断
+  # M2-10：显式只读 MCP 工具白名单（默认空 = 无；必须含 server+tool，如 mcp__server__tool；
+  # 未知 MCP 工具一律 L2 人工审批；沙箱模式 http/sse MCP 一律禁用，仅允许 stdio）
+  mcp_readonly_tools: []
+  # M5-6 secret-policy：显式秘密 deny-read/deny-write 路径清单（仅路径，禁止写入凭据内容）。
+  # enabled=true 时必填；缺失/为空会在启动装配 fail-closed（sandbox_secret_policy_unconfigured）。
+  # 宿主私有基线（<dataRoot>/secrets、feishu_binding.json、lark_credentials.json、
+  # cloudflared_token、config.yaml 及已配置的凭据文件路径）始终与下列条目合并，不可被去掉。
+  # 每条 path 必须是当前平台绝对路径；deny_read / deny_write 省略时默认均为 true。
+  # 解析（给定路径 + junction/symlink 真实目标双登记、硬链接 fail-closed）由
+  # sandbox.SecretPolicy.ResolveTargets 在任务 LeasePlan 生成阶段执行。
+  # secret_deny:
+  #   - path: "C:/Users/<you>/.pieqi/secrets"
+  #     deny_read: true
+  #     deny_write: true
+  #     reason: host_private
 
 # ── 周期补拉（R3 调度自愈）──────────────────────────────────────────────────
 # 依赖已齐、却长期停在 planned 的“饥饿票”由它自动拉起：

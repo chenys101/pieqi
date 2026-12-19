@@ -27,6 +27,7 @@ import (
 
 	"pieqi/internal/agent"
 	"pieqi/internal/model"
+	"pieqi/internal/sandbox"
 
 	"go.uber.org/zap"
 )
@@ -92,9 +93,19 @@ type PermissionWire struct {
 	timeout time.Duration
 	logger  *zap.Logger
 
+	// auditSink 独立审计通道（M2-12a，默认 nil = 不改变现状）。
+	// G3-A 策略事件放行/拒绝前同步落库；写失败 fail-closed。
+	auditSink sandbox.AuditSink
+
 	// autoApprove 免审名单：ToolKind 命中即自动放行（选首个 allow 选项调 adapter.Approve），
 	// 不置 waiting_input、不弹卡、不推 IM、不启动超时定时器。空 = 关闭（全部走人工审批）。
 	autoApprove map[string]struct{}
+
+	// sandboxEngine 沙箱判定 backend（M1-1）。默认 NoSandbox：Check 恒 InLease。
+	sandboxEngine sandbox.Sandbox
+	// legacyChain 仅作回退开关（默认 false：走新链路 Classify→ForbiddenPolicy→LeaseCheck→autoApprove）。
+	// 即使为 true，ForbiddenPolicy 仍恒执行（不得默认关闭 Forbidden）。
+	legacyChain bool
 
 	// sessionAlways 是用户在本次会话里点过"同类免审"的 ToolKind 集合。
 	//
@@ -167,6 +178,28 @@ type PermissionWire struct {
 	// ACP 下 reqID≈ToolCallID，供 ToolCallHandle 启动 result 看门狗。
 	// 在释放 pw.mu 之后调用，避免与 tool wire 锁顺序纠缠。
 	onApproved func(toolCallID string)
+
+	// scopedSessions 沙箱 OutOfLease 的 scoped session（M0-0 §6 / M3-1）：
+	// approve_session / approve_turn 在 OutOfLease 上批准的 scope 只在同一 Attempt +
+	// TTL 内自动放行同一 (CanonicalOp, Resources)，不跨 Attempt，不扩大 scope。
+	// 非沙箱模式不使用本表（保持 v1 session/turn 语义不变）。
+	scopedSessions map[string]scopedSessionEntry
+	// scopedNow 测试注入时钟；nil 用 time.Now。
+	scopedNow func() time.Time
+}
+
+// sandboxScopedSessionTTL 沙箱 OutOfLease scoped session 的 TTL（M0-0 §6 "绑 Attempt + TTL"）。
+// 任务结束/Attempt 变化/wire 拆卸同样失效；TTL 是额外上界。
+const sandboxScopedSessionTTL = 30 * time.Minute
+
+// scopedSessionEntry 一条沙箱 OutOfLease scoped session 记忆。
+type scopedSessionEntry struct {
+	// M4-2：scoped session 绑定完整执行身份 (LogicalTaskID, TaskID, Attempt)，不跨 Attempt/任务。
+	logicalTaskID string
+	taskID        string
+	attempt       int
+	turnScoped    bool
+	expiresAt     time.Time
 }
 
 // permissionTimeoutCooldown 超时后同指纹冷却窗口。
@@ -187,16 +220,19 @@ type settledPerm struct {
 
 // permPending 一个待审批请求的本地状态。
 type permPending struct {
-	reqID     string
-	toolTitle string                   // 工具名（展示卡标题），排队提升时复用
-	toolKind  string                   // ACP ToolKind，排队提升时复用（决定 risk，见 RiskOfKind）
-	recipes   []string                 // 从 RawInput 抽出的 shell 配方（可空）
-	segments  []model.DecisionSegment  // 复合命令分段风险（len<2 时为空）
-	summary   string                   // 决策摘要（buildPermSummary 结果），排队提升时复用
-	options   []agent.PermissionOption // 记录的 ACP 选项，供 Resolve 映射 approve/deny
-	timer     *time.Timer              // 超时定时器；到期调 adapter.Deny
-	remind    *time.Timer              // 超时前提醒定时器（IM）；与 timer 同生共灭
-	done      bool                     // 已被 Resolve 或超时处理（先到先得，另一方放弃）
+	reqID      string
+	req        agent.PermissionRequest  // 原始/已分类请求快照（M1-4 decision 事件发射用）
+	toolTitle  string                   // 工具名（展示卡标题），排队提升时复用
+	toolKind   string                   // ACP ToolKind，排队提升时复用（决定 risk，见 RiskOfKind）
+	recipes    []string                 // 从 RawInput 抽出的 shell 配方（可空）
+	outOfLease bool                     // 该请求判定为 OutOfLease（决定 approve_session 是否记 scoped session）
+	attempt    int                      // 卡片生成时的任务 Attempt（scoped session 绑定用）
+	segments   []model.DecisionSegment  // 复合命令分段风险（len<2 时为空）
+	summary    string                   // 决策摘要（buildPermSummary 结果），排队提升时复用
+	options    []agent.PermissionOption // 记录的 ACP 选项，供 Resolve 映射 approve/deny
+	timer      *time.Timer              // 超时定时器；到期调 adapter.Deny
+	remind     *time.Timer              // 超时前提醒定时器（IM）；与 timer 同生共灭
+	done       bool                     // 已被 Resolve 或超时处理（先到先得，另一方放弃）
 	// shownAt 是本请求**真正展示给用户**的时刻（show() 里赋值）。
 	//
 	// 为什么需要它（而不是复用 setWaitingApproval 的时间）：排队中的请求不会被立刻展示，
@@ -228,21 +264,23 @@ func WirePermission(adapter agent.AgentAdapter, bus *EventBus, store *TaskStore,
 		logger = zap.NewNop()
 	}
 	pw := &PermissionWire{
-		adapter:        adapter,
-		bus:            bus,
-		store:          store,
-		taskID:         taskID,
-		notify:         notify,
-		timeout:        timeout,
-		logger:         logger,
-		pending:        make(map[string]*permPending),
-		sessionAlways:  make(map[string]struct{}),
-		sessionRecipes: make(map[string]struct{}),
-		turnAlways:     make(map[string]struct{}),
-		turnRecipes:    make(map[string]struct{}),
-		trustedRecipes: make(map[string]struct{}),
+		adapter:         adapter,
+		bus:             bus,
+		store:           store,
+		taskID:          taskID,
+		notify:          notify,
+		timeout:         timeout,
+		logger:          logger,
+		pending:         make(map[string]*permPending),
+		sessionAlways:   make(map[string]struct{}),
+		sessionRecipes:  make(map[string]struct{}),
+		turnAlways:      make(map[string]struct{}),
+		turnRecipes:     make(map[string]struct{}),
+		trustedRecipes:  make(map[string]struct{}),
 		settled:         make(map[string]*settledPerm),
 		timeoutCooldown: make(map[string]time.Time),
+		scopedSessions:  make(map[string]scopedSessionEntry),
+		sandboxEngine:   sandbox.NoSandbox{},
 	}
 	pw.setAutoApprove(autoApprove)
 	adapter.OnPermissionRequest(pw.onPermissionRequest)
@@ -320,10 +358,15 @@ func (pw *PermissionWire) Abandon(reqID string) {
 		}
 	}
 	wasDisplayed := pw.displayed == reqID
+	entryReq := entry.req
 	if wasDisplayed {
 		// 假装仍是 displayed，让 advance 提升队列或回 running（与 timeout/Resolve 同路径）。
 		pw.rememberSettledLocked(reqID, entry.toolTitle, entry.toolKind, entry.recipes, PermResolveDenied, false)
 		pw.mu.Unlock()
+		if auditErr := pw.auditDecisionForReq(entryReq, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "abandoned"); auditErr != nil {
+			pw.logAuditFailure(entryReq, auditErr)
+		}
+		pw.emitDecisionForReq(entryReq, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "abandoned")
 		pw.logger.Info("approval abandoned (permission RPC ended without settle)",
 			zap.String("task", pw.taskID),
 			zap.String("req", reqID),
@@ -336,6 +379,10 @@ func (pw *PermissionWire) Abandon(reqID string) {
 	}
 	pw.rememberSettledLocked(reqID, entry.toolTitle, entry.toolKind, entry.recipes, PermResolveDenied, false)
 	pw.mu.Unlock()
+	if auditErr := pw.auditDecisionForReq(entryReq, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "abandoned"); auditErr != nil {
+		pw.logAuditFailure(entryReq, auditErr)
+	}
+	pw.emitDecisionForReq(entryReq, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "abandoned")
 
 	pw.logger.Info("approval abandoned (permission RPC ended without settle)",
 		zap.String("task", pw.taskID),
@@ -383,6 +430,33 @@ func (pw *PermissionWire) SetLocalExecuteAutoApprove(ok bool) {
 	pw.mu.Unlock()
 }
 
+// SetSandbox 注入沙箱判定 backend（M1-1）。nil 恢复 NoSandbox（Check 恒 InLease）。
+func (pw *PermissionWire) SetSandbox(sb sandbox.Sandbox) {
+	pw.mu.Lock()
+	if sb == nil {
+		sb = sandbox.NoSandbox{}
+	}
+	pw.sandboxEngine = sb
+	pw.mu.Unlock()
+}
+
+// SetLegacyPermissionChain 回退到旧分类链（仅作回退开关；ForbiddenPolicy 仍恒执行）。
+func (pw *PermissionWire) SetLegacyPermissionChain(legacy bool) {
+	pw.mu.Lock()
+	pw.legacyChain = legacy
+	pw.mu.Unlock()
+}
+
+func (pw *PermissionWire) permissionChainSettings() (sandbox.Sandbox, bool) {
+	pw.mu.Lock()
+	defer pw.mu.Unlock()
+	sb := pw.sandboxEngine
+	if sb == nil {
+		sb = sandbox.NoSandbox{}
+	}
+	return sb, pw.legacyChain
+}
+
 // SetOnApproved 登记批准后回调（方向 A：tool result 看门狗起算点）。nil 清除。
 func (pw *PermissionWire) SetOnApproved(fn func(toolCallID string)) {
 	pw.mu.Lock()
@@ -413,13 +487,83 @@ func (pw *PermissionWire) onPermissionRequest(req agent.PermissionRequest) {
 	// 再走免审/弹卡——否则即使用户批了，事件流里也永远看不到命令原文。
 	pw.enrichToolUseFromPerm(req)
 
+	// M1 两阶段权限链：Classify → ForbiddenPolicy（两模式恒执行）→（沙箱? LeaseCheck）→ autoApprove → 卡片。
+	sb, legacy := pw.permissionChainSettings()
+	if !legacy {
+		agentType := ""
+		if pw.store != nil {
+			if t, ok := pw.store.Get(pw.taskID); ok && t != nil {
+				agentType = t.Agent
+			}
+		}
+		req = sandbox.DefaultResolver().Apply(req, agentType)
+	}
+	// M1-4：每次工具调用必产 ToolInvocation（permission 路径兜底，toolcall wire 已有则补全）。
+	// M2-12a：若注入 AuditSink，策略事件在放行/拒绝前同步落库；写失败 fail-closed。
+	if err := pw.emitInvocationForReq(req); err != nil {
+		pw.failClosedAudit(req, err)
+		return
+	}
+	policyVerdict, policyReason := (sandbox.ForbiddenPolicy{}).Evaluate(req)
+	verdict := policyVerdict
+	reason := policyReason
+	forceManual := req.Unclassified
+	var currentTask *model.Task
+	if pw.store != nil {
+		if t, ok := pw.store.Get(pw.taskID); ok {
+			currentTask = t
+		}
+	}
+	if policyVerdict != sandbox.Forbidden {
+		if sb != nil {
+			verdict = sb.Check(currentTask, req)
+			if verdict == sandbox.Forbidden {
+				reason = "sandbox_forbidden"
+			}
+		}
+	}
+	// M1-4：evaluation 与 decision 分离；forbidden 也先产 evaluation 再产 policy_deny decision。
+	if err := pw.emitEvaluationForReq(req, verdict, reason); err != nil {
+		pw.failClosedAudit(req, err)
+		return
+	}
+	if verdict == sandbox.Forbidden {
+		if err := pw.auditDecisionForReq(req, model.PermissionDecisionPolicyDeny, model.DenialSourcePolicy, reason); err != nil {
+			pw.failClosedAudit(req, err)
+			return
+		}
+		pw.emitDecisionForReq(req, model.PermissionDecisionPolicyDeny, model.DenialSourcePolicy, reason)
+		pw.rejectForbidden(req, reason)
+		return
+	}
+	scopedCovered := false
+	if verdict == sandbox.OutOfLease {
+		// M0-0 §6 / M3-1：OutOfLease 默认 allow-once；只有用户显式 approve_session /
+		// approve_turn 记下的 scoped session（同 Attempt + TTL + 同 scope）才可免卡。
+		if pw.scopedSessionCovers(req, currentTask) {
+			scopedCovered = true
+		} else {
+			forceManual = true
+		}
+	}
 	// 免审名单命中（如 edit/delete/move 等文件改动类）：直接自动放行——
 	// 不置 waiting_input、不弹卡、不推 IM、不启动超时，任务全程不中断。
-	if pw.tryAutoApprove(req) {
-		return
+	// Unclassified / OutOfLease 强制人工（OutOfLease 仅在显式 scoped session 命中时免卡）。
+	if !forceManual {
+		handled, autoReason, auditErr := pw.tryAutoApprove(req, scopedCovered)
+		if auditErr != nil {
+			pw.failClosedAudit(req, auditErr)
+			return
+		}
+		if handled {
+			// 免审也产 decision，标 decision=auto。
+			pw.emitDecisionForReq(req, model.PermissionDecisionAuto, model.DenialSourcePolicy, autoReason)
+			return
+		}
 	}
 	// 超时冷却：同指纹在窗口内再来 → 直接 deny + settled，打断连锁弹卡。
 	if pw.denyIfTimeoutCooldown(req) {
+		pw.emitDecisionForReq(req, model.PermissionDecisionTimeoutDeny, model.DenialSourcePolicy, "timeout_cooldown")
 		return
 	}
 	pw.mu.Lock()
@@ -428,14 +572,21 @@ func (pw *PermissionWire) onPermissionRequest(req agent.PermissionRequest) {
 		pw.mu.Unlock()
 		return
 	}
+	attempt := 1
+	if currentTask != nil {
+		attempt = currentTask.EffectiveAttempt()
+	}
 	entry := &permPending{
-		reqID:     req.ReqID,
-		toolTitle: req.ToolTitle,
-		toolKind:  req.ToolKind,
-		recipes:   recipesFromPermission(req),
-		segments:  decisionSegmentsFromPermission(req),
-		summary:   buildPermSummary(req),
-		options:   req.Options,
+		reqID:      req.ReqID,
+		req:        req,
+		toolTitle:  req.ToolTitle,
+		toolKind:   req.ToolKind,
+		recipes:    recipesFromPermission(req),
+		outOfLease: verdict == sandbox.OutOfLease,
+		attempt:    attempt,
+		segments:   decisionSegmentsFromPermission(req),
+		summary:    buildPermSummary(req),
+		options:    req.Options,
 	}
 	pw.pending[req.ReqID] = entry
 
@@ -455,10 +606,30 @@ func (pw *PermissionWire) onPermissionRequest(req agent.PermissionRequest) {
 		delete(pw.pending, req.ReqID)
 		pw.displayed = ""
 		pw.mu.Unlock()
+		if err := pw.auditDecisionForReq(req, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "task unavailable"); err != nil {
+			pw.logAuditFailure(req, err)
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = pw.adapter.Deny(ctx, req.ReqID)
 		cancel()
+		pw.emitDecisionForReq(req, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "task unavailable")
 	}
+}
+
+// rejectForbidden Forbidden 类请求：两模式都直接拒、不产生卡、不置 waiting_input。
+func (pw *PermissionWire) rejectForbidden(req agent.PermissionRequest, reason string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	err := pw.adapter.Deny(ctx, req.ReqID)
+	cancel()
+	pw.logger.Warn("permission forbidden: denied without card",
+		zap.String("task", pw.taskID),
+		zap.String("req", req.ReqID),
+		zap.String("tool", req.ToolTitle),
+		zap.String("tool_kind", req.ToolKind),
+		zap.String("reason", reason),
+		zap.Error(err),
+	)
+	pw.rememberSettled(req.ReqID, req.ToolTitle, req.ToolKind, recipesFromPermission(req), PermResolveDenied, false)
 }
 
 // tryAutoApprove 免审名单命中判定与放行：ToolKind 在 autoApprove / sessionAlways / turnAlways 中，
@@ -469,20 +640,34 @@ func (pw *PermissionWire) onPermissionRequest(req agent.PermissionRequest) {
 //   - 请求只有 reject 选项（无 allow 选项可放行）；
 //   - adapter.Approve 失败（如请求已被另一路径解决）——回退走人工审批，由 30min 超时兜底，
 //     不会永久卡死。
-func (pw *PermissionWire) tryAutoApprove(req agent.PermissionRequest) bool {
+func (pw *PermissionWire) tryAutoApprove(req agent.PermissionRequest, scopedCovered bool) (bool, string, error) {
+	// M1-2：Unclassified 默认人工，任何免审路径（kind/配方/可信/本机探活）都不得自动放行。
+	if req.Unclassified {
+		return false, "", nil
+	}
 	byKind, byTurnKind := pw.autoApproves(req.ToolKind)
 	byRecipe := !byKind && pw.sessionRecipesCover(req)
 	byTurnRecipe := !byKind && !byRecipe && pw.turnRecipesCover(req)
 	byLocal := !byKind && !byRecipe && !byTurnRecipe && pw.localExecuteCovers(req)
-	if !byKind && !byRecipe && !byTurnRecipe && !byLocal {
-		return false
+	byScoped := scopedCovered && !byKind && !byRecipe && !byTurnRecipe && !byLocal
+	if !byKind && !byRecipe && !byTurnRecipe && !byLocal && !byScoped {
+		return false, "", nil
 	}
 	optionID, ok := pickAllowOption(req.Options)
 	if !ok {
 		// 无 allow 选项无法自动放行：退回人工审批，让用户在卡上看到 reject 选项。
 		pw.logger.Debug("auto-approve skipped: no allow option",
 			zap.String("task", pw.taskID), zap.String("req", req.ReqID), zap.String("tool_kind", req.ToolKind))
-		return false
+		return false, "", nil
+	}
+	reason := "auto_approve"
+	if byScoped {
+		reason = "scoped_session"
+	}
+	// M2-12a：放行前先同步写审计；写失败 fail-closed 直接拒绝，不调 adapter.Approve。
+	// 具体 Deny/rememberSettled/任务事件由调用方 failClosedAudit 统一处理（避免重复 Deny）。
+	if err := pw.auditDecisionForReq(req, model.PermissionDecisionAuto, model.DenialSourcePolicy, reason); err != nil {
+		return true, reason, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	err := pw.adapter.Approve(ctx, req.ReqID, optionID)
@@ -491,10 +676,14 @@ func (pw *PermissionWire) tryAutoApprove(req agent.PermissionRequest) bool {
 		pw.logger.Warn("auto-approve failed, fall back to manual approval",
 			zap.String("task", pw.taskID), zap.String("req", req.ReqID),
 			zap.String("tool_kind", req.ToolKind), zap.Error(err))
-		return false
+		return false, "", nil
 	}
 	recipes := recipesFromPermission(req)
-	if byTurnKind || byTurnRecipe {
+	if byScoped {
+		pw.logger.Info("scoped session auto-pass applied",
+			zap.String("task", pw.taskID), zap.String("req", req.ReqID),
+			zap.String("tool_kind", req.ToolKind), zap.String("option", optionID))
+	} else if byTurnKind || byTurnRecipe {
 		pw.logger.Info("turn auto-pass applied",
 			zap.String("task", pw.taskID),
 			zap.Int("turn", pw.currentTurn()),
@@ -511,7 +700,98 @@ func (pw *PermissionWire) tryAutoApprove(req agent.PermissionRequest) bool {
 	}
 	// 免审也要留痕：否则"这条 id 怎么查不到"里会混进一批其实已经被自动放行的请求。
 	pw.rememberSettled(req.ReqID, req.ToolTitle, req.ToolKind, recipes, PermResolveApproved, false)
-	return true
+	return true, reason, nil
+}
+
+// scopedSessionScopeKey 生成 scoped session 的精确 scope 键（规范化 op + 排序资源）。
+// 只匹配同一操作与同一资源集合；换路径/换命令不算命中（不扩大授权范围）。
+func scopedSessionScopeKey(req agent.PermissionRequest) string {
+	res := append([]string(nil), req.Resources...)
+	sort.Strings(res)
+	return strings.TrimSpace(req.CanonicalOp) + "|" + strings.Join(res, "\x1f")
+}
+
+// scopedNowTimeLocked 返回 scoped session 时钟；调用方持 pw.mu。
+func (pw *PermissionWire) scopedNowTimeLocked() time.Time {
+	if pw.scopedNow != nil {
+		return pw.scopedNow()
+	}
+	return time.Now()
+}
+
+// scopedSessionCovers 判断当前请求是否被同一 Attempt、未过期的 OutOfLease scoped session 覆盖。
+func (pw *PermissionWire) scopedSessionCovers(req agent.PermissionRequest, task *model.Task) bool {
+	if task == nil {
+		return false
+	}
+	attempt := task.EffectiveAttempt()
+	key := scopedSessionScopeKey(req)
+	pw.mu.Lock()
+	defer pw.mu.Unlock()
+	if len(pw.scopedSessions) == 0 {
+		return false
+	}
+	now := pw.scopedNowTimeLocked()
+	curTaskID := strings.TrimSpace(task.ID)
+	if curTaskID == "" {
+		curTaskID = strings.TrimSpace(pw.taskID)
+	}
+	logical := task.EffectiveLogicalTaskID()
+	for k, ent := range pw.scopedSessions {
+		if ent.expiresAt.IsZero() || !now.Before(ent.expiresAt) {
+			delete(pw.scopedSessions, k)
+			continue
+		}
+		if ent.attempt != attempt || ent.taskID != curTaskID || ent.logicalTaskID != logical {
+			continue
+		}
+		if k == key {
+			return true
+		}
+	}
+	return false
+}
+
+// rememberScopedSession 在 OutOfLease 请求被人工 approve_session / approve_turn 放行后
+// 记录一条精确 scope 的 scoped session（绑定 Attempt + TTL；turnScoped 随 turn 清空）。
+func (pw *PermissionWire) rememberScopedSession(req agent.PermissionRequest, task *model.Task, turnScoped bool) {
+	if task == nil {
+		return
+	}
+	attempt := task.EffectiveAttempt()
+	key := scopedSessionScopeKey(req)
+	pw.mu.Lock()
+	if pw.scopedSessions == nil {
+		pw.scopedSessions = make(map[string]scopedSessionEntry)
+	}
+	taskID := strings.TrimSpace(task.ID)
+	if taskID == "" {
+		taskID = strings.TrimSpace(pw.taskID)
+	}
+	pw.scopedSessions[key] = scopedSessionEntry{
+		logicalTaskID: task.EffectiveLogicalTaskID(),
+		taskID:        taskID,
+		attempt:       attempt,
+		turnScoped:    turnScoped,
+		expiresAt:     pw.scopedNowTimeLocked().Add(sandboxScopedSessionTTL),
+	}
+	pw.mu.Unlock()
+	pw.logger.Info("sandbox scoped session remembered",
+		zap.String("task", taskID),
+		zap.String("logical_task_id", task.EffectiveLogicalTaskID()),
+		zap.Int("attempt", attempt),
+		zap.Bool("turn_scoped", turnScoped),
+		zap.Duration("ttl", sandboxScopedSessionTTL))
+}
+
+// ClearScopedSessions 清空全部 OutOfLease scoped session（任务终态/Attempt 失效边界）。
+func (pw *PermissionWire) ClearScopedSessions() {
+	if pw == nil {
+		return
+	}
+	pw.mu.Lock()
+	pw.scopedSessions = make(map[string]scopedSessionEntry)
+	pw.mu.Unlock()
 }
 
 // localExecuteCovers Settings 打开本机回环免审，且整条命令通过 LocalExecuteCommand。
@@ -725,6 +1005,11 @@ func (pw *PermissionWire) ClearTurnMemory() {
 	pw.turnAlways = make(map[string]struct{})
 	pw.turnRecipes = make(map[string]struct{})
 	pw.turnN = 0
+	for k, ent := range pw.scopedSessions {
+		if ent.turnScoped {
+			delete(pw.scopedSessions, k)
+		}
+	}
 }
 
 // currentTurn 当前任务事件流中的 Turn 数（EventUser 条数，1-based 累计；无则 0）。
@@ -739,7 +1024,7 @@ func (pw *PermissionWire) currentTurn() int {
 // recipesFromPermission 从权限请求抽出配方指纹列表。
 //
 // 优先 shell 命令段（复合命令多段）；没有可执行文本时再退到 MCP/工具名
-//（ToolTitle，或 RawInput 里的 toolName）。无任何可记配方 → nil。
+// （ToolTitle，或 RawInput 里的 toolName）。无任何可记配方 → nil。
 func recipesFromPermission(req agent.PermissionRequest) []string {
 	cmd := commandFromPermRawInput(req.RawInput)
 	if cmd != "" {
@@ -930,6 +1215,9 @@ func (pw *PermissionWire) setWaitingApproval(reqID, toolTitle, toolKind, summary
 // 已拒绝/超时 ⇒ 同理再投一次拒绝；agent 早已收到"拒绝"，不会执行。
 // 只有**从来不存在**的 id 才返回 missing 错误 —— 那才是调用方的问题（串任务/伪造 id）。
 func (pw *PermissionWire) Resolve(decisionID, choice string) error {
+	if strings.TrimSpace(decisionID) == "" {
+		return fmt.Errorf("decision_id is required")
+	}
 	r, err := pw.resolveLocked(decisionID, choice)
 	if err != nil {
 		return err
@@ -947,6 +1235,9 @@ func (pw *PermissionWire) Resolve(decisionID, choice string) error {
 // 语义与 Resolve 相同，只是把"这在 ACP 里是一次重放"这件事写进日志，并显式返回结果状态，
 // 让调用方决定是否算作一次成功的干预。返回 PermResolveMissing 时错误非 nil。
 func (pw *PermissionWire) ResolveRepeated(decisionID, choice string) (string, error) {
+	if strings.TrimSpace(decisionID) == "" {
+		return PermResolveMissing, fmt.Errorf("decision_id is required")
+	}
 	startedAt := time.Now()
 	pw.logger.Info("approval resolve repeated (decision already settled)",
 		zap.String("task", pw.taskID),
@@ -1047,6 +1338,7 @@ func (pw *PermissionWire) resolveLocked(decisionID, choice string) (resolveResul
 	options := entry.options
 	toolKind := entry.toolKind
 	recipes := append([]string(nil), entry.recipes...)
+	reqSnap := entry.req
 	pw.mu.Unlock()
 
 	var adapterErr error
@@ -1061,9 +1353,21 @@ func (pw *PermissionWire) resolveLocked(decisionID, choice string) (resolveResul
 		// 补偿若记 turn，轮末 Clear 后无处兑现。
 		optionID, ok := pickAllowOption(options)
 		if !ok {
+			if auditErr := pw.auditDecisionForReq(reqSnap, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "no allow option"); auditErr != nil {
+				pw.logAuditFailure(reqSnap, auditErr)
+			}
 			pw.rememberSettled(decisionID, entry.toolTitle, entry.toolKind, recipes, PermResolveDenied, false)
+			pw.emitDecisionForReq(reqSnap, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "no allow option")
 			return resolveResult{reqID: decisionID, status: PermResolveDenied},
 				fmt.Errorf("no allow option to approve for decision %q", decisionID)
+		}
+		// M2-12a：放行前同步写审计；写失败 fail-closed（拒绝，不调 adapter.Approve）。
+		if auditErr := pw.auditDecisionForReq(reqSnap, model.PermissionDecisionManualAllow, model.DenialSourcePolicy, "human approved"); auditErr != nil {
+			pw.logAuditFailure(reqSnap, auditErr)
+			_ = pw.callAdapterDeny(decisionID)
+			pw.rememberSettled(decisionID, entry.toolTitle, entry.toolKind, recipes, PermResolveDenied, false)
+			pw.emitDecisionForReq(reqSnap, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "audit_write_failed")
+			return resolveResult{reqID: decisionID, status: PermResolveDenied}, auditErr
 		}
 		adapterErr = pw.callAdapterApprove(decisionID, optionID)
 		// "同类免审"只在**这次真的放行了**之后记账：approve 失败说明这次没批，
@@ -1072,7 +1376,19 @@ func (pw *PermissionWire) resolveLocked(decisionID, choice string) (resolveResul
 		// agent 侧那份"始终允许"不会被写（理由见 PermissionWire.sessionAlways）。
 		// shell / 宽泛 kind 优先记配方，绝不把 execute 记进 Always。
 		if adapterErr == nil && choice != "approve" {
-			if choice == "approve_turn" {
+			if entry.outOfLease {
+				// 沙箱 OutOfLease：v1 按钮保留，但语义收紧为精确 scope + Attempt + TTL 的
+				// scoped session（M0-0 §6）；不写非沙箱 session/turn 记忆。
+				var curTask *model.Task
+				if pw.store != nil {
+					if t, ok := pw.store.Get(pw.taskID); ok {
+						curTask = t
+					}
+				}
+				if curTask != nil && curTask.EffectiveAttempt() == entry.attempt {
+					pw.rememberScopedSession(reqSnap, curTask, choice == "approve_turn")
+				}
+			} else if choice == "approve_turn" {
 				pw.rememberTurnApproval(toolKind, recipes)
 			} else {
 				pw.rememberSessionApproval(toolKind, recipes)
@@ -1080,6 +1396,13 @@ func (pw *PermissionWire) resolveLocked(decisionID, choice string) (resolveResul
 		}
 	case "deny":
 		status = PermResolveDenied
+		if auditErr := pw.auditDecisionForReq(reqSnap, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "human denied"); auditErr != nil {
+			pw.logAuditFailure(reqSnap, auditErr)
+			_ = pw.callAdapterDeny(decisionID)
+			pw.rememberSettled(decisionID, entry.toolTitle, entry.toolKind, recipes, PermResolveDenied, false)
+			pw.emitDecisionForReq(reqSnap, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "audit_write_failed")
+			return resolveResult{reqID: decisionID, status: PermResolveDenied}, auditErr
+		}
 		if optID, ok := pickRejectOption(options); ok {
 			// 选中 reject 选项即拒绝（ACP Selected outcome 带该 optionId）。
 			adapterErr = pw.callAdapterApprove(decisionID, optID)
@@ -1103,12 +1426,21 @@ func (pw *PermissionWire) resolveLocked(decisionID, choice string) (resolveResul
 	if adapterErr != nil {
 		// adapter 拒绝（请求已被另一路解决 / 会话已关）：按已结算处理，让重复点击
 		// 不再落到 no pending 上；结论取"未批准"，因为它确实没被放行。
+		if auditErr := pw.auditDecisionForReq(reqSnap, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "adapter error"); auditErr != nil {
+			pw.logAuditFailure(reqSnap, auditErr)
+		}
 		pw.rememberSettled(decisionID, entry.toolTitle, entry.toolKind, recipes, PermResolveDenied, false)
+		pw.emitDecisionForReq(reqSnap, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "adapter error")
 		return resolveResult{reqID: decisionID, status: PermResolveDenied},
 			fmt.Errorf("adapter: %w", adapterErr)
 	}
 
 	pw.rememberSettled(decisionID, entry.toolTitle, entry.toolKind, recipes, status, false)
+	if status == PermResolveApproved {
+		pw.emitDecisionForReq(reqSnap, model.PermissionDecisionManualAllow, model.DenialSourcePolicy, "human approved")
+	} else {
+		pw.emitDecisionForReq(reqSnap, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "human denied")
+	}
 
 	pw.logger.Info("approval settled",
 		zap.String("task", pw.taskID),
@@ -1255,7 +1587,12 @@ func (pw *PermissionWire) handleTimeout(reqID string) {
 	shownAt := entry.shownAt
 	fpRecipes := append([]string(nil), entry.recipes...)
 	toolKind, summary := entry.toolKind, entry.summary
+	reqSnap := entry.req
 	pw.mu.Unlock()
+	if auditErr := pw.auditDecisionForReq(reqSnap, model.PermissionDecisionTimeoutDeny, model.DenialSourcePolicy, "decision timeout"); auditErr != nil {
+		pw.logAuditFailure(reqSnap, auditErr)
+	}
+	pw.emitDecisionForReq(reqSnap, model.PermissionDecisionTimeoutDeny, model.DenialSourcePolicy, "decision timeout")
 
 	// ── 审批生命周期日志③（失败）：超时 ─────────────────────────────────────
 	// 这条是"卡片还在、点下去却没反应"的**直接前因**：超时把 pending 摘掉了，
@@ -1431,6 +1768,9 @@ func (pw *PermissionWire) denyIfTimeoutCooldown(req agent.PermissionRequest) boo
 		zap.String("fingerprint", fp),
 		zap.Time("cooldown_until", until),
 	)
+	if err := pw.auditDecisionForReq(req, model.PermissionDecisionTimeoutDeny, model.DenialSourcePolicy, "timeout_cooldown"); err != nil {
+		pw.logAuditFailure(req, err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	_ = pw.adapter.Deny(ctx, req.ReqID)
 	cancel()
@@ -1484,6 +1824,7 @@ func (pw *PermissionWire) Unwire() {
 	pw.turnAlways = make(map[string]struct{})
 	pw.turnRecipes = make(map[string]struct{})
 	pw.turnN = 0
+	pw.scopedSessions = make(map[string]scopedSessionEntry)
 	// settled **不在这里清**：拆卸后同一进程里仍可能有卡片残留（前端还没收到
 	// task_updated），此时点下去应当得到"这次的审批随会话结束了"，而不是 no pending。
 	// settled 本身有界（settledMax），随 wire 一起被 GC。
@@ -1569,6 +1910,11 @@ func (pw *PermissionWire) callAdapterDeny(reqID string) error {
 // 转义后的乱码（转义符、字段名、英文说明混在一起，看不到"要执行什么"）。
 // dsh 的 ACP 实现恰好不发 title 也不发 kind，一旦走到兜底分支，卡片上就只剩这串 JSON。
 func buildPermSummary(req agent.PermissionRequest) string {
+	// M2-10：MCP 工具审批卡必须显示 server + tool + 目标路径（如可解析），
+	// 不能再只显示被剥成末段的工具名（用户无法判断是哪个 MCP 在操作）。
+	if summary, ok := buildMCPSummary(req); ok {
+		return summary
+	}
 	// switch_mode 请示：方案正文在 toolCall.content 文本块里（ACP 协议示例），
 	// 不在 RawInput。优先用 ContentText，否则用户只能看到"Ready for implementation"
 	// 这种标题，看不到要批准的计划。
@@ -1606,6 +1952,20 @@ func buildPermSummary(req agent.PermissionRequest) string {
 		return s
 	}
 	return req.ToolCallID
+}
+
+// buildMCPSummary 组装 MCP 审批摘要：server + tool + target（目标路径可解析时）。
+// 非 MCP 请求返回 ok=false，走原摘要逻辑（非沙箱/非 MCP 行为不变）。
+func buildMCPSummary(req agent.PermissionRequest) (string, bool) {
+	id, ok := agent.ResolveMCPToolIdentity(req.ToolTitle, req.RawInput)
+	if !ok || id.Server == "" || id.Tool == "" {
+		return "", false
+	}
+	parts := []string{"MCP", "server=" + id.Server, "tool=" + id.Tool}
+	if target := agent.MCPToolTargetFromRawInput(req.RawInput); target != "" {
+		parts = append(parts, "target="+target)
+	}
+	return strings.Join(parts, " "), true
 }
 
 // summaryFromRawInput 从工具入参里挑出**给人看**的内容，而不是把 JSON 原样倒出来。

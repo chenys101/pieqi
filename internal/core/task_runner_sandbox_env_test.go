@@ -1,0 +1,119 @@
+package core
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"pieqi/internal/model"
+)
+
+func parseEnvKV(env []string) map[string]string {
+	m := map[string]string{}
+	for _, kv := range env {
+		if i := strings.IndexByte(kv, '='); i > 0 {
+			m[kv[:i]] = kv[i+1:]
+		}
+	}
+	return m
+}
+
+func TestBuildSandboxTaskEnv_OffReturnsNil(t *testing.T) {
+	dataRoot := t.TempDir()
+	t.Setenv("PIEQI_HOME", dataRoot)
+	store := newTestTaskStore(t)
+	tr := NewTaskRunner(nil, store, nil, NewEventBus(), nil, "", "bypassPermissions", false, "", 0, nil, 0, 0)
+	work := t.TempDir()
+	task := &model.Task{ID: "plain-task", WorktreePath: work}
+	env, err := tr.buildSandboxTaskEnv(task)
+	if err != nil || env != nil {
+		t.Fatalf("non-sandbox task env=%v err=%v, want nil,nil", env, err)
+	}
+	if _, err := filepath.Glob(filepath.Join(dataRoot, "sandbox", "*")); err != nil {
+		t.Fatal(err)
+	}
+	if matches, _ := filepath.Glob(filepath.Join(dataRoot, "sandbox", "tasks", "*")); len(matches) != 0 {
+		t.Fatalf("non-sandbox task must not create private dirs: %v", matches)
+	}
+}
+
+func TestBuildSandboxTaskEnv_OnPrivateWhitelistAndPerTaskHome(t *testing.T) {
+	dataRoot := t.TempDir()
+	t.Setenv("PIEQI_HOME", dataRoot)
+	t.Setenv("PIEQI_TUNNEL_CREDENTIAL", "host:tunnel:secret")
+	t.Setenv("PIEQI_HOOK_TOKEN", "hook-secret")
+	t.Setenv("CODEBUDDY_API_KEY", "agent-key")
+	store := newTestTaskStore(t)
+	tr := NewTaskRunner(nil, store, nil, NewEventBus(), nil, "", "bypassPermissions", false, "", 0, nil, 0, 0)
+
+	workA, workB := t.TempDir(), t.TempDir()
+	taskA := &model.Task{ID: "sb-a", WorktreePath: workA, SandboxMode: model.SandboxModeSandbox}
+	envA, err := tr.buildSandboxTaskEnv(taskA)
+	if err != nil {
+		t.Fatalf("build env: %v", err)
+	}
+	m := parseEnvKV(envA)
+	homeA := m["HOME"]
+	if homeA == "" || m["USERPROFILE"] != homeA || m["CLAUDE_CONFIG_DIR"] == "" || m["CODEBUDDY_CONFIG_DIR"] == "" {
+		t.Fatalf("private home/config env missing: %v", m)
+	}
+	if !strings.HasPrefix(filepath.Clean(homeA), filepath.Clean(filepath.Join(dataRoot, "sandbox", "tasks"))) {
+		t.Fatalf("HOME=%q not under dataRoot sandbox tasks", homeA)
+	}
+	if _, ok := m["PIEQI_TUNNEL_CREDENTIAL"]; ok {
+		t.Fatal("PIEQI_TUNNEL_CREDENTIAL leaked into sandbox task env")
+	}
+	if _, ok := m["PIEQI_HOOK_TOKEN"]; ok {
+		t.Fatal("PIEQI_HOOK_TOKEN leaked into sandbox task env")
+	}
+	if m["CODEBUDDY_API_KEY"] != "agent-key" {
+		t.Fatal("agent credential whitelist missing in task env")
+	}
+	if m["GIT_CONFIG_COUNT"] != "1" || m["GIT_CONFIG_KEY_0"] != "safe.directory" ||
+		!strings.EqualFold(filepath.Clean(m["GIT_CONFIG_VALUE_0"]), filepath.Clean(workA)) {
+		t.Fatalf("safe.directory must be exact worktree: %q=%q", m["GIT_CONFIG_KEY_0"], m["GIT_CONFIG_VALUE_0"])
+	}
+	if !strings.Contains(m["GIT_CONFIG_GLOBAL"], "sandbox") || m["GIT_CONFIG_SYSTEM"] == "" {
+		t.Fatalf("fixed git config env missing: %v", m)
+	}
+
+	taskB := &model.Task{ID: "sb-b", WorktreePath: workB, SandboxMode: model.SandboxModeSandbox}
+	envB, err := tr.buildSandboxTaskEnv(taskB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	homeB := parseEnvKV(envB)["HOME"]
+	if homeB == homeA {
+		t.Fatalf("tasks must have distinct private HOME: %q", homeA)
+	}
+}
+
+func TestEnsureACPSession_SandboxPassesFlagAndEnv(t *testing.T) {
+	dataRoot := t.TempDir()
+	t.Setenv("PIEQI_HOME", dataRoot)
+	tr, store, _, fake := newACPTestRunner(t, fakeScript{}, false)
+	wt := t.TempDir()
+	task, err := store.Create(&model.Task{
+		ProjectID: "proj-sb", ProjectPath: wt, WorktreePath: wt,
+		Prompt: "sandbox task", Agent: "qoder", SandboxMode: model.SandboxModeSandbox,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = tr.ensureACPSession(context.Background(), task, "")
+	if fake.openCount() == 0 {
+		t.Fatal("ensureACPSession did not call Open")
+	}
+	call := fake.firstOpenCall()
+	if !call.sandbox {
+		t.Fatal("sandbox task must pass SessionConfig.Sandbox=true")
+	}
+	if len(call.sandboxEnv) == 0 {
+		t.Fatal("sandbox task must pass non-empty SessionConfig.SandboxEnv")
+	}
+	m := parseEnvKV(call.sandboxEnv)
+	if m["HOME"] == "" || !strings.HasPrefix(filepath.Clean(m["HOME"]), filepath.Clean(dataRoot)) {
+		t.Fatalf("SandboxEnv HOME not private under data root: %q", m["HOME"])
+	}
+}

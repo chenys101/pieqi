@@ -1,0 +1,422 @@
+package sandbox
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+// M2-2：沙箱进程 env / HOME / 私有配置隔离构造器。
+//
+// 冻结口径（v5 / M0-0 / ADR-0026 D9.1/R6/R14）：
+//   - 沙箱 env 零继承宿主环境；只显式透传四类：代理 / 凭据白名单 / PATH / HOME；
+//   - HOME/USERPROFILE 与 CLAUDE_CONFIG_DIR/CODEBUDDY_CONFIG_DIR 等指向每任务私有目录；
+//   - GIT_CONFIG_GLOBAL / GIT_CONFIG_SYSTEM / GIT_CONFIG_COUNT 固定，safe.directory 精确到
+//     该任务 worktree（绝不再写 *）；
+//   - 高权限宿主凭据（host:admin 等）、PIEQI_HOOK_TOKEN、PIEQI_TUNNEL_CREDENTIAL 绝不进沙箱 env；
+//   - 仅在沙箱模式开启时由传输层/核心构造并使用；关闭时保持原 os.Environ() 行为。
+
+const (
+	// SandboxGitConfigCount 固定为 1 条 GIT_CONFIG_KEY/VALUE（safe.directory 精确路径）。
+	SandboxGitConfigCount = 1
+)
+
+var sandboxProxyEnvKeys = []string{
+	"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "FTP_PROXY",
+	"http_proxy", "https_proxy", "all_proxy", "no_proxy", "ftp_proxy",
+}
+
+// 显式透传的 agent 自有凭据白名单（短期/API key；宿主管理凭据不在此列）。
+var sandboxCredentialEnvKeys = []string{
+	"CURSOR_API_KEY", "CURSOR_AUTH_TOKEN",
+	"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
+	"CODEBUDDY_API_KEY", "DEEPSEEK_API_KEY",
+	"QODER_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY",
+}
+
+// 运行 Windows 工具链需要的最小系统环境（非秘密、非用户路径）。
+var sandboxSystemEnvKeys = []string{
+	"SystemRoot", "windir", "COMSPEC", "PATHEXT", "OS",
+	"NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+}
+
+// TaskEnvOptions 构造一个任务沙箱 env 的输入。
+//
+// M2-9g 口径：BuildTaskEnv 的私有目录/gitconfig 创建属「宿主启动期初始化」（租约物化前、
+// 租约外），不是 agent 写入口。生产调用方必须传 DataRoot，由宿主按 DataRoot+TaskID+Attempt
+// 自行派生 PrivateRoot；PrivateRoot 仅保留给无 DataRoot 的既有/测试调用。
+type TaskEnvOptions struct {
+	TaskID  string
+	Attempt int
+	WorkDir string
+	// DataRoot 宿主数据根；设置后 PrivateRoot 必须为空并由宿主派生（拒绝任务输入覆盖路径）。
+	DataRoot string
+	// PrivateRoot 显式宿主私有根（仅 DataRoot 为空时允许；不得由 agent 输入拼接）。
+	PrivateRoot string
+	// HostEnv 宿主环境快照；nil 时取 os.Environ()（测试可注入）。
+	HostEnv []string
+	// CopyHostCodeBuddyConfig 为 true 时把宿主 CodeBuddy 认证文件与
+	// models.json/settings.json 只读拷贝到任务私有目录（值不落日志）。
+	// 核心生产路径传 true；测试可注入临时 HostEnv 避免读取真实用户凭据。
+	CopyHostCodeBuddyConfig bool
+}
+
+// TaskEnv 构造结果（含路径与完整 env 切片）。
+type TaskEnv struct {
+	Env                []string
+	PrivateRoot        string
+	HomeDir            string
+	ClaudeConfigDir    string
+	CodebuddyConfigDir string
+	TmpDir             string
+	AppData            string
+	LocalAppData       string
+	AuthFile           string
+	AuthCopied         bool
+	ModelsCopied       bool
+	SettingsCopied     bool
+	GitConfigGlobal    string
+	GitConfigSystem    string
+	SafeDirectory      string
+}
+
+// TaskPrivateRoot 返回某任务 Attempt 的私有根目录：<dataRoot>/sandbox/tasks/<task>/attempt-<n>。
+func TaskPrivateRoot(dataRoot, taskID string, attempt int) string {
+	if attempt <= 0 {
+		attempt = 1
+	}
+	safe := sanitizeTaskPathSegment(taskID)
+	if safe == "" {
+		safe = "task"
+	}
+	return filepath.Join(dataRoot, "sandbox", "tasks", safe, fmt.Sprintf("attempt-%d", attempt))
+}
+
+func sanitizeTaskPathSegment(s string) string {
+	s = strings.TrimSpace(s)
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	return strings.Trim(b.String(), ".")
+}
+
+// IsSandboxSecretEnvKey 报告变量名是否属于绝不能进沙箱 env 的宿主秘密/凭据。
+func IsSandboxSecretEnvKey(key string) bool {
+	u := strings.ToUpper(strings.TrimSpace(key))
+	if u == "" {
+		return true
+	}
+	for _, bad := range []string{
+		"PIEQI_HOOK_TOKEN",
+		"PIEQI_TUNNEL_CREDENTIAL",
+		"PIEQI_HOST_CREDENTIAL",
+		"HOST_CREDENTIAL",
+		"PIEQI_HOST",
+		"PIEQI_MASTER",
+		"X_PIEQI_HOST",
+		"AWS_SECRET_ACCESS_KEY",
+		"AWS_SESSION_TOKEN",
+		"GITHUB_TOKEN",
+		"GH_TOKEN",
+		"SSH_AUTH_SOCK",
+	} {
+		if strings.Contains(u, bad) {
+			return true
+		}
+	}
+	return false
+}
+
+func envLookup(hostEnv []string, key string) (string, bool) {
+	for _, kv := range hostEnv {
+		i := strings.IndexByte(kv, '=')
+		if i <= 0 {
+			continue
+		}
+		k := kv[:i]
+		if k == key || (runtime.GOOS == "windows" && strings.EqualFold(k, key)) {
+			return kv[i+1:], true
+		}
+	}
+	return "", false
+}
+
+// quoteGitConfigValue quotes a value for a git config file. Double-quoted
+// values use git's config escape syntax, so Windows paths keep their
+// backslashes and can be parsed back to the exact original path.
+func quoteGitConfigValue(v string) string {
+	var b strings.Builder
+	b.Grow(len(v) + 2)
+	b.WriteByte('"')
+	for _, r := range v {
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+// BuildTaskEnv 构造零继承、白名单的沙箱任务 env，并创建每任务私有目录与隔离 gitconfig。
+//
+// M2-9g 处置：此处目录/gitconfig 写入是宿主启动期 bootstrap（发生在任务执行前、租约外），
+// 不属 agent 写入口，不接 Filesystem Service。路径只来自宿主派生（DataRoot+清洗后的
+// TaskID+Attempt，或测试显式 PrivateRoot），不接受 agent 提示/工具输入；同时传 DataRoot
+// 与 PrivateRoot 直接拒绝；WorkDir 禁止控制字符以防 gitconfig 键值注入。
+func BuildTaskEnv(opts TaskEnvOptions) (*TaskEnv, error) {
+	taskID := strings.TrimSpace(opts.TaskID)
+	if taskID == "" {
+		return nil, errors.New("sandbox env: task id is required")
+	}
+	workDir := strings.TrimSpace(opts.WorkDir)
+	if workDir == "" {
+		return nil, errors.New("sandbox env: work dir is required")
+	}
+	if strings.ContainsAny(workDir, "\x00\r\n") {
+		return nil, errors.New("sandbox env: work dir contains invalid control characters")
+	}
+	if abs, err := filepath.Abs(workDir); err == nil {
+		workDir = abs
+	}
+	workDir = filepath.Clean(workDir)
+
+	dataRoot := strings.TrimSpace(opts.DataRoot)
+	privateRoot := strings.TrimSpace(opts.PrivateRoot)
+	if dataRoot != "" {
+		if privateRoot != "" {
+			return nil, errors.New("sandbox env: private root must be derived from data root")
+		}
+		if strings.ContainsAny(dataRoot, "\x00") {
+			return nil, errors.New("sandbox env: data root contains invalid control characters")
+		}
+		privateRoot = TaskPrivateRoot(dataRoot, taskID, opts.Attempt)
+	} else if privateRoot == "" {
+		return nil, errors.New("sandbox env: private root is required")
+	}
+	if strings.ContainsAny(privateRoot, "\x00") {
+		return nil, errors.New("sandbox env: private root contains invalid control characters")
+	}
+	if abs, err := filepath.Abs(privateRoot); err == nil {
+		privateRoot = abs
+	}
+	privateRoot = filepath.Clean(privateRoot)
+
+	homeDir := filepath.Join(privateRoot, "home")
+	claudeDir := filepath.Join(homeDir, ".claude")
+	codebuddyDir := filepath.Join(homeDir, ".codebuddy")
+	tmpDir := filepath.Join(privateRoot, "tmp")
+	appData := filepath.Join(homeDir, "AppData", "Roaming")
+	localAppData := filepath.Join(homeDir, "AppData", "Local")
+	xdgConfig := filepath.Join(homeDir, ".config")
+	xdgCache := filepath.Join(homeDir, ".cache")
+	xdgData := filepath.Join(homeDir, ".local", "share")
+	gitGlobal := filepath.Join(privateRoot, "gitconfig")
+	gitSystem := filepath.Join(privateRoot, "gitconfig-system")
+
+	for _, dir := range []string{
+		privateRoot, homeDir, claudeDir, codebuddyDir, tmpDir,
+		appData, localAppData, xdgConfig, xdgCache, xdgData,
+	} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, fmt.Errorf("sandbox env: mkdir %s: %w", dir, err)
+		}
+	}
+	// 隔离 gitconfig：固定 global/system 文件；safe.directory 精确到该任务 worktree（绝不写 *）。
+	globalBody := "[user]\n\tname = pieqi\n\temail = pieqi@localhost\n[init]\n\tdefaultBranch = main\n" +
+		"[safe]\n\tdirectory = " + quoteGitConfigValue(workDir) + "\n"
+	if err := os.WriteFile(gitGlobal, []byte(globalBody), 0o600); err != nil {
+		return nil, fmt.Errorf("sandbox env: write gitconfig: %w", err)
+	}
+	if err := os.WriteFile(gitSystem, []byte(""), 0o600); err != nil {
+		return nil, fmt.Errorf("sandbox env: write system gitconfig: %w", err)
+	}
+
+	hostEnv := opts.HostEnv
+	if hostEnv == nil {
+		hostEnv = os.Environ()
+	}
+
+	env := make([]string, 0, 64)
+	seen := map[string]bool{}
+	add := func(k, v string) {
+		if k == "" || seen[k] || IsSandboxSecretEnvKey(k) {
+			return
+		}
+		seen[k] = true
+		env = append(env, k+"="+v)
+	}
+	passFromHost := func(k string) {
+		if IsSandboxSecretEnvKey(k) {
+			return
+		}
+		if v, ok := envLookup(hostEnv, k); ok && strings.TrimSpace(v) != "" {
+			add(k, v)
+		}
+	}
+
+	for _, k := range sandboxSystemEnvKeys {
+		passFromHost(k)
+	}
+	// PATH：显式透传宿主 PATH（沙箱零继承下的必要运行环境）。
+	if v, ok := envLookup(hostEnv, "PATH"); ok && strings.TrimSpace(v) != "" {
+		add("PATH", v)
+	} else if v, ok := envLookup(hostEnv, "Path"); ok && strings.TrimSpace(v) != "" {
+		add("PATH", v)
+	}
+	for _, k := range sandboxProxyEnvKeys {
+		passFromHost(k)
+	}
+	for _, k := range sandboxCredentialEnvKeys {
+		passFromHost(k)
+	}
+
+	// 每任务私有 HOME / 配置目录 / 临时目录。
+	add("HOME", homeDir)
+	add("USERPROFILE", homeDir)
+	add("CLAUDE_CONFIG_DIR", claudeDir)
+	add("CODEBUDDY_CONFIG_DIR", codebuddyDir)
+	add("APPDATA", appData)
+	add("LOCALAPPDATA", localAppData)
+	add("XDG_CONFIG_HOME", xdgConfig)
+	add("XDG_CACHE_HOME", xdgCache)
+	add("XDG_DATA_HOME", xdgData)
+	add("TMP", tmpDir)
+	add("TEMP", tmpDir)
+	add("TMPDIR", tmpDir)
+	add("PIEQI_TASK_ID", taskID)
+
+	// 固定 GIT_CONFIG_GLOBAL/SYSTEM/COUNT；safe.directory 精确到该任务 worktree。
+	add("GIT_CONFIG_GLOBAL", gitGlobal)
+	add("GIT_CONFIG_SYSTEM", gitSystem)
+	add("GIT_CONFIG_COUNT", fmt.Sprintf("%d", SandboxGitConfigCount))
+	add("GIT_CONFIG_KEY_0", "safe.directory")
+	add("GIT_CONFIG_VALUE_0", workDir)
+	add("GIT_AUTHOR_NAME", "pieqi")
+	add("GIT_AUTHOR_EMAIL", "pieqi@localhost")
+	add("GIT_COMMITTER_NAME", "pieqi")
+	add("GIT_COMMITTER_EMAIL", "pieqi@localhost")
+
+	authFile := filepath.Join(localAppData, "CodeBuddyExtension", "Data", "Public", "auth", "Tencent-Cloud.coding-copilot.info")
+	authCopied, modelsCopied, settingsCopied := false, false, false
+	if opts.CopyHostCodeBuddyConfig {
+		var err error
+		if authCopied, err = copyHostFileIfExists(hostEnv, []string{"LOCALAPPDATA"},
+			[]string{"CodeBuddyExtension", "Data", "Public", "auth", "Tencent-Cloud.coding-copilot.info"},
+			authFile); err != nil {
+			return nil, fmt.Errorf("sandbox env: copy auth file: %w", err)
+		}
+		hostConfigDir := ""
+		if v, ok := envLookup(hostEnv, "CODEBUDDY_CONFIG_DIR"); ok && strings.TrimSpace(v) != "" {
+			hostConfigDir = strings.TrimSpace(v)
+		} else if v, ok := envLookup(hostEnv, "USERPROFILE"); ok && strings.TrimSpace(v) != "" {
+			hostConfigDir = filepath.Join(strings.TrimSpace(v), ".codebuddy")
+		} else if v, ok := envLookup(hostEnv, "HOME"); ok && strings.TrimSpace(v) != "" {
+			hostConfigDir = filepath.Join(strings.TrimSpace(v), ".codebuddy")
+		}
+		if hostConfigDir != "" {
+			if modelsCopied, err = copyPlainFileIfExists(filepath.Join(hostConfigDir, "models.json"),
+				filepath.Join(codebuddyDir, "models.json")); err != nil {
+				return nil, fmt.Errorf("sandbox env: copy models.json: %w", err)
+			}
+			if settingsCopied, err = copyPlainFileIfExists(filepath.Join(hostConfigDir, "settings.json"),
+				filepath.Join(codebuddyDir, "settings.json")); err != nil {
+				return nil, fmt.Errorf("sandbox env: copy settings.json: %w", err)
+			}
+		}
+	}
+
+	return &TaskEnv{
+		Env:                env,
+		PrivateRoot:        privateRoot,
+		HomeDir:            homeDir,
+		ClaudeConfigDir:    claudeDir,
+		CodebuddyConfigDir: codebuddyDir,
+		TmpDir:             tmpDir,
+		AppData:            appData,
+		LocalAppData:       localAppData,
+		AuthFile:           authFile,
+		AuthCopied:         authCopied,
+		ModelsCopied:       modelsCopied,
+		SettingsCopied:     settingsCopied,
+		GitConfigGlobal:    gitGlobal,
+		GitConfigSystem:    gitSystem,
+		SafeDirectory:      workDir,
+	}, nil
+}
+
+// copyHostFileIfExists copies <hostBaseDir>/<rel...> to dst if the source exists.
+// Values are never logged; permissions are restricted to the current user (0600).
+func copyHostFileIfExists(hostEnv []string, baseKeys []string, rel []string, dst string) (bool, error) {
+	var base string
+	for _, k := range baseKeys {
+		if v, ok := envLookup(hostEnv, k); ok && strings.TrimSpace(v) != "" {
+			base = strings.TrimSpace(v)
+			break
+		}
+	}
+	if base == "" {
+		return false, nil
+	}
+	src := filepath.Join(append([]string{base}, rel...)...)
+	return copyPlainFileIfExists(src, dst)
+}
+
+func copyPlainFileIfExists(src, dst string) (bool, error) {
+	st, err := os.Stat(src)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if st.IsDir() {
+		return false, nil
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return false, err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return false, err
+	}
+	if err := os.WriteFile(dst, data, 0o600); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// RemoveTaskPrivateRoot deletes the per-task private root (including the copied
+// auth file and private HOME/config). Idempotent: a missing root returns nil.
+func RemoveTaskPrivateRoot(dataRoot, taskID string, attempt int) error {
+	if strings.TrimSpace(dataRoot) == "" || strings.TrimSpace(taskID) == "" {
+		return errors.New("sandbox env: data root and task id are required")
+	}
+	root := TaskPrivateRoot(dataRoot, taskID, attempt)
+	if err := os.RemoveAll(root); err != nil {
+		return fmt.Errorf("sandbox env: remove private root %s: %w", root, err)
+	}
+	return nil
+}
+
+// RemoveAuthCopy deletes only the copied CodeBuddy auth file inside privateRoot.
+func RemoveAuthCopy(privateRoot string) error {
+	auth := filepath.Join(privateRoot, "home", "AppData", "Local", "CodeBuddyExtension", "Data", "Public", "auth", "Tencent-Cloud.coding-copilot.info")
+	if err := os.Remove(auth); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}

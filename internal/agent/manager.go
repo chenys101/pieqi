@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"pieqi/internal/agent/transport"
 	"pieqi/internal/config"
 
 	"go.uber.org/zap"
@@ -50,6 +51,9 @@ type ManagerConfig struct {
 	ACPConfig     config.ACPConfig // ACP 工厂参数（UseACP=true 时用）
 	PrintConfig   PrintConfig      // PrintAgent 工厂参数
 	IdleTimeout   time.Duration    // ACP 会话空闲回收阈值：轮间保活、超过该时长无对话优雅关闭（避免孤儿进程）；<=0 禁用
+	// TransportFactory 可选：ACP 传输工厂（沙箱注入 SandboxPipeTransport）。
+	// nil 时使用 transport.LocalFactory（本地 stdio，非沙箱默认）。
+	TransportFactory transport.Factory
 }
 
 // adapterFactory 创建一个 AgentAdapter + 它的 Kind。可注入（测试用）。
@@ -123,7 +127,7 @@ func NewAgentManager(cfg ManagerConfig, logger *zap.Logger) *AgentManager {
 	}
 	if cfg.UseACP {
 		m.primary = func() (AgentAdapter, AgentKind, error) {
-			return NewACPAgent(cfg.ACPConfig, logger), AgentKindACP, nil
+			return NewACPAgent(cfg.ACPConfig, logger, cfg.TransportFactory), AgentKindACP, nil
 		}
 		m.fallback = func() (AgentAdapter, AgentKind, error) {
 			return NewPrintAgent(cfg.PrintConfig, logger), AgentKindPrint, nil
@@ -273,6 +277,10 @@ func (m *AgentManager) createAdapterWithFallback(ctx context.Context, cfg Sessio
 	}
 
 	// 到这里 perr != nil（primary 工厂失败 或 其 NewSession 失败）。
+	// 沙箱任务 fail-closed：绝不回退到 PrintAgent 等非沙箱传输，直接 surface 错误。
+	if cfg.Sandbox {
+		return adapterAttempt{primaryErr: perr}, perr
+	}
 	if m.fallback == nil {
 		return adapterAttempt{primaryErr: perr}, perr
 	}
@@ -331,10 +339,13 @@ func (m *AgentManager) SetAvailableAgents(available []string, defaultAgent strin
 		return
 	}
 	factories := make(map[string]adapterFactory, len(available))
+	tf := m.cfg.TransportFactory
 	for _, name := range available {
 		n := name // 闭包捕获副本
 		factories[n] = func() (AgentAdapter, AgentKind, error) {
-			return newSessionBackedAdapter(n, nil), AgentKindSession, nil
+			a := newSessionBackedAdapter(n, nil)
+			a.transportFactory = tf
+			return a, AgentKindSession, nil
 		}
 	}
 	m.SetAgentFactories(factories, defaultAgent)
@@ -480,9 +491,6 @@ func (m *AgentManager) CloseWithReason(taskID, reason string) error {
 	}
 	m.mu.Lock()
 	sess, ok := m.sessions[taskID]
-	if ok {
-		delete(m.sessions, taskID)
-	}
 	m.mu.Unlock()
 	if !ok {
 		return nil
@@ -495,10 +503,18 @@ func (m *AgentManager) CloseWithReason(taskID, reason string) error {
 		if runCancel != nil {
 			runCancel()
 		}
-		_ = sess.adapter.Close(context.Background())
+		if err := sess.adapter.Close(context.Background()); err != nil {
+			m.logger.Warn("agent session close failed",
+				zap.String("task", taskID), zap.String("reason", reason), zap.Error(err))
+		}
 		sess.sem.release()
-		// 通知外部清理会话级资源（wires）；在 closeOnce 内触发，恰好一次
+		// 先结束 adapter.Close 再从登记表摘除并通知外部：并发 CloseWithReason 在 closeOnce
+		// 上等待直到进程退出确认完成；回调内再 Close 同 task 已是 no-op（避免重入死锁），
+		// 销毁路径也不会因「已摘表但 Close 仍在途」跳过退出确认（2.4 F3）。
 		m.mu.Lock()
+		if m.sessions[taskID] == sess {
+			delete(m.sessions, taskID)
+		}
 		fn := m.onSessionClosed
 		m.mu.Unlock()
 		if fn != nil {

@@ -16,9 +16,12 @@ import type { AcRowVM, TicketVM } from './vm'
 import { humanDuration, ticketLabel, ticketStateLabel } from './vm'
 import type { ApOption } from './types'
 import type { Task } from '@/types/task'
+import RequirementSandboxHint from '@/features/requirement/RequirementSandboxHint.vue'
 
 const props = defineProps<{
   task: Task
+  /** 需求级沙箱默认值：与任务快照共同决定票卡沙箱提示的显隐 */
+  sandboxEnabled?: boolean
   ticket: TicketVM
   /** 归属 AC 的原文（验收只认这几条） */
   acRows: AcRowVM[]
@@ -82,6 +85,7 @@ const prereqText = computed(() =>
       <button class="link" style="font-size: 11.5px" type="button" @click="onBack">← 全部票</button>
       <span>·</span>
       <span class="ts" :class="'ts-' + ticket.state">{{ ticketStateLabel(ticket) }}</span>
+      <RequirementSandboxHint :sandbox-enabled="sandboxEnabled" :task-sandbox-mode="task.sandboxMode" />
       <span class="sp">
         <span v-if="task.diffStat" style="font-size: 11px">改了 {{ task.diffStat.files }} 个文件</span>
         <span v-if="ticket.durationSec" style="font-size: 11px">{{ humanDuration(ticket.durationSec) }}</span>

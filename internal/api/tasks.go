@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"pieqi/internal/model"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
 type createTaskReq struct {
@@ -37,6 +39,13 @@ type createTaskReq struct {
 	// Mode 可选的 ACP 运行模式（见 GET /api/agents 的 modes；空 = agent 协商默认）。
 	// 取值是 SessionModeId，必须原样回传；Open 时经 SessionConfig.Mode → session/set_mode。
 	Mode string `json:"mode"`
+	// Worktree 单任务可选强制 worktree 布局（默认项目根布局）；需求交付任务恒强制 worktree。
+	Worktree bool `json:"worktree,omitempty"`
+	// SandboxMode / SandboxEnabled / Sandbox：M1-7 沙箱任务标记（默认关闭，不影响现有任务）。
+	// 接受 sandbox_mode="sandbox"/"on" 或 sandbox_enabled/sandbox=true；显式值覆盖配置默认。
+	SandboxMode    string `json:"sandbox_mode,omitempty"`
+	SandboxEnabled *bool  `json:"sandbox_enabled,omitempty"`
+	Sandbox        *bool  `json:"sandbox,omitempty"`
 	// Images 随首轮 prompt 一起发出的图片（可选）。
 	//
 	// ⚠️ 与 Model 不同，这里的取值**必须校验**，且在**建任务之前**校验：base64 与 mime
@@ -101,6 +110,16 @@ func (s *Server) createTask(c *gin.Context) {
 		return
 	}
 
+	// M1-7：沙箱任务按 agent×transport 能力矩阵准入（sdk-bridge 创建时拒绝，
+	// 不静默回退 print/ACP、不自动改配置）。
+	sandboxOn := s.sandboxRequestedForCreate(req)
+	if sandboxOn {
+		if err := agent.CheckSandboxTransport(agentName, s.effectiveClaudeTransport()); err != nil {
+			writeSandboxTransportError(c, err)
+			return
+		}
+	}
+
 	modeID := strings.TrimSpace(req.Mode)
 	seedModes, err := s.resolveCreateMode(agentName, modeID)
 	if err != nil {
@@ -116,27 +135,40 @@ func (s *Server) createTask(c *gin.Context) {
 	}
 	projectID := deriveProjectID(abs)
 	projectPath := abs
-	worktreePath := abs // 直接用原路径，run 里跳过 worktree 创建
+	worktreePath := abs // 默认项目根布局；worktree=true 时留空由 runner 创建 worktree
+	if req.Worktree {
+		worktreePath = ""
+	}
 
 	// 预置首条 user 事件（seq=1）：POST 返回即带该事件，前端立刻渲染用户气泡，
 	// 且已持久化，WS 推送不会丢。续问事件由 Resume 以 EventUser 追加，风格一致。
 	// 带图时记图片**元数据**（类型/大小/哈希），base64 本体绝不入任务文件
 	// —— 理由见 model.TaskEvent.Images。
-	task, err := s.store.Create(&model.Task{
-		Source:       model.SourceHTTP,
-		Agent:        agentName,
-		Model:        strings.TrimSpace(req.Model),
-		Mode:         modeID,
-		Modes:        seedModes,
-		ProjectID:    projectID,
-		ProjectPath:  projectPath,
-		WorktreePath: worktreePath,
-		Prompt:       req.Prompt,
+	// 短路径任务：LogicalTaskID = TaskID（沙箱 v5 身份模型；Attempt 缺省按 1）。
+	taskID := uuid.New().String()
+	newTask := &model.Task{
+		ID:            taskID,
+		LogicalTaskID: taskID,
+		Source:        model.SourceHTTP,
+		Agent:         agentName,
+		Model:         strings.TrimSpace(req.Model),
+		Mode:          modeID,
+		Modes:         seedModes,
+		ProjectID:     projectID,
+		ProjectPath:   projectPath,
+		WorktreePath:  worktreePath,
+		Worktree:      req.Worktree,
+		Prompt:        req.Prompt,
+		SandboxMode:   sandboxModeForCreate(sandboxOn),
 		Events: []model.TaskEvent{{
 			Type: model.EventUser, Text: req.Prompt, Seq: 1, At: time.Now(),
 			Images: core.ImageMeta(reqImages),
 		}},
-	})
+	}
+	// 固化实际生效布局（预检阶段 allowMissingWorktree=true）：与 sandbox_mode_at_start
+	// 同为创建时快照，运行期不随 worktree 建成而改写；非沙箱任务留空。
+	newTask.SandboxLayout = core.SandboxLayoutSnapshot(newTask)
+	task, err := s.store.Create(newTask)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -151,6 +183,28 @@ func (s *Server) createTask(c *gin.Context) {
 	// 异步生成一句话标题（大模型摘要）：不阻塞创建，生成后经 WS 推送替换前端截断标题
 	s.runner.GenerateTitleAsync(task.ID)
 	c.JSON(http.StatusCreated, task)
+}
+
+// sandboxRequestedForCreate 解析创建请求是否要求沙箱模式（默认关闭）。
+func (s *Server) sandboxRequestedForCreate(req createTaskReq) bool {
+	on := s != nil && s.cfg != nil && s.cfg.Sandbox.Enabled
+	if strings.TrimSpace(req.SandboxMode) != "" {
+		on = model.NormalizeSandboxMode(req.SandboxMode) == model.SandboxModeSandbox
+	}
+	if req.SandboxEnabled != nil {
+		on = *req.SandboxEnabled
+	}
+	if req.Sandbox != nil {
+		on = *req.Sandbox
+	}
+	return on
+}
+
+func sandboxModeForCreate(on bool) model.SandboxMode {
+	if on {
+		return model.SandboxModeSandbox
+	}
+	return ""
 }
 
 // resolveCreateMode 校验建任务时的 mode，并返回可预填的 Modes 清单。
@@ -418,6 +472,11 @@ func (s *Server) intervene(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	// M0-3：decision 请求必须带 decision_id（严格归属校验由 HookService/PermissionWire 做）。
+	if req.Kind == "decision" && strings.TrimSpace(req.DecisionID) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "decision_id is required for decision requests"})
+		return
+	}
 	// 图片入参同样在**任何副作用之前**校验（续问会 append 事件 / RecordIntervention）。
 	// 与 createTask 同一口径、同一份规则（agent.ValidateImages）：不合法就 400，
 	// 别等到 Resume→PromptRich 才报错，那时事件已经写进任务了。
@@ -601,6 +660,14 @@ func (s *Server) startPlannedTask(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "agent required before start"})
 		return
 	}
+	// M1-7：已存在的 planned 任务启动时同样 fail-closed（不激活/不改传输）。
+	if t.IsSandbox() {
+		transport := agent.CanonicalTransportFor(agentName, s.effectiveClaudeTransport())
+		if err := agent.CheckSandboxTransport(agentName, transport); err != nil {
+			writeSandboxTransportError(c, err)
+			return
+		}
+	}
 	if agentName != strings.TrimSpace(t.Agent) || modelName != strings.TrimSpace(t.Model) {
 		updated, err := s.store.Update(id, func(x *model.Task) bool {
 			x.Agent = agentName
@@ -627,6 +694,8 @@ func (s *Server) deleteTask(c *gin.Context) {
 	_ = s.runner.Cancel(id)
 	// 保活的 ACP 会话跨轮存活：删除任务时显式关闭，避免会话/子进程残留为孤儿
 	s.runner.CloseAgentSession(id)
+	// 1.4：任务销毁时删除私有配置根（含 CodeBuddy auth 副本），不留凭据副本。
+	s.runner.DestroySandboxTaskPrivateConfig(id)
 	// Feedback P0：任务删除时一并清掉 checkpoint 快照（preview 由 WatchBus 收）
 	if s.feedback != nil {
 		s.feedback.Cleanup(id)
@@ -644,16 +713,36 @@ func (s *Server) deleteTask(c *gin.Context) {
 }
 
 // hookCallback PreToolUse hook 子进程回连：阻塞等决策。
+// M0-4：必须经 hookAuthMiddleware 验证 hook token；token create-only，只能创建 pending。
 func (s *Server) hookCallback(c *gin.Context) {
+	token := c.GetString(hookTokenContextKey)
+	taskID := c.GetString(hookTaskContextKey)
+	if s.hooks == nil || token == "" || taskID == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "hook token required"})
+		return
+	}
 	var p core.HookPayload
 	if err := c.ShouldBindJSON(&p); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	if strings.TrimSpace(p.TaskID) == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "task_id required"})
+	if strings.TrimSpace(p.TaskID) != "" && p.TaskID != taskID {
+		c.JSON(http.StatusForbidden, gin.H{"error": "hook task mismatch"})
 		return
 	}
-	res := s.hooks.RegisterPending(p)
+	res, err := s.hooks.RegisterPendingWithToken(token, p)
+	if err != nil {
+		switch {
+		case errors.Is(err, core.ErrHookTokenInvalid):
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid hook token"})
+		case errors.Is(err, core.ErrHookTaskMismatch), errors.Is(err, core.ErrHookReplay):
+			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+		case errors.Is(err, core.ErrHookRequestIDRequired):
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		default:
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		}
+		return
+	}
 	c.JSON(http.StatusOK, res)
 }

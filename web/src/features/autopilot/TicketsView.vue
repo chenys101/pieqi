@@ -10,8 +10,11 @@
 import { computed } from 'vue'
 import type { AcRowVM, ChangePointVM, CompletionVM, DeliveryVM, TicketCounts, TicketVM } from './vm'
 import { coveringAC, humanDuration, mergePublishLabel, ticketAction, ticketLabel, ticketStateLabel } from './vm'
+import RequirementSandboxHint from '@/features/requirement/RequirementSandboxHint.vue'
 
 const props = defineProps<{
+  /** 需求级沙箱默认值：与票自身快照共同决定沙箱提示显隐 */
+  sandboxEnabled?: boolean
   changePoints: ChangePointVM[]
   tickets: TicketVM[]
   counts: TicketCounts
@@ -262,6 +265,7 @@ const showResult = computed(() => {
           <span class="ts" :class="'ts-' + t.state">{{ ticketStateLabel(t) }}</span>
           <span class="tn">
             {{ ticketLabel(t) }}
+            <RequirementSandboxHint :sandbox-enabled="sandboxEnabled" :task-sandbox-mode="t.sandboxMode" />
             <small>
               <template v-if="t.tickets && t.tickets.length">含 {{ t.tickets.length }} 票（{{ t.tickets.map((x) => x.id).join(' / ') }}）· </template>
               <template v-if="coveredAC(t).length">覆盖 {{ coveredAC(t).slice(0, 3).join(' / ') }} · </template>

@@ -31,6 +31,8 @@ import UsageBadge from './UsageBadge.vue'
 import SessionStatusPopover from './SessionStatusPopover.vue'
 import SessionOtherTasksPopover from './SessionOtherTasksPopover.vue'
 import { otherRunningTasks, otherWaitingCount } from '../otherTasks'
+import { isSandboxMode } from '@/types/task'
+import { failureClassTitle, failureCodeOf } from '@/features/sandbox/messages'
 import type { Task } from '@/types/task'
 import { STATUS_DOT, STATUS_LABELS, shortId } from '@/utils/format'
 import { timeAgo } from '@/utils/date'
@@ -58,10 +60,14 @@ const props = withDefaults(
      * 不占 composer 上方 sticky——多数任务会一直短路径收工。
      */
     canPromote?: boolean
+    /** failed 任务可显式创建 Attempt+1（M4-1；入口为次要动作，确认在页面内联条） */
+    canRetry?: boolean
+    /** failed 沙箱任务可显式确认降级为无沙箱 Attempt+1（M4-3；确认在页面内联条） */
+    canDowngradeRetry?: boolean
   }>(),
-  { showFeedback: true, compact: false, feedbackActive: false, canPromote: false },
+  { showFeedback: true, compact: false, feedbackActive: false, canPromote: false, canRetry: false, canDowngradeRetry: false },
 )
-const emit = defineEmits<{ cancel: []; remove: []; feedback: []; promote: [] }>()
+const emit = defineEmits<{ cancel: []; remove: []; feedback: []; promote: []; retry: []; downgrade: [] }>()
 const router = useRouter()
 const route = useRoute()
 const agentStore = useAgentStore()
@@ -94,6 +100,22 @@ const statusLabel = computed(() => STATUS_LABELS[props.task.status])
 const statusDotClass = computed(() => STATUS_DOT[props.task.status])
 /** 需决策：在圆点外补一圈光晕（9px 的点只靠颜色不够，且不能破坏"只有一个点"） */
 const statusDotRing = computed(() => (props.task.status === 'waiting_input' ? 'ring-4 ring-warning/15' : ''))
+/** 无沙箱/未隔离徽标（M4-3）：sandbox_mode_at_start 非 sandbox（含降级为 off/旧任务缺省）时显示 */
+const noSandbox = computed(() => !isSandboxMode(props.task.sandboxMode))
+/** 沙箱任务补充元数据：旧任务/非沙箱/缺省字段一律不渲染新元素。 */
+const sandbox = computed(() => isSandboxMode(props.task.sandboxMode))
+const sandboxLayoutLabel = computed(() =>
+  props.task.sandboxLayout === 'worktree'
+    ? '独立 worktree'
+    : props.task.sandboxLayout === 'project_root'
+      ? '项目目录（就地）'
+      : '',
+)
+const sandboxFailureLabel = computed(() =>
+  props.task.status === 'failed' && props.task.failureClass
+    ? failureClassTitle(props.task.failureClass, failureCodeOf(props.task))
+    : '',
+)
 
 /**
  * 其他运行中任务：规则在 otherTasks.ts（待决策 → 运行中 → 待运行，同档 updatedAt 倒序）。
@@ -203,6 +225,36 @@ function goBack() {
 
         <!-- ── 移动端：状态 / 任务列表 / 新建 / 反馈，四个独立入口 ─────────── -->
         <template v-if="compact">
+          <!-- M4-3：无沙箱/未隔离徽标 + 显式降级入口（仅 failed 沙箱任务） -->
+          <span
+            v-if="noSandbox"
+            class="shrink-0 rounded-[var(--radius-xs)] border border-warning/40 bg-warning/10 px-1 py-0.5 text-[10px] font-medium text-warning"
+            title="未隔离：该任务在无沙箱模式下运行"
+            data-testid="session-no-sandbox"
+          >无沙箱</span>
+          <span
+            v-if="sandbox && sandboxLayoutLabel"
+            class="shrink-0 rounded-[var(--radius-xs)] border border-border/70 bg-surface px-1 py-0.5 text-[10px] font-medium text-text-secondary"
+            :title="`任务执行沙箱布局：${sandboxLayoutLabel}`"
+            data-testid="session-sandbox-layout"
+          >{{ sandboxLayoutLabel }}</span>
+          <span
+            v-if="sandboxFailureLabel"
+            class="shrink-0 text-[10px] font-medium text-error"
+            :title="`错误码：${failureCodeOf(task) || '未知'}`"
+            data-testid="session-sandbox-failure"
+          >{{ sandboxFailureLabel }}</span>
+          <button
+            v-if="canDowngradeRetry"
+            type="button"
+            class="shrink-0 rounded-md px-1.5 py-1 text-[11px] text-warning transition-colors hover:bg-warning/10"
+            title="降级为无沙箱并创建新 Attempt（需确认）"
+            data-testid="session-downgrade-retry"
+            @click="emit('downgrade')"
+          >
+            无沙箱重试
+          </button>
+
           <!-- 升格：标题旁次要文字，不进四图标簇、不 sticky；仅短路径未挂需求 -->
           <button
             v-if="canPromote"
@@ -213,6 +265,18 @@ function goBack() {
             @click="emit('promote')"
           >
             升格
+          </button>
+
+          <!-- 失败任务：显式创建 Attempt+1（新任务；旧 Attempt 保持 failed） -->
+          <button
+            v-if="canRetry"
+            type="button"
+            class="shrink-0 rounded-md px-1.5 py-1 text-[11px] text-accent transition-colors hover:bg-accent/10"
+            title="创建新 Attempt 重试"
+            data-testid="session-retry-attempt"
+            @click="emit('retry')"
+          >
+            重试
           </button>
 
           <!-- 当前状态：裸圆点；点开是这个任务的状态详情（浮层本体挂在 header 上，见后） -->
@@ -308,6 +372,26 @@ function goBack() {
           <div class="flex shrink-0 items-center gap-2">
             <StatusBadge :status="task.status" />
             <span class="h-4 w-px shrink-0 bg-border" aria-hidden="true" />
+            <Button
+              v-if="canRetry"
+              variant="ghost"
+              size="sm"
+              title="创建新 Attempt 重试"
+              data-testid="session-retry-attempt"
+              @click="emit('retry')"
+            >
+              重试
+            </Button>
+            <Button
+              v-if="canDowngradeRetry"
+              variant="ghost"
+              size="sm"
+              title="降级为无沙箱并创建新 Attempt（需确认）"
+              data-testid="session-downgrade-retry"
+              @click="emit('downgrade')"
+            >
+              无沙箱重试
+            </Button>
             <Button v-if="showFeedback" variant="ghost" size="sm" title="变更反馈" @click="emit('feedback')">反馈</Button>
             <Button
               v-if="canPromote"
@@ -337,6 +421,30 @@ function goBack() {
               class="shrink-0 font-mono text-[11px] text-text-tertiary"
               :title="`任务 ID：${task.id}`"
             >#{{ shortId(task.id) }}</span>
+            <span
+              v-if="task.attempt && task.attempt > 1"
+              class="shrink-0 rounded-[var(--radius-xs)] border border-border/70 bg-surface px-1 py-0.5 text-[10px] font-medium text-text-secondary"
+              :title="`逻辑任务：${task.logicalTaskId || task.id}`"
+              data-testid="session-attempt"
+            >Attempt {{ task.attempt }}</span>
+            <span
+              v-if="noSandbox"
+              class="shrink-0 rounded-[var(--radius-xs)] border border-warning/40 bg-warning/10 px-1 py-0.5 text-[10px] font-medium text-warning"
+              title="未隔离：该任务在无沙箱模式下运行"
+              data-testid="session-no-sandbox"
+            >无沙箱</span>
+            <span
+              v-if="sandbox && sandboxLayoutLabel"
+              class="shrink-0 rounded-[var(--radius-xs)] border border-border/70 bg-surface px-1 py-0.5 text-[10px] font-medium text-text-secondary"
+              :title="`任务执行沙箱布局：${sandboxLayoutLabel}`"
+              data-testid="session-sandbox-layout"
+            >{{ sandboxLayoutLabel }}</span>
+            <span
+              v-if="sandboxFailureLabel"
+              class="shrink-0 text-[10px] font-medium text-error"
+              :title="`错误码：${failureCodeOf(task) || '未知'}`"
+              data-testid="session-sandbox-failure"
+            >{{ sandboxFailureLabel }}</span>
             <span class="shrink-0 text-[10px] text-text-tertiary/50" aria-hidden="true">·</span>
             <!-- agent：本任务跑在哪个 agent 上（与项目名同级、同一行）。
                  放在项目名**之前**：换了 agent 往往比换了项目更能解释"行为为什么不一样"。 -->

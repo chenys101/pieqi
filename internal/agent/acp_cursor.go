@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"pieqi/internal/config"
 
@@ -126,13 +127,19 @@ type acpAuthenticator interface {
 	Authenticate(ctx context.Context, params acp.AuthenticateRequest) (acp.AuthenticateResponse, error)
 }
 
-// authenticateAfterInit Cursor：authMethods 空 ⇒ 已就绪；非空 ⇒ Authenticate(cursor_login)。
+// authenticateAfterInit 在 initialize 握手后按 agent 能力调用 ACP authenticate（M2-3）。
+// Cursor 保持原有行为（cursor_login / 网络-登录错误分流）；其它 ACP agent 走通用 env_var 规则。
+func (a *ACPAgent) authenticateAfterInit(ctx context.Context, initResp acp.InitializeResponse) error {
+	if isCursorACP(a.cfg) {
+		return a.authenticateCursor(ctx, initResp)
+	}
+	return a.authenticateGeneric(ctx, initResp)
+}
+
+// authenticateCursor Cursor：authMethods 空 ⇒ 已就绪；非空 ⇒ Authenticate(cursor_login)。
 // 失败按**网络/登录**分流返回可读错误（调用方应 failed 任务而不是挂起）：
 // 传输层失败报连接问题，别把用户引去重新登录。
-func (a *ACPAgent) authenticateAfterInit(ctx context.Context, initResp acp.InitializeResponse) error {
-	if !isCursorACP(a.cfg) {
-		return nil
-	}
+func (a *ACPAgent) authenticateCursor(ctx context.Context, initResp acp.InitializeResponse) error {
 	ids := cursorAuthMethodIDs(initResp.AuthMethods)
 	if len(ids) == 0 {
 		a.logger.Debug("acp cursor: authMethods empty, treat as ready")
@@ -147,11 +154,100 @@ func (a *ACPAgent) authenticateAfterInit(ctx context.Context, initResp acp.Initi
 		return fmt.Errorf("%s（连接不支持 Authenticate）", cursorAuthError)
 	}
 	a.logger.Debug("acp cursor authenticate", zap.String("methodId", methodID), zap.Strings("authMethods", ids))
-	if _, err := auth.Authenticate(ctx, acp.AuthenticateRequest{MethodId: methodID}); err != nil {
+	authCtx, cancel := a.authenticateContext(ctx)
+	defer cancel()
+	if _, err := auth.Authenticate(authCtx, acp.AuthenticateRequest{MethodId: methodID}); err != nil {
 		a.logger.Warn("acp cursor authenticate failed", zap.Error(err))
 		return classifyCursorAuthError(err)
 	}
 	return nil
+}
+
+// authenticateGeneric 非 Cursor agent 的通用 authenticate（M2-3）。
+// 规则（ADR-0026 R20）：
+//   - authMethods 为空 ⇒ 不调用（已就绪）；
+//   - 只接受 type=env_var 且对应环境变量存在的方法；不调用交互式 agent/terminal 方法；
+//   - 加超时（InitTimeout），失败错误带 agent 名，不复用 cursor 文案。
+func (a *ACPAgent) authenticateGeneric(ctx context.Context, initResp acp.InitializeResponse) error {
+	name := a.authenticateAgentName()
+	if len(initResp.AuthMethods) == 0 {
+		a.logger.Debug("acp authenticate: authMethods empty, treat as ready", zap.String("agent", name))
+		return nil
+	}
+	method, ok := selectEnvVarAuthMethod(initResp.AuthMethods)
+	if !ok {
+		a.logger.Debug("acp authenticate: no env_var auth method with present env; skip",
+			zap.String("agent", name), zap.Int("auth_methods", len(initResp.AuthMethods)))
+		return nil
+	}
+	methodID := method.EnvVar.Id
+	auth, ok := a.conn.(acpAuthenticator)
+	if !ok {
+		return fmt.Errorf("acp %s: authenticate(%s): connection does not support Authenticate", name, methodID)
+	}
+	a.logger.Debug("acp authenticate", zap.String("agent", name), zap.String("methodId", methodID))
+	authCtx, cancel := a.authenticateContext(ctx)
+	defer cancel()
+	if _, err := auth.Authenticate(authCtx, acp.AuthenticateRequest{MethodId: methodID}); err != nil {
+		a.logger.Warn("acp authenticate failed", zap.String("agent", name), zap.String("methodId", methodID), zap.Error(err))
+		return fmt.Errorf("acp %s: authenticate(%s) failed: %w", name, methodID, err)
+	}
+	return nil
+}
+
+// selectEnvVarAuthMethod 仅选 type=env_var 且必填环境变量均已存在、且至少一个变量存在的方法。
+func selectEnvVarAuthMethod(methods []acp.AuthMethod) (acp.AuthMethod, bool) {
+	for _, m := range methods {
+		if m.EnvVar == nil || strings.TrimSpace(m.EnvVar.Id) == "" {
+			continue
+		}
+		vars := m.EnvVar.Vars
+		if len(vars) == 0 {
+			continue
+		}
+		ok := true
+		present := false
+		for _, v := range vars {
+			name := strings.TrimSpace(v.Name)
+			if name != "" && strings.TrimSpace(os.Getenv(name)) != "" {
+				present = true
+				continue
+			}
+			if !v.Optional {
+				ok = false
+				break
+			}
+		}
+		if ok && present {
+			return m, true
+		}
+	}
+	return acp.AuthMethod{}, false
+}
+
+// authenticateContext 无 deadline 时按 InitTimeout 兜底（直接调用 authenticateAfterInit 的安全网）。
+func (a *ACPAgent) authenticateContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, ok := ctx.Deadline(); ok {
+		return context.WithCancel(ctx)
+	}
+	timeout := a.cfg.InitTimeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	return context.WithTimeout(ctx, timeout)
+}
+
+func (a *ACPAgent) authenticateAgentName() string {
+	if s := strings.TrimSpace(a.cfg.AgentType); s != "" {
+		return s
+	}
+	if s := strings.TrimSpace(a.cmdName); s != "" {
+		return s
+	}
+	return "acp"
 }
 
 func cursorAuthMethodIDs(methods []acp.AuthMethod) []string {
@@ -267,6 +363,7 @@ const cursorGenerateImageToolTitle = "GenerateImage"
 //   - 有 workDir；
 //   - params.filePath（或 filename）解析后落在 workDir 内；
 //   - 磁盘上存在且是普通文件；
+//
 // 否则只记 debug，不发事件、不拷贝。
 func (a *ACPAgent) promoteCursorGenerateImage(params json.RawMessage) {
 	if a == nil {
@@ -286,17 +383,23 @@ func (a *ACPAgent) promoteCursorGenerateImage(params json.RawMessage) {
 		return
 	}
 
-	abs := rawPath
-	if !filepath.IsAbs(abs) {
-		abs = filepath.Join(workDir, filepath.FromSlash(rawPath))
-	}
-	abs = filepath.Clean(abs)
-	if !cursorPathWithin(workDir, abs) {
+	// M0-5：生图产物路径同样走 FsPathGuard 真实路径校验（拒绝 junction/symlink
+	// 逃出 workDir、../、UNC/设备/8.3 短名），只允许 workDir 内普通文件。
+	abs, err := a.fsPathGuard().ResolvePath(workDir, nil, rawPath)
+	if err != nil {
 		a.logger.Debug("acp generate_image skip promote",
 			zap.String("reason", "outside workDir"),
-			zap.String("filePath", abs),
+			zap.String("filePath", rawPath),
 			zap.String("workDir", workDir),
+			zap.Error(err),
 		)
+		return
+	}
+	realWorkDir, err := resolveRealPathAllowMissing(workDir)
+	if err != nil {
+		a.logger.Debug("acp generate_image skip promote",
+			zap.String("reason", "workDir resolve failed"),
+			zap.String("workDir", workDir), zap.Error(err))
 		return
 	}
 	fi, err := os.Stat(abs)
@@ -308,7 +411,7 @@ func (a *ACPAgent) promoteCursorGenerateImage(params json.RawMessage) {
 		)
 		return
 	}
-	rel, err := filepath.Rel(workDir, abs)
+	rel, err := filepath.Rel(realWorkDir, abs)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 		a.logger.Debug("acp generate_image skip promote",
 			zap.String("reason", "rel path escape"),

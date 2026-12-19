@@ -198,17 +198,23 @@ func TestResolveRestartHandoff_WaitsForLateJournal(t *testing.T) {
 	dir := t.TempDir()
 	exe, sum := writeFakeExe(t, dir, "pieqi.exe", "v2-new")
 
-	// 旧进程"迟到"的单子：300ms 后才落盘。
+	// 旧进程"迟到"的单子：300ms 后才落盘。写入结果经 channel 回传，
+	// 不再静默忽略 —— 否则写失败只会表现为"读者没等到"，掩盖真实原因。
+	writeDone := make(chan error, 1)
 	go func() {
 		time.Sleep(300 * time.Millisecond)
-		_ = writeRestartJournal(dir, &RestartJournal{
+		writeDone <- writeRestartJournal(dir, &RestartJournal{
 			StagedSHA256:    sum,
 			AffectedTaskIDs: []string{"late-task"},
 		})
 	}()
 
-	// 读取方立刻开读 —— 此刻盘上还没有单子。
-	out := ResolveRestartHandoffWith(dir, exe, 30, 50*time.Millisecond)
+	// 读取方立刻开读 —— 此刻盘上还没有单子。窗口取 3s（60×50ms），
+	// 与生产默认窗口同量级，避免并行/全套负载下 300ms 迟到被调度抖动拖过窗口。
+	out := ResolveRestartHandoffWith(dir, exe, 60, 50*time.Millisecond)
+	if err := <-writeDone; err != nil {
+		t.Fatalf("writeRestartJournal: %v", err)
+	}
 
 	if !out.WasSelfRestart {
 		t.Fatalf("WasSelfRestart = false，迟到的交接单被漏掉了（竞态回归）：%s", out.Reason)

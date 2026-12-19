@@ -17,6 +17,10 @@ type Service struct {
 	Audit    *AuditLogger
 	// Access 是 Cloudflare Access 的源站侧 JWT 校验器；nil = 未启用。
 	Access *AccessVerifier
+	// HostCredentials 宿主主凭据（M0-2b）；nil = 未接线，宿主凭据一律校验失败（fail-closed）。
+	HostCredentials *HostCredentials
+	// HostSessions 本机 UI/PWA 一次性 bootstrap / HttpOnly 会话存储；nil = 未接线。
+	HostSessions *HostSessionStore
 	// TokenDisabled 关闭「外链 ?token=」这道凭据（Access-only 模式）。
 	//
 	// 取反命名是为了让零值语义正确：Service 到处以结构体字面量构造，
@@ -66,11 +70,37 @@ func (s *Service) ExternalAuthMiddleware() gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		if IsInternalRequest(c.Request) {
-			s.audit(c, "biz.api", AuditEvent{TokenOK: true, IdentityOK: true, AuthMethod: "internal"})
-			c.Next()
-			return
+
+		// M0-2b：loopback 不再直接放行。先看宿主凭据/本机会话 cookie。
+		// 角色语义：
+		//   - host:admin / 本机会话 → 业务+管理 API 放行；
+		//   - host:health → 仅 /ready，业务 API 拒绝；
+		//   - host:tunnel → 仅作回源附加证明，仍必须继续通过远程用户凭据。
+		role, hostMethod, hostPresent, hostOK := s.authenticateHost(c)
+		if hostPresent {
+			if !hostOK {
+				s.audit(c, "biz.api.token_fail", AuditEvent{AuthMethod: "host_invalid"})
+				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid host credential"})
+				return
+			}
+			switch role {
+			case HostRoleAdmin:
+				s.audit(c, "biz.api", AuditEvent{TokenOK: true, IdentityOK: true, AuthMethod: hostMethod})
+				c.Next()
+				return
+			case HostRoleHealth:
+				s.audit(c, "biz.api.token_fail", AuditEvent{AuthMethod: hostMethod})
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "health credential only valid for /ready"})
+				return
+			case HostRoleTunnel:
+				// 继续走远程用户凭据校验；tunnel 凭据本身不授予业务访问。
+			default:
+				s.audit(c, "biz.api.token_fail", AuditEvent{AuthMethod: hostMethod})
+				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unknown host role"})
+				return
+			}
 		}
+
 		ip := ClientIP(c.Request)
 		if s.Limiter != nil && !s.Limiter.Allow(ip) {
 			s.audit(c, "biz.api.blacklisted", AuditEvent{AuthMethod: "none"})
@@ -82,17 +112,15 @@ func (s *Service) ExternalAuthMiddleware() gin.HandlerFunc {
 		if s.Access.Enabled() {
 			if id, err := s.Access.Verify(c.Request); err == nil {
 				c.Set(accessEmailContextKey, id.Email)
-				// 这里不需要像 token 通道那样补种同源 cookie：Access 的
-				// JWT 是 Cloudflare 对**该应用的每个请求**注入的头（会话
-				// 由 CF 侧的 CF_Authorization cookie 维持），预览子资源
-				// 请求同样会带上，故不存在"子资源空白页"问题。
+				method := "access"
+				if role == HostRoleTunnel {
+					method = "tunnel+access"
+				}
 				s.audit(c, "biz.api", AuditEvent{TokenOK: true, IdentityOK: true,
-					AuthMethod: "access", AccessEmail: id.Email})
+					AuthMethod: method, AccessEmail: id.Email})
 				c.Next()
 				return
 			}
-			// 验签失败不立即拒绝：可能只是没走 Access（直连域名），
-			// 交给下面的 token 通道兜底。失败原因只记 debug，且不含 token。
 			if s.Audit != nil {
 				s.Audit.Debug(c.Request, "biz.api.access_fail")
 			}
@@ -102,17 +130,24 @@ func (s *Service) ExternalAuthMiddleware() gin.HandlerFunc {
 		if !s.TokenDisabled {
 			tok := extractToken(c)
 			if s.Tokens != nil && s.Tokens.Validate(tok) {
-				// 种下同源 cookie：预览外链文档请求带 ?token= 通过后，让后续无法携带
-				// header/query 的 preview 子资源请求凭 cookie 鉴权（否则外链空白页）。
-				// Secure+HttpOnly；token 在进程内，cookie 随隧道 token 失效而失效。
-				c.SetCookie(tunnelTokenCookie, tok, 0, "/", "", true, true)
-				s.audit(c, "biz.api", AuditEvent{TokenOK: true, IdentityOK: true, AuthMethod: "token"})
+				// M0-8：Secure 按 TLS/X-Forwarded-Proto 条件设置（LAN HTTP 需回传 cookie）；
+				// HttpOnly/SameSite 不降低（Lax 与现有 preview 子资源同源语义兼容）。
+				http.SetCookie(c.Writer, &http.Cookie{
+					Name:     tunnelTokenCookie,
+					Value:    tok,
+					Path:     "/",
+					HttpOnly: true,
+					Secure:   isSecureRequest(c.Request),
+					SameSite: http.SameSiteLaxMode,
+				})
+				method := "token"
+				if role == HostRoleTunnel {
+					method = "tunnel+token"
+				}
+				s.audit(c, "biz.api", AuditEvent{TokenOK: true, IdentityOK: true, AuthMethod: method})
 				c.Next()
 				return
 			}
-			// 只对"明显乱猜的错误 token"计入暴力破解限流：空 token（没带）与
-			// 格式正确的过期/已失效 token（用户只是不知道过期了，重启/换隧道
-			// 后常见）都不拉黑，避免合法用户被误锁 10 分钟。
 			if s.Limiter != nil && tok != "" && !looksLikeToken(tok) {
 				s.Limiter.NoteFailure(ip)
 			}
@@ -177,12 +212,47 @@ func (s *Service) BindOpGateMiddleware() gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		if !IsInternalRequest(c.Request) {
-			s.audit(c, "auth.bind.external_blocked", AuditEvent{AuthMethod: "external"})
-			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "binding only allowed from internal network"})
+		// M0-2b：管理/绑定类特权操作只接受 host:admin（或本机 admin 会话 cookie）。
+		// 外网/回环匿名一律拒绝；host:tunnel/health/hook 不得冒充 admin。
+		role, method, present, ok := s.authenticateHost(c)
+		if !ok {
+			s.audit(c, "auth.bind.denied", AuditEvent{AuthMethod: "none"})
+			if present {
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "host admin credential required"})
+			} else {
+				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "host admin credential required"})
+			}
 			return
 		}
-		s.audit(c, "auth.bind", AuditEvent{TokenOK: true, IdentityOK: true, AuthMethod: "internal"})
+		if role != HostRoleAdmin {
+			s.audit(c, "auth.bind.denied", AuditEvent{AuthMethod: method})
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "host admin credential required"})
+			return
+		}
+		s.audit(c, "auth.bind", AuditEvent{TokenOK: true, IdentityOK: true, AuthMethod: method})
+		c.Next()
+	}
+}
+
+// ReadyAuthMiddleware 保护 /ready：只接受 host:health（或 debug 开发旁路）。
+func (s *Service) ReadyAuthMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if s.Debug != nil && s.Debug.BypassAll() {
+			s.audit(c, "ready", AuditEvent{TokenOK: true, IdentityOK: true, Debug: true, AuthMethod: "debug"})
+			c.Next()
+			return
+		}
+		role, method, present, ok := s.authenticateHost(c)
+		if !ok || role != HostRoleHealth {
+			s.audit(c, "ready.denied", AuditEvent{AuthMethod: method})
+			if present && ok {
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "health credential required"})
+			} else {
+				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "health credential required"})
+			}
+			return
+		}
+		s.audit(c, "ready", AuditEvent{TokenOK: true, IdentityOK: true, AuthMethod: method})
 		c.Next()
 	}
 }
@@ -217,10 +287,17 @@ const tunnelTokenCookie = "pieqi_token"
 // query, or the same-origin cookie (for preview sub-resource requests that
 // cannot attach headers/query).
 func extractToken(c *gin.Context) string {
-	if auth := c.GetHeader("Authorization"); strings.HasPrefix(auth, "Bearer ") {
-		return strings.TrimPrefix(auth, "Bearer ")
+	// URL ?token= 可能已被 RedactTokenQueryMiddleware 替换为 REDACTED；原值在 context。
+	if tok := originalTokenFromContext(c); tok != "" {
+		return tok
 	}
-	if tok := c.Query("token"); tok != "" {
+	if auth := c.GetHeader("Authorization"); strings.HasPrefix(auth, "Bearer ") {
+		tok := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
+		if !strings.HasPrefix(tok, "host:") {
+			return tok
+		}
+	}
+	if tok := c.Query("token"); tok != "" && tok != "REDACTED" {
 		return tok
 	}
 	if tok, err := c.Cookie(tunnelTokenCookie); err == nil && tok != "" {

@@ -39,17 +39,23 @@ func (s *Server) SetSelfRestart(hasStaged hasStagedFunc, restart restartFunc, hi
 //
 // GET /api/admin/restart
 func (s *Server) getRestartStatus(c *gin.Context) {
+	listenAddr := ""
+	if s.cfg != nil {
+		listenAddr = s.cfg.Server.ListenAddress()
+	}
 	if s.hasStaged == nil {
 		c.JSON(http.StatusNotImplemented, gin.H{
-			"error":     "self-restart not available",
-			"staged":    false,
-			"available": false,
+			"error":       "self-restart not available",
+			"staged":      false,
+			"available":   false,
+			"listen_addr": listenAddr,
 		})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
-		"staged":    s.hasStaged(),
-		"available": true,
+		"staged":      s.hasStaged(),
+		"available":   true,
+		"listen_addr": listenAddr,
 	})
 }
 

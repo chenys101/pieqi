@@ -11,6 +11,8 @@ import { useApprovalStore } from '@/stores/approval'
 import { useNotificationStore } from '@/stores/notification'
 import { useTaskStore } from '@/stores/task'
 import { RISK_LABELS, riskOf, type ApprovalChoice, type ApprovalRequest, type RiskLevel } from '@/types/approval'
+import { isSandboxMode } from '@/types/task'
+import { APPROVAL_SANDBOX_HINT } from '@/features/sandbox/messages'
 import { timeAgo } from '@/utils/date'
 
 const props = defineProps<{ approval: ApprovalRequest }>()
@@ -21,6 +23,8 @@ const router = useRouter()
 
 const loading = ref<ApprovalChoice | null>(null)
 const task = computed(() => taskStore.byId(props.approval.taskId))
+/** 沙箱任务才显示边界提示；非沙箱 / 旧任务缺省完全不渲染。 */
+const sandboxHint = computed(() => isSandboxMode(task.value?.sandboxMode))
 /** 前瞻性 Diff 展开/收起（不展开不请求） */
 const showDiff = ref(false)
 
@@ -141,6 +145,12 @@ async function act(kind: ButtonChoice) {
       <ApprovalSummary :text="approval.summary" />
     </div>
     <ApprovalSegments :segments="approval.segments" />
+
+    <p
+      v-if="sandboxHint"
+      class="mt-1.5 text-[11px] text-text-secondary"
+      data-testid="approval-sandbox-hint"
+    >{{ APPROVAL_SANDBOX_HINT }}</p>
 
     <!-- P1：展开前瞻性 Diff（决策前看将发生什么） -->
     <ApprovalDiffCard v-if="showDiff" :task-id="approval.taskId" :decision-id="approval.id" />

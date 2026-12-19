@@ -250,3 +250,113 @@ describe('需求 2：中止入口唯一', () => {
     expect(composer.host.querySelector('button[aria-label="发送"]')).toBeNull()
   })
 })
+
+
+describe('M4-1：failed 任务 Attempt+1 入口', () => {
+  it('桌面/移动端 failed 任务显示重试并 emit retry；非 failed 不显示', () => {
+    const failed = { ...baseTask, status: 'failed' } as unknown as Task
+    let desktopClicks = 0
+    const desktop = mount(SessionHeader, {
+      task: failed,
+      canCancel: false,
+      canRetry: true,
+      onRetry: () => {
+        desktopClicks++
+      },
+    })
+    const btn = desktop.host.querySelector('[data-testid="session-retry-attempt"]') as HTMLButtonElement | null
+    expect(btn, '桌面 failed 任务应有重试入口').not.toBeNull()
+    expect(btn!.textContent).toContain('重试')
+    btn!.click()
+    expect(desktopClicks).toBe(1)
+
+    let compactClicks = 0
+    const compact = mount(SessionHeader, {
+      task: failed,
+      canCancel: false,
+      compact: true,
+      canRetry: true,
+      onRetry: () => {
+        compactClicks++
+      },
+    })
+    const compactBtn = compact.host.querySelector(
+      '[data-testid="session-retry-attempt"]',
+    ) as HTMLButtonElement | null
+    expect(compactBtn, '移动端 failed 任务应有重试入口').not.toBeNull()
+    compactBtn!.click()
+    expect(compactClicks).toBe(1)
+
+    const running = mount(SessionHeader, { task: baseTask, canCancel: true, canRetry: false })
+    expect(running.host.querySelector('[data-testid="session-retry-attempt"]')).toBeNull()
+  })
+
+  it('Attempt>1 时展示 Attempt 徽标', () => {
+    const header = mount(SessionHeader, {
+      task: { ...baseTask, attempt: 2, logicalTaskId: 'lt-1' } as unknown as Task,
+      canCancel: false,
+    })
+    const badge = header.host.querySelector('[data-testid="session-attempt"]')
+    expect(badge).not.toBeNull()
+    expect(badge!.textContent).toContain('Attempt 2')
+  })
+})
+
+describe('M4-3：无沙箱徽标与降级确认入口', () => {
+  it('非沙箱/降级任务显示「无沙箱」徽标，沙箱任务不显示', () => {
+    const legacy = mount(SessionHeader, { task: baseTask, canCancel: true })
+    expect(legacy.host.querySelector('[data-testid="session-no-sandbox"]')?.textContent).toContain('无沙箱')
+    const off = mount(SessionHeader, {
+      task: { ...baseTask, sandboxMode: 'off' } as unknown as Task,
+      canCancel: true,
+    })
+    expect(off.host.querySelector('[data-testid="session-no-sandbox"]')).not.toBeNull()
+    const sandbox = mount(SessionHeader, {
+      task: { ...baseTask, sandboxMode: 'sandbox' } as unknown as Task,
+      canCancel: true,
+    })
+    expect(sandbox.host.querySelector('[data-testid="session-no-sandbox"]')).toBeNull()
+    // 移动端同样展示无沙箱徽标
+    const compact = mount(SessionHeader, {
+      task: { ...baseTask, sandboxMode: 'off' } as unknown as Task,
+      canCancel: true,
+      compact: true,
+    })
+    expect(compact.host.querySelector('[data-testid="session-no-sandbox"]')?.textContent).toContain('无沙箱')
+  })
+
+  it('仅 failed 沙箱任务显示「无沙箱重试」入口并 emit downgrade', () => {
+    let clicks = 0
+    const desktop = mount(SessionHeader, {
+      task: { ...baseTask, status: 'failed', sandboxMode: 'sandbox' } as unknown as Task,
+      canCancel: false,
+      canRetry: true,
+      canDowngradeRetry: true,
+      onDowngrade: () => {
+        clicks++
+      },
+    })
+    const btn = desktop.host.querySelector('[data-testid="session-downgrade-retry"]') as HTMLButtonElement | null
+    expect(btn).not.toBeNull()
+    expect(btn!.textContent).toContain('无沙箱重试')
+    btn!.click()
+    expect(clicks).toBe(1)
+
+    const compact = mount(SessionHeader, {
+      task: { ...baseTask, status: 'failed', sandboxMode: 'sandbox' } as unknown as Task,
+      canCancel: false,
+      compact: true,
+      canRetry: true,
+      canDowngradeRetry: true,
+    })
+    expect(compact.host.querySelector('[data-testid="session-downgrade-retry"]')).not.toBeNull()
+
+    const noDowngrade = mount(SessionHeader, {
+      task: { ...baseTask, status: 'failed', sandboxMode: 'off' } as unknown as Task,
+      canCancel: false,
+      canRetry: true,
+      canDowngradeRetry: false,
+    })
+    expect(noDowngrade.host.querySelector('[data-testid="session-downgrade-retry"]')).toBeNull()
+  })
+})

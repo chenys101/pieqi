@@ -207,6 +207,26 @@ export function adaptTask(dto: TaskDto | TaskSummaryDto): Task {
     coversAC: Array.isArray(dto.covers_ac) ? dto.covers_ac : undefined,
     verify: dto.verify || undefined,
     attempt: dto.attempt || undefined,
+    logicalTaskId: dto.logical_task_id || undefined,
+    attemptBaseRef: dto.attempt_base_ref
+      ? {
+          baseRef: dto.attempt_base_ref.base_ref,
+          commit: dto.attempt_base_ref.commit,
+          sourceTaskId: dto.attempt_base_ref.source_task_id,
+          sourceAttempt: dto.attempt_base_ref.source_attempt,
+          nodeId: dto.attempt_base_ref.node_id,
+          nodeStatus: dto.attempt_base_ref.node_status,
+          nodeCompleted: dto.attempt_base_ref.node_completed,
+          capturedAt: dto.attempt_base_ref.captured_at,
+        }
+      : undefined,
+    supersededByTaskId: dto.superseded_by_task_id || undefined,
+    sandboxMode: dto.sandbox_mode_at_start || undefined,
+    sandboxLayout:
+      dto.sandbox_layout === 'project_root' || dto.sandbox_layout === 'worktree'
+        ? dto.sandbox_layout
+        : undefined,
+    failureClass: dto.failure_class || undefined,
     status: dto.status,
     // 后端 agent 业务名（claude / qoder）。
     // planned 允许显式空（启动前再指定）；其它状态空/缺省 → 默认 agent（旧任务兼容）。

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vue-tsc -b && vite build",
+    "build": "vue-tsc -b && vite build && node scripts/guard-dist.mjs",
     "preview": "vite preview",
     "typecheck": "vue-tsc --noEmit && vue-tsc --noEmit -p tsconfig.e2e.json",
     "test": "vitest run",

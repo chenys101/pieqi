@@ -23,6 +23,8 @@ type createRequirementReq struct {
 	// 空 = auto（不传的旧客户端按默认走）。
 	SolutionPreference model.SolutionPreference `json:"solution_preference"`
 	SolutionIdea       string                   `json:"solution_idea"`
+	// SandboxEnabled 需求级沙箱默认值（M1-6 字段冻结，默认 false，只影响之后启动的任务）。
+	SandboxEnabled bool `json:"sandbox_enabled,omitempty"`
 }
 
 type patchRequirementReq struct {
@@ -33,6 +35,7 @@ type patchRequirementReq struct {
 	WorkflowID        *string                  `json:"workflow_id"`
 	Path              *model.ExecutionPath     `json:"path"`
 	IntegrationBranch *string                  `json:"integration_branch"`
+	SandboxEnabled    *bool                    `json:"sandbox_enabled"`
 }
 
 // listRequirements GET /api/requirements
@@ -86,15 +89,16 @@ func (s *Server) createRequirement(c *gin.Context) {
 		WorkflowID:         strings.TrimSpace(req.WorkflowID),
 		SolutionPreference: pref,
 		SolutionIdea:       idea,
+		SandboxEnabled:     req.SandboxEnabled,
 	})
 	if err != nil {
 		if dup, ok := err.(*core.ErrDuplicateRequirement); ok && dup.Existing != nil {
 			c.JSON(http.StatusConflict, gin.H{
-				"error":               err.Error(),
-				"code":                "duplicate_requirement",
-				"existing_id":         dup.Existing.ID,
-				"existing_title":      dup.Existing.Title,
-				"existing_status":     dup.Existing.Status,
+				"error":           err.Error(),
+				"code":            "duplicate_requirement",
+				"existing_id":     dup.Existing.ID,
+				"existing_title":  dup.Existing.Title,
+				"existing_status": dup.Existing.Status,
 			})
 			return
 		}
@@ -289,6 +293,10 @@ func (s *Server) patchRequirement(c *gin.Context) {
 		}
 		if req.Path != nil {
 			r.Path = *req.Path
+			changed = true
+		}
+		if req.SandboxEnabled != nil {
+			r.SandboxEnabled = *req.SandboxEnabled
 			changed = true
 		}
 		return changed

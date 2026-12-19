@@ -70,6 +70,28 @@ export function useNewTaskForm(initialProjectPath: () => string) {
   const creating = ref(false)
 
   /**
+   * 运行环境（沙箱）选择。**默认关且未触碰**：只有用户显式操作过才发给后端，
+   * 否则请求体里连 sandbox_enabled 键都不带 —— 后端据此走全局默认（三态语义）。
+   * 这里不建独立 store / 状态机：三个 ref 只是新建页的创建时输入，
+   * 实际生效布局由后端固化到 sandbox_layout，运行期不可切换。
+   */
+  const sandboxOn = ref(false)
+  const sandboxTouched = ref(false)
+  const worktree = ref(false)
+
+  function setSandboxOn(on: boolean) {
+    sandboxOn.value = on
+    sandboxTouched.value = true
+    // 关掉沙箱时布局输入归零：避免"沙箱关了却带着 worktree:true 发出去"
+    if (!on) worktree.value = false
+  }
+
+  function setWorktree(layout: 'project_root' | 'worktree') {
+    worktree.value = layout === 'worktree'
+    sandboxTouched.value = true
+  }
+
+  /**
    * 服务端设置里的默认工作目录（空串 = 服务端也没配）。
    *
    * 为什么前端必须读它而不是硬编码一个默认值：路径必须是**服务端上真实存在**的目录，
@@ -389,7 +411,13 @@ export function useNewTaskForm(initialProjectPath: () => string) {
         model.value || undefined,
         images.value.map((i) => ({ data: i.data, mime_type: i.mimeType })),
         sessionMode.value || undefined,
+        {
+          sandboxEnabled: sandboxTouched.value ? sandboxOn.value : undefined,
+          worktree: sandboxOn.value && worktree.value ? true : undefined,
+        },
       )
+      // 本次创建已把选择固化进任务；下一页是会话页，touched 不该残留到下一次新建。
+      sandboxTouched.value = false
       sessionStore.setThinking(task.id, true)
       router.push(`/sessions/${task.id}`)
     } catch (err) {
@@ -428,6 +456,11 @@ export function useNewTaskForm(initialProjectPath: () => string) {
     canSubmitContent,
     canSubmit,
     missingWorkdir,
+    sandboxOn,
+    sandboxTouched,
+    worktree,
+    setSandboxOn,
+    setWorktree,
     canAttachImages,
     onPaste,
     markPathTouched,

@@ -16,8 +16,8 @@ import (
 	"sync"
 	"time"
 
+	"pieqi/internal/agent/transport"
 	"pieqi/internal/config"
-	"pieqi/internal/exechide"
 	"pieqi/internal/mediatype"
 
 	"github.com/coder/acp-go-sdk"
@@ -56,6 +56,19 @@ type ACPAgent struct {
 	// spawn 时以 PIEQI_TASK_ID 注入子进程环境，供 agent 内 shell 标识自身来源；
 	// 空值表示非任务场景，此时不注入。见 SessionConfig.TaskID 的说明。
 	taskID string
+	// attempt 是规范化后的执行 Attempt（0/缺省按 1），供沙箱传输绑定任务身份。
+	attempt int
+
+	// sandbox/sandboxEnv 沙箱模式（M2-2）：true 时子进程环境完全使用 sandboxEnv
+	// （由 internal/sandbox.BuildTaskEnv 构造的零继承白名单 env），绝不继承宿主 env；
+	// false 时保持原 os.Environ() 行为。
+	sandbox    bool
+	sandboxEnv []string
+
+	// mcpMu/lastMCPFilter 最近一次 NewSession 的 MCP 过滤结果（allowed/rejected+原因）。
+	// 沙箱模式仅 stdio 放行；非沙箱保持现状全部放行。供能力/诊断读取。
+	mcpMu         sync.Mutex
+	lastMCPFilter MCPFilterResult
 
 	// workDir 是子进程的工作目录（= 任务的项目/worktree 目录），
 	// 在 NewSession 里于 spawn 之前落定，Start 时作为 cmd.Dir。
@@ -74,17 +87,24 @@ type ACPAgent struct {
 	// workDir 各随其任务的项目走（换任务即换工作区）。
 	workDir string
 
+	// fsGuard 是会话 FS 代读/代写的临时路径防线（M0-5）；nil = 默认 realFsPathGuard。
+	// M2-9：沙箱模式仍用其做路径形态/兜底校验，但最终写入必须经 sandboxFS（同句柄服务）。
+	fsGuard FsPathGuard
+
+	// sandboxFS 沙箱模式宿主代写服务（M2-9a/9d）；nil 且 sandbox=true 时写入 fail-closed。
+	sandboxFS SandboxFileSystem
+
 	// binPath 是实际 exec 的路径：由 cmdName 经 spawnNameResolver 解析而来
 	// （裸名补查常见安装落点，见 resolveSpawnName）。解析不到时等于 cmdName，
 	// 让 exec 报出标准错误。cmdName 保持"配置里写的原样"，供诊断/测试断言。
 	binPath string
 
-	// 进程与连接（Start 后填充；Start 之前为 nil）
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	stdout io.ReadCloser
-	conn   acpConn
-	done   chan struct{} // 进程退出或连接断开时关闭（Done() 返回它）
+	// tr 是 agent 传输（本地 stdio 或沙箱 Named Pipe）；Start 后填充，Start 之前为 nil。
+	tr transport.Transport
+	// transportFactory 创建传输；nil 时使用 transport.LocalFactory（非沙箱默认）。
+	transportFactory transport.Factory
+	conn             acpConn
+	done             chan struct{} // 进程退出或连接断开时关闭（Done() 返回它）
 
 	// lifeCtx/lifeCancel：agent 进程的**自持**生命周期 ctx（构造时 WithCancel(Background)，
 	// Close 时 cancel）。spawn 只绑它、不绑调用方的 per-turn ctx —— 调用方 ctx 在轮末即被
@@ -125,14 +145,14 @@ type ACPAgent struct {
 	started   bool
 
 	// 回调（OnXxx 注册；并发读用 mu 保护）
-	cbMu       sync.RWMutex
-	onDelta    ContentDeltaFunc
-	onPerm     PermissionRequestFunc
+	cbMu        sync.RWMutex
+	onDelta     ContentDeltaFunc
+	onPerm      PermissionRequestFunc
 	onPermEnded PermissionEndedFunc
-	onToolCall ToolCallUpdateFunc
-	onUsage    UsageUpdateFunc
-	onPlan     PlanUpdateFunc
-	onMode     ModeUpdateFunc
+	onToolCall  ToolCallUpdateFunc
+	onUsage     UsageUpdateFunc
+	onPlan      PlanUpdateFunc
+	onMode      ModeUpdateFunc
 
 	// modeMu/modeState：最近一次协商或 current_mode_update 后的模式状态。
 	// 供 ModeProvider.Modes / 用户 ModePicker / applyMode 校验。
@@ -227,27 +247,58 @@ var _ acpConn = (*acp.ClientSideConnection)(nil)
 // NewACPAgent 创建一个未启动的 ACPAgent。
 // 仅做配置解析与 spawn 命令构建；不 spawn 进程，可安全用于测试 spawn 参数等。
 // 调用 Start（或首个 NewSession 触发 ensureStarted）后才 spawn 进程与握手。
-func NewACPAgent(cfg config.ACPConfig, logger *zap.Logger) *ACPAgent {
+func NewACPAgent(cfg config.ACPConfig, logger *zap.Logger, factories ...transport.Factory) *ACPAgent {
 	if logger == nil {
 		logger = zap.NewNop()
 	}
 	if cfg.InitTimeout <= 0 {
 		cfg.InitTimeout = 30 * time.Second
 	}
+	factory := transport.Factory(transport.LocalFactory)
+	if len(factories) > 0 && factories[0] != nil {
+		factory = factories[0]
+	}
 	name, args := buildSpawnCommand(cfg)
 	lifeCtx, lifeCancel := context.WithCancel(context.Background())
 	return &ACPAgent{
-		cfg:          cfg,
-		logger:       logger,
-		cmdName:      name,
-		cmdArgs:      args,
-		binPath:      spawnNameResolver(name),
-		done:         make(chan struct{}),
-		pendingPerms: make(map[string]chan PermissionResponse),
-		toolInputs:   make(map[string]toolCallMemo),
-		lifeCtx:      lifeCtx,
-		lifeCancel:   lifeCancel,
+		cfg:              cfg,
+		logger:           logger,
+		cmdName:          name,
+		cmdArgs:          args,
+		binPath:          spawnNameResolver(name),
+		done:             make(chan struct{}),
+		pendingPerms:     make(map[string]chan PermissionResponse),
+		toolInputs:       make(map[string]toolCallMemo),
+		lifeCtx:          lifeCtx,
+		lifeCancel:       lifeCancel,
+		transportFactory: factory,
 	}
+}
+
+// buildStartEnv 构造 ACP 子进程环境。
+// 沙箱模式（M2-2）：必须提供由 internal/sandbox.BuildTaskEnv 构造的白名单 env，
+// 零继承宿主环境；缺失 fail-closed。非沙箱保持原 os.Environ() 行为不变。
+func (a *ACPAgent) buildStartEnv() ([]string, error) {
+	if a.sandbox {
+		if len(a.sandboxEnv) == 0 {
+			return nil, fmt.Errorf("acp: sandbox mode requires sandbox env (agent_type=%q)", a.cfg.AgentType)
+		}
+		return append([]string(nil), a.sandboxEnv...), nil
+	}
+	// 把"我是替哪个任务在跑"注入子进程环境。这不是可选装饰：agent 里执行的
+	// shell 正是靠读它才能在自己发起的 HTTP 请求里带上 taskId（当前唯一消费者
+	// 是 POST /api/admin/restart —— 服务要据此知道该把哪个会话接回来）。
+	// 见 SessionConfig.TaskID 的完整理由。空值不注入，保持环境干净。
+	env := os.Environ()
+	if a.taskID != "" {
+		env = append(env, "PIEQI_TASK_ID="+a.taskID)
+	}
+	// Cursor：把本机已有的 CURSOR_API_KEY / CURSOR_AUTH_TOKEN 传给子进程
+	// （有才注入）。不要依赖交互式浏览器登录在 pieqi 子进程里完成。
+	if isCursorACP(a.cfg) {
+		env = appendCursorEnv(env)
+	}
+	return env, nil
 }
 
 // initToolInputCond 惰性初始化条件变量（需在 toolInputsMu 上）。
@@ -516,38 +567,27 @@ func (a *ACPAgent) startInternal(ctx context.Context) error {
 		a.logger.Info("acp spawn command resolved",
 			zap.String("configured", a.cmdName), zap.String("resolved", binPath))
 	}
-	cmd := exec.CommandContext(a.lifeCtx, binPath, a.cmdArgs...)
-	exechide.Command(cmd) // Windows：模型探测 / 标题 / 会话均不弹 cmd
 	// 子进程的工作目录 = 任务的项目目录（见 acpWorkDir）。
 	// 必须在 Start 之前设，且目录必须存在，否则 exec 直接失败。
-	if dir := acpWorkDir(a.workDir); dir != "" {
-		cmd.Dir = dir
-	}
-	cmd.Stderr = newLineCollector(a.logger, "acp agent stderr")
-	// 把"我是替哪个任务在跑"注入子进程环境。这不是可选装饰：agent 里执行的
-	// shell 正是靠读它才能在自己发起的 HTTP 请求里带上 taskId（当前唯一消费者
-	// 是 POST /api/admin/restart —— 服务要据此知道该把哪个会话接回来）。
-	// 见 SessionConfig.TaskID 的完整理由。空值不注入，保持环境干净。
-	env := os.Environ()
-	if a.taskID != "" {
-		env = append(env, "PIEQI_TASK_ID="+a.taskID)
-	}
-	// Cursor：把本机已有的 CURSOR_API_KEY / CURSOR_AUTH_TOKEN 传给子进程
-	// （有才注入）。不要依赖交互式浏览器登录在 pieqi 子进程里完成。
-	if isCursorACP(a.cfg) {
-		env = appendCursorEnv(env)
-	}
-	cmd.Env = env
-
-	stdin, err := cmd.StdinPipe()
+	env, err := a.buildStartEnv()
 	if err != nil {
-		return fmt.Errorf("acp: stdin pipe: %w", err)
+		return err
 	}
-	stdout, err := cmd.StdoutPipe()
+	spec := transport.Spec{
+		Command: binPath,
+		Args:    a.cmdArgs,
+		Dir:     acpWorkDir(a.workDir),
+		Env:     env,
+		Stderr:  newLineCollector(a.logger, "acp agent stderr"),
+		TaskID:  a.taskID,
+		Attempt: a.attempt,
+	}
+	factory := a.transportFactory
+	if factory == nil {
+		factory = transport.LocalFactory
+	}
+	tr, err := factory(a.lifeCtx, spec)
 	if err != nil {
-		return fmt.Errorf("acp: stdout pipe: %w", err)
-	}
-	if err := cmd.Start(); err != nil {
 		// 找不到可执行文件是最常见的一类失败（PATH 未生效 / 装到非 PATH 目录）。
 		// 把已尝试的候选落点一并报出来，避免下一个人再去猜安装位置。
 		if errors.Is(err, exec.ErrNotFound) {
@@ -558,21 +598,19 @@ func (a *ACPAgent) startInternal(ctx context.Context) error {
 			return fmt.Errorf("acp: start %s: %w（未在 PATH 中找到 %q%s；请将其加入 PATH，或在配置里写绝对路径）",
 				binPath, err, a.cmdName, hint)
 		}
-		return fmt.Errorf("acp: start %s: %w", binPath, err)
+		return fmt.Errorf("acp: %w", err)
 	}
-	a.cmd = cmd
-	a.stdin = stdin
-	a.stdout = stdout
+	a.tr = tr
 
 	// Cursor 的扩展方法是无 `_` 前缀的 `cursor/*`，SDK ExtensionMethodHandler 接不住。
 	// 用桥拦截这些请求并立刻 L0 应答，再把其余流量交给 SDK。stdin 写锁与桥共享，
 	// 避免回包与 SDK 出站交叉写烂一行 JSON-RPC。
-	peerIn := io.Writer(stdin)
-	peerOut := io.Reader(stdout)
+	peerIn := io.Writer(tr)
+	peerOut := io.Reader(tr)
 	if isCursorACP(a.cfg) {
 		var writeMu sync.Mutex
-		peerIn = &lockedWriter{mu: &writeMu, w: stdin}
-		peerOut = newCursorExtBridge(stdout, stdin, &writeMu, a)
+		peerIn = &lockedWriter{mu: &writeMu, w: tr}
+		peerOut = newCursorExtBridge(tr, tr, &writeMu, a)
 	}
 
 	// 用本结构作为 acp.Client 实现：SessionUpdate/RequestPermission 等回调落到下面的方法。
@@ -623,8 +661,8 @@ func (a *ACPAgent) startInternal(ctx context.Context) error {
 		// 用户报"发图没反应"时，第一件事就是分清"agent 说它不收图"与"我们没发出去"。
 		zap.Bool("prompt_image", agentSupportsImagePrompt(a.agentCaps)))
 
-	// Cursor：authMethods 非空时调 Authenticate；失败用固定文案，任务应 failed 而非挂起。
-	// 独立预算（InitTimeout），不与 initialize 共用 —— 见上面 cancelInit 处的说明。
+	// M2-3：按 initialize.authMethods 通用 authenticate（Cursor 保持原行为）；
+	// 失败应 failed 任务而非挂起。独立预算（InitTimeout），不与 initialize 共用 —— 见上面 cancelInit 处的说明。
 	authCtx, cancelAuth := context.WithTimeout(ctx, a.cfg.InitTimeout)
 	defer cancelAuth()
 	if err := a.authenticateAfterInit(authCtx, initResp); err != nil {
@@ -647,14 +685,14 @@ func agentSupportsImagePrompt(caps acp.AgentCapabilities) bool {
 func (a *ACPAgent) watchExit() {
 	waitCh := make(chan struct{})
 	go func() {
-		_ = a.cmd.Wait()
+		_ = a.tr.Wait()
 		close(waitCh)
 	}()
 	select {
 	case <-waitCh:
 	case <-a.conn.Done():
 		// 连接先断（agent 关了 stdout）：杀进程促其退出。
-		_ = a.cmd.Process.Kill()
+		_ = a.tr.Kill()
 		<-waitCh
 	}
 	a.markDone()
@@ -689,6 +727,32 @@ func (a *ACPAgent) NewSession(ctx context.Context, cfg SessionConfig) (string, e
 	// 而环境变量只在那一刻注入。续问路径走的是同一个已存在进程，不会重新
 	// inject，所以这里赋值对两条路径都成立（同一任务的 id 不会变）。
 	a.taskID = cfg.TaskID
+	a.attempt = cfg.Attempt
+	if a.attempt <= 0 {
+		a.attempt = 1
+	}
+	a.sandbox = cfg.Sandbox
+	if cfg.Sandbox {
+		a.sandboxEnv = append([]string(nil), cfg.SandboxEnv...)
+		a.sandboxFS = cfg.SandboxFS
+	} else {
+		a.sandboxEnv = nil
+		a.sandboxFS = nil
+	}
+	// M2-10：沙箱模式仅允许 stdio MCP；http/sse 过滤并记录原因（非沙箱保持现状）。
+	mcpFilter := FilterMCPServersForSandbox(cfg.MCP, cfg.Sandbox)
+	a.mcpMu.Lock()
+	a.lastMCPFilter = mcpFilter
+	a.mcpMu.Unlock()
+	if cfg.Sandbox && len(mcpFilter.Rejected) > 0 && a.logger != nil {
+		fields := make([]zap.Field, 0, len(mcpFilter.Rejected)+1)
+		fields = append(fields, zap.Bool("sandbox", true))
+		for _, rj := range mcpFilter.Rejected {
+			fields = append(fields, zap.String("rejected_"+rj.Name, rj.Transport+":"+rj.Reason))
+		}
+		a.logger.Warn("sandbox mcp servers filtered (stdio only)", fields...)
+	}
+	mcpServers := toACPMcpServers(mcpFilter.Allowed)
 	// 工作目录同样必须在 spawn 前落定：它决定子进程的 cwd，
 	// 也就是 dsh 沙箱眼里的 workspaceRoot（见 acpWorkDir 的完整说明）。
 	a.workDir = cfg.Cwd
@@ -701,7 +765,6 @@ func (a *ACPAgent) NewSession(ctx context.Context, cfg SessionConfig) (string, e
 	// 续问路径：ResumeFrom 非空时复用已有会话
 	if cfg.ResumeFrom != "" {
 		sid := acp.SessionId(cfg.ResumeFrom)
-		mcpServers := toACPMcpServers(cfg.MCP)
 		// 优先 session/load（agent 声明 LoadSession 能力时），否则 session/resume。
 		// 两者都要求 Cwd；load 还要求 McpServers 非 nil（已由 toACPMcpServers 保证）。
 		//
@@ -758,7 +821,7 @@ func (a *ACPAgent) NewSession(ctx context.Context, cfg SessionConfig) (string, e
 	// 所以原生 agent 的模型由下面的 applyModel 经 session/set_config_option 落定。
 	resp, err := a.conn.NewSession(sessCtx, acp.NewSessionRequest{
 		Cwd:        cfg.Cwd,
-		McpServers: toACPMcpServers(cfg.MCP),
+		McpServers: mcpServers,
 		Meta:       modelMeta(cfg.Model),
 	})
 	if err != nil {
@@ -1208,6 +1271,7 @@ const maxImageBytes = 5 << 20
 //   - ACP 的 ToolCall/ToolCallUpdate.Content 是**给人看的**（客户端渲染成卡片内容），
 //     改文件类工具在这里带的是 diff，dsh 的读图工具在这里带的是图片块；
 //   - 而"模型看到的工具结果"是另一条通道（ToolCall.RawOutput），pieqi 只能拿到文本部分。
+//
 // 若不做工具名过滤，任何 Bash 的输出里都能塞 image 块，图片就会绕过"这条调用是什么"
 // 的语义直接进到界面 —— 那等于给 agent 开了一个不经审批对外的展示通道。
 var acpImageToolNames = map[string]bool{
@@ -1678,8 +1742,13 @@ func (a *ACPAgent) Cancel(ctx context.Context, sessionID string) error {
 	return nil
 }
 
-// closeGracefulWait 优雅关闭时等待 adapter 进程自行退出的上限；超时才强杀兜底。
-const closeGracefulWait = 5 * time.Second
+const (
+	// closeSessionWait 是 best-effort CloseSession RPC 的等待上限。
+	// 必须放在 goroutine + select 中等待：传输 Write 阻塞时 SDK 调用可能不响应 ctx。
+	closeSessionWait = 3 * time.Second
+	// closeGracefulWait 优雅关闭时等待 adapter 进程自行退出的上限；超时才强杀兜底。
+	closeGracefulWait = 5 * time.Second
+)
 
 // Close 关闭 adapter：best-effort 关会话 + 优雅退出 + 强杀兜底。幂等。
 //
@@ -1691,26 +1760,60 @@ const closeGracefulWait = 5 * time.Second
 //  3. 等进程退出（≤closeGracefulWait），未退才 Process.Kill 兜底（防 adapter 卡死）。
 func (a *ACPAgent) Close(ctx context.Context) error {
 	a.closeOnce.Do(func() {
-		// best-effort 关会话（agent 不支持 close 能力时会报错，忽略）
+		// best-effort 关会话（agent 不支持 close 能力时会报错，忽略）。
+		// 放 goroutine + 有界 select：传输 Write 被阻塞时 SDK 调用可能不响应 ctx，
+		// 不能让 Close 无限挂住。
 		if a.conn != nil && a.started {
-			closeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-			_, _ = a.conn.CloseSession(closeCtx, acp.CloseSessionRequest{})
-			cancel()
+			sessDone := make(chan struct{})
+			go func() {
+				defer close(sessDone)
+				closeCtx, cancel := context.WithTimeout(ctx, closeSessionWait)
+				_, _ = a.conn.CloseSession(closeCtx, acp.CloseSessionRequest{})
+				cancel()
+			}()
+			timer := time.NewTimer(closeSessionWait)
+			select {
+			case <-sessDone:
+			case <-timer.C:
+			case <-ctx.Done():
+			}
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
 		}
-		// 关 stdin（EOF）触发 adapter 优雅 dispose（自己清 claude 子进程，零孤儿）
-		if a.stdin != nil {
-			_ = a.stdin.Close()
+		// 关 stdin（EOF）触发 adapter 优雅 dispose（自己清 claude 子进程，零孤儿）。
+		// 支持半关闭的传输只关写侧；否则回退为 Close（只关 I/O，不杀进程）。
+		if a.tr != nil {
+			if hc, ok := a.tr.(transport.HalfCloser); ok {
+				_ = hc.CloseWrite()
+			} else {
+				_ = a.tr.Close()
+			}
 		}
-		// 等进程自行退出；watchExit 的 cmd.Wait 退出时会 markDone 关 a.done
-		if a.cmd != nil && a.cmd.Process != nil {
+		// 等进程自行退出；watchExit 的 Wait 退出时会 markDone 关 a.done
+		if a.tr != nil {
 			select {
 			case <-a.done:
 				// adapter 已优雅退出（dispose → exit 0），无需强杀
 			case <-time.After(closeGracefulWait):
 				// 5s 没退：adapter 卡死/不响应 EOF，强杀兜底（可能遗留 claude 子进程，
 				// 由空闲回收 + 关停 CloseAll 的系统性防护兜住）
-				_ = a.cmd.Process.Kill()
+				_ = a.tr.Kill()
+				// 强杀后仍等待进程退出确认（有界），避免沙箱资源回收先于进程消亡。
+				select {
+				case <-a.done:
+				case <-time.After(closeGracefulWait):
+					if a.logger != nil {
+						a.logger.Warn("acp: process still alive after kill",
+							zap.String("agent", a.cfg.AgentType))
+					}
+				}
 			}
+			// 释放 I/O（stdout 等）；幂等，进程退出后调用安全。
+			_ = a.tr.Close()
 		}
 		// 取消所有挂起的权限请求（让 RequestPermission 不再死等）
 		a.permMu.Lock()
@@ -2297,14 +2400,38 @@ func (a *ACPAgent) RequestPermission(ctx context.Context, params acp.RequestPerm
 // 每个 Edit 都必然命中 "The provided `old_string` does not appear in the file"。
 // 归一化只影响 agent 看到的文本，磁盘行尾由 WriteTextFile 按原风格还原。
 func (a *ACPAgent) ReadTextFile(ctx context.Context, params acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
-	_ = ctx
-	path, err := a.resolveSessionPath(params.Path)
-	if err != nil {
-		return acp.ReadTextFileResponse{}, toACPFileError(err)
-	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return acp.ReadTextFileResponse{}, toACPFileError(fmt.Errorf("read %s: %w", path, err))
+	var path string
+	var b []byte
+	if a.sandbox {
+		// M2-9 / 2.5：沙箱任务宿主代读必须经 SandboxFS（CheckRead→SecretDeny→同句柄读）；
+		// 缺服务时 fail-closed，绝不回退到宿主裸 os.ReadFile。
+		if a.sandboxFS == nil {
+			return acp.ReadTextFileResponse{}, toACPFileError(errors.New(
+				"sandbox mode requires filesystem service for read_text_file"))
+		}
+		resolved, err := a.fsPathGuard().ResolvePath(a.workDir, a.fsExtraRoots(), params.Path)
+		if err != nil {
+			return acp.ReadTextFileResponse{}, toACPFileError(err)
+		}
+		canonical, data, err := a.sandboxFS.ReadTextFile(ctx, resolved)
+		if err != nil {
+			return acp.ReadTextFileResponse{}, toACPFileError(fmt.Errorf("sandbox read %s: %w", resolved, err))
+		}
+		path = strings.TrimSpace(canonical)
+		if path == "" {
+			path = resolved
+		}
+		b = data
+	} else {
+		var err error
+		path, err = a.resolveSessionPath(params.Path)
+		if err != nil {
+			return acp.ReadTextFileResponse{}, toACPFileError(err)
+		}
+		b, err = os.ReadFile(path)
+		if err != nil {
+			return acp.ReadTextFileResponse{}, toACPFileError(fmt.Errorf("read %s: %w", path, err))
+		}
 	}
 	content := normalizeLineEndings(string(b))
 	if params.Line != nil || params.Limit != nil {
@@ -2323,23 +2450,44 @@ func (a *ACPAgent) ReadTextFile(ctx context.Context, params acp.ReadTextFileRequ
 // 落盘前按原文件行尾风格还原（见 restoreLineEndings）：读侧把 CRLF 折成 LF 给 agent，
 // 写侧必须折回去，否则一次 Edit 就把整文件行尾翻成 LF。
 func (a *ACPAgent) WriteTextFile(ctx context.Context, params acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
-	_ = ctx
-	path, err := a.resolveSessionPath(params.Path)
-	if err != nil {
-		return acp.WriteTextFileResponse{}, toACPFileError(err)
-	}
-	if dir := filepath.Dir(path); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return acp.WriteTextFileResponse{}, toACPFileError(fmt.Errorf("mkdir %s: %w", dir, err))
+	path := ""
+	if a.sandbox {
+		// M2-9a：沙箱任务宿主代写以 Filesystem Service 为准（ValidateWrite → 同句柄写入）。
+		// M0-5 FsPathGuard 保留为路径形态/兜底校验（只做 ResolvePath，不落盘）。
+		if a.sandboxFS == nil {
+			return acp.WriteTextFileResponse{}, toACPFileError(errors.New(
+				"sandbox mode requires filesystem service for write_text_file"))
 		}
-	}
-	content := restoreLineEndings(path, params.Content)
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		return acp.WriteTextFileResponse{}, toACPFileError(fmt.Errorf("write %s: %w", path, err))
+		resolved, err := a.fsPathGuard().ResolvePath(a.workDir, a.fsExtraRoots(), params.Path)
+		if err != nil {
+			return acp.WriteTextFileResponse{}, toACPFileError(err)
+		}
+		// M2-9d 状态子目录策略：agent 私有配置只允许写状态子目录/精确状态文件，
+		// 拒绝写 CLAUDE.md / agents/ / commands/ 等指令文件（防持久化后门）。
+		if !a.sandboxWriteAllowed(resolved) {
+			return acp.WriteTextFileResponse{}, toACPFileError(fmt.Errorf(
+				"sandbox write rejected: %s is not a writable state path for agent config", resolved))
+		}
+		body := restoreLineEndings(resolved, params.Content)
+		canonical, err := a.sandboxFS.WriteTextFile(ctx, resolved, []byte(body))
+		if err != nil {
+			return acp.WriteTextFileResponse{}, toACPFileError(fmt.Errorf("sandbox write %s: %w", resolved, err))
+		}
+		path = canonical
+		if path == "" {
+			path = resolved
+		}
+	} else {
+		// 非沙箱保持原行为：M0-5 路径校验 + 应用内写盘（写/建目录都不变）。
+		var err error
+		path, err = a.fsPathGuard().WriteTextFile(a.workDir, a.fsExtraRoots(), params.Path, params.Content)
+		if err != nil {
+			return acp.WriteTextFileResponse{}, toACPFileError(err)
+		}
 	}
 	a.logger.Debug("acp writeTextFile",
 		zap.String("path", path),
-		zap.Int("bytes", len(content)),
+		zap.Int("bytes", len(params.Content)),
 	)
 	return acp.WriteTextFileResponse{}, nil
 }
@@ -2388,29 +2536,10 @@ func restoreLineEndings(path, content string) string {
 // 这条锁本来就挡不住它（Bash 工具是它自己 spawn 的，权限完整），拦住 client FS
 // 只让最该用的工具不可用。
 func (a *ACPAgent) resolveSessionPath(p string) (string, error) {
-	p = strings.TrimSpace(p)
-	if p == "" {
-		return "", fmt.Errorf("empty file path")
-	}
-	workDir := strings.TrimSpace(a.workDir)
-	if workDir == "" {
-		return "", fmt.Errorf("no workspace yet for fs path %q", p)
-	}
-	abs := p
-	if !filepath.IsAbs(abs) {
-		abs = filepath.Join(workDir, filepath.FromSlash(p))
-	}
-	abs = filepath.Clean(abs)
-	if cursorPathWithin(workDir, abs) {
-		return abs, nil
-	}
-	roots := a.fsExtraRoots()
-	for _, root := range roots {
-		if cursorPathWithin(root, abs) {
-			return abs, nil
-		}
-	}
-	return "", &fsPathError{path: abs, workDir: workDir, roots: roots}
+	// M0-5：委托 FsPathGuard 做真实路径校验（symlink/junction、..、UNC/设备、
+	// 8.3 短名）；保留 workDir + fsExtraRoots 白名单，不关闭 G7，M2 可替换为
+	// fs-helper 同句柄实现。
+	return a.fsPathGuard().ResolvePath(a.workDir, a.fsExtraRoots(), p)
 }
 
 // fsExtraRoots 返回除 workDir 外允许 agent 读写的自有目录。
@@ -2419,6 +2548,11 @@ func (a *ACPAgent) resolveSessionPath(p string) (string, error) {
 // 也不放行任意 TEMP（那才是真的放开手）。映射缺失（未知 agent 类型）时返回 nil，
 // 行为与修复前完全一致。
 func (a *ACPAgent) fsExtraRoots() []string {
+	// M2-9d：沙箱模式只允许写任务私有 HOME/agent 配置目录（来自 SandboxEnv），
+	// 绝不使用宿主 os.UserHomeDir()/宿主私有目录。
+	if a.sandbox {
+		return a.sandboxPrivateRoots()
+	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return nil
@@ -2521,6 +2655,16 @@ func (a *ACPAgent) WaitForTerminalExit(ctx context.Context, params acp.WaitForTe
 }
 
 // --- 辅助 ---
+
+// LastMCPFilter 返回最近一次 NewSession 应用的 MCP 过滤结果（副本）。
+func (a *ACPAgent) LastMCPFilter() MCPFilterResult {
+	a.mcpMu.Lock()
+	defer a.mcpMu.Unlock()
+	res := a.lastMCPFilter
+	res.Allowed = append([]MCPServer{}, res.Allowed...)
+	res.Rejected = append([]MCPRejectedServer{}, res.Rejected...)
+	return res
+}
 
 // toACPMcpServers 把我们的 MCPServer DTO 转为 acp.McpServer（仅 stdio 形态）。
 // 非 stdio 传输（http/sse/acp）M1 不需要，留给后续按需扩展。

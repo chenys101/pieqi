@@ -61,7 +61,9 @@ func (s *Server) mergeRequirementGit(c *gin.Context) {
 	}
 	var req mergeRequirementReq
 	_ = c.ShouldBindJSON(&req)
-	res, err := core.MergeRequirementBranch(c.Request.Context(), r.ProjectPath, r.IntegrationBranch)
+	// M0-9：只使用已持久化的 Requirement.IntegrationBranch（不接受请求体/原始用户分支名），
+	// 由 core 校验 feature/ 或 req/ 白名单后合入基线。
+	res, err := core.MergeIntegrationBranch(c.Request.Context(), r.ProjectPath, r.IntegrationBranch)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return

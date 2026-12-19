@@ -145,8 +145,23 @@ func (s *TaskStore) InterruptedByRestart(id string) bool {
 
 // Create 新建一个 pending 任务并持久化。
 func (s *TaskStore) Create(t *model.Task) (*model.Task, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.createLocked(t)
+}
+
+// createLocked 在已持 s.mu 写锁的前提下落库新任务（Create / Attempt+1 原子创建共用）。
+func (s *TaskStore) createLocked(t *model.Task) (*model.Task, error) {
 	if t.ID == "" {
 		t.ID = uuid.New().String()
+	}
+	// 短路径/未显式指定逻辑任务 ID 时回退 TaskID（plan materialize 会显式传新值）。
+	if t.LogicalTaskID == "" {
+		t.LogicalTaskID = t.ID
+	}
+	// M4-1 Attempt 正式化：Attempt 为真实字段，0/缺省归一为 1。
+	if t.Attempt <= 0 {
+		t.Attempt = 1
 	}
 	if t.ClaudeSessionID == "" {
 		t.ClaudeSessionID = uuid.New().String()
@@ -156,13 +171,26 @@ func (s *TaskStore) Create(t *model.Task) (*model.Task, error) {
 	if t.Status == "" {
 		t.Status = model.TaskPending
 	}
+	// M5-5：任务/Attempt 创建时固化版本元数据（服务端唯一来源；不信任调用方预填值）。
+	metaSource := model.TaskMetaSourceCreate
+	if t.Attempt > 1 || t.AttemptBaseRef != nil {
+		metaSource = model.TaskMetaSourceAttemptNext
+	}
+	metaVersion, err := model.NewTaskMetaVersion(t, metaSource, now)
+	if err != nil {
+		delete(s.tasks, t.ID)
+		return nil, err
+	}
+	t.VersionMeta = metaVersion
+	// 事件绑定执行身份 (LogicalTaskID, Attempt)；创建时预置的首条事件也补齐。
+	for i := range t.Events {
+		t.Events[i].LogicalTaskID = t.EffectiveLogicalTaskID()
+		t.Events[i].Attempt = t.EffectiveAttempt()
+	}
 	t.CreatedAt = now
 	t.UpdatedAt = now
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.tasks[t.ID] = t
-
 	if err := s.persist(t); err != nil {
 		delete(s.tasks, t.ID)
 		return nil, err
@@ -187,6 +215,7 @@ func (s *TaskStore) Create(t *model.Task) (*model.Task, error) {
 func snapshot(t *model.Task) *model.Task {
 	cp := *t
 	cp.Events = slices.Clone(t.Events)
+	cp.VersionMeta = model.CloneTaskMetaVersion(t.VersionMeta)
 	return &cp
 }
 
@@ -307,9 +336,13 @@ func (s *TaskStore) Update(id string, mutator func(*model.Task) bool) (*model.Ta
 		// ErrTaskNotFound 供调用方区分「没有这张票」与「落盘失败」。
 		return nil, fmt.Errorf("%w: %s", ErrTaskNotFound, id)
 	}
+	// M5-5：版本元数据创建后固化，运行期 Update 不得漂移（先快照，mutator 后强制还原）。
+	frozenMeta := model.CloneTaskMetaVersion(t.VersionMeta)
 	if !mutator(t) {
+		t.VersionMeta = frozenMeta
 		return snapshot(t), nil
 	}
+	t.VersionMeta = frozenMeta
 	t.UpdatedAt = time.Now()
 	cp := snapshot(t)
 	if err := s.persist(cp); err != nil {
@@ -351,6 +384,9 @@ func (s *TaskStore) EventRetention() int {
 // 保留上限才不会在某个新写的路径上被漏掉（漏掉的表现是内存缓慢上涨，
 // 而长任务是这个产品里最正常的用法）。
 func (s *TaskStore) AppendEvent(t *model.Task, ev model.TaskEvent) {
+	// M4-1：事件统一绑定所属任务的执行身份 (LogicalTaskID, Attempt)。
+	ev.LogicalTaskID = t.EffectiveLogicalTaskID()
+	ev.Attempt = t.EffectiveAttempt()
 	if t.NextEventSeq <= 0 {
 		// 旧任务（本次改动前落盘）没有计数器：用最后一个事件的 Seq 推起点。
 		// 不能用 len(Events)+1 —— 若该任务此前已被裁过，len 会偏小，
@@ -411,6 +447,35 @@ func (s *TaskStore) load() error {
 	}
 	for _, tp := range list {
 		t := *tp
+		// M1-3 / M4-1：旧任务 payload 无 logical_task_id/attempt（omitempty）→ 回填
+		// LogicalTaskID = TaskID、Attempt = 1，并把旧事件补齐执行身份。
+		// 幂等：仅缺失时写回；不改 SQLite 表结构（Task 以 JSON payload 存储）。
+		backfilled := false
+		if t.LogicalTaskID == "" {
+			t.LogicalTaskID = t.ID
+			backfilled = true
+		}
+		if t.Attempt <= 0 {
+			t.Attempt = 1
+			backfilled = true
+		}
+		// M5-5：旧任务/旧 DB 无 version_meta 时懒回填 legacy unknown（不伪造当前版本）。
+		if model.BackfillTaskVersionMeta(&t) {
+			backfilled = true
+		}
+		for i := range t.Events {
+			if t.Events[i].LogicalTaskID == "" {
+				t.Events[i].LogicalTaskID = t.EffectiveLogicalTaskID()
+				backfilled = true
+			}
+			if t.Events[i].Attempt <= 0 {
+				t.Events[i].Attempt = t.EffectiveAttempt()
+				backfilled = true
+			}
+		}
+		if backfilled {
+			_ = s.persist(&t)
+		}
 		// 进程重启后 claude 子进程已死。
 		// - running：进程被杀，标 failed。
 		// - waiting_input(approval, 路径 A)：进程挂在 hook channel，channel 已丢无法恢复，标 failed。

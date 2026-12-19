@@ -51,16 +51,16 @@ func TestMW_DebugBypass_AllowsEverything(t *testing.T) {
 	}
 }
 
-func TestMW_InternalIPBypassesExternalCheck(t *testing.T) {
+func TestMW_InternalIPRequiresCredentials(t *testing.T) {
 	dbg := NewDebugSwitch(false)
 	bindings, _ := NewBindingStore(tempPath(t))
 	svc := &Service{Debug: dbg, Bindings: bindings, Tokens: NewTokenStore()}
 	mw := svc.ExternalAuthMiddleware()
-	if c := runWithMW(mw, newReq("192.168.1.10", "", "")); c != 200 {
-		t.Fatalf("internal IP should bypass, got %d", c)
+	if c := runWithMW(mw, newReq("192.168.1.10", "", "")); c != 401 {
+		t.Fatalf("internal IP without credentials should be rejected, got %d", c)
 	}
-	if c := runWithMW(mw, newReq("127.0.0.1", "", "")); c != 200 {
-		t.Fatalf("loopback should bypass, got %d", c)
+	if c := runWithMW(mw, newReq("127.0.0.1", "", "")); c != 401 {
+		t.Fatalf("loopback without credentials should be rejected, got %d", c)
 	}
 }
 
@@ -169,14 +169,14 @@ func TestMW_TunnelOpGate_InternalBlocked(t *testing.T) {
 	}
 }
 
-func TestMW_BindOpGate_InternalAllowedExternalBlocked(t *testing.T) {
+func TestMW_BindOpGate_RequiresHostAdmin(t *testing.T) {
 	svc := &Service{Debug: NewDebugSwitch(false)}
 	mw := svc.BindOpGateMiddleware()
-	if c := runWithMW(mw, newReq("192.168.1.5", "", "")); c != 200 {
-		t.Fatalf("internal bind → 200, got %d", c)
+	if c := runWithMW(mw, newReq("192.168.1.5", "", "")); c != 401 {
+		t.Fatalf("anonymous bind → 401, got %d", c)
 	}
-	if c := runWithMW(mw, newReq("4.4.4.4", "Lark", "ou_admin")); c != 403 {
-		t.Fatalf("external bind → 403, got %d", c)
+	if c := runWithMW(mw, newReq("4.4.4.4", "Lark", "ou_admin")); c != 401 {
+		t.Fatalf("external anonymous bind → 401, got %d", c)
 	}
 }
 

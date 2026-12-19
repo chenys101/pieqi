@@ -106,6 +106,57 @@ func TestMaterializePinnedPlan_SetsNodeID(t *testing.T) {
 	}
 }
 
+// TestMaterializePinnedPlan_SandboxLayoutSnapshot 复核：需求物化与短路径创建 / Attempt+1
+// 同一时点固化 sandbox_layout。需求任务强制 worktree ⇒ 开启沙箱时快照为 "worktree"；
+// 关闭（含旧数据缺省）时模式非沙箱 ⇒ 快照留空（omitempty，不下发）。
+func TestMaterializePinnedPlan_SandboxLayoutSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		sandboxOn  bool
+		wantMode   model.SandboxMode
+		wantLayout string
+	}{
+		{name: "sandbox on forces worktree", sandboxOn: true, wantMode: model.SandboxModeSandbox, wantLayout: "worktree"},
+		{name: "sandbox off leaves layout empty", sandboxOn: false, wantMode: "", wantLayout: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := newTestTaskStore(t)
+			rs := NewRequirementStore(ts.Backend())
+			rs.SetTaskStore(ts)
+			req, err := rs.Create(&model.Requirement{
+				Title: "pe", ProjectPath: gitProjectPath(t), SandboxEnabled: tc.sandboxOn,
+				Acceptance: []model.AcceptanceItem{{ID: "ac1", Text: "ok", Verifiable: true}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rs.SavePlanDraft(req.ID, &model.PlanDraft{
+				Stage: model.PlanStageEngineering,
+				Nodes: []model.NodeRevision{{NodeID: "impl", Title: "impl", Role: model.RoleBackend, CoversAC: []string{"ac1"}}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rs.PublishPlan(req.ID, "t"); err != nil {
+				t.Fatal(err)
+			}
+			out, err := rs.MaterializePinnedPlan(req.ID, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(out.Tasks) != 1 {
+				t.Fatalf("tasks=%d", len(out.Tasks))
+			}
+			got := out.Tasks[0]
+			if got.SandboxMode != tc.wantMode {
+				t.Fatalf("SandboxMode=%q want %q", got.SandboxMode, tc.wantMode)
+			}
+			if got.SandboxLayout != tc.wantLayout {
+				t.Fatalf("SandboxLayout=%q want %q", got.SandboxLayout, tc.wantLayout)
+			}
+		})
+	}
+}
+
 func TestMaterialize_RequiresPin(t *testing.T) {
 	ts := newTestTaskStore(t)
 	rs := NewRequirementStore(ts.Backend())

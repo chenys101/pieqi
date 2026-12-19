@@ -141,6 +141,11 @@ export const tasks = [
     project_id: 'pieqi',
     project_path: 'D:/code/go/pieqi',
     worktree_path: 'D:/code/go/pieqi',
+    // 沙箱 P0 夹具：沙箱任务 + worktree 布局 + Attempt 2，审批条需显示边界提示。
+    sandbox_mode_at_start: 'sandbox',
+    sandbox_layout: 'worktree',
+    attempt: 2,
+    logical_task_id: 'e2e-long-logical',
     claude_session_id: 'sess-e2e-1',
     status: 'waiting_input',
     prompt: '把时间线的 12 轮交互都补上',
@@ -224,7 +229,14 @@ export const tasks = [
     title:
       '修复在超长标题下侧栏任务行溢出并挤压时间戳、以及移动端底栏被遮挡导致主行动按钮不可见的问题（这是一条刻意超长的标题）',
     events: [{ seq: 1, type: 'user', text: '为超长标题做溢出验证', at: ago(90) }],
-    error: 'agent 进程退出码 1',
+    // 沙箱 P0 夹具：失败通知 + 审批条同屏，量二者与输入条的互不遮挡。
+    // 错误文本刻意带 holder task id 与 Windows 绝对路径，用来验脱敏与站内跳转。
+    sandbox_mode_at_start: 'sandbox',
+    sandbox_layout: 'project_root',
+    failure_class: 'sandbox_denied',
+    attempt: 2,
+    logical_task_id: 'e2e-long-title-logical',
+    error: 'sandbox wiring failed [sandbox_repo_session_busy]: cannot lock D:\\Users\\Alice\\workspace\\project\\.git\\index.lock (active task e2e-holder-1)',
     created_at: ago(90),
     updated_at: ago(88),
   },
@@ -481,7 +493,7 @@ function acItem(id, text, usecase = 'UC-1 交付') {
   return { id, text, usecase, verifiable: true, evidence_ref: `evidence/${id.toLowerCase()}` }
 }
 
-function reqTask(id, nodeId, title, coversAc, status = 'completed') {
+function reqTask(id, nodeId, title, coversAc, status = 'completed', opts = {}) {
   return {
     id,
     node_id: nodeId,
@@ -494,6 +506,10 @@ function reqTask(id, nodeId, title, coversAc, status = 'completed') {
     requirement_id: '', // 由路线注入当前需求 id
     covers_ac: coversAc,
     agent: 'claude',
+    // 沙箱快照：需求任务强制 worktree，预建阶段 worktree 路径可为空。
+    sandbox_mode_at_start: opts.sandboxMode,
+    sandbox_layout: opts.sandboxLayout,
+    failure_class: opts.failureClass,
     created_at: REQ_T0,
     updated_at: REQ_T0,
     started_at: REQ_T0,
@@ -687,6 +703,67 @@ const REQ_FIXTURES = {
       tasks: [reqTask('e2e-req-gitblocked-t1', 'n-git-1', '实现票：加载态', ['AC-4.1', 'AC-4.2'])],
       git: gitStatus(id, false, { dirty: true, dirty_files: 3, note: '工作区有 3 处未提交改动' }),
       metrics: reqMetrics(id, 2, 2),
+    }
+  },
+  // P1：需求级沙箱默认值 UI / 票卡提示。sandbox-on 只开需求默认、任务快照也沙箱；
+  // sandbox-off 两者皆关（旧数据缺省），用于验"非需求/非沙箱任务不受影响"。
+  'e2e-req-sandbox-on': () => {
+    const id = 'e2e-req-sandbox-on'
+    const list = [acItem('AC-5.1')]
+    return {
+      requirement: {
+        id,
+        title: 'E2E 沙箱需求：默认开启',
+        project_path: 'D:/code/go/pieqi-e2e',
+        integration_branch: `feature/20261207/${id}`,
+        status: 'active',
+        acceptance: list,
+        sandbox_enabled: true,
+        graph_version: 1,
+        created_at: REQ_T0,
+        updated_at: REQ_T0,
+      },
+      plan: { draft: { stage: 'split', nodes: [], assertions: [] }, publish_blocked: null },
+      outcome: {
+        requirement_id: id,
+        status: 'active',
+        acceptance: [{ id: 'AC-5.1', text: '沙箱票覆盖', state: 'pending' }],
+        missing_evidence: ['AC-5.1'],
+        can_mark_done: false,
+      },
+      suggest: undefined,
+      tasks: [reqTask('e2e-req-sb-t1', 'n-sb-1', '沙箱实现票', ['AC-5.1'], 'completed', { sandboxMode: 'sandbox', sandboxLayout: 'worktree' })],
+      git: gitStatus(id, false),
+      metrics: reqMetrics(id, 1, 0),
+    }
+  },
+  'e2e-req-sandbox-off': () => {
+    const id = 'e2e-req-sandbox-off'
+    const list = [acItem('AC-6.1')]
+    return {
+      requirement: {
+        id,
+        title: 'E2E 沙箱需求：默认关闭（旧数据）',
+        project_path: 'D:/code/go/pieqi-e2e',
+        integration_branch: `feature/20261207/${id}`,
+        status: 'active',
+        acceptance: list,
+        graph_version: 1,
+        created_at: REQ_T0,
+        updated_at: REQ_T0,
+      },
+      plan: { draft: { stage: 'split', nodes: [], assertions: [] }, publish_blocked: null },
+      outcome: {
+        requirement_id: id,
+        status: 'active',
+        acceptance: [{ id: 'AC-6.1', text: '普通票覆盖', state: 'pending' }],
+        missing_evidence: ['AC-6.1'],
+        can_mark_done: false,
+      },
+      suggest: undefined,
+      tasks: [reqTask('e2e-req-sb-off-t1', 'n-sbo-1', '普通实现票', ['AC-6.1'])],
+      git: gitStatus(id, false),
+      metrics: reqMetrics(id, 1, 0),
     }
   },
 }

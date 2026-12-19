@@ -330,3 +330,71 @@ describe('项目：与新建任务同口径的历史项目下拉', () => {
     boot.unmount()
   })
 })
+
+describe('P1：运行环境沙箱默认值开关（三态）', () => {
+  beforeEach(() => {
+    isMobile.value = false
+    document.body.innerHTML = ''
+  })
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  async function settle() {
+    for (let i = 0; i < 8; i++) await Promise.resolve()
+  }
+  function type(host: HTMLElement, testid: string, value: string) {
+    const el = host.querySelector(`[data-testid="${testid}"]`) as HTMLInputElement | HTMLTextAreaElement
+    el.value = value
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+  /**
+   * 在同一实例上完成「可选 toggles → 填表 → 提交」，读回 createRequirement 的 payload。
+   * toggles 次数：0=不触碰；1=显式开；2=开了又关。
+   */
+  async function submitWithToggles(toggles: number) {
+    const { createRequirement } = await import('@/services/api/requirements')
+    vi.mocked(createRequirement).mockClear()
+    const { host, app } = mount(NewRequirementPage)
+    await settle()
+    const sw = host.querySelector('[data-testid="new-requirement-sandbox-switch"]') as HTMLButtonElement
+    expect(sw, '缺少运行环境沙箱开关').not.toBeNull()
+    expect(sw.getAttribute('aria-checked')).toBe('false')
+    expect(host.textContent).toContain('只影响之后启动的任务')
+    expect(host.textContent).toContain('强制使用独立 worktree')
+    for (let i = 0; i < toggles; i++) {
+      sw.click()
+      await settle()
+    }
+    type(host, 'new-requirement-title', '带沙箱的需求')
+    type(host, 'new-requirement-project', 'D://repo')
+    type(host, 'new-requirement-ac', 'a\nb')
+    await settle()
+    const btn = host.querySelector('[data-testid="new-requirement-submit"]') as HTMLButtonElement
+    expect(btn.disabled).toBe(false)
+    btn.click()
+    await settle()
+    const arg = (createRequirement as unknown as { mock: { calls: unknown[][] } }).mock.calls[0][0] as {
+      sandbox_enabled?: boolean
+    }
+    app.unmount()
+    return { arg, swChecked: sw.getAttribute('aria-checked') }
+  }
+
+  it('不触碰时不发 sandbox_enabled（默认关）', async () => {
+    const { arg } = await submitWithToggles(0)
+    expect(arg).not.toHaveProperty('sandbox_enabled')
+  })
+
+  it('显式开启 → sandbox_enabled=true', async () => {
+    const { arg, swChecked } = await submitWithToggles(1)
+    expect(swChecked).toBe('true')
+    expect(arg.sandbox_enabled).toBe(true)
+  })
+
+  it('显式开启后再关闭 → sandbox_enabled=false（仍是显式值）', async () => {
+    const { arg, swChecked } = await submitWithToggles(2)
+    expect(swChecked).toBe('false')
+    expect(arg.sandbox_enabled).toBe(false)
+  })
+})

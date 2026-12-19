@@ -2,8 +2,11 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -54,6 +57,7 @@ type Config struct {
 	Auth      AuthConfig      `mapstructure:"auth"`
 	Agents    AgentsConfig    `mapstructure:"agents"`
 	Reconcile ReconcileConfig `mapstructure:"reconcile"`
+	Sandbox   SandboxConfig   `mapstructure:"sandbox"`
 
 	// Deprecations Load 时检测到的旧字段迁移提示（pieqi.acp.* → agents.*）。
 	// 仅由 Load 填充，无 YAML 反序列化来源；main.go 据此逐条打告警日志。
@@ -62,8 +66,53 @@ type Config struct {
 
 // ServerConfig HTTP 服务配置
 type ServerConfig struct {
-	Port int    `mapstructure:"port"`
-	Mode string `mapstructure:"mode"`
+	Port int `mapstructure:"port"`
+	// ListenAddr 监听地址（M0-8）：空 = 全接口（等价 :port，平台通配）；
+	// "0.0.0.0" = 仅 IPv4 全接口；"127.0.0.1" = 只绑回环；"::1" = 仅 IPv6 回环。
+	// LAN 直连保持可用，必须携带外链 token / CF Access，不恢复任何匿名放行。
+	ListenAddr string `mapstructure:"listen_addr"`
+	Mode       string `mapstructure:"mode"`
+}
+
+// ServerListenAddr 把 listen_addr 与 port 合成为 net.Listen 地址。
+//
+// 语义（M0-8）：
+//   - listen_addr 空：":<port>"（系统通配，Windows/Linux 上通常同时覆盖 IPv4/IPv6）；
+//   - listen_addr "0.0.0.0"："0.0.0.0:<port>"（仅 IPv4 全接口）；
+//   - listen_addr "127.0.0.1" / "::1"：回环地址（IPv6 用 net.JoinHostPort 加方括号）。
+func ServerListenAddr(listenAddr string, port int) string {
+	host := strings.TrimSpace(listenAddr)
+	if host == "" {
+		return fmt.Sprintf(":%d", port)
+	}
+	if _, _, err := net.SplitHostPort(host); err == nil {
+		return host // 允许显式 host:port 形态，原样使用
+	}
+	host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
+	return net.JoinHostPort(host, strconv.Itoa(port))
+}
+
+// ListenAddress 返回当前配置对应的监听地址。
+func (c ServerConfig) ListenAddress() string {
+	return ServerListenAddr(c.ListenAddr, c.Port)
+}
+
+// IsLoopbackListenAddr 报告 listen_addr 是否仅绑定回环。
+// 空 / 0.0.0.0 / :: 等通配都是非回环（LAN 可直连），用于启动告警判断。
+func IsLoopbackListenAddr(listenAddr string) bool {
+	host := strings.TrimSpace(listenAddr)
+	if host == "" {
+		return false
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // ReconcileConfig 周期补拉（R3 调度自愈）参数。
@@ -74,6 +123,109 @@ type ReconcileConfig struct {
 	Enabled  bool          `mapstructure:"enabled"`  // 默认 true
 	Interval time.Duration `mapstructure:"interval"` // 扫描周期，默认 30s
 	MinWait  time.Duration `mapstructure:"min_wait"` // 就绪阈值，默认 30s
+}
+
+// SandboxConfig 沙箱 v5 配置骨架（M1-6）。
+//
+// 默认关闭（Enabled=false）；M5-6 起 enabled=true 由启动装配做 fail-closed 初始化
+// （doctor 活探 / AuditStore / sandbox_leases 对账），初始化失败拒绝启动，不静默降级。
+// 新配置不提供 on_failure/fallback 语义：显式写 sandbox.on_failure（含 fallback）
+// 只产生 Deprecation 告警并被忽略，失败一律 fail-closed。
+// g3c_audit 是 G3-C（Advanced Audit + SACL + 4656 Failure）opt-in 诊断开关，默认关闭。
+// 注：listen_addr 属 server 段，不在此重复定义。
+type SandboxConfig struct {
+	Enabled   bool                  `mapstructure:"enabled"`
+	OnFailure string                `mapstructure:"on_failure"` // 已移除/忽略（仅用于加载期告警）
+	G3CAudit  SandboxG3CAuditConfig `mapstructure:"g3c_audit"`
+	// Paths / Overrides 路径发现规格（M2-1）；为空时使用 internal/sandbox 默认探测清单。
+	Paths     map[string]SandboxPathSpec `mapstructure:"paths"`
+	Overrides map[string]string          `mapstructure:"overrides"`
+	// MCPReadonlyTools 显式只读 MCP 工具白名单（M2-10；默认空 = 无只读 MCP 工具，
+	// 未知 MCP 工具一律 L2 人工）。条目必须显式含 server+tool（如 mcp__server__tool）。
+	MCPReadonlyTools []string `mapstructure:"mcp_readonly_tools"`
+	// SecretDeny 显式秘密 deny-read/deny-write 路径规格（M5-6 secret-policy 接线）。
+	// 默认空 = 生产装配 fail-closed（sandbox_secret_policy_unconfigured）；不静默使用空策略。
+	// 每条必须给出绝对路径；deny_read/deny_write 省略时默认均为 true。
+	SecretDeny []SandboxSecretDenySpec `mapstructure:"secret_deny"`
+	// ControlPlanePipeName 真实 doctor 探针 controlplane.reachable 要 dial 的本地
+	// 控制面命名管道名（\\.\pipe\...）。默认空 = enabled=true 启动装配 fail-closed
+	// （sandbox_doctor_config_invalid）；环境变量 PIEQI_SANDBOX_CONTROL_PIPE_NAME
+	// 可覆盖本项。sandboxd daemon 未安装前不伪造管道/服务。
+	ControlPlanePipeName string `mapstructure:"control_plane_pipe"`
+}
+
+// SandboxSecretDenySpec 一条显式秘密拒绝路径（与 internal/sandbox.DenySpec 对齐）。
+// 路径只表达"宿主私有位置"，禁止写入凭据明文；解析/规范化/双路径/硬链接由
+// sandbox.SecretPolicy.ResolveTargets 在任务 LeasePlan 规划阶段执行。
+type SandboxSecretDenySpec struct {
+	Path      string `mapstructure:"path"`
+	DenyRead  bool   `mapstructure:"deny_read"`
+	DenyWrite bool   `mapstructure:"deny_write"`
+	Reason    string `mapstructure:"reason"`
+}
+
+// DefaultSandboxSecretDenySpecs 返回默认的宿主私有秘密路径基线（绑定 dataRoot）。
+// 该基线始终与显式 sandbox.secret_deny 合并（显式只可追加，不能去掉基线保护），
+// 覆盖宿主主凭据/IM 凭据/隧道 token 等宿主私有文件；只产出路径规格，不读取文件内容。
+func DefaultSandboxSecretDenySpecs(dataRoot string, extraPaths ...string) []SandboxSecretDenySpec {
+	root := strings.TrimSpace(dataRoot)
+	if root == "" {
+		return nil
+	}
+	if abs, err := filepath.Abs(root); err == nil {
+		root = abs
+	}
+	root = filepath.Clean(root)
+	paths := []string{
+		filepath.Join(root, "secrets"),
+		filepath.Join(root, "feishu_binding.json"),
+		filepath.Join(root, "lark_credentials.json"),
+		filepath.Join(root, "cloudflared_token"),
+		filepath.Join(root, "config.yaml"),
+	}
+	for _, p := range extraPaths {
+		if strings.TrimSpace(p) != "" {
+			paths = append(paths, p)
+		}
+	}
+	seen := make(map[string]struct{}, len(paths))
+	out := make([]SandboxSecretDenySpec, 0, len(paths))
+	for _, raw := range paths {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		p = filepath.Clean(p)
+		key := p
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(p)
+		}
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, SandboxSecretDenySpec{
+			Path: p, DenyRead: true, DenyWrite: true, Reason: "host_private",
+		})
+	}
+	return out
+}
+
+// SandboxPathSpec 单条路径发现规格（M2-1）。
+// from: go_env | npm_config | which | override；key 用于 go_env/npm_config，name 用于 which。
+type SandboxPathSpec struct {
+	From string `mapstructure:"from"`
+	Key  string `mapstructure:"key"`
+	Name string `mapstructure:"name"`
+	Mode string `mapstructure:"mode"`
+}
+
+// SandboxG3CAuditConfig G3-C 诊断审计开关（默认关闭，不阻断、不保证覆盖率）。
+type SandboxG3CAuditConfig struct {
+	Enabled bool `mapstructure:"enabled"`
 }
 
 // ChannelsConfig 渠道开关
@@ -121,7 +273,7 @@ type PieqiConfig struct {
 	PermissionMode          string        `mapstructure:"permission_mode"` // 默认 "bypassPermissions"，hook 真正拦截
 	CleanupWorktrees        bool          `mapstructure:"cleanup_worktrees"`
 	HookTimeout             time.Duration `mapstructure:"hook_timeout"`               // hook 等决策上限，Phase 0 验证后定
-	HookTools               []string      `mapstructure:"hook_tools"`                 // PreToolUse 拦截的工具名，默认 Bash/Write/Edit/NotebookEdit
+	HookTools               []string      `mapstructure:"hook_tools"`                 // PreToolUse 拦截的工具名，默认 Bash/Write/Edit/NotebookEdit/PowerShell
 	MaxConcurrentPerProject int           `mapstructure:"max_concurrent_per_project"` // 每项目并发上限，默认 4
 	BotsDir                 string        `mapstructure:"bots_dir"`                   // IM 机器人绑定记录目录；空 = ~/.pieqi/bots
 	// TraceGate 结论闸门档位：off（默认，不校验）/ mark（标注不拦）/ require（非 0 重试一次后阻断）。
@@ -311,6 +463,165 @@ type RateLimitConfig struct {
 	BlacklistDuration time.Duration `mapstructure:"blacklist_duration"`   // 默认 10m
 }
 
+// normalizeSandboxSecretDenyConfig 规范化 sandbox.secret_deny 列表（M5-6 secret-policy 接线）：
+//   - 必须是映射列表；类型错误告警并忽略（空列表 => 装配期 unconfigured fail-closed）；
+//   - 未知字段告警忽略；path 必须是非空字符串（相对路径/盘符相对形式保留到装配期校验拒绝）；
+//   - deny_read / deny_write 省略时默认 true（安全口径），显式布尔字符串按 ParseBool 解析；
+//   - 非法类型告警并按安全默认 true 保留（至少不会静默把拒绝降为 false）；两者都显式为 false 时告警跳过该条目；
+//   - reason 非字符串告警忽略（不阻断安全语义）。
+func normalizeSandboxSecretDenyConfig(v *viper.Viper) []string {
+	var warnings []string
+	if v == nil || !v.InConfig("sandbox.secret_deny") {
+		return warnings
+	}
+	raw := v.Get("sandbox.secret_deny")
+	list, ok := raw.([]any)
+	if !ok {
+		if raw == nil {
+			list = nil
+		} else {
+			warnings = append(warnings, fmt.Sprintf(
+				"sandbox.secret_deny 配置类型无效（需要列表，实际 %T），已忽略", raw))
+			v.Set("sandbox.secret_deny", []any{})
+			return warnings
+		}
+	}
+	normalized := make([]any, 0, len(list))
+	for i, item := range list {
+		m, ok := item.(map[string]any)
+		if !ok {
+			warnings = append(warnings, fmt.Sprintf(
+				"sandbox.secret_deny[%d] 类型无效（需要映射，实际 %T），已忽略", i, item))
+			continue
+		}
+		entry := map[string]any{
+			"path":       "",
+			"deny_read":  true,
+			"deny_write": true,
+			"reason":     "",
+		}
+		pathVal := ""
+		readSet, writeSet := false, false
+		readVal, writeVal := true, true
+		reasonVal := ""
+		for k, val := range m {
+			lk := strings.ToLower(strings.TrimSpace(k))
+			switch lk {
+			case "path":
+				ps, ok := val.(string)
+				if !ok {
+					warnings = append(warnings, fmt.Sprintf(
+						"sandbox.secret_deny[%d].path 类型无效（需要字符串，实际 %T），已忽略该条目", i, val))
+					continue
+				}
+				pathVal = strings.TrimSpace(ps)
+			case "deny_read", "deny_write":
+				b, ok := parseSandboxBool(val)
+				if !ok {
+					warnings = append(warnings, fmt.Sprintf(
+						"sandbox.secret_deny[%d].%s 类型无效（需要 bool，实际 %T），已按 true（安全默认）处理", i, lk, val))
+					b = true
+				}
+				if lk == "deny_read" {
+					readSet, readVal = true, b
+				} else {
+					writeSet, writeVal = true, b
+				}
+			case "reason":
+				rs, ok := val.(string)
+				if !ok {
+					warnings = append(warnings, fmt.Sprintf(
+						"sandbox.secret_deny[%d].reason 类型无效（需要字符串，实际 %T），已忽略", i, val))
+					continue
+				}
+				reasonVal = strings.TrimSpace(rs)
+			default:
+				warnings = append(warnings, fmt.Sprintf(
+					"sandbox.secret_deny[%d].%s 是未知字段，已忽略", i, k))
+			}
+		}
+		if pathVal == "" {
+			warnings = append(warnings, fmt.Sprintf(
+				"sandbox.secret_deny[%d].path 为空，已忽略该条目", i))
+			continue
+		}
+		if readSet && writeSet && !readVal && !writeVal {
+			warnings = append(warnings, fmt.Sprintf(
+				"sandbox.secret_deny[%d] deny_read/deny_write 均为 false（必须至少拒绝一种操作），已忽略该条目", i))
+			continue
+		}
+		entry["path"] = filepath.Clean(pathVal)
+		entry["deny_read"] = readVal
+		entry["deny_write"] = writeVal
+		entry["reason"] = reasonVal
+		normalized = append(normalized, entry)
+	}
+	v.Set("sandbox.secret_deny", normalized)
+	return warnings
+}
+
+func parseSandboxBool(val any) (bool, bool) {
+	switch x := val.(type) {
+	case bool:
+		return x, true
+	case string:
+		b, err := strconv.ParseBool(strings.TrimSpace(x))
+		if err != nil {
+			return false, false
+		}
+		return b, true
+	default:
+		return false, false
+	}
+}
+
+// normalizeG3CAuditConfig 校验 sandbox.g3c_audit 配置骨架（M1-6）：
+//   - 只允许 enabled 字段；未知字段告警并忽略；
+//   - enabled 类型错误（非 bool、不可解析为 bool 的字符串/列表/映射）告警并强制 false；
+//   - 整个 g3c_audit 节类型错误（标量/列表）告警并强制 enabled=false；
+//   - 默认 false 不产生告警，不改变生产默认行为。
+func normalizeG3CAuditConfig(v *viper.Viper) []string {
+	var warnings []string
+	if v == nil || !v.InConfig("sandbox.g3c_audit") {
+		return warnings
+	}
+	raw := v.Get("sandbox.g3c_audit")
+	m, ok := raw.(map[string]any)
+	if !ok {
+		warnings = append(warnings, fmt.Sprintf(
+			"sandbox.g3c_audit 配置类型无效（需要映射，实际 %T），已忽略并按 enabled=false 处理", raw))
+		v.Set("sandbox.g3c_audit", map[string]any{"enabled": false})
+		return warnings
+	}
+	enabled := false
+	for k, val := range m {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk != "enabled" {
+			warnings = append(warnings, fmt.Sprintf("sandbox.g3c_audit.%s 是未知字段，已忽略", k))
+			continue
+		}
+		switch x := val.(type) {
+		case bool:
+			enabled = x
+		case string:
+			b, err := strconv.ParseBool(strings.TrimSpace(x))
+			if err != nil {
+				warnings = append(warnings, fmt.Sprintf(
+					"sandbox.g3c_audit.enabled 类型无效（需要 bool，实际 %q），已按 false 处理", x))
+				enabled = false
+			} else {
+				enabled = b
+			}
+		default:
+			warnings = append(warnings, fmt.Sprintf(
+				"sandbox.g3c_audit.enabled 类型无效（需要 bool，实际 %T），已按 false 处理", val))
+			enabled = false
+		}
+	}
+	v.Set("sandbox.g3c_audit", map[string]any{"enabled": enabled})
+	return warnings
+}
+
 // Load 从文件和环境变量加载配置
 func Load(configPath string) (*Config, error) {
 	v := viper.New()
@@ -327,6 +638,7 @@ func Load(configPath string) (*Config, error) {
 
 	// 默认值
 	v.SetDefault("server.port", 3000)
+	v.SetDefault("server.listen_addr", "")
 	v.SetDefault("server.mode", "debug")
 	v.SetDefault("api.enabled", true)
 	v.SetDefault("pieqi.enabled", false)
@@ -341,7 +653,7 @@ func Load(configPath string) (*Config, error) {
 	// 而非"卡住"，30 分钟太容易误伤；超时后 agent 收 Deny、任务继续跑，代价却已经付出。
 	// 2h 覆盖一个午休/一段会议，超时前 5 分钟会经 IM 提醒一次（core.PermissionWire）。
 	v.SetDefault("pieqi.hook_timeout", "2h")
-	v.SetDefault("pieqi.hook_tools", []string{"Bash", "Write", "Edit", "NotebookEdit"})
+	v.SetDefault("pieqi.hook_tools", []string{"Bash", "Write", "Edit", "NotebookEdit", "PowerShell"})
 	v.SetDefault("pieqi.max_concurrent_per_project", 4)
 	v.SetDefault("pieqi.worktree_base", "") // 空 = 建议 <RepoPath>/.worktrees（WorktreeManager）
 	v.SetDefault("pieqi.bots_dir", filepath.Join(DefaultDataRoot(), "bots"))
@@ -382,15 +694,25 @@ func Load(configPath string) (*Config, error) {
 	v.SetDefault("reconcile.enabled", true)
 	v.SetDefault("reconcile.interval", "30s")
 	v.SetDefault("reconcile.min_wait", "30s")
+	// M1-6 沙箱配置骨架：默认关闭；on_failure 不提供（加载期告警忽略）。
+	v.SetDefault("sandbox.enabled", false)
+	v.SetDefault("sandbox.on_failure", "")
+	v.SetDefault("sandbox.g3c_audit.enabled", false)
+	v.SetDefault("sandbox.control_plane_pipe", "")
 
 	if err := v.ReadInConfig(); err != nil {
 		return nil, fmt.Errorf("read config: %w", err)
 	}
 
+	g3cWarnings := normalizeG3CAuditConfig(v)
+	secretDenyWarnings := normalizeSandboxSecretDenyConfig(v)
+
 	var cfg Config
 	if err := v.Unmarshal(&cfg); err != nil {
 		return nil, fmt.Errorf("unmarshal config: %w", err)
 	}
+	cfg.Deprecations = append(cfg.Deprecations, g3cWarnings...)
+	cfg.Deprecations = append(cfg.Deprecations, secretDenyWarnings...)
 
 	// Normalize: an explicitly-empty feishu_binding_file (e.g. the
 	// production-default config.yaml sets `feishu_binding_file: ""`) must
@@ -485,8 +807,38 @@ func Load(configPath string) (*Config, error) {
 	if legacy := cfg.Pieqi.ACP; legacy.AgentType == "qodercli" || len(legacy.SpawnCommand) > 0 {
 		cfg.Deprecations = append(cfg.Deprecations,
 			"pieqi.acp.* 的 qoder 配置已不再生效（agents.qoder 节已移除）；"+
-				"如需保留自定义启动参数，请写到运行期设置 ~/.pieqi/settings.json 的 "+
-				"agents.spawn_overrides.qoder")
+				"如需保留自定义启动参数，请走宿主本机配置（agents.spawn_overrides；"+
+				"不接受 API/运行期设置热改）")
+	}
+
+	// 4) M0-6（P5）：hook_tools 旧默认四项不含 PowerShell。Windows 上 agent 走
+	//    PowerShell 工具时 PreToolUse hook 不会触发，bypassPermissions 下会直接放行。
+	//    按**最终生效值**检查（配置文件与环境变量覆盖都覆盖）；显式配置仍按用户
+	//    所写生效（不静默覆盖），但必须告警提示补上该工具。默认值已含该工具，
+	//    不会误报。
+	hasPS := false
+	for _, t := range cfg.Pieqi.HookTools {
+		if t == "PowerShell" {
+			hasPS = true
+			break
+		}
+	}
+	if !hasPS {
+		cfg.Deprecations = append(cfg.Deprecations,
+			"pieqi.hook_tools 未包含 PowerShell（旧默认四项在 Windows 上会让 PowerShell 工具调用绕过 PreToolUse hook）；"+
+				"当前配置保持不变，请自行加入 PowerShell")
+	}
+
+	// 5) M1-6 沙箱配置门：
+	//    - on_failure 新配置不提供（禁止 fallback/静默降级）；未知值/fallback 加载期告警并忽略；
+	//    - M5-6：sandbox.enabled=true 不再在加载期强制关闭；生产装配在启动前用 doctor 活探
+	//      与 AuditStore/租约对账做 fail-closed 初始化（缺 provider/srt-win/探针失败即拒绝启动），
+	//      绝不静默降级到非沙箱。默认仍为 false，非沙箱行为不变。
+	if v.InConfig("sandbox.on_failure") || strings.TrimSpace(cfg.Sandbox.OnFailure) != "" {
+		val := strings.TrimSpace(cfg.Sandbox.OnFailure)
+		cfg.Deprecations = append(cfg.Deprecations,
+			fmt.Sprintf("sandbox.on_failure=%q 已移除且不生效（新配置不提供 fallback 语义；失败 fail-closed，降级只能用户显式确认后走 Attempt+1），已忽略", val))
+		cfg.Sandbox.OnFailure = ""
 	}
 
 	return &cfg, nil

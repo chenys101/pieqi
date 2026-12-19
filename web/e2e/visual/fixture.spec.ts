@@ -50,6 +50,17 @@ const SCENES = [
     url: '/__e2e/detail?mode=newtask',
     ready: '[data-e2e="newtask"] [data-testid="composer-submit"]',
   },
+  // 沙箱 P0：生产 TaskCard 本体（长标题 + 沙箱徽标）与失败通知/审批条同屏形态。
+  {
+    name: 'taskcards',
+    url: '/__e2e/detail?mode=taskcards',
+    ready: '[data-e2e="taskcards"] [data-testid="sandbox-badge"]',
+  },
+  {
+    name: 'sandbox-failure',
+    url: '/__e2e/detail/e2e-long-title/sessionpage',
+    ready: '[data-testid="sandbox-failure-notice"]',
+  },
 ] as const
 
 /** 主题：双主题对等（SPEC §5.5），两种都要有基线 */
