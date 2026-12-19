@@ -11,8 +11,10 @@ import (
 	"sync"
 	"time"
 
+	"pieqi/internal/agent/transport"
 	"pieqi/internal/model"
 	"pieqi/internal/sandbox"
+	"pieqi/internal/sandbox/pipe"
 	"pieqi/internal/store"
 
 	"github.com/chenys101/pieqi/sandboxd/controlpipe"
@@ -30,6 +32,7 @@ const (
 	SandboxWiringCodeDoctorFailed          = "sandbox_doctor_failed"
 	SandboxWiringCodeDoctorUnhealthy       = "sandbox_doctor_unhealthy"
 	SandboxWiringCodeProviderUnavailable   = "sandbox_provider_unavailable"
+	SandboxWiringCodeTransportUnavailable  = "sandbox_transport_unavailable"
 	SandboxWiringCodeAuditPathInvalid      = "sandbox_audit_path_invalid"
 	SandboxWiringCodeAuditOpenFailed       = "sandbox_audit_open_failed"
 	SandboxWiringCodeLeaseStoreFailed      = "sandbox_lease_store_failed"
@@ -141,6 +144,14 @@ type SandboxWiringOptions struct {
 	SecretDenyPolicy func(task *model.Task) ([]sandbox.DenySpec, error)
 	// LeaseWriteRoots 可选：自定义任务写入根；nil 默认 task.WorktreePath。
 	LeaseWriteRoots func(task *model.Task) ([]string, error)
+	// 沙箱 ACP Named Pipe 传输配置（3.2 前置：生产由 cmd/pieqi 从同一 env/当前令牌解析）。
+	// 沙箱任务实际打开 ACP 传输时缺任一项或不合法即 fail-closed（绝不回退 LocalTransport）。
+	TransportSrtWinPath string
+	TransportUserSID    string
+	TransportSandboxSID string
+	TransportHolderPID  uint32
+	// NewSandboxTransportFactory 测试接缝；nil 使用 pipe.NewSandboxFactory。
+	NewSandboxTransportFactory func(pipe.SandboxConfig) transport.Factory
 	// LeaseTTL / LeaseMaxUses 可选：自动生成租约的 TTL（整秒）/次数上限；默认 0。
 	LeaseTTL     time.Duration
 	LeaseMaxUses int
@@ -155,36 +166,41 @@ type SandboxWiringOptions struct {
 
 // SandboxRuntime 已装配的沙箱运行时（持有 AuditStore/租约/Reaper/provider/doctor）。
 type SandboxRuntime struct {
-	logger           *zap.Logger
-	dataRoot         string
-	doctor           *doctor.Doctor
-	lastReport       doctor.Report
-	audit            *sandbox.AuditStore
-	auditSink        sandbox.AuditSink
-	leases           *sandbox.PersistentLeaseManager
-	attempts         *sandbox.AttemptRegistry
-	secrets          *sandbox.SecretDenyManager
-	apply            *sandbox.LeaseApplyService
-	reaper           *sandbox.Reaper
-	provider         *SandboxFSProvider
-	helperExe        string
-	helperArgs       []string
-	hostEnv          []string
-	secretDenyPolicy func(task *model.Task) ([]sandbox.DenySpec, error)
-	leaseWriteRoots  func(task *model.Task) ([]string, error)
-	leaseTTL         time.Duration
-	leaseMaxUses     int
-	repoSessionLocks *sandbox.RepoSessionLockSet
-	repoSessionMu    sync.Mutex
-	repoSessionHeld  map[string]*repoSessionHold
-	repoSessionTO    time.Duration
-	idleTTL          time.Duration
-	cancelSettleTO   time.Duration
-	idleReaperMu     sync.Mutex
-	idleReaperStop   chan struct{}
-	idleReaperWG     sync.WaitGroup
-	mu               sync.Mutex
-	closed           bool
+	logger                     *zap.Logger
+	dataRoot                   string
+	doctor                     *doctor.Doctor
+	lastReport                 doctor.Report
+	audit                      *sandbox.AuditStore
+	auditSink                  sandbox.AuditSink
+	leases                     *sandbox.PersistentLeaseManager
+	attempts                   *sandbox.AttemptRegistry
+	secrets                    *sandbox.SecretDenyManager
+	apply                      *sandbox.LeaseApplyService
+	reaper                     *sandbox.Reaper
+	provider                   *SandboxFSProvider
+	helperExe                  string
+	helperArgs                 []string
+	hostEnv                    []string
+	secretDenyPolicy           func(task *model.Task) ([]sandbox.DenySpec, error)
+	leaseWriteRoots            func(task *model.Task) ([]string, error)
+	transportSrtWinPath        string
+	transportUserSID           string
+	transportSandboxSID        string
+	transportHolderPID         uint32
+	newSandboxTransportFactory func(pipe.SandboxConfig) transport.Factory
+	leaseTTL                   time.Duration
+	leaseMaxUses               int
+	repoSessionLocks           *sandbox.RepoSessionLockSet
+	repoSessionMu              sync.Mutex
+	repoSessionHeld            map[string]*repoSessionHold
+	repoSessionTO              time.Duration
+	idleTTL                    time.Duration
+	cancelSettleTO             time.Duration
+	idleReaperMu               sync.Mutex
+	idleReaperStop             chan struct{}
+	idleReaperWG               sync.WaitGroup
+	mu                         sync.Mutex
+	closed                     bool
 }
 
 type repoSessionHold struct {
@@ -520,29 +536,34 @@ func AssembleSandboxRuntime(ctx context.Context, opts SandboxWiringOptions) (*Sa
 		settleTO = DefaultSandboxCancelSettleTimeout
 	}
 	rt := &SandboxRuntime{
-		logger:           logger,
-		dataRoot:         dataRoot,
-		doctor:           doc,
-		lastReport:       rep,
-		audit:            audit,
-		auditSink:        audit,
-		leases:           leases,
-		attempts:         attempts,
-		secrets:          secrets,
-		apply:            apply,
-		reaper:           reaper,
-		helperExe:        opts.HelperExe,
-		helperArgs:       append([]string(nil), opts.HelperArgs...),
-		hostEnv:          append([]string(nil), opts.HostEnv...),
-		secretDenyPolicy: opts.SecretDenyPolicy,
-		leaseWriteRoots:  opts.LeaseWriteRoots,
-		leaseTTL:         opts.LeaseTTL,
-		leaseMaxUses:     opts.LeaseMaxUses,
-		repoSessionLocks: sandbox.NewRepoSessionLockSet(dataRoot),
-		repoSessionHeld:  make(map[string]*repoSessionHold),
-		repoSessionTO:    opts.RepoSessionLockTimeout,
-		idleTTL:          idleTTL,
-		cancelSettleTO:   settleTO,
+		logger:                     logger,
+		dataRoot:                   dataRoot,
+		doctor:                     doc,
+		lastReport:                 rep,
+		audit:                      audit,
+		auditSink:                  audit,
+		leases:                     leases,
+		attempts:                   attempts,
+		secrets:                    secrets,
+		apply:                      apply,
+		reaper:                     reaper,
+		helperExe:                  opts.HelperExe,
+		helperArgs:                 append([]string(nil), opts.HelperArgs...),
+		hostEnv:                    append([]string(nil), opts.HostEnv...),
+		secretDenyPolicy:           opts.SecretDenyPolicy,
+		leaseWriteRoots:            opts.LeaseWriteRoots,
+		transportSrtWinPath:        opts.TransportSrtWinPath,
+		transportUserSID:           opts.TransportUserSID,
+		transportSandboxSID:        opts.TransportSandboxSID,
+		transportHolderPID:         opts.TransportHolderPID,
+		newSandboxTransportFactory: opts.NewSandboxTransportFactory,
+		leaseTTL:                   opts.LeaseTTL,
+		leaseMaxUses:               opts.LeaseMaxUses,
+		repoSessionLocks:           sandbox.NewRepoSessionLockSet(dataRoot),
+		repoSessionHeld:            make(map[string]*repoSessionHold),
+		repoSessionTO:              opts.RepoSessionLockTimeout,
+		idleTTL:                    idleTTL,
+		cancelSettleTO:             settleTO,
 	}
 	if opts.Provider != nil {
 		rt.provider = opts.Provider
@@ -977,6 +998,47 @@ func (rt *SandboxRuntime) releaseAllRepoSessionLocks() {
 	}
 }
 
+// resolveTaskDenySpecs 组合显式 secret deny 策略与布局 deny overlay（确保占位存在），
+// 供 LeasePlan 物化与沙箱 ACP 传输的 --deny-write/--deny-read 参数共用同一份规格。
+func resolveTaskDenySpecs(task *model.Task, policy func(*model.Task) ([]sandbox.DenySpec, error)) ([]sandbox.DenySpec, error) {
+	if policy == nil {
+		return nil, &SandboxWiringError{Code: SandboxWiringCodeSecretPolicyMissing, Detail: "sandbox explicit secret deny policy is not configured"}
+	}
+	specs, err := policy(task)
+	if err != nil {
+		return nil, &SandboxWiringError{Code: SandboxWiringCodeSecretPolicyFailed, Detail: "resolve sandbox secret deny policy failed", Err: redactSandboxPolicyError(err)}
+	}
+	layout, err := sandboxTaskLayout(task, false)
+	if err != nil {
+		code := sandbox.LayoutCodeWorktreeRequired
+		if le, ok := err.(*sandbox.LayoutError); ok && le.Code != "" {
+			code = le.Code
+		}
+		return nil, &SandboxWiringError{Code: code, Detail: "sandbox task layout invalid", Err: err}
+	}
+	overlay, err := sandbox.OverlayForTask(task, layout)
+	if err != nil {
+		return nil, &SandboxWiringError{Code: sandbox.LayoutCodeWorktreeRequired, Detail: "resolve sandbox write overlay failed", Err: err}
+	}
+	applyOverlay := layout == sandbox.LayoutWorktree
+	if !applyOverlay {
+		root := task.ProjectPath
+		if strings.TrimSpace(root) == "" {
+			root = task.WorktreePath
+		}
+		if st, serr := os.Stat(filepath.Join(root, ".git")); serr == nil && st.IsDir() {
+			applyOverlay = true
+		}
+	}
+	if applyOverlay {
+		if err := overlay.EnsurePlaceholders(); err != nil {
+			return nil, &SandboxWiringError{Code: SandboxWiringCodeLeasePlanFailed, Detail: "ensure sandbox deny overlay placeholders failed", Err: err}
+		}
+		specs = append(specs, overlay.DenySpecs()...)
+	}
+	return append([]sandbox.DenySpec(nil), specs...), nil
+}
+
 // MaterializeTaskLease 在沙箱任务/新 Attempt 启动时自动生成并物化 LeasePlan（M5-6 auto-lease）：
 //   - 已有该 (TaskID, Attempt) 活跃租约：不重新生成，仅幂等重放 secret deny + allow ACL 并校验 revision；
 //   - 尚无租约：按 task/Attempt/worktree/写入范围/显式 secret deny 策略生成 LeasePlan，
@@ -1030,37 +1092,9 @@ func (rt *SandboxRuntime) MaterializeTaskLease(ctx context.Context, task *model.
 			}
 		}()
 	}
-	specs, err := policy(task)
+	specs, err := resolveTaskDenySpecs(task, policy)
 	if err != nil {
-		return &SandboxWiringError{Code: SandboxWiringCodeSecretPolicyFailed, Detail: "resolve sandbox secret deny policy failed", Err: redactSandboxPolicyError(err)}
-	}
-	layout, err := sandboxTaskLayout(task, false)
-	if err != nil {
-		code := sandbox.LayoutCodeWorktreeRequired
-		if le, ok := err.(*sandbox.LayoutError); ok && le.Code != "" {
-			code = le.Code
-		}
-		return &SandboxWiringError{Code: code, Detail: "sandbox task layout invalid", Err: err}
-	}
-	overlay, err := sandbox.OverlayForTask(task, layout)
-	if err != nil {
-		return &SandboxWiringError{Code: sandbox.LayoutCodeWorktreeRequired, Detail: "resolve sandbox write overlay failed", Err: err}
-	}
-	applyOverlay := layout == sandbox.LayoutWorktree
-	if !applyOverlay {
-		root := task.ProjectPath
-		if strings.TrimSpace(root) == "" {
-			root = task.WorktreePath
-		}
-		if st, serr := os.Stat(filepath.Join(root, ".git")); serr == nil && st.IsDir() {
-			applyOverlay = true
-		}
-	}
-	if applyOverlay {
-		if err := overlay.EnsurePlaceholders(); err != nil {
-			return &SandboxWiringError{Code: SandboxWiringCodeLeasePlanFailed, Detail: "ensure sandbox deny overlay placeholders failed", Err: err}
-		}
-		specs = append(specs, overlay.DenySpecs()...)
+		return err
 	}
 	attempt := task.EffectiveAttempt()
 	holder := sandbox.SecretHolder(task.ID, attempt)

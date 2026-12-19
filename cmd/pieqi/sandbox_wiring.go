@@ -67,6 +67,7 @@ func sandboxDoctorPortConfig(cfg *config.Config) *doctor.PortConfig {
 //     不执行真实 srt-win、不修改系统、不启动机器级服务。
 type sandboxWiringDeps struct {
 	Getenv                func(string) string
+	CurrentUserSID        func() (string, error)
 	ACLRunner             sandbox.ACLCommandRunner
 	ACLBackendFactory     func() (sandbox.ACLBackend, error)
 	ProviderFactory       func(ctx context.Context, rt *core.SandboxRuntime) (*core.SandboxFSProvider, error)
@@ -78,7 +79,7 @@ type sandboxWiringDeps struct {
 }
 
 func defaultSandboxWiringDeps() sandboxWiringDeps {
-	return sandboxWiringDeps{Getenv: os.Getenv, Now: time.Now}
+	return sandboxWiringDeps{Getenv: os.Getenv, CurrentUserSID: sandbox.CurrentUserSID, Now: time.Now}
 }
 
 func sandboxWiringGetenv(deps sandboxWiringDeps, key string) string {
@@ -308,6 +309,20 @@ func assembleSandboxRuntimeForServerWithDeps(ctx context.Context, cfg *config.Co
 	if err != nil {
 		return nil, &core.SandboxWiringError{Code: core.SandboxWiringCodeDoctorConfigInvalid, Detail: "sandbox doctor wiring config invalid (fail-closed)", Err: err}
 	}
+	// 3.2 前置：沙箱 ACP Named Pipe 传输需当前宿主用户 SID（pipe DACL 全权限 ACE）；
+	// 取不到/格式非法即启动 fail-closed（绝不回退 LocalTransport）。
+	userSIDFn := deps.CurrentUserSID
+	if userSIDFn == nil {
+		userSIDFn = sandbox.CurrentUserSID
+	}
+	userSID, uerr := userSIDFn()
+	userSID = strings.TrimSpace(userSID)
+	if uerr != nil || userSID == "" {
+		return nil, &core.SandboxWiringError{Code: core.SandboxWiringCodeTransportUnavailable, Detail: "sandbox host user SID unavailable (fail-closed)", Err: uerr}
+	}
+	if verr := sandbox.ValidateSandboxSID(userSID); verr != nil {
+		return nil, &core.SandboxWiringError{Code: core.SandboxWiringCodeTransportUnavailable, Detail: "sandbox host user SID format is invalid (fail-closed)", Err: verr}
+	}
 	nowFn := deps.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -333,6 +348,11 @@ func assembleSandboxRuntimeForServerWithDeps(ctx context.Context, cfg *config.Co
 		HostEnv:                    os.Environ(),
 		Now:                        nowFn,
 		SecretDenyPolicy:           secretPolicy,
+		// 3.2 前置：沙箱 ACP Named Pipe 传输配置（srt-win 路径/SID/holder 与 ACL 后端同源）。
+		TransportSrtWinPath: doctorCfg.SrtWinPath,
+		TransportUserSID:    userSID,
+		TransportSandboxSID: doctorCfg.SandboxSID,
+		TransportHolderPID:  uint32(doctorCfg.HolderPID),
 		// 2.4：默认与 ACP idle reaper（pieqi.acp.idle_timeout 默认 15m）对齐。
 		SandboxIdleTTL: cfg.Pieqi.ACP.IdleTimeout,
 	}

@@ -283,6 +283,25 @@ func main() {
 		runner.SetClaudeTransport(agent.AgentRuntimeConfig{ClaudeTransport: s.Agents.ClaudeTransport}.ClaudeTransportOrDefault())
 	})
 
+	// M5-6：生产沙箱装配（sandbox.enabled=false 默认完全不触发）。
+	if cfg.Sandbox.Enabled {
+		sandboxRuntime, err = assembleSandboxRuntimeForServer(context.Background(), cfg, dataRoot, logger, store, execPath)
+		if err != nil {
+			logger.Fatal("sandbox startup wiring failed (fail-closed)",
+				zap.String("code", core.SandboxWiringErrorCode(err)), zap.Error(err))
+		}
+		if sandboxRuntime == nil {
+			logger.Fatal("sandbox enabled but runtime assembly returned nil (fail-closed)")
+		}
+		sandboxRuntime.AttachTaskRunner(runner)
+		defer func() {
+			if err := sandboxRuntime.Close(); err != nil {
+				logger.Error("close sandbox runtime", zap.Error(err))
+			}
+		}()
+		logger.Info("sandbox enabled: doctor/audit/leases/reaper wired")
+	}
+
 	// Feedback P0（p0-design.md）：Checkpoint 存储 + Preview 管理器。
 	// runner 挂钩（baseline / Turn 快照捕获），API 侧经 SetFeedback 接线。
 	feedbackStore := core.NewFeedbackStore(logger, filepath.Join(dataRoot, "checkpoints"))
@@ -338,11 +357,14 @@ func main() {
 	// 是否进入 session 驱动路径：claude 走桥，或有任一 ACP 系 agent 被启用。
 	acpProviders := agent.ACPProviderConfigFromRuntime(agentRT)
 	claudeTransportRT := agentRT.ClaudeTransportOrDefault()
+	// 3.2 前置：沙箱启用时注入分派工厂（非沙箱/非任务仍走 LocalFactory）。
+	transportFactory := sandboxTransportFactoryFor(sandboxRuntime, store)
 	if claudeTransportRT == "sdk-bridge" || len(acpProviders.Agents) > 0 {
 		mgr := agent.NewMultiAgentSessionManager(agentNames, defaultAgentName, agent.ManagerConfig{
 			MaxConcurrent: cfg.Pieqi.MaxConcurrentPerProject,
 			// 会话空闲回收阈值：复用旧 acp.idle_timeout（默认 15m），轮间保活上限
-			IdleTimeout: cfg.Pieqi.ACP.IdleTimeout,
+			IdleTimeout:      cfg.Pieqi.ACP.IdleTimeout,
+			TransportFactory: transportFactory,
 		}, logger)
 		acpMgr = mgr
 		runner.SetAgentManager(mgr, true, cfg.Pieqi.HookTimeout)
@@ -353,7 +375,9 @@ func main() {
 		// 后台空闲回收：会话跨轮保活，超过 idle_timeout 无对话优雅关闭（避免孤儿进程累积）。
 		mgr.StartReaper(cfg.Pieqi.ACP.IdleTimeout / 3)
 	} else if cfg.Pieqi.ACP.UseACP {
-		mgr := agent.NewAgentManager(agent.ManagerConfigFromPieqi(cfg.Pieqi), logger)
+		mcfg := agent.ManagerConfigFromPieqi(cfg.Pieqi)
+		mcfg.TransportFactory = transportFactory
+		mgr := agent.NewAgentManager(mcfg, logger)
 		acpMgr = mgr
 		// 透明回退时记录真实 primaryErr（此前只记通用文案"ACP 适配器不可用"，失败原因黑盒）。
 		// 回退本身不阻塞 Open（异步触发）；这里把触发回退的 primary 失败原因落到日志，便于定位。
@@ -370,25 +394,6 @@ func main() {
 
 	// M1-7：注入当前 claude 传输（沙箱任务启动门禁用）；运行期设置变更时随 OnChange 更新。
 	runner.SetClaudeTransport(claudeTransportRT)
-
-	// M5-6：生产沙箱装配（sandbox.enabled=false 默认完全不触发）。
-	if cfg.Sandbox.Enabled {
-		sandboxRuntime, err = assembleSandboxRuntimeForServer(context.Background(), cfg, dataRoot, logger, store, execPath)
-		if err != nil {
-			logger.Fatal("sandbox startup wiring failed (fail-closed)",
-				zap.String("code", core.SandboxWiringErrorCode(err)), zap.Error(err))
-		}
-		if sandboxRuntime == nil {
-			logger.Fatal("sandbox enabled but runtime assembly returned nil (fail-closed)")
-		}
-		sandboxRuntime.AttachTaskRunner(runner)
-		defer func() {
-			if err := sandboxRuntime.Close(); err != nil {
-				logger.Error("close sandbox runtime", zap.Error(err))
-			}
-		}()
-		logger.Info("sandbox enabled: doctor/audit/leases/reaper wired")
-	}
 
 	// --- Bridge（IM 渠道编排） ---
 	bridge := core.NewBridge(logger)
