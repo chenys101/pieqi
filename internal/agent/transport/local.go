@@ -143,10 +143,13 @@ func (t *LocalStdioTransport) Wait() error {
 }
 
 // Kill terminates the child process and synchronously confirms exit via Wait.
+//
+// 并发 Close/Wait 与 Kill 竞争时，子进程可能已被 stdin EOF/正常退出先行结束；
+// Windows 上对已终止进程 TerminateProcess 会返回 Access denied，属幂等成功。
 func (t *LocalStdioTransport) Kill() error {
 	t.killOnce.Do(func() {
 		if t.cmd != nil && t.cmd.Process != nil {
-			if err := t.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			if err := t.cmd.Process.Kill(); err != nil && !benignKillError(err) {
 				t.killErr = err
 			}
 		}
