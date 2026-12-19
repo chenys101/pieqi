@@ -3129,3 +3129,9 @@ $ go env CGO_ENABLED
   2. `docs/notes/sandbox-mvp-progress.md:6` 当前进度仍写「Phase 3 全门禁审计待执行」、`docs/notes/sandbox-mvp-v6-onepage.md:3` 仍写「3.4 落地时建立 leftovers 清单」，属台账时态/指针措辞滞后，非阻塞。
   3. 方案 B 的 Bash 工具与只读内容比对仍无最终日志（已诚实降级为「未留日志迭代通过/程序断言」并挂账 leftovers）；`.tmp-g3c-optin-run/` 为既有未跟踪目录未清理；`cmd/pieqi` 定向与 `go vet` 依赖被忽略的 `web/dist` 占位；`-race` 无 cgo/gcc 环境。
 - **裁决：PASS（2026-12-19 Phase 3 全门禁复审，HEAD `d2036d0`）。**
+
+## 2026-12-19 FIX-C E2E-C 缺陷修复记录（追加）
+
+- 背景：E2E-C 真机验收发现 3 个产品缺陷——项目根布局 `.git/packed-refs` 可写（安全缺口）、沙箱隔离 gitconfig 的 `safe.directory` 未转义 Windows 反斜杠（沙箱内 `git status` exit 128）、worktree 布局缺 `<repo>/.git/worktrees/<id>` 写根（无法写 HEAD/index 等元数据）。
+- 修复：`internal/sandbox/write_overlay.go` 项目根 deny overlay 由 8 项增至 9 项（`<repo>/.git/packed-refs`，`IsDir:false`，缺失建 0 字节文件、已有真实文件不覆盖）；`internal/sandbox/env.go` 对 gitconfig `safe.directory` 值做引用/转义并新增回读测试；`internal/sandbox/lease_plan.go` 在 `LayoutWorktree` 时将 `ResolveWorktreeGitDir` 根去重追加进 LeasePlan 写根（进 ClaimRoot、随销毁撤销，`WorktreeOverlay` 仍 deny `commondir`/`gitdir`/`config.worktree`）。同步更新 `write_overlay_test.go`、`env_test.go`、`internal/core/sandbox_overlay_integration_test.go`、`sandbox_repo_session_lock_test.go`、ADR-0027、`docs/notes/sandbox-mvp-option-b-write-roots.md`。
+- 独立 supervisor 只读审计报告见 `D:\pieqi-mvp\evidence\fix-c-supervision.md`（PASS 后才 push）；本次仅追加记录，不改历史行。

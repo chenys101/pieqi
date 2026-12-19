@@ -326,8 +326,19 @@ func TestSandboxRepoSessionLock_NewWorktreeSecondSessionBusyAndOwnerProvisioning
 		t.Fatalf("MaterializeTaskLease after worktree creation: %v", err)
 	}
 	plan, err := rt.PlanForTask(updatedA)
-	if err != nil || len(plan.Grants) != 3 {
+	if err != nil || len(plan.Grants) != 6 {
 		t.Fatalf("plan after worktree provisioning: %+v err=%v", plan, err)
+	}
+	gitDirA, gerr := sandbox.ResolveWorktreeGitDir(updatedA.WorktreePath)
+	if gerr != nil {
+		t.Fatalf("ResolveWorktreeGitDir: %v", gerr)
+	}
+	gotRoots := map[string]int{}
+	for _, g := range plan.Grants {
+		gotRoots[resolvedTestPath(g.Resource.Value)]++
+	}
+	if gotRoots[resolvedTestPath(updatedA.WorktreePath)] != 3 || gotRoots[resolvedTestPath(gitDirA)] != 3 {
+		t.Fatalf("worktree plan roots=%v want worktree+gitdir x3", gotRoots)
 	}
 
 	// Second task needing a new worktree queues and fails with structured busy
@@ -476,6 +487,10 @@ func TestSandboxRepoSessionLock_CloseOrderReleasesBeforeWorktreeCleanup(t *testi
 	}
 	wt := filepath.Join(repo, ".worktrees", task.ID)
 	mustGit(t, repo, "worktree", "add", "-b", "task/"+task.ID, wt, "main")
+	gitDir, gerr := sandbox.ResolveWorktreeGitDir(wt)
+	if gerr != nil {
+		t.Fatalf("ResolveWorktreeGitDir: %v", gerr)
+	}
 	updated, err := store.Update(task.ID, func(x *model.Task) bool {
 		x.WorktreePath = wt
 		x.Status = model.TaskRunning
@@ -512,8 +527,18 @@ func TestSandboxRepoSessionLock_CloseOrderReleasesBeforeWorktreeCleanup(t *testi
 	if rec.count("adapter_close_done") != 0 {
 		t.Fatalf("cancel closed adapter before destroy: %v", rec.list())
 	}
-	if len(rt.leases.Plan().Grants) != 3 {
-		t.Fatalf("cancel revoked lease before destroy: %+v", rt.leases.Plan())
+	plan := rt.leases.Plan()
+	if len(plan.Grants) != 6 {
+		t.Fatalf("cancel revoked lease before destroy: %+v", plan)
+	}
+	hasGitDir := false
+	for _, g := range plan.Grants {
+		if g.Operation == sandbox.OperationWrite && resolvedTestPath(g.Resource.Value) == resolvedTestPath(gitDir) {
+			hasGitDir = true
+		}
+	}
+	if !hasGitDir {
+		t.Fatalf("worktree lease plan missing gitdir %q: %+v", gitDir, plan.Grants)
 	}
 	// 显式删除销毁：Close/确认退出 → 释放锁 → cleanup → worktree/branch 清理。
 	runner.CloseAgentSession(task.ID)

@@ -195,6 +195,24 @@ func PlanLeaseForTask(task *model.Task, policy LeasePlanPolicy) (LeasePlan, []De
 	if err != nil {
 		return LeasePlan{}, nil, err
 	}
+	if layout == LayoutWorktree {
+		// worktree 布局：<repo>/.git/worktrees/<id>（由 <worktree>/.git 指针解析）是该
+		// Attempt 的独占写根，授予后 git 才能写 HEAD/index/index.lock 等元数据；其内
+		// commondir/gitdir/config.worktree 仍由 WorktreeOverlay deny。
+		gitDir, gerr := ResolveWorktreeGitDir(task.WorktreePath)
+		if gerr != nil {
+			return LeasePlan{}, nil, &LeasePlanError{Code: LeasePlanCodeScopeInvalid, Detail: "resolve worktree gitdir failed", Err: gerr}
+		}
+		root, nerr := normalizeLeasePlanRoot(gitDir)
+		if nerr != nil {
+			return LeasePlan{}, nil, nerr
+		}
+		key := leasePlanPathKey(root)
+		if _, dup := seenRoots[key]; !dup {
+			seenRoots[key] = struct{}{}
+			roots = append(roots, root)
+		}
+	}
 	applyOverlay := layout == LayoutWorktree
 	if !applyOverlay {
 		// 仅对 git 仓库项目根应用 deny overlay；非 git 临时目录保持原行为。

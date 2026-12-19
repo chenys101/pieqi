@@ -284,6 +284,79 @@ func TestProjectRootOverlay_PackedRefsPlaceholderCreatedEmptyWhenMissing(t *test
 	}
 }
 
+func TestPlanLeaseForTask_WorktreeLayoutAddsGitDirWriteRootAndKeepsDenies(t *testing.T) {
+	repo := t.TempDir()
+	gitDir := filepath.Join(repo, ".git", "worktrees", "wt-plan")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "commondir"), []byte("../..\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "gitdir"), []byte("D:/wt/.git\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wt := filepath.Join(repo, ".worktrees", "wt-plan")
+	if err := os.MkdirAll(wt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: "+gitDir+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	task := &model.Task{ID: "t-wt-plan", ProjectID: "p", ProjectPath: repo, WorktreePath: wt, Worktree: true, SandboxMode: model.SandboxModeSandbox}
+	plan, specs, err := PlanLeaseForTask(task, LeasePlanPolicy{
+		SecretDenies: func(*model.Task) ([]DenySpec, error) { return nil, nil },
+		WriteRoots:   func(*model.Task) ([]string, error) { return []string{wt, gitDir, wt}, nil },
+	})
+	if err != nil {
+		t.Fatalf("PlanLeaseForTask: %v", err)
+	}
+	if len(plan.Grants) != 6 {
+		t.Fatalf("grants=%d want 6 (worktree + gitdir x 3 ops): %+v", len(plan.Grants), plan.Grants)
+	}
+	rootOps := map[string]map[Operation]int{}
+	for _, g := range plan.Grants {
+		key := leasePlanPathKey(g.Resource.Value)
+		if rootOps[key] == nil {
+			rootOps[key] = map[Operation]int{}
+		}
+		rootOps[key][g.Operation]++
+	}
+	if len(rootOps) != 2 {
+		t.Fatalf("unexpected granted roots: %+v", rootOps)
+	}
+	for _, wantRoot := range []string{wt, gitDir} {
+		ops := rootOps[leasePlanPathKey(wantRoot)]
+		for _, op := range []Operation{OperationWrite, OperationDelete, OperationMove} {
+			if ops[op] != 1 {
+				t.Fatalf("root %q op %q grants=%d want 1 (all=%+v)", wantRoot, op, ops[op], plan.Grants)
+			}
+		}
+	}
+	wantDenies := map[string]bool{
+		filepath.Join(wt, ".git"):                      false,
+		filepath.Join(repo, ".git", "objects", "info"): false,
+		filepath.Join(gitDir, "commondir"):             false,
+		filepath.Join(gitDir, "gitdir"):                false,
+		filepath.Join(gitDir, "config.worktree"):       false,
+	}
+	if len(specs) != len(wantDenies) {
+		t.Fatalf("specs=%d want %d: %+v", len(specs), len(wantDenies), specs)
+	}
+	for _, sp := range specs {
+		for p := range wantDenies {
+			if sameResolvedPath(sp.Path, p) {
+				wantDenies[p] = true
+			}
+		}
+	}
+	for p, seen := range wantDenies {
+		if !seen {
+			t.Fatalf("overlay deny spec missing for %q: %+v", p, specs)
+		}
+	}
+}
+
 func fakeHasDenyEntryAt(b *FakeACLBackend, principal, path, access string) bool {
 	for _, e := range b.Entries() {
 		if e.Principal == principal && e.Access == access && pathCompareKey(e.Path) == pathCompareKey(path) {

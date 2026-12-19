@@ -61,7 +61,7 @@ func sharedPrincipalForRepo(repo string) string {
 	return "shared-root:" + strings.ToLower(filepath.Clean(repo))
 }
 
-func assertNoSharedRootClaimedOrGranted(t *testing.T, plan sandbox.LeasePlan, roots []string, shared []string, repo string) {
+func assertNoSharedRootClaimedOrGranted(t *testing.T, plan sandbox.LeasePlan, roots []string, shared []string, wantRoots ...string) {
 	t.Helper()
 	for _, sr := range shared {
 		for _, g := range plan.Grants {
@@ -75,8 +75,20 @@ func assertNoSharedRootClaimedOrGranted(t *testing.T, plan sandbox.LeasePlan, ro
 			}
 		}
 	}
-	if len(roots) != 1 || resolvedTestPath(roots[0]) != resolvedTestPath(repo) {
-		t.Fatalf("attempt claims=%v want only work root %q", roots, repo)
+	if len(roots) != len(wantRoots) {
+		t.Fatalf("attempt claims=%v want only work root(s) %v", roots, wantRoots)
+	}
+	for _, want := range wantRoots {
+		found := false
+		for _, r := range roots {
+			if resolvedTestPath(r) == resolvedTestPath(want) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("attempt claims=%v missing work root %q", roots, want)
+		}
 	}
 }
 
@@ -268,22 +280,47 @@ func TestSandboxAutoLease_WorktreeLayoutOverlaySharedRootsAndCleanup(t *testing.
 	if got := countFakeEntries(backend, sandbox.SecretDenyPrincipal, sandbox.ACLAccessDenyWrite); got != 5 {
 		t.Fatalf("worktree overlay deny-write entries=%d want 5", got)
 	}
+	for _, wantDeny := range []string{
+		filepath.Join(gitDir, "commondir"),
+		filepath.Join(gitDir, "gitdir"),
+		filepath.Join(gitDir, "config.worktree"),
+	} {
+		found := false
+		for _, dp := range ov.DenyPaths {
+			if resolvedTestPath(dp) == resolvedTestPath(wantDeny) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("worktree overlay missing deny path %q: %v", wantDeny, ov.DenyPaths)
+		}
+	}
+	if !fakeHasEntryAt(backend, sandbox.AttemptPrincipal(task.ID, 1), sandbox.ACLAccessWrite, gitDir) {
+		t.Fatalf("worktree gitdir write ACE missing: %+v", backend.Entries())
+	}
 
 	plan, err := rt.PlanForTask(task)
-	if err != nil || len(plan.Grants) != 3 {
+	if err != nil || len(plan.Grants) != 6 {
 		t.Fatalf("PlanForTask plan=%+v err=%v", plan, err)
 	}
+	rootOps := map[string]int{}
 	for _, g := range plan.Grants {
-		if resolvedTestPath(g.Resource.Value) != resolvedTestPath(wt) {
-			t.Fatalf("worktree layout grant path=%q want %q", g.Resource.Value, wt)
+		key := resolvedTestPath(g.Resource.Value)
+		if key != resolvedTestPath(wt) && key != resolvedTestPath(gitDir) {
+			t.Fatalf("worktree layout grant path=%q want %q or %q", g.Resource.Value, wt, gitDir)
 		}
+		rootOps[key]++
+	}
+	if rootOps[resolvedTestPath(wt)] != 3 || rootOps[resolvedTestPath(gitDir)] != 3 {
+		t.Fatalf("worktree layout grant roots=%v want wt+gitdir x3 each", rootOps)
 	}
 	shared, err := sandbox.SharedRootsForRepo(repo)
 	if err != nil || len(shared) != 3 {
 		t.Fatalf("SharedRootsForRepo=%v err=%v", shared, err)
 	}
 	roots := rt.attempts.RootsOf(sandbox.NewAttemptIdentity(task.EffectiveLogicalTaskID(), task.ID, 1))
-	assertNoSharedRootClaimedOrGranted(t, plan, roots, shared, wt)
+	assertNoSharedRootClaimedOrGranted(t, plan, roots, shared, wt, gitDir)
 	sharedPrincipal := sharedPrincipalForRepo(repo)
 	if !backend.HasPrincipal(sharedPrincipal) {
 		t.Fatalf("shared root principal missing: %+v", backend.Entries())
@@ -294,6 +331,9 @@ func TestSandboxAutoLease_WorktreeLayoutOverlaySharedRootsAndCleanup(t *testing.
 	}
 	if len(rt.leases.Plan().Grants) != 0 || rt.attempts.IsActive(sandbox.NewAttemptIdentity(task.EffectiveLogicalTaskID(), task.ID, 1)) {
 		t.Fatalf("worktree task cleanup incomplete: plan=%+v", rt.leases.Plan())
+	}
+	if backend.HasPrincipal(sandbox.AttemptPrincipal(task.ID, 1)) {
+		t.Fatalf("worktree task cleanup left attempt principal: %+v", backend.Entries())
 	}
 	if got := countFakeEntries(backend, sandbox.SecretDenyPrincipal, sandbox.ACLAccessDenyWrite); got != 0 {
 		t.Fatalf("worktree overlay deny entries left after cleanup: %d %+v", got, backend.Entries())

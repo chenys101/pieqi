@@ -9,7 +9,7 @@
 | `home/.codebuddy/projects` | CodeBuddy ACP 会话 JSONL / 项目状态（`<projects>/<slug>/<session>.jsonl`） | 探针先前 `session/new` 报 `EPERM mkdir '~\.codebuddy\projects'`；仅加入该写根后 `initialize/session/new/prompt` 与 Write/Read 工具通过（最终日志）；Bash 工具另一次探针迭代通过（未留日志） |
 | `tmp` | 任务临时目录（`BuildTaskEnv` 的 `TEMP/TMP/TMPDIR` 合同），仅任务内临时文件 | 探针 `srt-win exec` 写入验证可写；不属于只读配置 |
 
-实现：`internal/sandbox/state_write_roots.go`（`TaskStateWriteRoots` 预建目录 0700 并返回绝对路径），生产 `cmd/pieqi/sandbox_wiring.go` 注入 `LeaseWriteRoots` = `WorktreePath` + 上述状态目录；既有 `TransportFactory` 从 LeasePlan write grants 自动生成 `--write-root`。清理：这些写根属于本 Attempt 的 LeasePlan，`CleanupTask` 随租约/ACL 一并 revoke；私有根销毁仍整根删除。
+实现：`internal/sandbox/state_write_roots.go`（`TaskStateWriteRoots` 预建目录 0700 并返回绝对路径），生产 `cmd/pieqi/sandbox_wiring.go` 注入 `LeaseWriteRoots` = `WorktreePath` + 上述状态目录；worktree 布局另由 `internal/sandbox/lease_plan.go` 在判定 `LayoutWorktree` 后将 `<repo>/.git/worktrees/<id>`（由 `<worktree>/.git` 指针解析）作为该 Attempt 独占写根加入 LeasePlan（存在性校验、去重、进 ClaimRoot、随销毁撤销；`commondir`/`gitdir`/`config.worktree` 仍由 5 项 worktree overlay deny）。既有 `TransportFactory` 从 LeasePlan write grants 自动生成 `--write-root`。清理：这些写根属于本 Attempt 的 LeasePlan，`CleanupTask` 随租约/ACL 一并 revoke；私有根销毁仍整根删除。
 
 ## 仍保持只读（禁止进入写根）
 
