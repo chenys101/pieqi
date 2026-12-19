@@ -43,3 +43,22 @@
   - `projectSem` 口径：`internal/agent/manager.go` 与 `internal/core/task_runner.go` 按 `projectID`（仓名）取 4 槽信号量，8 个不同 repo 得到 8 个独立信号量，全局 running 可达 8；不存在全局 ≤4 上限。若要全局背压需另设全局闸并重测。
   - 3001 生命周期：由任务内 `Start-Process` 启动的进程位于 agent 进程树内，会被回收（E2E-C/D 多次无 FATAL 消失）。属测试部署方式，非 doctor 修复范围；建议长期用脱离进程树的启动方式。
   - 审计丢弃：并发高峰时 doctor_check 审计行数少于实际调用数（异步 sink 丢弃）；审计只作旁证，任务侧日志/证据为准。
+
+## P1 复核结论（FE-IMPL-C，2026-12-19）
+
+需求级沙箱默认值 UI 与 `sandbox_layout` 快照口径复核。以下为**追加**，不删历史。
+
+### sandbox_layout 口径表（file:line 为复核后现状）
+
+| 创建路径 | 位置 | SandboxMode 值 | SandboxLayout 快照 | 说明 |
+|---|---|---|---|---|
+| 短路径创建（沙箱） | `internal/api/tasks.go:162,170` | `sandboxModeForCreate(sandboxOn)` → `sandbox` | `SandboxLayoutSnapshot(newTask)`；沙箱+项目根→`project_root`；`worktree:true`→`worktree`（WorktreePath 预建留空） | 创建时快照，`allowMissingWorktree=true` |
+| 短路径创建（非沙箱） | `internal/api/tasks.go:162,170` | `""`（NormalizeSandboxMode off） | `""`（`SandboxLayoutSnapshot` 对非沙箱返回空，omitempty 不下发） | 同上 |
+| 需求任务物化（PE plan） | `internal/core/plan_materialize.go:93,103,109` | `r.SandboxEnabled` → `sandbox`，否则 `""` | **本批补齐**：`task.SandboxLayout = SandboxLayoutSnapshot(task)`；需求任务有 `RequirementID` ⇒ 沙箱时强制 `worktree`，非沙箱留空 | A 批此前只写 `SandboxMode`、漏写 `SandboxLayout`；本批修 |
+| 旧版 confirm/expand（`applyProposal`） | `internal/core/requirement_confirm.go:311,400-416` | 不设置（零值 `""`） | 不设置（空） | 旧路径未接需求沙箱默认；评审已定默认只在 PE 物化生效，本批不改此路径语义 |
+| Attempt+1（继承/降级/新模式） | `internal/core/attempt.go:300,319` | 继承 `src.SandboxMode` 或按新 Attempt 重算 | `SandboxLayoutSnapshot(next)`，按**新** Attempt 模式重算（降级后不沿用旧 worktree 布局） | 与创建同一时点快照 |
+| runner 建 worktree 后 | `internal/core/task_runner.go:443-449` | 不改 | **不回写 snapshot**；只更新 `WorktreePath` | 布局是预检快照，运行期实测不改写，避免把快照当实测 |
+
+`SandboxLayoutSnapshot` 委托 `sandboxTaskLayout(task, true)`（`internal/core/sandbox_layout.go:90-99`），不复制第二份口径：需求任务强制 worktree（`RequirementID != ""` 且非 meta）、`worktree:true` 且 `WorktreePath` 为空允许预建、项目根布局、`.git` 探测；非沙箱任务刻意留空。
+
+**结论**：短路径创建与 Attempt+1 在 A 批已固化；唯一缺口是 PE 物化路径漏写 `SandboxLayout`，本批补齐并加针对性单测（`TestMaterializePinnedPlan_SandboxLayoutSnapshot`：沙箱开→`worktree`、关→空）。旧版 confirm 路径本就不接需求沙箱默认（评审口径），不构成回归。运行期 worktree 建成不回写快照，符合快照语义。

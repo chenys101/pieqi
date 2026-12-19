@@ -102,6 +102,11 @@ func (s *RequirementStore) MaterializePinnedPlan(requirementID string, force boo
 			NodeID: nodeID, LogicalTaskID: uuid.New().String(), Attempt: 1,
 			SandboxMode: sandboxMode,
 		}
+		// 与短路径创建 / Attempt+1 同一时点固化布局快照（需求任务强制 worktree，
+		// 预建 worktree 允许 WorktreePath 为空；非沙箱任务留空）。缺这句会让需求
+		// 物化出来的 planned 票缺少 sandbox_layout，前端拿不到布局、Attempt+1
+		// 之前的快照口径与短路径不一致。委托 SandboxLayoutSnapshot 复用同一份判定。
+		task.SandboxLayout = SandboxLayoutSnapshot(task)
 		got, err := ts.Create(task)
 		if err != nil {
 			return nil, fmt.Errorf("create planned task %q: %w", nodeID, err)
