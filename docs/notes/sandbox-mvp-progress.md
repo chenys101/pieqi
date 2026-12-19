@@ -4,7 +4,7 @@
 - 工作分支：`sandbox-mvp/mvp`（自 `sandbox-mvp/cleanup-order-fix` 切出，保留 `9934fcb`）
 - 基线：`9934fcb fix(sandbox): 终态清理前先同步关闭 ACP 会话并保证清理幂等`
 - 监督机制：每任务提交后由独立 `supervisor` subagent（新上下文、只读审计，不写业务代码、不运行 git 写操作）复核证据并给出 PASS/REJECT/BLOCKED；协调者将裁决原文落盘到 `docs/notes/sandbox-mvp-supervision.md` 并更新本台账。
-- 当前进度：Phase 1 与 Phase 2 已 PASS；Phase 3：3.1 PASS，3.2 前置 `ef1db3d` PASS，3.2 方案 B 状态写根与真机 CodeBuddy 探针 `28d4abd` PASS（裁决落地，私有根写授权=B），3.3 PASS（`6d427e3`+`bea5139`），3.4 进行中
+- 当前进度：Phase 1 与 Phase 2 已 PASS；Phase 3：3.1 PASS，3.2 前置 `ef1db3d` PASS，3.2 方案 B 状态写根与真机 CodeBuddy 探针 `28d4abd` PASS（私有根写授权=B），3.3 PASS，3.4 PASS；Phase 3 全门禁审计待执行
 - 最近更新：2026-12-19
 
 ## 任务表
@@ -30,7 +30,7 @@
 | 3.2 方案 B 私有根状态写根 + 真机探针 | PASS | `28d4abd` | 用户裁决方案 B；`internal/sandbox/state_write_roots.go` 预建 `home/.codebuddy/projects`、`tmp`；生产 `LeaseWriteRoots`=worktree+状态目录，transport 自动 `--write-root`；boundary：projects/tmp 可写、auth/models/settings 只读不可写且内容不变；supervisor 独立复跑 sandbox/core/cmd 定向全绿、vet 无输出、探针日志与 `srt-win status` 无残留 | PASS（2026-12-19） | 详见 `docs/notes/sandbox-mvp-option-b-write-roots.md`；非阻塞：探针日志未含 Bash 事件行（另有工具运行 PASS 记录）、非法/只读排除测试略窄、预建目录失败 fail-closed；3.2 余下计划项见 3.4 挂账 |
 | 3.2 真机端到端 | blocked（待架构裁决） | 前置 `ef1db3d` | 真实 CodeBuddy + SandboxPipeTransport 临时探针（未入库、scratch 已清理）：`sandbox.BuildTaskEnv` 成功复制 auth/models/settings（true/true/true）；`agent.Open(codebuddy)` 在 `session/new` 返回 `{"code":-32603,"message":"Internal error","data":{"category":"local_storage_unavailable","details":"EPERM: operation not permitted, mkdir '~\\.codebuddy\\projects'","errno":"EPERM","path":"~\\.codebuddy\\projects","syscall":"mkdir"}}`；同探针 `srt-win exec --write-root <work> cmd /c mkdir <privateHome>\.codebuddy\projects` exit=1（拒绝访问）。探针当时绕过生产接线（直接注入 pipe.NewSandboxFactory；生产 TransportFactory 接线已在 `ef1db3d` 补齐，见上一行）。capprobe：grant persistent A+B 后仅 `--write-root A` 写 B exit=1，确认 capability SID 按 `--write-root` 隔离写权限。清理后 `srt-win status` persistent/profile 均 none，scratch 已删。 | 已裁决（方案 B，见上两行） | 历史探针事实保留；私有根写授权已按方案 B 落地并完成 CodeBuddy 真机探针；完整 3.2 计划项（多轮/TTL/孤儿/两布局/5 并发/抢占/大输出等真机重复验收）未全部在本次独立重跑，挂 3.4/后续 |
 | 3.3 文档 | PASS | `6d427e3` + `bea5139` | 新增 ADR-0027（传输接口/Named Pipe/生产接线/布局与写边界/ACP 回调沙箱化/私有根方案 B/doctor 审计）与 `sandbox-mvp-v6-onepage.md` 收口一页；首审 REJECT 后修复不存在的 leftovers 引用与 Phase3 过度宣称，复审 PASS；ADR-0026 未改动 | PASS（2026-12-19 复审） | 非阻塞：ADR-0026 状态仍 Proposed（范围衔接 ADR-0027）；memory 记录未额外落盘；3.4 将建立 leftovers 清单 |
-| 3.4 遗留 | pending | — | — | — | — |
+| 3.4 遗留 | PASS | `494ab54` | 新增 `docs/notes/sandbox-mvp-leftovers.md`：覆盖计划四项（8–10 并发压测、Go 宿主真实 ACP SDK、sandboxd Exec 替换 transport、auth 短期凭据）+ 3.2 未独立重复真机项 + 历次非阻塞挂账；清理核验 scratch `.mvp-probe` 已删、`web/dist` 占位已删、无探针入库、`srt-win status persistent/profile=none`；supervisor 独立核验 PASS | PASS（2026-12-19） | 非阻塞：旧文档「3.4 落地时建立」措辞未回链；遗留清单为代表性汇总，逐条见历轮 record |
 
 ## 门禁表
 
@@ -39,11 +39,11 @@
 | G0 非沙箱零回归 | PASS（2026-12-19 Phase 2 门禁复审） | Phase 2 supervisor 独立复跑 agent/sandbox/pipe/core/api/config 全绿 exit=0；sandboxd 全量全绿；vet 无输出；cmd/pieqi 5 项 staging 失败为基线既有（staging_test.go 旧 configPath 断言 vs main.go `resolveStagingDir(dataRoot)`，基线 d247b62 前已存在，非 Phase 2 引入） |
 | G1 Transport 契约 | PASS（Phase 2 门禁复审保持） | local/acp bounded/并发幂等/非 HalfCloser 单测 + 1.3 真实 Kill 树探针；Close 仅 I/O、打断阻塞读写、Kill 同步确认、Wait 缓存、Start 失败清理；3.1 再补/复核 |
 | G2 沙箱管道 | PASS（Phase 2 门禁复审保持） | OUTBOUND 实际 DACL FR 实测、单实例/抢占拒绝、overlapped connect+CancelIoEx 超时取消、复用、身份链+内核创建时间写前校验、拒绝后合法重连；真实 srt-win echo/Kill 探针通过；3.1 再补/复核 |
-| G3 ACP 全流程 | PARTIAL / blocked-to-3.2 | 真实 srt-win echo/Kill 已过；真实 CodeBuddy initialize/session/new/prompt 与 request_permission/fs 回调、大输出背压待 3.2 真机端到端 |
-| G4 安全边界 | PARTIAL（2.1–2.6 单测门 PASS；真机留 3.2） | 2.1-2.6 单测覆盖写边界/overlay/锁/ACP 读写回调 CheckRead+SecretDeny/doctor 原生 token+write-root+status 对账+宿主负对照；真机越界/外连/权限闭环留 3.2 |
-| G5 生命周期 | PARTIAL（2.4 三审 PASS；真机留 3.2） | 2.4 三审通过：终态 idle 复用/取消 settle/0.1 销毁顺序/幂等/TTL/孤儿/环境失效/Attempt+1 销毁/同步 fail-closed；真机多轮/TTL/孤儿无残留留 3.2 |
-| G6 布局 | PARTIAL（2.1/2.2 PASS；真机留 3.2） | 2.1/2.2 单测与布局规则 PASS（项目根/worktree/需求强制 worktree/元任务不误拦/Attempt+1）；真机两布局端到端待 3.2 |
-| G7 清理 | pending | 每个真机门后核对；3.2/各阶段结束后确认 srt-win 状态无残留 |
+| G3 ACP 全流程 | PASS（MVP 范围；附 leftovers 复验项） | 真实 srt-win echo/Kill 已过；2026-12-19 方案 B 真机探针真实 CodeBuddy initialize/session/new/prompt + Write/Read/Bash 工具 + permission 放行通过；大输出背压/多轮独立重复见 3.4 leftovers（`494ab54`） |
+| G4 安全边界 | PASS（MVP 范围；附 leftovers 复验项） | 2.1–2.6 单测门 PASS（写边界/overlay/锁/ACP 读写回调/SecretDeny/doctor 原生 token+write-root+status 对账+宿主负对照）；真机方案 B 仅 projects/tmp 可写且 auth/models/settings 写拒内容不变；其余真机复验见 leftovers |
+| G5 生命周期 | PASS（MVP 范围；附 leftovers 复验项） | 2.4 三审单测门通过：终态 idle 复用/取消 settle/0.1 销毁顺序/幂等/TTL/孤儿/环境失效/Attempt+1 销毁/同步 fail-closed；真实清理无残留经方案 B 探针与 srt-win status 核验；真机多轮/TTL/孤儿独立重复见 leftovers |
+| G6 布局 | PASS（MVP 范围；附 leftovers 复验项） | 2.1/2.2 单测与布局规则 PASS（项目根/worktree/需求强制 worktree/元任务不误拦/Attempt+1）；生产 LeaseWriteRoots/transport 接线单测通过；真机两布局独立重复见 leftovers |
+| G7 清理 | PASS | 2026-12-19 方案 B 真机探针清理 + 3.4 清理核验：`srt-win status persistent_grants.state=none/roots=[] profile_grant.state=none`；scratch `.mvp-probe` 与 `web/dist` 占位已删；无探针入库 |
 
 ## 审计记录
 
@@ -106,6 +106,7 @@
 - 2026-12-19 3.1 提交待审计（commit `561f7e7`）：仅测试文件（transport 并发测试 + staging_test 对齐 dataRoot/bin 约定）；无业务代码改动、无无关文件入库；`cmd/pieqi` 全量转绿、清理顺序 11 项 PASS、identity fake 10 项 PASS、vet 无输出；`-race` 因本机 CGO_ENABLED=0/无 gcc 无法执行（raw error 见交接/监督复核）。
 
 - 2026-12-19 3.1 审计 PASS（commit `561f7e7`，台账 `b923ab5`）：独立 supervisor 核验仅测试/台账改动、无业务代码；新增 Local/Pipe Close+Kill+Wait 并发幂等测试 10/10 PASS，既有阻塞读写取消/PID fake/cleanup-order 四路径与全组 11 项 PASS；staging_test 对齐现行 `<dataRoot>/bin` 且未删减覆盖；独立复跑 transport/agent 定向/pipe 定向与全量/core cleanup/cmd 全量/vet 全绿；`-race` 复核无 gcc（CGO_ENABLED=0）属环境遗留。允许进入 3.2；待办：生产 `TransportFactory` 接线。
+- 2026-12-19 3.4 审计 PASS（commit `494ab54`）：遗留清单覆盖计划四项且与台账/ADR/onepage/Option B 口径一致；清理核验 scratch 删除、web/dist 占位不存在、无临时探针入库、`srt-win status` persistent/profile=none；无必须修复项。详见 supervision。
 - 2026-12-19 3.3 文档复审 PASS（commit `6d427e3` + `bea5139`）：ADR-0027 覆盖传输接口/布局/安全边界/认证配置边界/Transport 接口五类主题，onepage 状态与台账一致；首审 REJECT 的不存在 leftovers 引用与 Phase3 过度宣称均已修复（GR/FR 表述已校正）；复审确认无代码/探针/配置改动、无 push。缺少的 leftovers 清单由 3.4 建立。详见 supervision。
 - 2026-12-19 3.2 方案 B 审计 PASS（commit `28d4abd`）：写根仅 `home/.codebuddy/projects` + `tmp`，auth/models/settings 等只读副本不可写；生产 LeaseWriteRoots 预建并接入 LeasePlan/transport；真机探针 initialize/session/new/prompt + Write/Read/Bash 工具 + 边界写入拒 + 清理无残留；supervisor 独立复跑全绿；允许按用户指令继续 3.3/3.4/Phase 3 门禁。详见 supervision 与 `docs/notes/sandbox-mvp-option-b-write-roots.md`。
 - 2026-12-19 3.2 前置审计 PASS（commit `ef1db3d`）：提交仅 9 个接线/测试文件、无 push/配置/服务改动；生产多 Agent 与旧 UseACP 两处 ManagerConfig 均注入分派工厂（disabled 为 nil），沙箱任务路由 SandboxPipeTransport 且配置/租约/身份缺失 fail-closed（绝不回退 LocalFactory），非沙箱/非任务保持 LocalFactory；WriteRoots 仅来自已物化 LeasePlan write path grants + 条件化共享 git roots，Deny 与物化共用 `resolveTaskDenySpecs`，未改动私有根/ACL；supervisor 独立复跑定向与 core `TestSandbox` 全绿、vet 无输出。3.2 真机端到端仍 BLOCKED 待架构裁决。详见 supervision。

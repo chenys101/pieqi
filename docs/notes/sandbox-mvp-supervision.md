@@ -2746,3 +2746,50 @@ $ git status --short --untracked-files=all | head -14
 
 - **裁决：PASS（2026-12-19，任务 3.3 文档复审，`6d427e3` + `bea5139`）。**
 - 依据：首审两项必须修复均已真实闭环——ADR-0027:19 与 onepage:13 不再引用不存在的 `docs/notes/sandbox-mvp-leftovers.md`，改指台账 3.4 挂账并注明 3.4 落地时建立清单（`git grep` 证实文档无死路径引用）；onepage:3 结论改为 Phase 0–2 PASS、Phase 3 已完成 3.1/3.2 前置/3.2 方案 B/3.3 文档、真机复验与 3.4 遗留及 Phase 3 门禁待完成，与台账 3.2/3.3/3.4 行及 G3–G7 表一致，不再 overclaim；ADR-0027:9 精确说明 `BuildSDDL` 输出 GR、实际 DACL 归一 FR，与 `internal/sandbox/pipe/server.go:211` 及 `server_windows_test.go:241-246` 相符；ADR-0027 仍完整覆盖传输接口/布局/安全边界/认证配置边界/Transport 接口五类主题，所引路径与验证命令有效；提交仅含 2 份文档 + 监督记录，无代码/探针/scratch 入库、无 push。非阻塞项：台账 3.3 行由协调者在 PASS 后补齐、旧未跟踪 `.tmp-g3c-optin-run/` 与 ADR-0026/0027 状态差异沿用既有观察。
+
+## 2026-12-19 任务 3.4 遗留与清理（commit 494ab54）
+
+- 审计对象：`494ab54`（`docs(sandbox): 3.4 遗留清单与清理核验`），分支 `sandbox-mvp/mvp`；只读审计，未删除任何文件。
+- 提交范围与分支状态：
+  ```bash
+  $ git show --stat 494ab54
+  docs/notes/sandbox-mvp-leftovers.md | 36 ++++++++++++++++++++++++++++++++++++
+  1 file changed, 36 insertions(+)
+  $ git show --name-status --format='%h %s' 494ab54
+  494ab54 docs(sandbox): 3.4 遗留清单与清理核验
+  A	docs/notes/sandbox-mvp-leftovers.md
+  $ git diff --name-status a4305d8 494ab54
+  A	docs/notes/sandbox-mvp-leftovers.md
+  $ git status --short
+  ?? .tmp-g3c-optin-run/
+  $ git rev-parse --abbrev-ref --symbolic-full-name '@{u}'
+  fatal: no upstream configured for branch 'sandbox-mvp/mvp'
+  ```
+  仅新增 1 份遗留文档，无代码/配置/探针入库；无 upstream/无 push 证据；既有未跟踪 `.tmp-g3c-optin-run/`（含 data/evidence/isolated-config.yaml，均未入库）未清理。
+- 计划 3.4 四项覆盖（`docs/notes/sandbox-mvp-leftovers.md:9-12`）：
+  - `:9` 8–10 并发压测（仅 5 并发单测/生命周期，3.2 未独立重跑）；
+  - `:10` Go 宿主真实 ACP SDK 端到端集成（当前自实现协议/握手）；
+  - `:11` `sandboxd Exec` 替换 transport（生产直用 `internal/sandbox/pipe`）；
+  - `:12` auth 短期凭据（1.4 宿主 auth 只读副本，随销毁删除，与 ADR-0027:13「销毁整根删除」一致；施行动线为短期/可撤销凭据）。
+- 3.2 未独立重跑项表述诚实（`:14-21`）：明确方案 B 真机探针覆盖 `initialize → session/new → prompt`、Write/Read/Bash、permission、只读拒绝与清理无残留，并逐项列出未独立重复的多轮/TTL/孤儿/取消 settle、两布局+需求门、真实 fs-helper 回调与越界/SecretDeny、5 并发/抢占/杀树/背压、多次真机门后 status 对账；与 `docs/notes/sandbox-mvp-progress.md:31`「完整 3.2 计划项…未全部在本次独立重跑，挂 3.4/后续」、`docs/notes/sandbox-mvp-option-b-write-roots.md:23-25`、`docs/notes/sandbox-mvp-v6-onepage.md:3,13`、`docs/adr/0027-sandbox-mvp-transport-and-boundary.md:19` 口径一致，无新过度宣称。
+- 清理核验（只读）：
+  ```bash
+  $ test -e /d/pieqi/data/.mvp-probe && echo EXISTS || echo ABSENT
+  ABSENT
+  $ ls -la /d/code/go/pieqi-v5/web/dist
+  ls: cannot access '/d/code/go/pieqi-v5/web/dist': No such file or directory
+  $ git ls-files | grep -E 'zz_3_2|\.mvp-probe|\.tmp-g3c|_probe_tmp|probe\.log' || echo "(no temp probe tracked)"
+  (no temp probe tracked)
+  $ git status --porcelain=v1 --untracked-files=all | head -30
+  （仅 `.tmp-g3c-optin-run/` 下既有文件）
+  $ /c/ProgramData/pqsrt/srt-win.exe status | grep -o '"persistent_grants":{[^}]*}'
+  "persistent_grants":{"pending":[],"roots":[],"state":"none"}
+  $ /c/ProgramData/pqsrt/srt-win.exe status | grep -o '"profile_grant":{[^}]*}'
+  "profile_grant":{"state":"none"}
+  ```
+  `D:/pieqi/data` 下无 `.mvp-probe`；`web/dist` 目录不存在（占位已清）；tracked 临时探针文件为空（仓内既有 probe 命名文件均为正常测试/脚本，非本次临时文件）；srt 状态无持久 grant/roots/profile grant 残留；`.tmp-g3c-optin-run/` 为既有未跟踪目录未入库，符合文档 `:30`、`:36` 诚实记录。
+- 非阻塞观察：
+  1. `docs/adr/0027-sandbox-mvp-transport-and-boundary.md:19`、`docs/notes/sandbox-mvp-v6-onepage.md:13`、`docs/notes/sandbox-mvp-progress.md:32` 仍写「3.4 落地时建立 leftovers 清单」，未直接链接现已建立的 `docs/notes/sandbox-mvp-leftovers.md`；无死链接、无口径冲突，属可后续润色的时态/指针表述。
+  2. `sandbox-mvp-leftovers.md:3` 称汇总「0.1–3.3 审计挂账的非阻塞项」，但「审计挂账（非阻塞）」节（`:23-30`）为代表性汇总，未逐条列入 2.4 台账 `progress.md:25` 仍挂账的部分项目（如 cancel destroyed 入口早退、`SyncHolder` 非原子/rollback 重授失败忽略、API 测试覆盖、`buildSandboxTaskEnv` 用 `DefaultDataRoot`、cleanup 失败不重试等，均仍保留在原台账/supervision 中）。建议后续标注为「非穷尽汇总」或补齐，避免误读为全量清单；不影响四项指定遗留与清理核验结论。
+- 必须修复项：无。
+- **裁决：PASS（2026-12-19，任务 3.4 遗留与清理，`494ab54`）。** 四项计划遗留均覆盖且无过度宣称，3.2 未独立重跑项表述与台账/ADR/onepage/Option B 笔记一致，scratch/占位/临时探针清理及 `srt-win status` 无残留均经只读实测确认，提交仅 1 份文档、无 push；台账 3.4 行待协调者更新。
