@@ -2298,3 +2298,159 @@ $ go test ./internal/sandbox/pipe -run '^TestSandboxTransport_CloseKillWaitConcu
 - **裁决：PASS（2026-12-19）**。提交范围干净（仅两个测试文件 + 台账，无业务/配置/服务改动，`.tmp-g3c-optin-run/` 未入库，无推送、分支正确）；新增 Local/Pipe transport Close/Kill/Wait 并发幂等测试真实并发且断言有效；既有阻塞读写取消、PID 校验 fake 快照、清理顺序四路径全覆盖并复跑全绿；`cmd/pieqi/staging_test.go` 仅对齐现行 `<dataRoot>/bin` 实现，未削弱覆盖；要求的所有非 race 命令 exit=0、vet 无输出；`-race` 缺口已实证为无 gcc 环境限制并记录为遗留。
 - 必须修复项：无。
 - 复验要求：`-race` 待具备 cgo/gcc 环境后按原命令补跑；3.2 前生产 `TransportFactory` 接线等既有挂账继续保留。
+
+## 2026-12-19 任务 3.2 前置：生产 TransportFactory 接线（commit ef1db3d）
+
+### 一、提交范围与红线核验
+
+```text
+$ git status --short
+?? .tmp-g3c-optin-run/
+
+$ git branch --show-current
+sandbox-mvp/mvp
+
+$ git log --oneline -6
+ef1db3d feat(sandbox): 3.2 前置接入沙箱 ACP 传输工厂
+b7f8e52 docs(sandbox): 同步 scratch 清理后的台账表述
+c84771e docs(sandbox): 记录 3.2 真机探针 BLOCKED 待架构裁决
+2e95f2e docs(sandbox): 记录 3.1 审计 PASS（561f7e7）
+b923ab5 docs(sandbox): 记录 3.1 实现提交待审计
+561f7e7 test(sandbox): 3.1 补齐 transport 并发契约并同步 staging 测试
+
+$ git show --stat ef1db3d
+ 9 files changed, 733 insertions(+), 105 deletions(-)
+ cmd/pieqi/main.go                              |  47 +++---
+ cmd/pieqi/sandbox_transport_wiring.go          |  48 ++++++
+ cmd/pieqi/sandbox_transport_wiring_test.go     | 134 ++++++++++++++++
+ cmd/pieqi/sandbox_wiring.go                    |  22 ++-
+ internal/core/sandbox_prod_wiring.go           | 200 ++++++++++++++----------
+ internal/core/sandbox_transport_wiring.go      | 153 +++++++++++++++++++
+ internal/core/sandbox_transport_wiring_test.go | 204 +++++++++++++++++++++++++
+ internal/sandbox/current_user_other.go         |  10 ++
+ internal/sandbox/current_user_windows.go       |  20 +++
+
+$ git diff --name-only b7f8e52 ef1db3d
+cmd/pieqi/main.go
+cmd/pieqi/sandbox_transport_wiring.go
+cmd/pieqi/sandbox_transport_wiring_test.go
+cmd/pieqi/sandbox_wiring.go
+internal/core/sandbox_prod_wiring.go
+internal/core/sandbox_transport_wiring.go
+internal/core/sandbox_transport_wiring_test.go
+internal/sandbox/current_user_other.go
+internal/sandbox/current_user_windows.go
+
+$ git branch -r --contains ef1db3d
+（无输出；远端仅 origin/HEAD、origin/main、origin/agent-8NJV92、origin/trae/agent-*，无对应分支/tag）
+```
+
+- 范围仅上述 9 个接线/测试文件；未包含 `.tmp-g3c-optin-run/`、台账/监督文档、`web/dist`、配置或服务改动；无 push。
+- 私有根/ACL 红线：`git diff b7f8e52 ef1db3d -- internal/sandbox/env.go internal/sandbox/lease_plan.go` 为空；`cmd/pieqi/sandbox_wiring.go` 仅新增 `CurrentUserSID` 依赖/宿主 SID fail-closed 检查与 4 个 `Transport*` 字段（`:81, 312-325, 351-355`）；`internal/core/sandbox_prod_wiring.go` 仅新增传输配置字段与 `resolveTaskDenySpecs` 抽取。未把 `TaskPrivateRoot` 加入写根：新代码无 `TaskPrivateRoot` 引用，既有唯一非清理引用是 provider 的 `ReadRoots`（`internal/core/sandbox_prod_wiring.go:624-631`，父提交已存在）；`lease_plan.go:154` 默认写根仍仅 `task.WorktreePath`。未改 ACL/写根语义、未启停或访问 3000/3001、未执行真机探针、未改 D:/pieqi 配置。
+
+### 二、语义复核（file:line）
+
+1. **main 装配前移与两处注入**
+   - `cmd/pieqi/main.go:286-303`：沙箱装配前移到 feedbackStore 之前；仍在使用前赋值 `sandboxRuntime`，`AttachTaskRunner(runner)` 仍在装配后立即调用（`main.go:296`），`defer Close` 仍注册（`:297-301`）；`AttachFeedbackStore` 在 feedbackStore 创建后仍调用（`:307-311`）；信号处理里的显式 `Close` 仍保留（`:811-815`），`SandboxRuntime.Close` 幂等（`internal/core/sandbox_prod_wiring.go:637` 起，`closed` 保护）。`AttachTaskRunner`/`AttachFeedbackStore` 均为 setter 注入（`internal/core/sandbox_prod_wiring.go:695-720`），不依赖被前移跳过的对象。
+   - `cmd/pieqi/main.go:361-367`：多 Agent 路径 `ManagerConfig.TransportFactory: transportFactory`；`cmd/pieqi/main.go:378-379`：旧 `UseACP` 路径 `mcfg.TransportFactory = transportFactory`；`sandbox.enabled=false` 时 `sandboxRuntime==nil`，`sandboxTransportFactoryFor` 返回 nil（`cmd/pieqi/sandbox_transport_wiring.go:20-23`），ACP 回到默认 `transport.LocalFactory`（`internal/agent/acp.go:585-588`）。`TransportFactory` 经 `manager.go:130`（旧路径）、`manager.go:342`/`sessionadapter.go:91`（多 Agent 路径）生效。
+
+2. **分派器 fail-closed 与探测路径**
+   - `cmd/pieqi/sandbox_transport_wiring.go:20-47`：`TaskID` 去空白为空→`LocalFactory`（`:25-28`）；`store==nil` 或任务不存在→错误（`:29-35`）；非沙箱任务→`LocalFactory`（`:36-38`）；`spec.Attempt != task.EffectiveAttempt()`→错误（`:39-41`）；沙箱任务→`rt.SandboxTransportFactory(task)` 或直接返回其错误（`:42-46`），无任何回退 `LocalFactory` 分支。
+   - 标题/模型探测 `TaskID` 为空已核实：`internal/core/title.go:403` 的 `OpenParams{Agent, Cwd, Model}` 无 `TaskID`；`internal/agent/model_catalog.go:481` 的 `SessionConfig{Cwd: probeDir}` 无 `TaskID`。正常任务调用显式传 `TaskID: task.ID, Attempt: task.EffectiveAttempt()`（`internal/core/task_runner.go:1681-1684`）。
+   - Attempt 归一一致：`ACPAgent.NewSession` 先落 `a.taskID/a.attempt` 并把 `<=0` 归一为 1（`internal/agent/acp.go:729-733`），`Spec.TaskID/Attempt` 取 `a.taskID/a.attempt`（`acp.go:576-583`）；`Task.EffectiveAttempt()`/`NormalizeAttempt` 同样 `<=0→1`（`internal/model/task.go:633-645`）。`EffectiveAttempt()=1` 与 `Spec.Attempt=1` 对齐，不会被归一化误伤。
+
+3. **沙箱传输配置推导（`internal/core/sandbox_transport_wiring.go:16-153`）**
+   - `SandboxTransportFactory`：nil runtime fail-closed，默认 builder 为 `pipe.NewSandboxFactory`（`:24-34`）；builder 返回 nil 也 fail-closed（`:31-33`）。
+   - `sandboxTransportConfig`：closed 检查（`:57-59`）；`srtWin/userSID/sandboxSID/holderPID` 缺失即 `SandboxWiringCodeTransportUnavailable`（`:60-62`）；`ValidateExecutable`（`:63-65`）、两个 SID 的 `ValidateSandboxSID`（`:66-71`）；显式 secret policy nil fail-closed（`:72-74`）；`PlanForTask` 未物化/closed/非沙箱错误原样上抛（`:75-78`，`internal/core/sandbox_prod_wiring.go:817-849`）。
+   - WriteRoots 仅取当前 task/Attempt 已物化 `PlanForTask` 的 `OperationWrite` + `Resource.Kind=="path"` grants（`:93-101`），无 roots 报 `LeaseMissing`（`:102-104`）；同仓共享 git roots 仅在 `task.ProjectPath` 非空且该目录存在 `.git` 目录时追加 `sandbox.SharedRootsForRepo`（`:105-115`），条件与 `ensureSharedRoots` 一致（`internal/core/sandbox_prod_wiring.go:1144-1158`）；不包含 `TaskPrivateRoot`（该目录仅作为 provider ReadRoots 预置，不来自 lease grants，且 `lease_plan.go:154` 默认写根只有 WorktreePath）。
+   - Deny 列表：调用 `resolveTaskDenySpecs(task, policy)`（`:117-120`），与 `MaterializeTaskLease` 共用同一函数（`internal/core/sandbox_prod_wiring.go:1003-1040, 1095`）；按 `DenyRead`/`DenyWrite` 去重合成 `denyReads/denyWrites`（`:121-143`），覆盖显式 secret deny 与布局 overlay deny。
+   - `pipe.SandboxConfig` 映射类型/单位正确：`HolderPID uint32`（core 传 `uint32` 配置，`pipe/transport.go:26`）、`WriteRoots/DenyWrites/DenyReads []string`、`SrtWinPath/UserSID/SandboxSID string`（`:144-151`）；`pipe.StartSandboxTransport` 要求 `UserSID/SandboxSID/SrtWinPath/Command`（`internal/sandbox/pipe/transport.go:156-166`），`buildExecArgs` 输出 `--write-root/--deny-write/--deny-read/--held-by` 与配置一致（`:61-112`）。
+
+4. **宿主用户 SID 与 cmd 装配**
+   - `internal/sandbox/current_user_windows.go:13-20`：`windows.GetCurrentProcessToken().GetTokenUser()` 返回 `Sid.String()`；`internal/sandbox/current_user_other.go:7-10`：非 Windows 返回错误（fail-closed）。
+   - `cmd/pieqi/sandbox_wiring.go:308-311` 先完成 doctor/ACL 同源配置解析，再解析宿主 SID（`:312-325`），取不到/空/格式非法返回 `SandboxWiringCodeTransportUnavailable`；`defaultSandboxWiringDeps` 注入 `sandbox.CurrentUserSID`（`:81`）；`TransportSrtWinPath/UserSID/SandboxSID/HolderPID` 从 `doctorCfg`/`userSID` 透传（`:351-355`），`core.SandboxWiringOptions` 字段与 runtime 赋值见 `internal/core/sandbox_prod_wiring.go:148-154, 559`。
+   - 既有测试错误码顺序未受影响：新检查位于 doctor config 解析之后、`AssembleSandboxRuntime` 之前；既有要求早期错误码（ACL/secret/provider/doctor）的用例仍先命中原检查。Windows 上 `sandbox.CurrentUserSID()` 实际可用：`TestAssembleSandboxRuntimeForServer_LifecycleTimingsFromConfigAndEnv`（`cmd/pieqi/sandbox_wiring_test.go:151-192`）未注入 `CurrentUserSID`，默认回退真实 SID 并通过。
+
+5. **无行为回归抽取核查**
+   - `resolveTaskDenySpecs` 抽取前后错误码/文案/顺序一致（nil policy→`SecretPolicyMissing`；policy 错误→`SecretPolicyFailed`+redact；layout/overlay/placeholder 错误码与旧实现逐项一致，见 `internal/core/sandbox_prod_wiring.go:1003-1040` 对比旧 `MaterializeTaskLease`）；`MaterializeTaskLease` 仍先做 nil policy 检查再调用（`:1075-1081, 1095`）。
+   - `overlay.EnsurePlaceholders()` 调用时机未变（仍在 layout/overlay 计算后、生成 plan 前）；传输路径再次调用时幂等（`internal/sandbox/write_overlay.go:186-221`，已存在且类型正确则跳过）。
+
+### 三、测试真实性与独立复跑
+
+新增/相关测试断言核实：
+- `internal/core/sandbox_transport_wiring_test.go:37`：用 fake builder 捕获 `pipe.SandboxConfig`，断言传输字段、WriteRoots 精确等于 `[work]+SharedRootsForRepo(work)`（长度+逐项，间接确认无多余/私有根）、DenyReads/DenyWrites 含 secret+overlay deny，并用 sentinel 验证返回的 factory 被实际调用。
+- `internal/core/sandbox_transport_wiring_test.go:114`：fail-closed 矩阵覆盖 nil runtime、非沙箱任务、缺传输配置、非法 sandbox SID、未物化 LeasePlan（缺失计划）、closed runtime，逐项断言错误码。
+- `cmd/pieqi/sandbox_transport_wiring_test.go:20`：nil runtime 返回 nil；`:26`：TaskID 空/未知任务/非沙箱/attempt 不匹配/沙箱任务路由，断言非沙箱与空 TaskID 落 LocalFactory 而沙箱错误码/文案不回退 LocalFactory；`:64` 校验装配透传 4 字段；`:105` 校验宿主 SID 取不到时 fail-closed（`SandboxWiringCodeTransportUnavailable`）。
+
+独立复跑原始输出摘录（当前工作区；`cmd/pieqi` 已有被忽略的 `web/dist/index.html`（28 字节，审计前即存在），本次未新建/修改）：
+
+```text
+$ cd D:/code/go/pieqi-v5 && go test ./internal/core -run 'TestSandboxTransportFactory' -count=1 -v
+=== RUN   TestSandboxTransportFactory_ConfigFromPlanDenyAndSharedRoots
+--- PASS: TestSandboxTransportFactory_ConfigFromPlanDenyAndSharedRoots (0.22s)
+=== RUN   TestSandboxTransportFactory_FailClosedMatrix
+    --- PASS: TestSandboxTransportFactory_FailClosedMatrix/nil-runtime (0.04s)
+    --- PASS: TestSandboxTransportFactory_FailClosedMatrix/non-sandbox-task (0.08s)
+    --- PASS: TestSandboxTransportFactory_FailClosedMatrix/missing-transport-config (0.13s)
+    --- PASS: TestSandboxTransportFactory_FailClosedMatrix/invalid-transport-sid (0.13s)
+    --- PASS: TestSandboxTransportFactory_FailClosedMatrix/missing-plan (0.08s)
+    --- PASS: TestSandboxTransportFactory_FailClosedMatrix/closed-runtime (0.11s)
+--- PASS: TestSandboxTransportFactory_FailClosedMatrix (0.58s)
+PASS
+ok  	pieqi/internal/core	1.175s
+EXIT=0
+
+$ go test ./internal/core -run 'TestSandboxAutoLease_MaterializeOrderPersistenceAndDigest|TestSandboxAutoLease_MissingProviderBackendPolicyFailClosed' -count=1
+ok  	pieqi/internal/core	1.310s
+EXIT=0
+
+$ go test ./internal/sandbox/... -count=1
+ok  	pieqi/internal/sandbox	16.101s
+ok  	pieqi/internal/sandbox/pipe	2.650s
+EXIT=0
+
+$ go test ./cmd/pieqi -run 'TestSandboxTransportFactoryFor|TestAssembleSandboxRuntimeForServer' -count=1 -v
+--- PASS: TestSandboxTransportFactoryFor_DisabledReturnsNil (0.00s)
+--- PASS: TestSandboxTransportFactoryFor_Dispatch (0.10s)
+--- PASS: TestAssembleSandboxRuntimeForServer_TransportWiring (0.11s)
+--- PASS: TestAssembleSandboxRuntimeForServer_HostUserSIDFailClosed (0.05s)
+--- PASS: TestAssembleSandboxRuntimeForServer_DisabledNoSideEffects (0.00s)
+--- PASS: TestAssembleSandboxRuntimeForServer_MissingSIDFailClosed (0.06s)
+--- PASS: TestAssembleSandboxRuntimeForServer_MissingSecretDenyConfigUnconfigured (0.05s)
+--- PASS: TestAssembleSandboxRuntimeForServer_DisabledIgnoresSecretDenyConfig (0.00s)
+--- PASS: TestAssembleSandboxRuntimeForServer_BuildsSecretPolicyFromConfig (0.05s)
+--- PASS: TestAssembleSandboxRuntimeForServer_LifecycleTimingsFromConfigAndEnv (0.45s)
+PASS
+ok  	pieqi/cmd/pieqi	1.384s
+EXIT=0
+
+$ go vet ./internal/core ./internal/sandbox ./cmd/pieqi
+（无输出）
+VET_EXIT=0
+
+$ grep -rn "TransportFactory:" --include="*.go" cmd internal | grep -v _test.go
+cmd/pieqi/main.go:367:			TransportFactory: transportFactory,
+internal/agent/sessionadapter.go:91:	sess, err := a.open(ctx, OpenParams{... TransportFactory: a.transportFactory, Attempt: cfg.Attempt})
+internal/core/sandbox_prod_wiring.go:559:		newSandboxTransportFactory: opts.NewSandboxTransportFactory,
+# 注：旧 UseACP 路径是赋值形式 `mcfg.TransportFactory = transportFactory`（cmd/pieqi/main.go:379），非冒号字面量；两处生产路径均已接线。
+GREP_EXIT=0
+
+$ go test ./internal/core -run 'TestSandbox' -count=1
+ok  	pieqi/internal/core	28.656s
+EXIT=0
+```
+
+### 四、发现项
+
+- **必须修复项：无。**
+- 非阻塞观察项：
+  1. 宿主 SID 测试覆盖略窄：core 矩阵只测非法 `SandboxSID`（未单测非法 `UserSID`，两者共用 `ValidateSandboxSID` 路径 `internal/core/sandbox_transport_wiring.go:66-71`），cmd 只测 `CurrentUserSID` 返回错误/空，未单测返回格式非法 SID 分支（`cmd/pieqi/sandbox_wiring.go:323-325`）。
+  2. 跨平台测试可移植性：`assembleSandboxRuntimeForServerWithDeps` 在 `deps.CurrentUserSID==nil` 时回退真实 `sandbox.CurrentUserSID`，非 Windows stub 必返错；既有 `cmd/pieqi` 测试未注入该依赖（如 `sandbox_wiring_test.go:184-191`），在非 Windows 上会以 `TransportUnavailable` 失败。当前 Windows 产物/宿主上实测通过（既有 Lifecycle 用例无注入仍 PASS），不阻断本轮。
+  3. `CurrentUserSID` 在 `err==nil` 但 `user/Sid==nil` 时用 `%w` 包装 nil 错误文案略异常（仍返回非 nil 错误，fail-closed 成立，`internal/sandbox/current_user_windows.go:16-17`）；`TransportHolderPID: uint32(doctorCfg.HolderPID)`（`cmd/pieqi/sandbox_wiring.go:355`）对超过 uint32 的环境 PID 有截断边角（0 会被运行时 fail-closed 拦住，非零截断仅属极端配置）。
+  4. 传输启动时再次调用 `resolveTaskDenySpecs` 会重复执行 `EnsurePlaceholders()`；该调用幂等且既有路径不被覆盖（`internal/sandbox/write_overlay.go:189-200`），仅记录为无害副作用。
+
+### 五、裁决
+
+- **裁决：PASS（2026-12-19，仅针对「3.2 前置：生产 TransportFactory 接线」提交 ef1db3d）。**
+- 依据：提交范围仅 9 个接线/测试文件且未入库 scratch/台账/web/dist/配置、无 push；生产多 Agent 与旧 UseACP 两路径均已注入分派工厂，disabled 为 nil；分派器对沙箱任务不存在/Attempt 不匹配/配置/租约缺失全部 fail-closed、非任务与非沙箱走 LocalFactory 且标题/探测 TaskID 为空；WriteRoots 仅来自已物化 LeasePlan write path grants + 条件化共享 git roots，未纳入 `TaskPrivateRoot`，Deny 与物化共用 `resolveTaskDenySpecs`；宿主 SID 与传输配置缺失/非法启动或运行时 fail-closed；要求的所有测试与 `go vet` 独立复跑 exit=0。
+- 3.2 整体仍因私有根写授权/边界等待架构裁决维持 **BLOCKED**；本裁决不改变台账中 3.2 的状态。本轮未修改台账/代码、未 git add/commit/push。
