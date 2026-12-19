@@ -3,7 +3,7 @@
 > **档 A（lean）口径**：本分支从 main 重建，仅保留沙箱 MVP 本体与直接依赖。
 > 已剥离 M0-1/M0-2b/M0-4/M0-5/M0-6/M0-8、需求 merge 拆分与 sandboxd 发布/安装工程化
 > （installer/Authenticode/autostart/drill）。鉴权回到 main 内网放行 + 外网 Access/tunnel token；
-> G5 以 `X-Pieqi-Sandbox-Identity` 头对管理/绑定端点的最小拒绝替代（见 `internal/auth/sandbox_guard.go`）。
+> **档 A（lean）已知限制**：管理 API 鉴权保持 main 行为（内网放行 + 外网 Access/tunnel token），不在 main 之外新增收口；「G5 管理 API 隔离」不在 lean 分支宣称范围（已知裁剪项），`X-Pieqi-Sandbox-Identity` 头方案因生产无注入点、空转已移除。详见 `docs/notes/sandbox-mvp-leftovers.md` 档 A 口径。
 > 本文历史记录中涉及宿主凭据/hook token/安装器的描述仅作设计追溯，不代表本分支现行行为。
 
 

@@ -188,10 +188,6 @@ func (s *Server) Register(r gin.IRouter) {
 		}
 	}
 
-	// 档 A（lean）G5 最小沙箱适配：沙箱身份不得调用管理/绑定类端点；
-	// 非沙箱 loopback 保持 main 的匿名放行。
-	r.Use(auth.SandboxGuardMiddleware())
-
 	// 全局 gzip：`GET /api/tasks` 实测 5.42 MB 且原先完全不压缩（见 gzip.go 顶部）。
 	// 挂在这里而不是各子组：/api 与 /preview 是分别 Group 出来的，挂一处才不会有
 	// "某条路径忘了加"；不该压的路径（/api/ws、preview、file）在 shouldGzip 里集中排除。

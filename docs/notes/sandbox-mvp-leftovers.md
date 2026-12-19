@@ -3,7 +3,9 @@
 > **档 A（lean）口径**：本分支从 main 重建，仅保留沙箱 MVP 本体与直接依赖。
 > 已剥离 M0-1/M0-2b/M0-4/M0-5/M0-6/M0-8、需求 merge 拆分与 sandboxd 发布/安装工程化
 > （installer/Authenticode/autostart/drill）。鉴权回到 main 内网放行 + 外网 Access/tunnel token；
-> G5 以 `X-Pieqi-Sandbox-Identity` 头对管理/绑定端点的最小拒绝替代（见 `internal/auth/sandbox_guard.go`）。
+> **档 A（lean）已知限制（G5 处置，2026-12-20）**：档 A 回到 main 的鉴权模型——管理 API 的本地/内网鉴权保持 main 行为（loopback/LAN 匿名放行，外网 CF Access / tunnel token），不在 main 之外新增任何收口；沙箱 agent 与宿主进程为同一 Windows 用户，HTTP 层无法可靠区分二者。
+> `X-Pieqi-Sandbox-Identity` 头方案因生产无注入点、且同用户 agent 可省略该头绕过，属空转防护，已在 LEAN-2 移除（代码/测试/文档同步）。因此「G5 管理 API 隔离」**不在 lean 分支宣称范围**（已知裁剪项），原 v5 冻结清单的 G5 阻断门在档 A 明确不适用。
+> 其余沙箱边界（文件写/读隔离、租约/ACL、同仓锁、secret deny、Named Pipe 对端 PPID 链校验、doctor 10/10）不受影响，仍由 srt-win ACL / 受限令牌 / pipe 校验保证。
 > 本文历史记录中涉及宿主凭据/hook token/安装器的描述仅作设计追溯，不代表本分支现行行为。
 
 
