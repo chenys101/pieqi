@@ -1,5 +1,7 @@
 # 沙箱 v5 M3-6：混合模式互斥 + 宿主 git 隔离配置 + W2 best_effort 验收
 
+> **档 A（lean）历史口径提示**：本文记录的宿主凭据 / hook token / FsPathGuard / 需求集成 merge 等设计或验收结论属于 `sandbox-mvp/mvp` 阶段，本分支已剥离或改写；仅作追溯，不代表当前行为。当前口径见 `docs/notes/sandbox-mvp-v6-onepage.md` 顶部的档 A 说明。
+
 - 基线：`c0d962b`（分支 `m3-6`，独立 worktree `D:/code/go/pieqi-v5-m3-6`）
 - 范围：M3-6 验收测试/文档；仅补真实缺口（混合模式互斥缺失、新建 worktree 前卫生检查顺序、任务合入源 taskID 形态收紧）并配回归；未改主工作树、未 push、未重启/操作 pieqi、未写真实 `~/.pieqi`、未跑真实 srt-win/MCP、未绑 3000/未跑 e2e。
 - 默认：`sandbox.enabled=false` 仍默认关闭；非沙箱路径行为不变（相关断言见下）。

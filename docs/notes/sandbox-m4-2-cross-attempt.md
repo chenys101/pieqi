@@ -1,5 +1,7 @@
 # 沙箱 v5 M4-2 跨 Attempt 不继承 + 租约/凭据/事件绑定 + 跨 Attempt 根拒绝探针
 
+> **档 A（lean）历史口径提示**：本文记录的宿主凭据 / hook token / FsPathGuard / 需求集成 merge 等设计或验收结论属于 `sandbox-mvp/mvp` 阶段，本分支已剥离或改写；仅作追溯，不代表当前行为。当前口径见 `docs/notes/sandbox-mvp-v6-onepage.md` 顶部的档 A 说明。
+
 - 分支：`m4-2`（独立 worktree `D:\code\go\pieqi-v5-m4-2`，基线 `8deb9ea`）
 - 范围：在 M4-1 字段/创建路径之上补齐跨 Attempt 不继承的强制绑定与负探针：
   - 新增 `internal/sandbox/attempt_binding.go`：`AttemptIdentity(LogicalTaskID, TaskID, Attempt)` + `AttemptRegistry`（活跃/退休 Attempt 与根归属）；

@@ -945,9 +945,8 @@ func listenWithRetry(addr string, timeout time.Duration, logger *zap.Logger) (ne
 // core 也不该知道 agent 的 manifest 形态。main 是**唯一**同时依赖两者的地方，
 // 转换逻辑放这里既不断开依赖方向，也不制造第三份真相。
 //
-// M0-1（P3）：不携带 settings.json 的 SpawnOverrides（启动期与热应用一律不生效）；
-// 旧字段加载时由 SettingsStore.Deprecations 告警说明已忽略。本批后无 spawn 命令
-// 配置入口，后续 host-only config.yaml 入口需显式接线后再从这里读取。
+// 档 A（lean）：回到 main 语义——settings.json 的 SpawnOverrides 兼容读取并参与
+// 启动/热应用投影；不再有 M0-1 的宿主专用禁写与弃用告警。
 func agentRuntimeFromSettings(s core.Settings) agent.AgentRuntimeConfig {
 	return agent.AgentRuntimeConfig{
 		Enabled:         s.Agents.Enabled,

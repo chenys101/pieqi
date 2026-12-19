@@ -1,5 +1,7 @@
 # 沙箱 v5 M0-0 口径对齐与接口清单
 
+> **档 A（lean）历史口径提示**：本文记录的宿主凭据 / hook token / FsPathGuard / 需求集成 merge 等设计或验收结论属于 `sandbox-mvp/mvp` 阶段，本分支已剥离或改写；仅作追溯，不代表当前行为。当前口径见 `docs/notes/sandbox-mvp-v6-onepage.md` 顶部的档 A 说明。
+
 - 状态：**M0 冻结口径**（2026-12-15）
 - 基线：`6488822`（`docs/notes/sandbox-v5-plan.md`、`docs/notes/sandbox-v5-impl-plan.md`）
 - 配套：`docs/notes/sandbox-host-credential-design.md`（M0-2a 宿主凭据设计与调用方迁移方案）

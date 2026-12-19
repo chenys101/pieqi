@@ -1,5 +1,7 @@
 # 沙箱 v5 M3 串行真机门禁（G4/G5/G6/G9/G10/G13）
 
+> **档 A（lean）历史口径提示**：本文记录的宿主凭据 / hook token / FsPathGuard / 需求集成 merge 等设计或验收结论属于 `sandbox-mvp/mvp` 阶段，本分支已剥离或改写；仅作追溯，不代表当前行为。当前口径见 `docs/notes/sandbox-mvp-v6-onepage.md` 顶部的档 A 说明。
+
 - 日期：2026-12-16
 - 工作树：`D:\code\go\pieqi-v5`（分支 `sandbox-v5`，基线 `65b70bf`；开始与结束 `git status` 干净，本轮仅本地提交未 push）
 - 范围：串行真机复核 G10/G13 回归、G4 真机跨任务写拒绝、G9 真机 junction/reparse、G5 真机 sandbox loopback 调真实 API 路由/鉴权中间件、G6 自动化回归；新增可复用探针脚本与本文档，**未改生产代码**（探针未暴露新 bug）。

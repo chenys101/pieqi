@@ -87,34 +87,3 @@ func TestBuildHookCmd(t *testing.T) {
 		t.Fatalf("got=%q, want=%q", got, want)
 	}
 }
-
-// TestWriteHookSettings_PSMatcher M0-6（P5）：tools 含 PowerShell 时必须
-// 生成同名 matcher-group（Windows 上 PreToolUse hook 靠它拦截该工具）。
-func TestWriteHookSettings_PSMatcher(t *testing.T) {
-	wt := t.TempDir()
-	hookCmd := `"/path/to/pieqi" pre-tool-use --task t2 --port 3000`
-	tools := []string{"Bash", "Write", "Edit", "NotebookEdit", "PowerShell"}
-	if err := WriteHookSettings(wt, hookCmd, tools, 1800); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(filepath.Join(wt, ".claude", "settings.json"))
-	if err != nil {
-		t.Fatalf("read settings.json: %v", err)
-	}
-	var s settingsFile
-	if err := json.Unmarshal(data, &s); err != nil {
-		t.Fatalf("invalid JSON: %v\n%s", err, data)
-	}
-	found := false
-	for _, m := range s.Hooks.PreToolUse {
-		if m.Matcher == "PowerShell" {
-			found = true
-			if len(m.Hooks) != 1 || m.Hooks[0].Command != hookCmd || m.Hooks[0].Timeout != 1800 {
-				t.Fatalf("bad PowerShell matcher entry: %+v", m)
-			}
-		}
-	}
-	if !found {
-		t.Fatalf("missing PowerShell matcher-group: %+v", s.Hooks.PreToolUse)
-	}
-}

@@ -1,5 +1,7 @@
 # 沙箱 v5 M6-1：Git 布局 D 决策备忘（仅决策，不改代码、不宣称 W2 强隔离关闭）
 
+> **档 A（lean）历史口径提示**：本文记录的宿主凭据 / hook token / FsPathGuard / 需求集成 merge 等设计或验收结论属于 `sandbox-mvp/mvp` 阶段，本分支已剥离或改写；仅作追溯，不代表当前行为。当前口径见 `docs/notes/sandbox-mvp-v6-onepage.md` 顶部的档 A 说明。
+
 - 日期：2026-12-16
 - 工作树/分支：`D:\code\go\pieqi-v5-gate-adr`（分支 `gate-adr`，基线 `59f5731`；本地提交，未 push、未打 tag）
 - 文档性质：**决策备忘（仅梳理与备选，不改代码/测试/配置，不实施布局 D，不宣称 W2 强隔离关闭）**。布局 D 属 M6：M6-1 为「Git 布局 D 设计评审 + ADR/契约更新」，M6-2 为「布局 D 实现与 W2 升级验收」（`docs/notes/sandbox-v5-impl-plan.md`）。本票需要用户先对 §5 决策点拍板，之后另立 M6-1/M6-2 实施票。

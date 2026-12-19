@@ -46,7 +46,7 @@ func corsMiddleware(allowAll bool, origins []string) gin.HandlerFunc {
 				return origin
 			}())
 			c.Header("Access-Control-Allow-Methods", "GET,POST,DELETE,OPTIONS")
-			c.Header("Access-Control-Allow-Headers", "Authorization,Content-Type,Idempotency-Key,X-Feishu-Openid,X-Pieqi-Host-Credential,X-Pieqi-Hook-Token")
+			c.Header("Access-Control-Allow-Headers", "Authorization,Content-Type,Idempotency-Key,X-Feishu-Openid")
 		}
 		if c.Request.Method == http.MethodOptions {
 			c.AbortWithStatus(http.StatusNoContent)

@@ -1,5 +1,7 @@
 # 沙箱宿主写入口盘点（M2-9e）
 
+> **档 A（lean）历史口径提示**：本文记录的宿主凭据 / hook token / FsPathGuard / 需求集成 merge 等设计或验收结论属于 `sandbox-mvp/mvp` 阶段，本分支已剥离或改写；仅作追溯，不代表当前行为。当前口径见 `docs/notes/sandbox-mvp-v6-onepage.md` 顶部的档 A 说明。
+
 - 范围：`internal/core`、`internal/agent`、`internal/api` 非测试 Go 文件中的宿主文件写操作
   （`os.WriteFile` / `os.Create` / `os.CreateTemp` / `os.OpenFile` / `os.Rename` / `os.Remove` /
   `os.RemoveAll` / `os.MkdirAll` / `os.MkdirTemp`，含经由 `writeFileSynced` / `renameWithRetry` 的间接写）。

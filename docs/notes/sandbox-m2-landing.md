@@ -1,5 +1,7 @@
 # 沙箱 v5 M2 落地记录与风险（M2-4 / M2-6a / M2-6b）
 
+> **档 A（lean）历史口径提示**：本文记录的宿主凭据 / hook token / FsPathGuard / 需求集成 merge 等设计或验收结论属于 `sandbox-mvp/mvp` 阶段，本分支已剥离或改写；仅作追溯，不代表当前行为。当前口径见 `docs/notes/sandbox-mvp-v6-onepage.md` 顶部的档 A 说明。
+
 - 基线：`384148a`（M2-7 之后）
 - 范围：本批只做 M2-4 ACL 生命周期/reaper、M2-6a Git 卫生检查、M2-6b W2 best_effort 检测冻结；`sandbox.enabled` 默认仍 `false`，非沙箱路径行为不变。
 - **2026-12-16 修订（优先于前文冲突处）**：G3-B 按 B1 降级（G3-B1 真机外连拒绝探针 + G3-B2 `tool_best_effort` 归类；B2 后移）；G13 按负探针实测关闭（`g13_sandbox_can_manage_srt: false`）；deny-read 定为纵深必需项（非任务级秘密隔离）。详见文末修订节及 `docs/notes/sandbox-m0-decisions.md` §14、`docs/adr/0026-task-sandbox-and-workspace-isolation.md` 修订 v4、`docs/notes/sandbox-g13-negative-probe.md`、`docs/notes/sandbox-m2-0-spike-result.md`。

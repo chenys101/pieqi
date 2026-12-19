@@ -1,5 +1,7 @@
 # 沙箱 v5 M3-1：A1 隔离真机 web/e2e 记录
 
+> **档 A（lean）历史口径提示**：本文记录的宿主凭据 / hook token / FsPathGuard / 需求集成 merge 等设计或验收结论属于 `sandbox-mvp/mvp` 阶段，本分支已剥离或改写；仅作追溯，不代表当前行为。当前口径见 `docs/notes/sandbox-mvp-v6-onepage.md` 顶部的档 A 说明。
+
 - 日期：2026-12-16
 - 分支/worktree：`m3-1-e2e` @ `2b891e4`（`D:\code\go\pieqi-v5-m3-1-e2e`；本地提交，未 push）
 - 范围：M3-1 / A1 卡片三层等价性的**隔离真机 web/e2e 门**（真实 `internal/api` 路由 + 真实 auth/中间件 + fake agent/sandbox 替身）。**不宣称 M3-7 总门禁已过**；`sandbox.enabled` 默认仍 `false`，非沙箱行为不变。

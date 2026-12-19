@@ -1,5 +1,7 @@
 # 沙箱 v5 M3-4（G7）：宿主代写入口统一经 fs-helper 同句柄服务
 
+> **档 A（lean）历史口径提示**：本文记录的宿主凭据 / hook token / FsPathGuard / 需求集成 merge 等设计或验收结论属于 `sandbox-mvp/mvp` 阶段，本分支已剥离或改写；仅作追溯，不代表当前行为。当前口径见 `docs/notes/sandbox-mvp-v6-onepage.md` 顶部的档 A 说明。
+
 - 基线：`e9f75dd`（分支 `sandbox-v5`）；本票新增/修改：
   - `internal/sandbox/fshelper_service.go`（新增 `FsHelperService` / `StartFsHelperTaskFilesystem`）
   - `internal/sandbox/fshelper_protocol.go`、`fshelper_server.go`、`fshelper_process.go`、`task_fs.go`

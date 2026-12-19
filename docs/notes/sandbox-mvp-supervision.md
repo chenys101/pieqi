@@ -1,5 +1,7 @@
 # pieqi 沙箱 MVP 监督审计记录
 
+> **档 A（lean）历史口径提示**：本文记录的宿主凭据 / hook token / FsPathGuard / 需求集成 merge 等设计或验收结论属于 `sandbox-mvp/mvp` 阶段，本分支已剥离或改写；仅作追溯，不代表当前行为。当前口径见 `docs/notes/sandbox-mvp-v6-onepage.md` 顶部的档 A 说明。
+
 - 机制：每任务提交后由独立 supervisor subagent（新上下文、只读审计，不写业务代码/测试、不运行 git 写操作）复核；协调者将裁决原文落盘于此文件，并在 `docs/notes/sandbox-mvp-progress.md` 汇总。
 - 计划版本：`pieqi 沙箱 MVP 执行计划（冻结版 · 2026-12-18）`
 
