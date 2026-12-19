@@ -57,6 +57,19 @@ type Doctor struct {
 	newID         func() string
 	doctorVersion string
 	fingerprint   string
+
+	// flight conflates concurrent live runs on this Doctor. Callers arriving
+	// while a run is in flight wait for and share its report; each caller still
+	// writes its own audit record. This is independent of CacheStore: startup
+	// checks use force=true and intentionally bypass the cache.
+	flightMu sync.Mutex
+	flight   *liveFlight
+}
+
+type liveFlight struct {
+	done   chan struct{}
+	report Report
+	err    error
 }
 
 // New validates config and snapshots the probe registry.
@@ -262,7 +275,53 @@ func (d *Doctor) runProbe(ctx context.Context, p Probe, timeout time.Duration) O
 	}
 }
 
+// runLive performs at most one live probe run at a time for this Doctor.
+// Concurrent callers share the in-flight report instead of starting another
+// probe set that would queue on the real-state mutex and burn its own
+// per-probe timeout while waiting. Fail-closed semantics are unchanged: the
+// shared report is used verbatim, including unhealthy or canceled results.
 func (d *Doctor) runLive(ctx context.Context) (Report, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	d.flightMu.Lock()
+	if f := d.flight; f != nil {
+		d.flightMu.Unlock()
+		select {
+		case <-f.done:
+			return f.report, f.err
+		case <-ctx.Done():
+			// Return a structurally valid canceled report so EnsureFresh can
+			// still write an audit record and purge any cache entry.
+			return Report{
+				ReportID:        d.newID(),
+				DoctorVersion:   d.doctorVersion,
+				ContractVersion: contract.ContractVersion,
+				Backend:         d.cfg.Backend,
+				BackendVersion:  d.cfg.BackendVersion,
+				PolicyVersion:   d.cfg.PolicyVersion,
+				StartedAt:       d.now(),
+				CheckedAt:       d.now(),
+				Health:          HealthUnhealthy,
+				Canceled:        true,
+			}, ctx.Err()
+		}
+	}
+	f := &liveFlight{done: make(chan struct{})}
+	d.flight = f
+	d.flightMu.Unlock()
+
+	rep, err := d.runLiveOnce(ctx)
+
+	d.flightMu.Lock()
+	f.report, f.err = rep, err
+	d.flight = nil
+	close(f.done)
+	d.flightMu.Unlock()
+	return rep, err
+}
+
+func (d *Doctor) runLiveOnce(ctx context.Context) (Report, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
