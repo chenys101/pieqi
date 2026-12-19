@@ -2595,3 +2595,67 @@ EXIT=0  (real 1.9s)
 - **裁决：PASS（2026-12-19，仅针对「3.2 架构裁决方案 B：私有根状态子目录写根（commit 28d4abd）」）。**
 - 依据：提交范围仅 5 个代码/测试文件，未触碰 `env.go`/`lease_plan.go`/deny overlay/共享根/既有接线语义，未入库探针/台账/scratch/web/dist；允许写面严格限定 `home/.codebuddy/projects` 与 `tmp`，两者与 `BuildTaskEnv` 布局同源且以 0700 幂等预建于 LeasePlan 物化前；生产 `LeaseWriteRoots` 保留 worktree 首根并注入状态根，现有 transport 从 plan 的 write path grants 自动生成 `--write-root`，多写根在 ClaimRoot（同 Attempt 多根允许）、RevokeTask/CleanupTask（三根均回收）与 `ensureSharedRoots`（未改）下兼容；只读副本（auth/models/settings/gitconfig）不在写根，真机 `srt-win status` persistent/profile 均为 none；所有指定测试与 `go vet` 去掉误传 GOTMPDIR 后独立复跑 exit=0。非阻塞观察项不改变方案 B 边界结论。
 - 本次审计未修改代码/测试/台账/scratch，未执行 `git add`/`commit`/`push`；仅向本监督记录追加本段。
+
+## 2026-12-19 任务 3.3 文档交付（commit 6d427e3）
+
+审计对象：`6d427e3`（`docs(sandbox): 3.3 ADR-0027 与 MVP 收口一页`）；范围：`docs/adr/0027-sandbox-mvp-transport-and-boundary.md`（20 行）、`docs/notes/sandbox-mvp-v6-onepage.md`（13 行）。只读审计，除本段追加外未改任何文件、未执行 git 写操作。
+
+### 一、范围与分支（A）
+
+```bash
+$ git branch --show-current
+sandbox-mvp/mvp
+$ git show --name-status --format="%H %s" 6d427e3
+6d427e35e813b887897c279b52b79e258b48c718 docs(sandbox): 3.3 ADR-0027 与 MVP 收口一页
+A docs/adr/0027-sandbox-mvp-transport-and-boundary.md
+A docs/notes/sandbox-mvp-v6-onepage.md
+$ git diff --name-only a1262f3 6d427e3
+docs/adr/0027-sandbox-mvp-transport-and-boundary.md
+docs/notes/sandbox-mvp-v6-onepage.md
+$ git status --short
+?? .tmp-g3c-optin-run/
+$ git branch -r --contains 6d427e3
+（无输出）
+$ git diff a1262f3 6d427e3 -- docs/adr/0026-task-sandbox-and-workspace-isolation.md | wc -l
+0
+```
+
+- 仅两份文档新增，无代码/配置/探针/scratch 入库；未 push（分支无上游跟踪、远端无包含该提交的 ref）；ADR-0026 内容零改动（新 ADR 路径符合计划「更新 0026 或新增 ADR」）。
+- 工作树旧未跟踪 `.tmp-g3c-optin-run/`（2026-12-17，非本次提交）仍在，未入库，非阻塞。
+
+### 二、文档事实与代码/台账核对（B）
+
+| 文档断言 | 抽查证据 | 结论 |
+|---|---|---|
+| Transport 接口 `Read/Write/Close/Kill/Wait` + 可选 `HalfCloser`；`Close` 仅 I/O/幂等/打断阻塞读写/不杀进程；`Kill` 确认退出；`Wait` 缓存；默认 `LocalFactory`/`LocalStdioTransport` | `internal/agent/transport/transport.go:34-61`、`internal/agent/transport/local.go` 存在 | 一致 |
+| Named Pipe：OUTBOUND 单实例 `PIPE_REJECT_REMOTE_CLIENTS`；SDDL 宿主 `FA` + 沙箱 `FR`；写前 PPID 链+内核创建时间；overlapped+CancelIoEx；KillTree 按创建时间；Start 失败事务清理 | `internal/sandbox/pipe/server_windows.go:56,78-84`（`pipeRejectRemoteClients`、`pipeAccessOutbound`、`fileFlagFirstPipeInstance`、单实例 `1`）；`server.go:193-211` 构造 `D:P(A;;FA;;;BA)(A;;FA;;;<user>)(A;;GR;;;<sandbox>)`，`server_windows_test.go:241-246` 注明 Windows 归一 GR→FR 并实测；`identity.go:26,57-125`、`identity_windows.go:25-81`、`killtree_windows.go:18-41,70-112`、`transport.go:153-155,278-281` | 主体一致（措辞精度见观察项 1） |
+| 生产分派 `cmd/pieqi/sandbox_transport_wiring.go`：沙箱→`SandboxPipeTransport`，写根=LeasePlan write grants+同仓共享 roots，deny=secret+overlay，非沙箱/非任务 `LocalFactory`，缺配置/租约/身份 fail-closed | `cmd/pieqi/sandbox_transport_wiring.go:20-48`；`internal/core/sandbox_transport_wiring.go:16-35,42-153`（WriteRoots 取 `OperationWrite`+`path`，共享 roots 条件追加，`resolveTaskDenySpecs`，SID/srt-win/holder/policy 缺失返回 `SandboxWiringError`） | 一致 |
+| 写边界/布局：项目根 8 项、worktree 5 项 deny overlay；共享 roots 首仓持久 grant 不入 LeasePlan；canonical git-common-dir 锁；终态保留至真正销毁（显式删除/空闲 TTL/重启孤儿/环境失效）；cancel settle 可配置；`8/5` | `internal/sandbox/write_overlay.go:64,88,238-247`；`shared_roots.go:15-19,89-146`；`repo_session_lock.go:140-199`；`internal/core/sandbox_prod_wiring.go:160-164,530-566`；`internal/sandbox/lease_plan.go:19-26,80-83,121-235`；`internal/sandbox/state_write_roots.go:26-57`（仅 `home/.codebuddy/projects`、`tmp`，其余只读注释清单）；`cmd/pieqi/sandbox_wiring.go:252-265,372` | 一致 |
+| ACP 回调沙箱化：`fs/write_text_file` 经注入 `SandboxFS`（同句柄），`SandboxFS==nil` fail-closed；读经路径守卫+CheckRead+SecretDeny | `internal/agent/acp_fs_sandbox.go:9-28,16-21`；`internal/agent/acp.go:90-95`（nil 且 sandbox=true 写入 fail-closed） | 一致 |
+| Doctor：原生 token 断言+write-root capability+holder grant 与 `srt-win status` 对账+宿主负对照；`-race` 无 gcc/CGO | `internal/sandbox/token_facts_windows.go:18-53`；`sandboxd/doctor/real.go:212-236,293,346`；台账 `sandbox-mvp-progress.md:27,28` | 一致 |
+| 3.2 余项「列入 `docs/notes/sandbox-mvp-leftovers.md`」 | 文件**不存在**（`git grep -n leftovers -- docs` 仅命中 `docs/adr/0027...:19` 与 `sandbox-mvp-v6-onepage.md:13`；`git status --untracked-files=all` 无该文件）；台账 `sandbox-mvp-progress.md:30` 记「3.2 余下计划项见 3.4 挂账」、`:31` 「挂 3.4/后续」、`:33` 「3.4 遗留 pending」 | **不一致（必须修复）** |
+| Onepage 路径/命令 | `internal/sandbox/{lease_plan,lease_apply,write_overlay,env,state_write_roots,secret,repo_session_lock,shared_roots,attempt_binding}.go`、`cmd/pieqi/{sandbox_transport_wiring,sandbox_wiring}.go`、`internal/core/{sandbox_transport_wiring,sandbox_prod_wiring,sandbox_lifecycle,sandbox_task_fs}.go`、`internal/agent/acp_fs_sandbox.go`、`internal/sandbox/token_facts*.go`、`sandboxd/doctor/` 均存在；`go test ./cmd/pieqi` 需 `web/dist`（`web/embed.go` `//go:embed all:dist`）与台账 2.6 备注一致 | 一致 |
+| Onepage 结论「完成 Phase 0–3 交付/门禁记录」 | 台账 `sandbox-mvp-progress.md:31` 3.2 真机端到端仍为 `blocked`，`:32/:33` 3.3/3.4 仍 `pending`，`:42-46` G3 `PARTIAL / blocked-to-3.2`、G4/G5/G6 `PARTIAL`、G7 `pending` | **与台账状态口径不一致（必须修复）** |
+
+### 三、3.3 交付判定（C）
+
+- 五类主题覆盖：传输接口（ADR-0027:8、:10）、布局（:11、:13）、安全边界（:9、:11、:12、:13）、认证配置边界（:11、:12、:13 `auth/models/settings` 只读、`gitconfig*`）、Transport 接口（:8、:10）均已覆盖，且未改动 ADR-0026。
+- 未做真机项总体表述诚实（ADR-0027:19 明确「未在 3.2 期间独立重复执行……留待」，:20 `-race` 挂起），但遗留指引指向不存在的文件名（与台账 3.4 挂账口径矛盾），且 onepage:3 的「完成 Phase 0–3」与台账 PARTIAL/pending 口径不符。
+- 未在 6d427e3 中看到「memory 记录」及台账 3.3 行更新（台账 `:32` 仍 `pending`）；按监督约定台账由协调者审计后补齐，列为观察项，不单独构成 REJECT。
+
+### 四、必须修复项
+
+1. `docs/adr/0027-sandbox-mvp-transport-and-boundary.md:19`、`docs/notes/sandbox-mvp-v6-onepage.md:13`：两处引用不存在的 `docs/notes/sandbox-mvp-leftovers.md`；应改为指向台账现行口径（`docs/notes/sandbox-mvp-progress.md` 3.2 行的「挂 3.4/后续」，或改为「留待 3.4 建立遗留清单」），使遗留指引真实存在且与台账一致。
+2. `docs/notes/sandbox-mvp-v6-onepage.md:3`：结论「完成 Phase 0–3 交付/门禁记录」与台账 `docs/notes/sandbox-mvp-progress.md:31-33,42-46`（3.2 真机端到端 blocked、3.3/3.4 pending、G3 PARTIAL/blocked、G4-G6 PARTIAL、G7 pending）不一致；应改为与台账一致的范围表述（如 Phase 0–2 已 PASS，Phase 3 中 3.1/3.2 前置/3.2 方案 B 已 PASS，其余真机门与 3.4 挂账）。
+
+### 五、非阻塞观察项
+
+1. `docs/adr/0027-sandbox-mvp-transport-and-boundary.md:9` 写沙箱 SID `FR`；源码 `BuildSDDL` 生成 `GR`（`internal/sandbox/pipe/server.go:211`），Windows 建管道后 DACL 实测归一为 `FR`（`internal/sandbox/pipe/server_windows_test.go:241-246`），效果表述成立，建议精确为「SDDL 授 GR、实际 DACL 归一 FR」。
+2. 工作树存在旧未跟踪目录 `.tmp-g3c-optin-run/`（非本提交产生）；`web/dist/` 为前端产物目录（已在忽略范围），`cmd/pieqi` 测试依赖其存在与台账 2.6 备注一致。
+3. 台账 `docs/notes/sandbox-mvp-progress.md:32` 3.3 行仍 `pending`、`:7` 仍写「3.3/3.4 进行中」；3.3 计划要求的 memory 记录亦未见落盘，按监督/协调约定由协调者在审计后补齐（若计划将该记录视为硬性交付，则须补齐后再验收）。
+4. `docs/adr/0026-task-sandbox-and-workspace-isolation.md:3` 状态仍为「提案（Proposed）」，而 ADR-0027 标注「Accepted（MVP 范围）」并承接 0026；0026 冻结内容按计划未改，仅记录两 ADR 状态差异供后续收口确认。
+
+### 六、裁决
+
+- **裁决：REJECT（2026-12-19，任务 3.3 文档交付 commit 6d427e3）。**
+- 依据：范围干净（仅两份文档、ADR-0026 零改动、无 push/代码/配置/探针/scratch），ADR-0027 五类主题与代码主体一致；但存在两项文档硬性事实缺陷：① 两处遗留指引指向仓库中不存在的 `docs/notes/sandbox-mvp-leftovers.md`，与台账「挂 3.4」不一致；② onepage 结论宣称「完成 Phase 0–3 交付/门禁记录」而台账仍为 3.2 真机端到端 blocked、G3 PARTIAL/blocked、G4–G6 PARTIAL、G7 pending、3.3/3.4 pending。必须修复上述两处并重新提交（补台账/memory 与 `git diff` 说明）后复审。
