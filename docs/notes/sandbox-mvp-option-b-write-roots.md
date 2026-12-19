@@ -14,7 +14,7 @@
 ## 仍保持只读（禁止进入写根）
 
 - 宿主预置只读副本：`home/AppData/Local/CodeBuddyExtension/Data/Public/auth/Tencent-Cloud.coding-copilot.info`、`home/.codebuddy/models.json`、`home/.codebuddy/settings.json`；
-- 隔离 git 配置：`gitconfig`、`gitconfig-system`；
+- 隔离 git 配置：`gitconfig`、`gitconfig-system`（`safe.directory` 值以 git config 语法引用/转义，精确指向该任务 workDir）；
 - 私有根内其余目录：`home/`、`.claude/`、`.config/`、`.cache/`、`.local/share/`、`AppData/Roaming`、`AppData/Local`（除只读 auth 文件外）等。
 
 ## 真机探针证据（2026-12-19）

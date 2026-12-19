@@ -150,6 +150,27 @@ func envLookup(hostEnv []string, key string) (string, bool) {
 	return "", false
 }
 
+// quoteGitConfigValue quotes a value for a git config file. Double-quoted
+// values use git's config escape syntax, so Windows paths keep their
+// backslashes and can be parsed back to the exact original path.
+func quoteGitConfigValue(v string) string {
+	var b strings.Builder
+	b.Grow(len(v) + 2)
+	b.WriteByte('"')
+	for _, r := range v {
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
 // BuildTaskEnv 构造零继承、白名单的沙箱任务 env，并创建每任务私有目录与隔离 gitconfig。
 //
 // M2-9g 处置：此处目录/gitconfig 写入是宿主启动期 bootstrap（发生在任务执行前、租约外），
@@ -216,7 +237,7 @@ func BuildTaskEnv(opts TaskEnvOptions) (*TaskEnv, error) {
 	}
 	// 隔离 gitconfig：固定 global/system 文件；safe.directory 精确到该任务 worktree（绝不写 *）。
 	globalBody := "[user]\n\tname = pieqi\n\temail = pieqi@localhost\n[init]\n\tdefaultBranch = main\n" +
-		"[safe]\n\tdirectory = " + workDir + "\n"
+		"[safe]\n\tdirectory = " + quoteGitConfigValue(workDir) + "\n"
 	if err := os.WriteFile(gitGlobal, []byte(globalBody), 0o600); err != nil {
 		return nil, fmt.Errorf("sandbox env: write gitconfig: %w", err)
 	}

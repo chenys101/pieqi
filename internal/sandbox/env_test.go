@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -126,8 +127,8 @@ func TestBuildTaskEnv_WhitelistAndPrivateHome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(globalCfg), workDir) {
-		t.Fatalf("global gitconfig missing exact safe.directory %q: %s", workDir, globalCfg)
+	if !strings.Contains(string(globalCfg), "directory = "+quoteGitConfigValue(workDir)) {
+		t.Fatalf("global gitconfig missing quoted exact safe.directory %q: %s", workDir, globalCfg)
 	}
 	if strings.Contains(string(globalCfg), "directory = *") || strings.Contains(string(globalCfg), "directory = *\n") {
 		t.Fatalf("global gitconfig must not contain wildcard safe.directory: %s", globalCfg)
@@ -374,5 +375,49 @@ func TestRemoveAuthCopyOnlyRemovesAuth(t *testing.T) {
 	}
 	if _, err := os.Stat(keep); err != nil {
 		t.Fatalf("unrelated file removed: %v", err)
+	}
+}
+
+func TestBuildTaskEnv_GitConfigQuotesWindowsPath(t *testing.T) {
+	base := t.TempDir()
+	workDir := filepath.Join(base, "repo", "wt")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	te, err := BuildTaskEnv(TaskEnvOptions{
+		TaskID: "task-gitcfg", Attempt: 1, WorkDir: workDir,
+		PrivateRoot: filepath.Join(base, "private"),
+		HostEnv:     []string{"PATH=C:/tools"},
+	})
+	if err != nil {
+		t.Fatalf("BuildTaskEnv: %v", err)
+	}
+	globalCfg, err := os.ReadFile(te.GitConfigGlobal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(globalCfg)
+	if !strings.Contains(body, "directory = "+quoteGitConfigValue(workDir)) {
+		t.Fatalf("global gitconfig missing quoted safe.directory %q: %s", workDir, body)
+	}
+	winWorkDir := `D:\pieqi-mvp\data\workspace\wt`
+	wantQuoted := `"D:\\pieqi-mvp\\data\\workspace\\wt"`
+	if got := quoteGitConfigValue(winWorkDir); got != wantQuoted {
+		t.Fatalf("quoteGitConfigValue(%q)=%q want %q", winWorkDir, got, wantQuoted)
+	}
+	if strings.ContainsAny(workDir, `\`) && !strings.Contains(body, `\\`) {
+		t.Fatalf("Windows workDir not backslash-escaped in gitconfig: %s", body)
+	}
+	gitExe, lookErr := exec.LookPath("git")
+	if lookErr != nil {
+		t.Skip("git not available; skipping git config round-trip check")
+	}
+	cmd := exec.Command(gitExe, "config", "--file", te.GitConfigGlobal, "--get", "safe.directory")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git config parse failed: %v (config=%s)", err, body)
+	}
+	if got := strings.TrimSpace(string(out)); !sameCleanPath(got, workDir) {
+		t.Fatalf("git config safe.directory=%q want %q", got, workDir)
 	}
 }
