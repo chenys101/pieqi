@@ -18,3 +18,10 @@
 - 写隔离依赖 srt-win ACL/受限令牌；`--allow-loopback` 为全域 loopback 放通（威胁模型已知边界）。
 - MVP 真机 CodeBuddy 验证覆盖 Option B 写根下的 `initialize/session/new/prompt`、Write/Read 工具、permission 与只读边界（Bash 工具另一次未留日志迭代通过；内容未变为程序断言）；未在 3.2 期间独立重复执行的多轮/TTL/孤儿/两布局/5 并发/抢占/大输出压测等列为 3.4 遗留（`docs/notes/sandbox-mvp-leftovers.md`）。
 - 本机无 gcc/CGO，`-race` 留待具备 cgo 环境补跑。
+
+## 追加：并发 doctor 单飞与探针超时接线（2026-12-19，FIX-D）
+
+- **决策**：同一 `Doctor` 实例上的并发 live 运行合并为一次在途执行（single-flight），后来者等待并共享同一份报告；每个调用方仍各自写审计。该机制位于 `doctor.runLive`，与 `CacheStore` 无关，因此在 `cache_enabled=false` 且 pre-start 强制 `force=true` 的路径上同样生效。生产装配新增 `PIEQI_SANDBOX_DOCTOR_PROBE_TIMEOUT`（非法值 fail-closed），显式传入 `RealProbeConfig.Timeout` 与 `doctor.Config.DefaultProbeTimeout`，消除"配置 30s、实际 20s"的口径不一致。
+- **理由**：E2E-D 8 并发真机两轮全部 `probe_timeout`。审计 16:38–16:39 连续 8 次强制 live doctor：9 项探针恰好 20000–20002ms 超时，报告总耗时 35s→75s 递增。根因是所有任务共享一个 `Doctor`/`realState`（`st.mu` 串行 10 项真实探针），每个探针在排队等锁时已开始消耗自己的超时预算；缓存未接线且 force 路径绕过缓存，无法缓解。
+- **保持不变**：不并行化 ACL/srt-win 探针，不改 `st.mu` 互斥；不缓存失败结果，不把 unhealthy 转成 healthy；等待者自身 ctx 取消时返回 fail-closed 的 canceled 报告，且不影响共享运行与其他等待者。放宽超时代替单飞被明确排除。
+- **范围外**：`cross_attempt_root`（AttemptRegistry 保留已退休 Attempt 的根归属，属于跨 Attempt 隔离的 fail-closed 语义）、`projectSem` 按仓名分桶（非全局背压闸）、3001 由任务内启动会被回收（测试部署方式）均记为遗留，不在本次修复内。

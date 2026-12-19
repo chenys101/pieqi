@@ -34,3 +34,12 @@
 - 已删除临时探针文件（未入库）与 scratch `D:/pieqi/data/.mvp-probe/`（含探针运行目录与日志）；已删除测试用 `web/dist/index.html` 占位。
 - `srt-win status`：`persistent_grants.state=none`、`roots=[]`、`profile_grant.state=none`。
 - `git status --short` 仅剩既有未跟踪 `.tmp-g3c-optin-run/`。
+
+## 3.5 FIX-D 修复记录与遗留判定（2026-12-19）
+
+- **已修（并发 doctor 超时级联）**：E2E-D 的 8 并发沙箱任务全部死于 `sandbox_doctor_unhealthy / probe_timeout`。取证见 `D:\pieqi-mvp\evidence\fix-d-rootcause.md` 与 `fix-d-report.md`。修复为 doctor 单飞 + `PIEQI_SANDBOX_DOCTOR_PROBE_TIMEOUT` 接线；不改 `realState.mu`、不缓存失败、不并行化 ACL/srt-win 探针。
+- **遗留 / 判定**：
+  - `cross_attempt_root`：复用"曾失败过的 repo"创建新 Attempt 时触发。代码事实：`AttemptRegistry.Retire/RetireByTask` 只把身份标记为 retired，根归属 `roots` 永久保留；`ClaimRoot/CheckRoot` 明确拒绝与其他 Attempt（含已退休）根相交。这是防跨 Attempt 根别名绕过的 fail-closed 语义，不是本次并发级联的成因；改动会削弱隔离，故不在本次范围。建议：每次 Attempt 使用全新 repo，或未来另立"已退休 Attempt 根显式回收"的安全设计。
+  - `projectSem` 口径：`internal/agent/manager.go` 与 `internal/core/task_runner.go` 按 `projectID`（仓名）取 4 槽信号量，8 个不同 repo 得到 8 个独立信号量，全局 running 可达 8；不存在全局 ≤4 上限。若要全局背压需另设全局闸并重测。
+  - 3001 生命周期：由任务内 `Start-Process` 启动的进程位于 agent 进程树内，会被回收（E2E-C/D 多次无 FATAL 消失）。属测试部署方式，非 doctor 修复范围；建议长期用脱离进程树的启动方式。
+  - 审计丢弃：并发高峰时 doctor_check 审计行数少于实际调用数（异步 sink 丢弃）；审计只作旁证，任务侧日志/证据为准。
