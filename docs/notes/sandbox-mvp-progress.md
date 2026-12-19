@@ -4,7 +4,7 @@
 - 工作分支：`sandbox-mvp/mvp`（自 `sandbox-mvp/cleanup-order-fix` 切出，保留 `9934fcb`）
 - 基线：`9934fcb fix(sandbox): 终态清理前先同步关闭 ACP 会话并保证清理幂等`
 - 监督机制：每任务提交后由独立 `supervisor` subagent（新上下文、只读审计，不写业务代码、不运行 git 写操作）复核证据并给出 PASS/REJECT/BLOCKED；协调者将裁决原文落盘到 `docs/notes/sandbox-mvp-supervision.md` 并更新本台账。
-- 当前进度：Phase 1 与 Phase 2 已 PASS；Phase 3：3.1 PASS，3.2 前置（生产 TransportFactory 接线 `ef1db3d`）PASS，3.2 真机端到端 BLOCKED（待私有根写授权架构裁决），3.3/3.4 未开始
+- 当前进度：Phase 1 与 Phase 2 已 PASS；Phase 3：3.1 PASS，3.2 前置 `ef1db3d` PASS，3.2 方案 B 状态写根与真机 CodeBuddy 探针 `28d4abd` PASS（裁决落地，私有根写授权=B），3.3/3.4 进行中
 - 最近更新：2026-12-19
 
 ## 任务表
@@ -27,7 +27,8 @@
 | 2.6 标题生成/doctor | PASS | `1158e40` + `c4593bc` | 标题跳过单测 PASS（`TestSandboxTask_SkipsTitleGeneration`）；token facts/CLI 单测 PASS；doctor `backend.available` 实现宿主负对照+srt-win exec 原生 token 断言（TokenUser=sandbox SID/restricted/Medium/Elevation=0/Job）+write-root capability+holder grant 与 `srt-win status` 对账+清理后对账；新增 `real_token_test.go` 覆盖通过+22 个失败分支；真实 opt-in doctor 门 `PIEQI_M5_4_RUN_REAL_PROBE=1` 10/10 healthy（14.44s，`backend.available` 6 样本全 PASS），记录 `/d/pieqi/data/.mvp-probe/t3/real_doctor_out2.txt`（3.2 阻塞收尾清理 scratch 时已删，关键结论已入台账）；`go test ./internal/sandbox/...`、`./sandboxd/...`、core/cmd 定向、`go vet` 全绿 | PASS（2026-12-19） | 非阻塞观察见 supervision：直路错误分支覆盖不全、hasWriteCapabilitySID 判据偏宽、title 早退钉住偏弱、tok.IsElevated 错误返回 false、先测后提交但内容一致；真机原始输出曾存 scratch（收尾已清理）；测试 `cmd/pieqi` 需临时 `web/dist` 占位（未入库） |
 | 3.1 单测/race/契约 | PASS | `561f7e7` | 新增 Local/Sandbox transport Close+Kill+Wait 并发幂等单测（4 路并发+重复调用缓存）；复核阻塞 Read/Write 取消、PID 校验 fake（pipe 10 项 identity 单测 PASS）、清理顺序四路径/11 项 cleanup-order PASS；同步 `cmd/pieqi/staging_test.go` 至现行 `<dataRoot>/bin` 约定（原基线 5 项陈旧失败）后 `go test ./cmd/pieqi -count=1` 77.44s PASS；agent transport/agent 定向、pipe 全量、vet 全绿；`-race` 本机不可运行（CGO_ENABLED=0 + 无 gcc，`CGO_ENABLED=1` 报 gcc not found），挂 3.4/环境遗留 | PASS（2026-12-19） | 非阻塞：race 待有 cgo/gcc 环境补跑；cmd staging 测试为既有陈旧断言对齐（未改业务代码） |
 | 3.2 前置 生产 TransportFactory 接线 | PASS | `ef1db3d` | supervisor 独立复跑 core 传输/auto-lease 定向、`./internal/sandbox/...`、cmd 定向与 core `TestSandbox` 全绿，vet 无输出；生产两处 `ManagerConfig` 注入分派工厂，沙箱任务走 `SandboxPipeTransport`（写根=已物化 LeasePlan write path grants + 共享 git roots，deny 同源于 secret+overlay），缺配置/租约/未知任务/Attempt 不匹配 fail-closed，非沙箱/非任务保持 LocalFactory；未改私有根/ACL | PASS（2026-12-19） | 非阻塞：非法 UserSID/宿主 SID 错误分支覆盖窄、非 Windows 测试依赖注入可移植性、传输配置重复 `EnsurePlaceholders`（幂等）；3.2 真机仍待裁决 |
-| 3.2 真机端到端 | blocked（待架构裁决） | 前置 `ef1db3d` | 真实 CodeBuddy + SandboxPipeTransport 临时探针（未入库、scratch 已清理）：`sandbox.BuildTaskEnv` 成功复制 auth/models/settings（true/true/true）；`agent.Open(codebuddy)` 在 `session/new` 返回 `{"code":-32603,"message":"Internal error","data":{"category":"local_storage_unavailable","details":"EPERM: operation not permitted, mkdir '~\\.codebuddy\\projects'","errno":"EPERM","path":"~\\.codebuddy\\projects","syscall":"mkdir"}}`；同探针 `srt-win exec --write-root <work> cmd /c mkdir <privateHome>\.codebuddy\projects` exit=1（拒绝访问）。探针当时绕过生产接线（直接注入 pipe.NewSandboxFactory；生产 TransportFactory 接线已在 `ef1db3d` 补齐，见上一行）。capprobe：grant persistent A+B 后仅 `--write-root A` 写 B exit=1，确认 capability SID 按 `--write-root` 隔离写权限。清理后 `srt-win status` persistent/profile 均 none，scratch 已删。 | 待裁决 | 需产品/架构裁决私有根写授权/边界；3.2 其余门禁未执行；生产 TransportFactory 接线前置已完成（`ef1db3d`，见上一行） |
+| 3.2 方案 B 私有根状态写根 + 真机探针 | PASS | `28d4abd` | 用户裁决方案 B；`internal/sandbox/state_write_roots.go` 预建 `home/.codebuddy/projects`、`tmp`；生产 `LeaseWriteRoots`=worktree+状态目录，transport 自动 `--write-root`；boundary：projects/tmp 可写、auth/models/settings 只读不可写且内容不变；supervisor 独立复跑 sandbox/core/cmd 定向全绿、vet 无输出、探针日志与 `srt-win status` 无残留 | PASS（2026-12-19） | 详见 `docs/notes/sandbox-mvp-option-b-write-roots.md`；非阻塞：探针日志未含 Bash 事件行（另有工具运行 PASS 记录）、非法/只读排除测试略窄、预建目录失败 fail-closed；3.2 余下计划项见 3.4 挂账 |
+| 3.2 真机端到端 | blocked（待架构裁决） | 前置 `ef1db3d` | 真实 CodeBuddy + SandboxPipeTransport 临时探针（未入库、scratch 已清理）：`sandbox.BuildTaskEnv` 成功复制 auth/models/settings（true/true/true）；`agent.Open(codebuddy)` 在 `session/new` 返回 `{"code":-32603,"message":"Internal error","data":{"category":"local_storage_unavailable","details":"EPERM: operation not permitted, mkdir '~\\.codebuddy\\projects'","errno":"EPERM","path":"~\\.codebuddy\\projects","syscall":"mkdir"}}`；同探针 `srt-win exec --write-root <work> cmd /c mkdir <privateHome>\.codebuddy\projects` exit=1（拒绝访问）。探针当时绕过生产接线（直接注入 pipe.NewSandboxFactory；生产 TransportFactory 接线已在 `ef1db3d` 补齐，见上一行）。capprobe：grant persistent A+B 后仅 `--write-root A` 写 B exit=1，确认 capability SID 按 `--write-root` 隔离写权限。清理后 `srt-win status` persistent/profile 均 none，scratch 已删。 | 已裁决（方案 B，见上两行） | 历史探针事实保留；私有根写授权已按方案 B 落地并完成 CodeBuddy 真机探针；完整 3.2 计划项（多轮/TTL/孤儿/两布局/5 并发/抢占/大输出等真机重复验收）未全部在本次独立重跑，挂 3.4/后续 |
 | 3.3 文档 | pending | — | — | — | — |
 | 3.4 遗留 | pending | — | — | — | — |
 
@@ -105,7 +106,14 @@
 - 2026-12-19 3.1 提交待审计（commit `561f7e7`）：仅测试文件（transport 并发测试 + staging_test 对齐 dataRoot/bin 约定）；无业务代码改动、无无关文件入库；`cmd/pieqi` 全量转绿、清理顺序 11 项 PASS、identity fake 10 项 PASS、vet 无输出；`-race` 因本机 CGO_ENABLED=0/无 gcc 无法执行（raw error 见交接/监督复核）。
 
 - 2026-12-19 3.1 审计 PASS（commit `561f7e7`，台账 `b923ab5`）：独立 supervisor 核验仅测试/台账改动、无业务代码；新增 Local/Pipe Close+Kill+Wait 并发幂等测试 10/10 PASS，既有阻塞读写取消/PID fake/cleanup-order 四路径与全组 11 项 PASS；staging_test 对齐现行 `<dataRoot>/bin` 且未删减覆盖；独立复跑 transport/agent 定向/pipe 定向与全量/core cleanup/cmd 全量/vet 全绿；`-race` 复核无 gcc（CGO_ENABLED=0）属环境遗留。允许进入 3.2；待办：生产 `TransportFactory` 接线。
+- 2026-12-19 3.2 方案 B 审计 PASS（commit `28d4abd`）：写根仅 `home/.codebuddy/projects` + `tmp`，auth/models/settings 等只读副本不可写；生产 LeaseWriteRoots 预建并接入 LeasePlan/transport；真机探针 initialize/session/new/prompt + Write/Read/Bash 工具 + 边界写入拒 + 清理无残留；supervisor 独立复跑全绿；允许按用户指令继续 3.3/3.4/Phase 3 门禁。详见 supervision 与 `docs/notes/sandbox-mvp-option-b-write-roots.md`。
 - 2026-12-19 3.2 前置审计 PASS（commit `ef1db3d`）：提交仅 9 个接线/测试文件、无 push/配置/服务改动；生产多 Agent 与旧 UseACP 两处 ManagerConfig 均注入分派工厂（disabled 为 nil），沙箱任务路由 SandboxPipeTransport 且配置/租约/身份缺失 fail-closed（绝不回退 LocalFactory），非沙箱/非任务保持 LocalFactory；WriteRoots 仅来自已物化 LeasePlan write path grants + 条件化共享 git roots，Deny 与物化共用 `resolveTaskDenySpecs`，未改动私有根/ACL；supervisor 独立复跑定向与 core `TestSandbox` 全绿、vet 无输出。3.2 真机端到端仍 BLOCKED 待架构裁决。详见 supervision。
+
+## 3.2 私有根写授权裁决落地（方案 B，2026-12-19）
+
+- 用户裁决：方案 B（最小写面）。允许写仅每任务私有根下 `home/.codebuddy/projects`（CodeBuddy ACP 项目/会话状态）与 `tmp`（任务临时目录）；仍只读：auth 副本、models.json、settings.json、gitconfig/gitconfig-system 及私有根其余目录。详见 `docs/notes/sandbox-mvp-option-b-write-roots.md`。
+- 实现：`28d4abd`（`TaskStateWriteRoots` 预建 + 生产 `LeaseWriteRoots` = worktree + 状态目录；transport 自动 `--write-root`；多写根 cleanup 随 LeasePlan 回收）。
+- 真机探针：仅上述写根下 CodeBuddy `initialize/session/new/prompt`、Write/Read 与 Bash 工具、permission 放行、只读副本写入拒绝均通过；清理后 `srt-win status` persistent/profile=none。
 
 ## 3.2 阻塞事实与裁决建议（BLOCKED，2026-12-19）
 

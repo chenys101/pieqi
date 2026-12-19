@@ -2454,3 +2454,144 @@ EXIT=0
 - **裁决：PASS（2026-12-19，仅针对「3.2 前置：生产 TransportFactory 接线」提交 ef1db3d）。**
 - 依据：提交范围仅 9 个接线/测试文件且未入库 scratch/台账/web/dist/配置、无 push；生产多 Agent 与旧 UseACP 两路径均已注入分派工厂，disabled 为 nil；分派器对沙箱任务不存在/Attempt 不匹配/配置/租约缺失全部 fail-closed、非任务与非沙箱走 LocalFactory 且标题/探测 TaskID 为空；WriteRoots 仅来自已物化 LeasePlan write path grants + 条件化共享 git roots，未纳入 `TaskPrivateRoot`，Deny 与物化共用 `resolveTaskDenySpecs`；宿主 SID 与传输配置缺失/非法启动或运行时 fail-closed；要求的所有测试与 `go vet` 独立复跑 exit=0。
 - 3.2 整体仍因私有根写授权/边界等待架构裁决维持 **BLOCKED**；本裁决不改变台账中 3.2 的状态。本轮未修改台账/代码、未 git add/commit/push。
+
+## 2026-12-19 任务 3.2 裁决落地：方案 B 状态子目录写根（commit 28d4abd）
+
+> 独立 supervisor 只读审计（全新上下文；除本段追加外未改任何文件、未运行 git 写操作）。审计时 HEAD=`28d4abd0f54f1cb789ef05ddb77977a7f3808e37`，分支 `sandbox-mvp/mvp`。
+
+### 一、范围核实
+
+```text
+$ git status --short
+?? .tmp-g3c-optin-run/
+$ git branch --show-current
+sandbox-mvp/mvp
+$ git log --oneline -4
+28d4abd feat(sandbox): 3.2 方案 B 私有根状态子目录写根
+6246ca2 docs(sandbox): 记录 3.2 前置传输接线审计 PASS（ef1db3d）
+ef1db3d feat(sandbox): 3.2 前置接入沙箱 ACP 传输工厂
+b7f8e52 docs(sandbox): 同步 scratch 清理后的台账表述
+$ git show --stat 28d4abd
+ cmd/pieqi/sandbox_transport_wiring_test.go     |  31 ++++++++
+ cmd/pieqi/sandbox_wiring.go                    |  22 ++++++
+ internal/core/sandbox_transport_wiring_test.go | 105 +++++++++++++++++++++++++
+ internal/sandbox/state_write_roots.go          |  58 ++++++++++++++
+ internal/sandbox/state_write_roots_test.go     |  81 +++++++++++++++++++
+ 5 files changed, 297 insertions(+)
+$ git diff --name-only 6246ca2 28d4abd
+cmd/pieqi/sandbox_transport_wiring_test.go
+cmd/pieqi/sandbox_wiring.go
+internal/core/sandbox_transport_wiring_test.go
+internal/sandbox/state_write_roots.go
+internal/sandbox/state_write_roots_test.go
+$ git status -sb | head -1
+## sandbox-mvp/mvp
+```
+
+- 提交仅 5 个代码/测试文件，无探针、台账、scratch、web/dist、配置、服务改动；分支无 upstream（`## sandbox-mvp/mvp` 无领先/落后计数），未观察到 push。
+- 关键既有文件 diff 为空（PASS 核查）：`git diff --stat 6246ca2 28d4abd -- internal/sandbox/env.go internal/sandbox/lease_plan.go internal/sandbox/lease_apply.go internal/sandbox/attempt_binding.go internal/sandbox/overlay.go internal/sandbox/shared_roots.go internal/core/sandbox_prod_wiring.go internal/core/sandbox_transport_wiring.go` 输出为空（`EMPTY_EXEMPT_OK`）。未改 `TaskPrivateRoot`/`BuildTaskEnv` 语义、`PlanLeaseForTask` 语义、deny overlay、共享根语义。
+- 未入库探针：`git ls-files | grep -i zz_3_2_probe` 输出为空（`NONE`）；`find . -iname '*zz_3_2_probe*' -not -path './.git/*'` 输出为空。
+- 仅存未跟踪目录 `.tmp-g3c-optin-run/`，时间戳 `2026-12-17 10:00`，早于本提交/探针，内容与本提交无关。`web/dist/index.html` 已存在且被 `.gitignore:5 web/dist/` 忽略（本次审计未创建/未提交）。
+
+### 二、语义复核（file:line）
+
+- **最小写面与目录预建**（`internal/sandbox/state_write_roots.go:26-29`）：允许清单仅 `home/.codebuddy/projects` 与 `tmp`（注释第 9–24 行明确 auth/models.json/settings.json/gitconfig 及私有根其余目录保持只读）。`TaskStateWriteRoots`（`:35-58`）要求非空 dataRoot/taskID（`:38-43`），经 `TaskPrivateRoot` 派生（`:44`；`internal/sandbox/env.go:87-95` 对 `attempt<=0` 归一为 1、对 taskID 做 `sanitizeTaskPathSegment`），`filepath.Abs` 规范化（`:45-48`），逐个 `os.MkdirAll(p, 0o700)`（`:50-54`）实现幂等预建，错误带路径包装返回（`:52-54`）。
+- **与 `BuildTaskEnv` 布局一致**：`internal/sandbox/env.go:197-200` 定义 `homeDir=<privateRoot>/home`、`codebuddyDir=<homeDir>/.codebuddy`、`tmpDir=<privateRoot>/tmp`，`:270` 设置 `CODEBUDDY_CONFIG_DIR=codebuddyDir`、`:276-278` 设置 `TMP/TEMP/TMPDIR=tmpDir`；与 `state_write_roots.go:27-28` 拼出的 `home/.codebuddy/projects`、`tmp` 同根同后缀。生产 env 构造 `internal/core/task_runner.go:1630` 与生产装配 `cmd/pieqi/main.go:98` 同用 dataRoot=`config.DefaultDataRoot()`，路径不会错位。
+- **写根注入保留 worktree 首根**：`cmd/pieqi/sandbox_wiring.go:255-270` 的 `sandboxTaskLeaseWriteRoots` 对 nil task 返回错误（`:257-259`），调用 `TaskStateWriteRoots(dataRoot, task.ID, task.EffectiveAttempt())`（`:260`），先放 `strings.TrimSpace(task.WorktreePath)` 再追加两个状态根（`:264-267`）；`:372` 注入 `LeaseWriteRoots: sandboxTaskLeaseWriteRoots(dataRoot)`。非沙箱不受影响：`PlanLeaseForTask` 先校验 `task.IsSandbox()`（`internal/sandbox/lease_plan.go:119-121`）后才调用 `WriteRoots`；`EnsureTaskReady`/Materialize 通过 `internal/core/sandbox_prod_wiring.go:703-704` 注入并在 `internal/core/sandbox_task_hooks.go:32-44,71-81` 以 `!task.IsSandbox()` 早退；`SandboxTransportFactory` 拒绝非沙箱（`internal/core/sandbox_transport_wiring.go:54-56`）。
+- **错误传播/fail-closed**：写根为空时 `normalizeLeasePlanRoot` 返回 `lease_plan_scope_missing`（`internal/sandbox/lease_plan.go:94-99,161-166`），经 `PlanLeaseForTask` 包装（`:146-152,162-165`）返回给调用方；无静默跳过。`sandboxTaskLeaseWriteRoots` 若 WorktreePath 为空仍把空串放首位，由下游 `normalizeLeasePlanRoot` 拒绝——fail-closed 成立，惟状态目录会先在回调内被预建（见非阻塞观察 2）。
+- **宿主机物化前顺序**：`MaterializeTaskLease` 先取 `PlanLeaseForTask(task, rt.leasePlanPolicy(specs))`（`internal/core/sandbox_prod_wiring.go:1128`）——此时 `LeasePlanPolicy.WriteRoots=rt.leaseWriteRoots`（`:872`）执行并预建两状态目录——随后才 `apply.MaterializePlanWithSecrets(plan, secretsMap)`（`:1132`）；`EnsureTaskReady` 仅在 WorktreePath 非空时调用 Materialize（`:1234-1237`）。满足「宿主在 LeasePlan 物化前预建目录」。
+- **生产 transport 自动覆盖**：`sandboxTransportConfig` 从 `PlanForTask(task)` 的 plan 收集 `Operation == OperationWrite` 且 `Resource.Kind=="path"` 的 grant（`internal/core/sandbox_transport_wiring.go:75-100`），去重后填入 `pipe.SandboxConfig.WriteRoots`（`:147`）；共享 git roots 仍只按既有条件追加（`:103-114`），不受影响。3 个写根 × 3 操作（write/delete/move，`internal/sandbox/lease_plan.go:186-204`）=> 9 条 grant；transport 只取 write 的 3 条。
+- **多写根兼容性**：
+  - `AttemptRegistry.ClaimRoot`（`internal/sandbox/attempt_binding.go:305-338`）：同一 owner 仅允许相同 canonical 路径重复（`:322-327`），不同路径继续循环不报错，故同 Attempt 的 worktree+projects+tmp 三根可登记；对其他 Attempt 仍按相交拒绝（`:328-334`），状态根在每 Attempt 独立的 `attempt-<n>` 下，不跨任务/Attempt 相交。
+  - `LeaseApplyService.RevokeTask`（`internal/sandbox/lease_apply.go:411-448`）按 (TaskID, Attempt) 收集活跃 plan 与已物化表的全部 grant；`revokeGrantACL` 对 Write/Delete/Move 统一 `RevokeWrite`（`:193-220`）。`CleanupTask`（`internal/core/sandbox_prod_wiring.go:1243-1280`）调用 `apply.RevokeTask(task.ID, attempt)` 回收全部根，测试已断言三根均被 revoke。
+  - `ensureSharedRoots`（`internal/core/sandbox_prod_wiring.go:1141-1164`）仅处理仓共享 git roots，未改语义；状态根不进入共享根台账。
+- **只读副本保持不可写**：未在写根清单内出现 `home/.codebuddy/models.json`、`home/.codebuddy/settings.json`、`home/AppData/Local/CodeBuddyExtension/.../auth`、`gitconfig`；生产 transport 的 `--write-root` 只来自写 grant，不会覆盖到只读副本路径。
+
+### 三、测试真实有效性评估（非空转）
+
+- `internal/sandbox/state_write_roots_test.go:9-59`：断言 `len==2`、绝对路径、精确等于 `<privateRoot>/home/.codebuddy/projects` 与 `<privateRoot>/tmp`（attempt-2），`os.Stat` 为目录、二次调用幂等、attempt=0 归一到 attempt-1、`privateRoot` 与 `.codebuddy` 父目录不得为写根；`:62-80` 断言空 dataRoot/空 taskID 报错、`../evil/../task` 清洗后不逃逸 dataRoot。非空转：若实现改为包含私有根/`.codebuddy` 或改变允许目录集合，精确路径/长度/父目录断言必失败；`:41-44` basename 禁用检查本身偏弱（仅抓直接以 `models.json` 等命名的根），但核心约束由精确清单与父目录断言兜住。
+- `internal/core/sandbox_transport_wiring_test.go:206-309`：经 `EnsureTaskReady` 真实物化，断言三根均在宿主存在为目录（`:242-250`）、`plan.Grants==9`（`:252-254`）、每个根有 `OperationWrite` grant（`:255-268`）、`SandboxTransportFactory` 捕获 `WriteRoots` 含全部三根且长度=3（`:270-278`）、`privateRoot` 三次 `Dir` 推导正确且捕获根不含私有根/`.codebuddy`/models/settings/auth 子串（`:279-288`）、`CleanupTask` 后 `HasTaskResources==false` 且 FakeACLBackend 的 `ACLOpRevokeWrite` 覆盖三根（`:290-307`）。非空转：若写根未接入 LeasePlan，grants 数 3≠9 且缺写 grant 立即失败；若 transport 漏传状态根，长度/包含断言失败；若清理只回收 worktree，revoked 集合断言失败。
+- `cmd/pieqi/sandbox_transport_wiring_test.go:65-134`：调用生产 `assembleSandboxRuntimeForServerWithDeps` 并用 `DoctorProbeBuilder` 捕获真实注入的 `SandboxWiringOptions`（`:86-103`），断言 `LeaseWriteRoots!=nil` 并实际调用该生产回调（`:104-121`），校验返回 `[worktree, projects, tmp]` 且目录已预建（`:117-131`）、后缀为 `home/.codebuddy/projects`、`/tmp`（`:132-135`）。真实覆盖生产装配，不是测试自造回调。未覆盖：nil task、空 WorktreePath 错误分支（仅轻度缺口，不阻塞）。
+
+### 四、真机探针与系统状态复核
+
+- `D:/pieqi/data/.mvp-probe/optb-final.log`（只读，78 行，8584 bytes）关键原始行：
+  - `PRIVATE_ROOT=...\optbprobe\attempt-1 AUTH=true MODELS=true SETTINGS=true`
+  - `WRITE_ROOT=...\work` / `...\attempt-1\home\.codebuddy\projects` / `...\attempt-1\tmp`
+  - `GRANT_OK` × 3（上述三根）
+  - `EXEC_CHECK write-projects-allowed ok=true want=true`、`write-tmp-allowed ok=true want=true`、`write-readonly-denied-models.json/settings.json/Tencent-Cloud.coding-copilot.info ok=false want=false`
+  - `OPEN_OK elapsed=6.9435733s sid=01a28c38-47dc-70af-9738-94a6e0ba1a80`
+  - ACP Write/Read 工具调用与 `acp permission requested`/`allow` 日志，`PROMPT_ERR=<nil> elapsed=6.5893815s perms=1`
+  - `PROMPT_TEXT="The user wants me to write a file and read it back, then reply with only the content. Let me do that.PROBE_OPTION_B_OK"`
+  - `CLOSE_OK`；`CLEANUP_REVOKE_OK` × 3（tmp、home\.codebuddy\projects、work）
+  - `--- PASS: TestZZOptBProbe (20.86s)` / `ok pieqi/internal/core 21.298s`
+- 只读 `C:/ProgramData/pqsrt/srt-win.exe status` 输出（节选）：`"persistent_grants":{"pending":[],"roots":[],"state":"none"}`、`"profile_grant":{"state":"none"}`。
+- scratch 仅位于 `D:/pieqi/data/.mvp-probe/`（`optb-final.log` + 历史 `optb-run-*` 目录）；`optb-run-919004594` 中保留预建私有根结构（`gitconfig`、`home/.codebuddy/{models.json,settings.json,projects/}`、`tmp/`）与 work 探针文件。仓库内无探针文件残留（见上）。
+- 证据口径提示（非阻塞，见发现项 1）：`grep -in "bash" optb-final.log` 无输出，日志仅直接佐证 ACP Write/Read 与 `srt-win exec` 边界检查；日志中也无「只读文件内容不变」的哈希/字节比对行。
+
+### 五、独立复跑命令与原始输出摘录
+
+> 说明：首次复跑时按 build 口径误将 `GOTMPDIR=D:/code/go/pieqi-v5/build/.gotmp` 传给 `go test`，因 `pieqi-v5` 是主仓 `D:/code/go/pieqi` 的 linked worktree（`git rev-parse --git-common-dir`=`D:/code/go/pieqi/.git`），`testing.T.TempDir()` 落入该 worktree 使两个环境敏感既有用例反转（`TestCanonicalGitCommonDir_RepoWorktreeNestedAndErrors`、`TestRepoSessionLockSet_ContextCancelAndNonGitFallback`，`internal/sandbox/repo_session_lock_test.go:64,190`，报 `git-common:d:\code\go\pieqi\.git`），与本提交无关；按 AGENTS 速查第 4 条去掉 `GOTMPDIR` 后全绿。以下为最终有效输出。
+
+```text
+$ go test ./internal/sandbox -run 'TestTaskStateWriteRoots' -count=1 -v
+=== RUN   TestTaskStateWriteRoots_OptionBAllowlistAndPrecreate
+--- PASS: TestTaskStateWriteRoots_OptionBAllowlistAndPrecreate (0.02s)
+=== RUN   TestTaskStateWriteRoots_InvalidAndSanitizedTaskID
+--- PASS: TestTaskStateWriteRoots_InvalidAndSanitizedTaskID (0.01s)
+PASS
+ok  	pieqi/internal/sandbox	0.379s
+EXIT=0  (real 2.6s)
+
+$ go test ./internal/sandbox/... -count=1
+ok  	pieqi/internal/sandbox	16.170s
+ok  	pieqi/internal/sandbox/pipe	2.515s
+EXIT=0  (real 18.5s)
+
+$ go test ./internal/core -run 'TestSandboxTransportFactory|TestSandboxLeaseWriteRoots_OptionB|TestSandboxAutoLease_MaterializeOrderPersistenceAndDigest|TestSandboxCleanupOrder' -count=1 -v
+--- PASS: TestSandboxAutoLease_MaterializeOrderPersistenceAndDigest (0.40s)
+--- PASS: TestSandboxCleanupOrder_*（12 用例全 PASS）
+--- PASS: TestSandboxTransportFactory_ConfigFromPlanDenyAndSharedRoots (0.26s)
+--- PASS: TestSandboxTransportFactory_FailClosedMatrix（6 子用例全 PASS，0.66s）
+--- PASS: TestSandboxLeaseWriteRoots_OptionBStateDirsManagedAndTransport (0.19s)
+PASS
+ok  	pieqi/internal/core	3.213s
+EXIT=0  (real 6.7s)
+
+$ go test ./cmd/pieqi -run 'TestAssembleSandboxRuntimeForServer|TestSandboxTransportFactoryFor' -count=1 -v
+--- PASS: TestSandboxTransportFactoryFor_DisabledReturnsNil (0.00s)
+--- PASS: TestSandboxTransportFactoryFor_Dispatch (0.11s)
+--- PASS: TestAssembleSandboxRuntimeForServer_TransportWiring (0.12s)
+--- PASS: TestAssembleSandboxRuntimeForServer_HostUserSIDFailClosed (0.05s)
+--- PASS: TestAssembleSandboxRuntimeForServer_DisabledNoSideEffects (0.00s)
+--- PASS: TestAssembleSandboxRuntimeForServer_MissingSIDFailClosed (0.06s)
+--- PASS: TestAssembleSandboxRuntimeForServer_MissingSecretDenyConfigUnconfigured (0.08s)
+--- PASS: TestAssembleSandboxRuntimeForServer_DisabledIgnoresSecretDenyConfig (0.01s)
+--- PASS: TestAssembleSandboxRuntimeForServer_BuildsSecretPolicyFromConfig (0.06s)
+--- PASS: TestAssembleSandboxRuntimeForServer_LifecycleTimingsFromConfigAndEnv (0.45s，5 子用例全 PASS)
+PASS
+ok  	pieqi/cmd/pieqi	1.407s
+EXIT=0  (real 5.6s)
+
+$ go vet ./internal/sandbox ./internal/core ./cmd/pieqi
+（无输出）
+EXIT=0  (real 1.9s)
+```
+
+（首次误传 GOTMPDIR 时 `internal/sandbox` 报上述 2 个 FAIL，`real 14.4s`；去掉后 `internal/sandbox/...` 全 PASS，已作为环境因素记录，不构成新失败。）
+
+### 六、发现项
+
+- **必须修复项：无。**
+- **非阻塞观察项**：
+  1. 探针日志口径：`optb-final.log` 仅见 ACP `Write`/`Read` 工具事件与 `srt-win exec` 的 `EXEC_CHECK`，无 ACP `Bash` 工具调用行；亦无只读副本内容哈希/字节不变比对行（仅有写拒绝 `ok=false` 与 `PRIVATE_ROOT ... AUTH=true MODELS=true SETTINGS=true`）。不影响代码/边界结论，但「Bash 工具执行 OK」「内容不变」两项在交接描述中不应直接归因于本日志。
+  2. `sandboxTaskLeaseWriteRoots` 先由回调预建状态目录、随后才由 `PlanLeaseForTask` 校验空写根/deny 策略（`cmd/pieqi/sandbox_wiring.go:260-267`、`internal/sandbox/lease_plan.go:146-165`）：失败时可能残留空的 0700 状态目录（fail-closed，任务销毁/私有根清理会回收）；WorktreePath 为空的拒绝发生得稍晚，建议后续有空时前移校验，但非安全缺陷。
+  3. `internal/sandbox/state_write_roots_test.go:41-44` 只读排除用 basename 等值而非路径/子串检查，弱于 core 测试（`internal/core/sandbox_transport_wiring_test.go:279-288`）；因允许清单精确长度与路径断言仍能捕获越界，测试整体非空转。
+  4. 工作树存在与本提交无关的旧未跟踪目录 `.tmp-g3c-optin-run/`（mtime 2026-12-17）；scratch 历史 `optb-run-*` 仍留在 `D:/pieqi/data/.mvp-probe/`（非仓库、非系统目录）。均未由本审计删除。
+  5. 协调者收尾项：台账（`docs/notes/sandbox-mvp-progress.md` 等）未在本提交同步，按任务约定由协调者在审计后补齐；3.2 全门禁最终验收不在本次裁决范围。
+
+### 七、裁决
+
+- **裁决：PASS（2026-12-19，仅针对「3.2 架构裁决方案 B：私有根状态子目录写根（commit 28d4abd）」）。**
+- 依据：提交范围仅 5 个代码/测试文件，未触碰 `env.go`/`lease_plan.go`/deny overlay/共享根/既有接线语义，未入库探针/台账/scratch/web/dist；允许写面严格限定 `home/.codebuddy/projects` 与 `tmp`，两者与 `BuildTaskEnv` 布局同源且以 0700 幂等预建于 LeasePlan 物化前；生产 `LeaseWriteRoots` 保留 worktree 首根并注入状态根，现有 transport 从 plan 的 write path grants 自动生成 `--write-root`，多写根在 ClaimRoot（同 Attempt 多根允许）、RevokeTask/CleanupTask（三根均回收）与 `ensureSharedRoots`（未改）下兼容；只读副本（auth/models/settings/gitconfig）不在写根，真机 `srt-win status` persistent/profile 均为 none；所有指定测试与 `go vet` 去掉误传 GOTMPDIR 后独立复跑 exit=0。非阻塞观察项不改变方案 B 边界结论。
+- 本次审计未修改代码/测试/台账/scratch，未执行 `git add`/`commit`/`push`；仅向本监督记录追加本段。
