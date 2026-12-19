@@ -1,5 +1,12 @@
 # 沙箱 MVP 3.4 遗留清单
 
+> **档 A（lean）口径**：本分支从 main 重建，仅保留沙箱 MVP 本体与直接依赖。
+> 已剥离 M0-1/M0-2b/M0-4/M0-5/M0-6/M0-8、需求 merge 拆分与 sandboxd 发布/安装工程化
+> （installer/Authenticode/autostart/drill）。鉴权回到 main 内网放行 + 外网 Access/tunnel token；
+> G5 以 `X-Pieqi-Sandbox-Identity` 头对管理/绑定端点的最小拒绝替代（见 `internal/auth/sandbox_guard.go`）。
+> 本文历史记录中涉及宿主凭据/hook token/安装器的描述仅作设计追溯，不代表本分支现行行为。
+
+
 记录日：2026-12-19。以下为计划 3.4 指定遗留项与 0.1–3.3 审计挂账的非阻塞项，不在 MVP 收口范围内关闭。
 
 ## 计划 3.4 指定

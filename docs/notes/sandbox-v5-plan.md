@@ -1,5 +1,12 @@
 # Pieqi 沙箱方案 v5（冻结版）
 
+> **档 A（lean）口径**：本分支从 main 重建，仅保留沙箱 MVP 本体与直接依赖。
+> 已剥离 M0-1/M0-2b/M0-4/M0-5/M0-6/M0-8、需求 merge 拆分与 sandboxd 发布/安装工程化
+> （installer/Authenticode/autostart/drill）。鉴权回到 main 内网放行 + 外网 Access/tunnel token；
+> G5 以 `X-Pieqi-Sandbox-Identity` 头对管理/绑定端点的最小拒绝替代（见 `internal/auth/sandbox_guard.go`）。
+> 本文历史记录中涉及宿主凭据/hook token/安装器的描述仅作设计追溯，不代表本分支现行行为。
+
+
 - 状态：**已冻结，可进入施工拆分**（2026-12-15）
 - 来源：v4 冻结版经 304456.xyz（codebuddy / group/wb-df-flash）三轮对抗评审收敛（任务 f2d05fd5-23ac-49a2-889a-b76cf11cc236）
 - 配套：`docs/adr/0026-task-sandbox-and-workspace-isolation.md`（授权模型与背景）、`docs/notes/sandbox-boundary-and-permission-contract.md`（权限契约草稿）、`docs/notes/windows-sandbox-spike.md`（实测与施工单）

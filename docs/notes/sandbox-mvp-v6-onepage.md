@@ -1,5 +1,12 @@
 # 沙箱 MVP 收口一页（2026-12-19）
 
+> **档 A（lean）口径**：本分支从 main 重建，仅保留沙箱 MVP 本体与直接依赖。
+> 已剥离 M0-1/M0-2b/M0-4/M0-5/M0-6/M0-8、需求 merge 拆分与 sandboxd 发布/安装工程化
+> （installer/Authenticode/autostart/drill）。鉴权回到 main 内网放行 + 外网 Access/tunnel token；
+> G5 以 `X-Pieqi-Sandbox-Identity` 头对管理/绑定端点的最小拒绝替代（见 `internal/auth/sandbox_guard.go`）。
+> 本文历史记录中涉及宿主凭据/hook token/安装器的描述仅作设计追溯，不代表本分支现行行为。
+
+
 - 结论：MVP 写隔离主路径落地；Phase 0–2 已 PASS，Phase 3 全部任务（3.1/3.2 前置/3.2 方案 B 状态写根与探针/3.3 文档/3.4 遗留清理）与 Phase 3 全门禁复审 PASS（MVP 范围，未独立重跑项明确挂 leftovers）；授权模型承接 ADR-0026，实现决策见 ADR-0027，私有根写授权按方案 B（最小写面）。
 - 请求链路：渠道/HTTP/WebSocket → `internal/core`（TaskRunner/LeasePlan/生命周期/同仓锁/审计）→ `internal/agent`（Manager/Session/ACPAgent）→ `transport`（Local 或 `SandboxPipeTransport` Named Pipe）→ 真实 agent（srt-win 沙箱内）。
 - 关键落点：

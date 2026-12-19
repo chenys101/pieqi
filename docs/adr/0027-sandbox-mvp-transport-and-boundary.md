@@ -1,5 +1,12 @@
 # ADR-0027: 沙箱 MVP 传输、边界与私有配置落点
 
+> **档 A（lean）口径**：本分支从 main 重建，仅保留沙箱 MVP 本体与直接依赖。
+> 已剥离 M0-1/M0-2b/M0-4/M0-5/M0-6/M0-8、需求 merge 拆分与 sandboxd 发布/安装工程化
+> （installer/Authenticode/autostart/drill）。鉴权回到 main 内网放行 + 外网 Access/tunnel token；
+> G5 以 `X-Pieqi-Sandbox-Identity` 头对管理/绑定端点的最小拒绝替代（见 `internal/auth/sandbox_guard.go`）。
+> 本文历史记录中涉及宿主凭据/hook token/安装器的描述仅作设计追溯，不代表本分支现行行为。
+
+
 - 状态：**Accepted（MVP 范围，2026-12-19）**；承接 [ADR-0026](0026-task-sandbox-and-workspace-isolation.md)（授权模型/布局），细化 Phase 0–3 落地。
 - 相关：ADR-0008（只读降级）、ADR-0015（审批降噪）、ADR-0016（工作区约束）；证据台账 `docs/notes/sandbox-mvp-progress.md`、监督记录 `docs/notes/sandbox-mvp-supervision.md`。
 
