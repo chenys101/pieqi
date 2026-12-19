@@ -493,7 +493,7 @@ function acItem(id, text, usecase = 'UC-1 交付') {
   return { id, text, usecase, verifiable: true, evidence_ref: `evidence/${id.toLowerCase()}` }
 }
 
-function reqTask(id, nodeId, title, coversAc, status = 'completed') {
+function reqTask(id, nodeId, title, coversAc, status = 'completed', opts = {}) {
   return {
     id,
     node_id: nodeId,
@@ -506,6 +506,10 @@ function reqTask(id, nodeId, title, coversAc, status = 'completed') {
     requirement_id: '', // 由路线注入当前需求 id
     covers_ac: coversAc,
     agent: 'claude',
+    // 沙箱快照：需求任务强制 worktree，预建阶段 worktree 路径可为空。
+    sandbox_mode_at_start: opts.sandboxMode,
+    sandbox_layout: opts.sandboxLayout,
+    failure_class: opts.failureClass,
     created_at: REQ_T0,
     updated_at: REQ_T0,
     started_at: REQ_T0,
@@ -699,6 +703,67 @@ const REQ_FIXTURES = {
       tasks: [reqTask('e2e-req-gitblocked-t1', 'n-git-1', '实现票：加载态', ['AC-4.1', 'AC-4.2'])],
       git: gitStatus(id, false, { dirty: true, dirty_files: 3, note: '工作区有 3 处未提交改动' }),
       metrics: reqMetrics(id, 2, 2),
+    }
+  },
+  // P1：需求级沙箱默认值 UI / 票卡提示。sandbox-on 只开需求默认、任务快照也沙箱；
+  // sandbox-off 两者皆关（旧数据缺省），用于验"非需求/非沙箱任务不受影响"。
+  'e2e-req-sandbox-on': () => {
+    const id = 'e2e-req-sandbox-on'
+    const list = [acItem('AC-5.1')]
+    return {
+      requirement: {
+        id,
+        title: 'E2E 沙箱需求：默认开启',
+        project_path: 'D:/code/go/pieqi-e2e',
+        integration_branch: `feature/20261207/${id}`,
+        status: 'active',
+        acceptance: list,
+        sandbox_enabled: true,
+        graph_version: 1,
+        created_at: REQ_T0,
+        updated_at: REQ_T0,
+      },
+      plan: { draft: { stage: 'split', nodes: [], assertions: [] }, publish_blocked: null },
+      outcome: {
+        requirement_id: id,
+        status: 'active',
+        acceptance: [{ id: 'AC-5.1', text: '沙箱票覆盖', state: 'pending' }],
+        missing_evidence: ['AC-5.1'],
+        can_mark_done: false,
+      },
+      suggest: undefined,
+      tasks: [reqTask('e2e-req-sb-t1', 'n-sb-1', '沙箱实现票', ['AC-5.1'], 'completed', { sandboxMode: 'sandbox', sandboxLayout: 'worktree' })],
+      git: gitStatus(id, false),
+      metrics: reqMetrics(id, 1, 0),
+    }
+  },
+  'e2e-req-sandbox-off': () => {
+    const id = 'e2e-req-sandbox-off'
+    const list = [acItem('AC-6.1')]
+    return {
+      requirement: {
+        id,
+        title: 'E2E 沙箱需求：默认关闭（旧数据）',
+        project_path: 'D:/code/go/pieqi-e2e',
+        integration_branch: `feature/20261207/${id}`,
+        status: 'active',
+        acceptance: list,
+        graph_version: 1,
+        created_at: REQ_T0,
+        updated_at: REQ_T0,
+      },
+      plan: { draft: { stage: 'split', nodes: [], assertions: [] }, publish_blocked: null },
+      outcome: {
+        requirement_id: id,
+        status: 'active',
+        acceptance: [{ id: 'AC-6.1', text: '普通票覆盖', state: 'pending' }],
+        missing_evidence: ['AC-6.1'],
+        can_mark_done: false,
+      },
+      suggest: undefined,
+      tasks: [reqTask('e2e-req-sb-off-t1', 'n-sbo-1', '普通实现票', ['AC-6.1'])],
+      git: gitStatus(id, false),
+      metrics: reqMetrics(id, 1, 0),
     }
   },
 }

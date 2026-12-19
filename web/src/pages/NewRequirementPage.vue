@@ -21,6 +21,7 @@ import ContentColumn from '@/components/layout/ContentColumn.vue'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import Select from '@/components/ui/Select.vue'
+import Switch from '@/components/ui/Switch.vue'
 import Textarea from '@/components/ui/Textarea.vue'
 import { useResponsive } from '@/composables/useResponsive'
 import { createRequirement, patchRequirement } from '@/services/api/requirements'
@@ -103,6 +104,18 @@ const dupExisting = ref<{ id: string; title: string } | null>(null)
  */
 const solutionPref = ref<SolutionPreference>('auto')
 const solutionIdea = ref('')
+
+/**
+ * 需求级沙箱默认值（P1）。默认关、未触碰不发字段：
+ * 只影响之后启动/物化的需求任务，不改变已创建任务；开启后需求任务强制独立 worktree。
+ * 与新建任务页同口径——沙箱在创建时快照，运行期不可切换；这里是"创建时输入"。
+ */
+const sandboxEnabled = ref(false)
+const sandboxTouched = ref(false)
+function onSandboxToggle(v: boolean) {
+  sandboxEnabled.value = v
+  sandboxTouched.value = true
+}
 
 const SOLUTION_OPTIONS: {
   value: SolutionPreference
@@ -355,6 +368,8 @@ async function submit() {
       workflow_id: workflowId.value || undefined,
       solution_preference: solutionPref.value,
       solution_idea: solutionPref.value === 'user_idea' ? solutionIdea.value.trim() : undefined,
+      // 仅在用户显式触碰开关时发送；未触碰连键都不带 ⇒ 后端按 false 默认，不覆盖已有需求。
+      ...(sandboxTouched.value ? { sandbox_enabled: sandboxEnabled.value } : {}),
     })
     // 分支：创建接口不收这个字段，单独 PATCH 一次。
     // 失败只提示、不回滚 —— 需求已经建成，分支可以到详情页补，别让用户重填整张表。
@@ -520,6 +535,28 @@ async function submit() {
               </div>
             </div>
           </div>
+
+          <!-- 运行环境：需求级沙箱默认值。默认关、未触碰不发；开启后需求任务强制独立 worktree。
+               与新建任务页同口径，先定"之后的任务在什么边界里跑"，再填内容。 -->
+          <section class="rounded-lg border border-border bg-surface p-3" data-testid="new-requirement-sandbox-card">
+            <div class="flex items-center gap-2">
+              <div class="min-w-0 flex-1">
+                <div class="text-[11.5px] font-medium text-text-secondary">运行环境</div>
+                <p class="mt-1 text-[11px] leading-relaxed text-muted">
+                  任务执行沙箱默认值：只影响之后启动的任务，不改变已创建任务；开启后需求任务强制使用独立 worktree。
+                </p>
+              </div>
+              <Switch
+                :model-value="sandboxEnabled"
+                label="任务执行沙箱默认值"
+                data-testid="new-requirement-sandbox-switch"
+                @update:model-value="onSandboxToggle"
+              />
+            </div>
+            <p class="mt-2 text-[11px] text-text-tertiary">
+              沙箱模式在创建任务时快照，运行期不可切换；沙箱布局由后端固化。
+            </p>
+          </section>
 
           <!-- ③ 怎样算完成：说明与 AC 是一个东西的两面，放在同一组里 -->
           <section class="space-y-3 rounded-lg border border-border bg-surface/50 p-3">

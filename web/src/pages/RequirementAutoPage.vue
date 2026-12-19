@@ -21,6 +21,7 @@ import type { PlanDoc, PlanDocSync } from '@/services/api/requirements'
 import { setPlannedConfig } from '@/services/api/tasks'
 import { ApiError } from '@/services/api/client'
 import Modal from '@/components/ui/Modal.vue'
+import Switch from '@/components/ui/Switch.vue'
 import type {
   AcceptanceItem,
   PlanAssertion,
@@ -442,6 +443,25 @@ async function changePack(wid: string) {
     notify.error(e instanceof Error ? e.message : '换包失败')
   } finally {
     packBusy.value = false
+  }
+}
+
+// ---------------------------------------------------------------- 需求级沙箱默认值（P1）
+//
+// 只 PATCH sandbox_enabled 一个字段：不带上其它字段，避免覆盖并发写入的标题/AC/分支。
+// 未触碰不发送；用户显式切换才发 true/false。只影响之后启动/物化的任务。
+const sandboxBusy = ref(false)
+async function toggleSandboxDefault(next: boolean) {
+  if (sandboxBusy.value || !req.value || req.value.sandbox_enabled === next) return
+  sandboxBusy.value = true
+  try {
+    await api.patchRequirement(id.value, { sandbox_enabled: next })
+    req.value.sandbox_enabled = next
+    notify.success(next ? '已开启任务执行沙箱默认值；之后启动的需求任务强制独立 worktree' : '已关闭任务执行沙箱默认值')
+  } catch (e) {
+    notify.error(e instanceof Error ? e.message : '修改沙箱默认值失败')
+  } finally {
+    sandboxBusy.value = false
   }
 }
 
@@ -1660,12 +1680,32 @@ watch(view, () => ensureGitForView())
         <span class="ttl">{{ req?.title || '需求' }}</span>
         <span v-if="req?.project_path" class="sub">{{ req.project_path }}</span>
         <span v-if="req?.integration_branch" class="sub" style="font-family: var(--font-mono, ui-monospace, monospace)">{{ req.integration_branch }}</span>
+        <!-- 需求级沙箱默认开启时给一枚内联徽标：不新增状态条高度（默认关时零占用），
+             让"这个需求的任务会跑在沙箱里、强制独立 worktree"在顶部一眼可见。 -->
+        <span
+          v-if="req?.sandbox_enabled"
+          class="req-sandbox-on"
+          data-testid="requirement-sandbox-badge"
+          title="任务执行沙箱：需求任务强制独立 worktree；沙箱布局由后端固化"
+        >沙箱 · 强制独立 worktree</span>
         <!-- 顶部只留「更多」一个出口：流程包 / 新建需求 / 刷新都是低频动作，
              平铺成四个链接会和页面里真正的下一步抢注意力。 -->
         <span class="sp">
           <details ref="moreRef" class="apmore">
             <summary class="link" aria-label="更多操作">⋯</summary>
             <div class="apmore-menu">
+              <!-- 需求级沙箱默认值开关（P1）：设置区的低频动作，与流程包同处「更多」。
+                   默认关时不占顶部状态条高度，375 视口布局预算不被挤（AC-5.5）。 -->
+              <div class="mitem mitem-switch" data-testid="requirement-sandbox-env">
+                <span>任务执行沙箱默认值</span>
+                <Switch
+                  :model-value="!!req?.sandbox_enabled"
+                  :disabled="sandboxBusy"
+                  label="任务执行沙箱默认值"
+                  data-testid="requirement-sandbox-switch"
+                  @update:model-value="toggleSandboxDefault"
+                />
+              </div>
               <button v-if="req?.workflow_id" class="mitem" type="button" data-testid="auto-pack" @click="closeMore(); openPack()">
                 流程包
               </button>
@@ -1864,6 +1904,7 @@ watch(view, () => ensureGitForView())
             />
           </div>
           <TicketsView
+          :sandbox-enabled="!!req?.sandbox_enabled"
           :change-points="changePoints"
           :tickets="tickets"
           :counts="counts"
@@ -1922,6 +1963,7 @@ watch(view, () => ensureGitForView())
         <TicketView
           v-else-if="view === 'ticket' && currentTask && currentTicket"
           :task="currentTask"
+          :sandbox-enabled="!!req?.sandbox_enabled"
           :ticket="currentTicket"
           :ac-rows="acRowList.filter((r) => currentTicket!.coversAC.includes(r.id))"
           :prereq="tickets.filter((x) => currentTicket!.dependsOn.includes(x.nodeId))"

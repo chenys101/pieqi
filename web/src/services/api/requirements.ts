@@ -38,6 +38,11 @@ export async function createRequirement(body: {
   /** 不传 = auto；user_idea 必须同时给 solution_idea，否则后端 400 */
   solution_preference?: SolutionPreference
   solution_idea?: string
+  /**
+   * 需求级沙箱默认值。仅在用户显式触碰开关时传入（true/false）；
+   * 未触碰不传 ⇒ 后端默认 false，不误覆盖已有需求。
+   */
+  sandbox_enabled?: boolean
 }): Promise<Requirement> {
   return request<Requirement>('/requirements', { method: 'POST', body })
 }
@@ -63,6 +68,8 @@ export async function patchRequirement(
     body?: string
     integration_branch?: string
     acceptance?: AcceptanceItem[]
+    /** 仅在用户显式切换开关时传入；未触碰不传 ⇒ 不覆盖已有默认值 */
+    sandbox_enabled?: boolean
   },
 ): Promise<Requirement> {
   return request<Requirement>(`/requirements/${encodeURIComponent(id)}`, {

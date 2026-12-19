@@ -461,3 +461,48 @@ ONLINE_ONLY=1 ONLINE_BASE_URL=http://127.0.0.1:3001 npm run test:e2e:online
 
 `test:e2e:online` 在用例层拦掉所有非 GET，只能验证只读页面；写交互（三态请求体、审批点击）
 必须在 :3101 夹具的 interaction 层验证，不能拿线上复量冒充。
+
+---
+
+## 13. 需求级沙箱 P1 验收（FE-IMPL-C，2026-12-19）
+
+> 这一节只补 P1 新增用例与稳定性结论；结论数字与线上取证写在
+> `D:/pieqi-mvp/evidence/fe-impl-c-report.md`，历史行式记录不改。
+
+### 13.1 夹具口径
+
+- `web/e2e/fixtures/api-payloads.mjs`：新增 `e2e-req-sandbox-on`（`requirement.sandbox_enabled=true` +
+  票 `sandbox_mode_at_start=sandbox` / `sandbox_layout=worktree`）与 `e2e-req-sandbox-off`（旧数据缺省，
+  两者皆空）；`reqTask` 增可选 `opts.sandboxMode/sandboxLayout/failureClass`（未给时不落键，零回归）。
+- `web/e2e/fixtures/page-fixture.ts` + `mock-api.mjs`：新增 `/requirements/new` 夹具路由（挂生产
+  NewRequirementPage），POST /api/requirements 由 `/__writes` 记账（只读不改数据）。
+
+### 13.2 用例与判据
+
+| 层 | 文件 | 判据 |
+|---|---|---|
+| layout | `web/e2e/layout/requirement-sandbox.spec.ts` | 390×844 / 834×1112 / 1440×900：整页 `hOverflow=0`、可点元素 `blocked=[]`、运行环境卡片/沙箱条/票卡提示盒横向在视口内、`selfHOverflow=0`；开关真点击后仍 0 溢出 |
+| interaction | `web/e2e/interaction/requirement-sandbox.spec.ts` | 新建需求未触碰 → 无 `sandbox_enabled`；显式开→`true`、开再关→`false`；需求默认开启 → 票卡「任务执行沙箱」+「强制独立 worktree」；旧数据缺省 → 无提示（零回归） |
+| vitest | `requirementsSandbox.spec.ts` / `RequirementSandboxHint.spec.ts` / `newRequirementPageUx.spec.ts` | create/patch 三态 body、票卡提示"或"判据、表单开关三态 |
+
+### 13.3 偶发红定位与修复（FE-IMPL-B 遗留）
+
+- 复现：`npx playwright test --project=layout -g "AC-3.2|AC-3.4/3.5" --repeat-each=10` → 1/10 失败，
+  签名 `AC-3.4/3.5` 的 `covered.length` Expected>0 / Received=0；失败时页面快照已显示覆盖编号 ⇒
+  **读早于数据落地**的时序竞态，不是产品回归。
+- 根因：`waitGit`（等 `/git` 响应到浏览器）与 `.metrics` / `acRows` 渲染不同步；`.trow/.tn/<small>`
+  由 tasks 落地就渲染，但「覆盖 AC-x.y」文字依赖 outcome/acRows 稍后一拍。AC=0 票的 `<small>`
+  同样存在却无覆盖文字，故 `waitForSelector` 只等节点存在会假绿/假红。
+- 最小修复（**不加长 timeout、不禁用用例、不改断言阈值**）：AC-3.2 等 `.metrics .mc` 首个可见；
+  AC-3.4/3.5 用 `expect.poll` 轮询覆盖编号个数 >0，再读回文案逐条核对。修复后同命令 10/10、5/5 通过。
+- 另观察到一次 `waitForResponse: /git Timeout 12000ms`（失败快照 `main` 为空 = 夹具冷启动未加载），
+  属环境冷启动偶发，与产品代码无路径关联；单跑复验 PASS，非 blocking，留档观察。
+
+### 13.4 命令
+
+```bash
+cd web
+npx playwright test --project=layout -g "AC-3.2|AC-3.4/3.5" --repeat-each=10   # 稳定性
+npx playwright test --project=layout --project=interaction -g "requirement-sandbox"
+npm run test:e2e:safe && npm run test:e2e:summary
+```

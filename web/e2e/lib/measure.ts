@@ -48,6 +48,10 @@ export const TARGETS: Record<string, string> = {
   sandboxBadge: '[data-testid="sandbox-badge"]',
   sandboxFailureNotice: '[data-testid="sandbox-failure-notice"]',
   approvalBanner: '[data-testid="approval-banner"]',
+  // P1：新建需求页运行环境卡片 / 需求详情沙箱条 / 票卡沙箱提示（只量尺寸，不做遮挡判定）
+  reqSandboxCard: '[data-testid="new-requirement-sandbox-card"]',
+  reqSandboxEnvBar: '[data-testid="requirement-sandbox-env"]',
+  reqTicketSandbox: '[data-testid="req-ticket-sandbox"]',
 }
 
 /**

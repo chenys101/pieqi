@@ -24,6 +24,7 @@ import AgentsPage from '@/pages/AgentsPage.vue'
 import SettingsPage from '@/pages/SettingsPage.vue'
 import TaskCard from '@/components/task/TaskCard.vue'
 import NewTaskPage from '@/pages/NewTaskPage.vue'
+import NewRequirementPage from '@/pages/NewRequirementPage.vue'
 import SessionPage from '@/pages/SessionPage.vue'
 // 需求详情自动推进页：N4（375 视口不回退）、N5（1440 完成态 / 阶段条）、
 // N6（git 时机 / 加载态四帧）共用同一个挂载点，挂的是**生产 RequirementAutoPage**。
@@ -131,10 +132,12 @@ const Shell = defineComponent({
      * 而且因为 session 分支要 `route.params.id`，页面只剩一句「加载中…」。
      * 2026-10-24 实测踩过（点了"新建任务"看起来没反应）。
      */
-    const currentMode = (): 'session' | 'approval' | 'dashboard' | 'agents' | 'settings' | 'newtask' | 'sessionpage' | 'autopilot' | 'taskcards' => {
+    const currentMode = (): 'session' | 'approval' | 'dashboard' | 'agents' | 'settings' | 'newtask' | 'newrequirement' | 'sessionpage' | 'autopilot' | 'taskcards' => {
       const raw = new URLSearchParams(location.search).get('mode')
       // 需求详情页走独立路径 `/__e2e/requirement/<id>`：路径本身就是模式判据。
       if (location.pathname.startsWith('/__e2e/requirement/')) return 'autopilot'
+      // 新建需求页走独立路径 `/requirements/new`：与生产同构（见 fixtureRouter 那条）。
+      if (location.pathname === '/requirements/new') return 'newrequirement'
       // 整页会话详情走独立路径 `/__e2e/detail/<id>/sessionpage`：路径本身就是模式判据
       if (location.pathname.startsWith('/__e2e/auto/')) return 'autopilot'
       if (location.pathname.endsWith('/sessionpage')) return 'sessionpage'
@@ -154,6 +157,7 @@ const Shell = defineComponent({
       if (raw === 'agents') return 'agents'
       if (raw === 'settings') return 'settings'
       if (raw === 'newtask') return 'newtask'
+      if (raw === 'newrequirement') return 'newrequirement'
       if (raw === 'sessionpage') return 'sessionpage'
       if (raw === 'taskcards') return 'taskcards'
       return 'session'
@@ -205,6 +209,15 @@ const Shell = defineComponent({
                   // 页面最终拿到的是**原样路径**，这里只解掉"浏览器编码"那一层
                   //（夹具 Shell 不经过路由 props，只能自己从 location 取，见 projectParam）。
                   h(NewTaskPage, { initialProjectPath: projectParam() }),
+                ]),
+              ]
+            : m === 'newrequirement'
+            ? [
+                // 新建需求页：需求级沙箱默认值开关。挂生产组件，POST 由 mock 的 /__writes 记账。
+                // 与 newtask 同构：useRouter 需要路由环境（夹具独立路由表提供），
+                // 依赖 taskStore.loaded（seed 里置 true）+ agentStore 目录（beforeEnter 拉）。
+                h('div', { 'data-e2e': 'newrequirement' }, [
+                  h(NewRequirementPage, { initialProjectPath: projectParam() }),
                 ]),
               ]
             : m === 'autopilot'
@@ -348,7 +361,7 @@ async function primeStores(to: { query: Record<string, unknown> }): Promise<void
   // agents 场景要目录；newtask / sessionpage 也要（默认执行 Agent、以及会话的模型清单）。
   // ⚠️ 会话/审批场景**不能**用 loadCatalog(true)：那是 force 语义，会把 store 换一份新对象；
   // 这里只需要"有目录"，走默认的幂等分支。
-  if (mode === 'agents' || mode === 'newtask') {
+  if (mode === 'agents' || mode === 'newtask' || mode === 'newrequirement') {
     await useAgentStore().loadCatalog(true)
   }
   // 会话场景：生产里是 **SessionPage** 在任务到达后 `loadModels(task.agent)`，
@@ -467,6 +480,18 @@ export const fixtureRouter = createRouter({
         // "从详情页带过来的上下文"冲掉（也会让测「设置晚到」的那条用例多一次请求）。
         // 但**首次直接打开**它（用例直达 `/tasks/new?project=…`，不经详情页）时必须
         // 先把 store 备好 —— 判据是"还没初始化过"，而不是"从哪一页来"。
+        if (!useTaskStore().loaded) await primeStores(to)
+        return true
+      },
+    },
+    /**
+     * 「新建需求」落地页：与生产 `/requirements/new` 同构（同组件、同 project 查询参数）。
+     * 需求级沙箱默认值开关的真点击用例直达这里，POST /api/requirements 由 mock 记账。
+     */
+    {
+      path: '/requirements/new',
+      component: Shell,
+      beforeEnter: async (to) => {
         if (!useTaskStore().loaded) await primeStores(to)
         return true
       },

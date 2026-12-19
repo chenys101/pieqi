@@ -60,6 +60,12 @@ export interface Requirement {
   path?: ExecutionPath
   workflow_id?: string
   workflow_version?: string
+  /**
+   * 需求级沙箱默认值（默认 false；旧数据缺省即 false）。
+   * 只影响之后启动/物化的需求任务，不改变已创建任务；开启后需求任务强制独立 worktree。
+   * 任务在创建/物化时快照到 SandboxMode / SandboxLayout。
+   */
+  sandbox_enabled?: boolean
   status: RequirementStatus
   acceptance?: AcceptanceItem[]
   /**
