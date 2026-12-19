@@ -2959,3 +2959,173 @@ $ go env CGO_ENABLED
 - **非阻塞观察**：`.tmp-g3c-optin-run/` 为既有未跟踪目录（未入库，leftovers 已记）；ADR-0026 状态仍 Proposed；leftovers 为代表性汇总；`state_write_roots_test.go:41-44` 只读排除断言偏弱；`sandboxTaskLeaseWriteRoots` 先预建状态目录再校验空 worktree；`cmd/pieqi` 测试/vet 依赖 `web/dist` 占位；`-race` 无 cgo/gcc 环境。
 - **裁决：REJECT（2026-12-19 Phase 3 全门禁审计，HEAD `101836d`）。**
 - 依据：提交范围、分支/无 push、红线、方案 B 最小写面、清理状态与大部分测试（sandbox/core/agent 全量一次、cmd 定向、vet）均通过；但存在两项实质性阻塞：① 3.1 新增的 Local transport 并发幂等测试可复现偶发失败（50 次失败 2 次，`Kill[0]=TerminateProcess: Access is denied.`），G1/3.1 PASS 不成立；② 方案 B 探针的 Bash 工具与只读内容不变断言与监督记录所载日志事实不符且无补充证据，G3/G4 证据口径不实。须按上述必须修复项修复并重新提交审计（含 `-count=50` 复验与文档口径更正）后方可判定 Phase 3 门禁 PASS。本次审计未修改代码/测试/台账，仅追加本段。
+
+## 2026-12-19 Phase 3 全门禁复审
+
+- 审计对象：仓库 `D:/code/go/pieqi-v5`，分支 `sandbox-mvp/mvp`，HEAD `d2036d0`（`d2036d0ca3bdc6136eea068a4e09ea332a1e4d71`）；复审提交 `dfc1ff7`、`d2036d0`，针对首轮 Phase 3 REJECT 的 3 项必须修复逐项复核。
+- 审计模式：全新独立 supervisor，只读审计；未改业务代码/测试、未运行 git 写操作；仅向本文件追加本段。`cmd/pieqi` 定向与 `go vet` 期间临时创建被 `.gitignore` 忽略的 `web/dist/index.html` 占位，结束后已删除（未提交）。
+
+### A. 提交范围、分支与无 push
+
+```text
+$ git log --oneline 101836d..HEAD
+d2036d0 docs(sandbox): 校正 Phase 3 探针证据口径与 G0 记录
+dfc1ff7 fix(agent): 修复 LocalTransport 并发 Kill 与退出竞态
+
+$ git show --stat dfc1ff7
+ internal/agent/transport/local.go              |  5 ++++-
+ internal/agent/transport/local_kill_other.go   | 12 ++++++++++++
+ internal/agent/transport/local_kill_windows.go | 16 ++++++++++++++++
+ 3 files changed, 32 insertions(+), 1 deletion(-)
+
+$ git show --stat d2036d0
+ docs/adr/0027-sandbox-mvp-transport-and-boundary.md |   2 +-
+ docs/notes/sandbox-mvp-leftovers.md                |   4 +-
+ docs/notes/sandbox-mvp-option-b-write-roots.md     |   6 +-
+ docs/notes/sandbox-mvp-progress.md                 |  12 +-
+ docs/notes/sandbox-mvp-supervision.md              | 166 +++++++++++++++++++++
+ docs/notes/sandbox-mvp-v6-onepage.md               |   2 +-
+ 6 files changed, 179 insertions(+), 13 deletions(-)
+
+$ git diff --name-only 101836d..HEAD
+docs/adr/0027-sandbox-mvp-transport-and-boundary.md
+docs/notes/sandbox-mvp-leftovers.md
+docs/notes/sandbox-mvp-option-b-write-roots.md
+docs/notes/sandbox-mvp-progress.md
+docs/notes/sandbox-mvp-supervision.md
+docs/notes/sandbox-mvp-v6-onepage.md
+internal/agent/transport/local.go
+internal/agent/transport/local_kill_other.go
+internal/agent/transport/local_kill_windows.go
+
+$ git status --short
+?? .tmp-g3c-optin-run/
+
+$ git rev-parse --abbrev-ref --symbolic-full-name '@{u}'
+fatal: no upstream configured for branch 'sandbox-mvp/mvp'
+
+$ git branch -r --contains HEAD
+（无输出；remote_branch_exit=0）
+
+$ git for-each-ref --contains HEAD --format='%(refname)' refs/heads refs/remotes
+refs/heads/sandbox-mvp/mvp
+
+$ git ls-files | grep -c '\.tmp-g3c-optin-run' || true
+0
+
+$ git log --all --oneline -- '.tmp-g3c-optin-run' | head -5
+（无输出）
+```
+
+- 两提交范围仅：`dfc1ff7` 改 3 个 LocalTransport 文件（含 2 个平台 build-tag 文件）；`d2036d0` 仅改 5 处文档 + 监督记录；无探针/scratch/配置/服务改动入库。`.tmp-g3c-optin-run/` 未跟踪、未入库；远端 ref 无包含 HEAD 的分支，无 push。
+### B. 三项 REJECT 必须修复逐项闭环
+
+1. **LocalTransport 并发 Kill 竞态（`dfc1ff7`）**
+   - 语义核对：`internal/agent/transport/local.go:149-159` 保留 `killOnce` + `t.Wait()` 同步确认退出；仅在 `Process.Kill()` 返回 `benignKillError(err)` 时视为幂等成功，其他错误仍写入 `t.killErr` 返回。`internal/agent/transport/local_kill_windows.go:14-16`（`//go:build windows`）仅将 `os.ErrProcessDone` 与 `syscall.ERROR_ACCESS_DENIED` 判为 benign；`internal/agent/transport/local_kill_other.go:10-12`（`//go:build !windows`）仅 `os.ErrProcessDone`。并发 Close/Kill/Wait 幂等与 Wait 缓存语义未变。
+   - 独立复跑（共 2 轮 × 50 = 100 次，0 失败）：
+
+```text
+$ go test ./internal/agent/transport -run '^TestLocalTransport_CloseKillWaitConcurrentIdempotent$' -count=50
+ok  	pieqi/internal/agent/transport	4.292s
+EXIT=0 elapsed=5.665s
+
+$ go test ./internal/agent/transport -run '^TestLocalTransport_CloseKillWaitConcurrentIdempotent$' -count=50
+ok  	pieqi/internal/agent/transport	4.346s
+EXTRA_EXIT=0 elapsed=5.660s
+
+$ go test ./internal/agent/transport -count=1
+ok  	pieqi/internal/agent/transport	2.103s
+TRANSPORT_EXIT=0
+```
+
+   - 首轮 REJECT 记录的 `Kill[0]=TerminateProcess: Access is denied.`（`-count=50` 失败 2 次）未再复现。非阻塞观察：Windows 分支对 `ERROR_ACCESS_DENIED` 为无条件归为 benign，未能从错误值本身区分「已退出竞态」与假设的「真实权限拒绝」；在本类型只杀自建子进程的范围内该错误对应 TerminateProcess 已退出竞态，真实其他失败仍会报错，可接受并留作观察。
+
+2. **方案 B 探针证据口径与五处文档一致（`d2036d0`）**
+   - `docs/notes/sandbox-mvp-progress.md:30`：3.2 方案 B 行改为「内容未变为探针程序断言，日志未单列」「最终日志…含 initialize/session/new/prompt + Write/Read + EXEC_CHECK」「Bash 工具在前一探针迭代观测通过但未留存日志」；`:111`、`:118` 审计记录/探针小节同步收敛；`:42` G3 与 `:43` G4 均不再把 Bash/内容哈希写成最终日志证据。
+   - `docs/notes/sandbox-mvp-option-b-write-roots.md:9`、`:23`、`:24`：最终日志仅 `OPEN_OK`/`PROMPT_ERR=<nil>`/Write/Read `PROBE_OPTION_B_OK`/permission `Write` 放行与 `EXEC_CHECK ...` 写入边界；明确 Bash（`echo PROBE_TOOL_OK`）为前一迭代观测通过未留存日志、不列为最终日志证据；内容未变为程序内断言、日志未单列字节比对。
+   - `docs/notes/sandbox-mvp-leftovers.md:16`、`:29`：明确 Bash 另一迭代未留日志、只读内容不变为程序断言未日志化，并挂入非阻塞审计挂账。
+   - `docs/notes/sandbox-mvp-v6-onepage.md:11`、`docs/adr/0027-sandbox-mvp-transport-and-boundary.md:19`：同一口径（最终日志 Write/Read + 边界 + permission；Bash 未留日志；内容不变为程序断言）。
+   - 交叉检索：
+
+```text
+$ grep -rn -E '另有工具运行 PASS|Write/Read/Bash 工具|Bash 工具返回|PROBE_TOOL_OK|只读副本写入被拒且内容未变|内容不变' docs/adr/0027-sandbox-mvp-transport-and-boundary.md docs/notes/sandbox-mvp-progress.md docs/notes/sandbox-mvp-option-b-write-roots.md docs/notes/sandbox-mvp-leftovers.md docs/notes/sandbox-mvp-v6-onepage.md
+（仅命中已限定口径行：progress.md:43、option-b:23、leftovers:16、onepage:11；无未限定的「另有工具运行 PASS」或「Bash 返回 PROBE_TOOL_OK 为最终日志」表述）
+```
+
+3. **G0 记录更新（`d2036d0`）**
+   - `docs/notes/sandbox-mvp-progress.md:39`：G0 已改为「PASS（2026-12-19 Phase 3 复核）」，注明 3.1 已将 `cmd/pieqi/staging_test.go` 对齐 `<dataRoot>/bin` 约定、`go test ./cmd/pieqi -count=1` 78.232s PASS、保留「需 `web/dist` 占位或前端构建，占位不入库」说明，并记录 Phase 3 LocalTransport 并发 Kill 竞态已修且 `-count=50` 通过；不再保留 Phase 2 的「5 项 staging 失败为基线既有」陈旧表述。
+
+4. **G3–G7 与 leftovers 挂账一致性**
+   - `docs/notes/sandbox-mvp-progress.md:42-45`：G3–G6 均为 `PASS（MVP 范围；附 leftovers 复验项）`，G7（`:46`）为 PASS（清理实测）；G3/G4 已按第 2 项口径降级，未宣称日志含 Bash/内容哈希。
+   - `docs/notes/sandbox-mvp-leftovers.md:5-12` 覆盖计划四项（8–10 并发压测、Go 宿主真实 ACP SDK、sandboxd Exec 替换 transport、auth 短期凭据）；`:14-21` 覆盖多轮/取消 settle/TTL/孤儿、两布局+需求门+真实 fs-helper 回调/SecretDeny、5 并发/抢占/杀树/大输出背压、status 对账；`:23-30` 覆盖 Bash 未留日志、内容不变仅断言等挂账。逐项对照 G3–G7 无未挂账硬缺口。
+### C. 独立复跑 Phase 3 相关命令与原始输出
+
+```text
+$ go test ./internal/sandbox/... -count=1
+ok  	pieqi/internal/sandbox	16.976s
+ok  	pieqi/internal/sandbox/pipe	1.483s
+SANDBOX_EXIT=0 elapsed=24.408s
+
+$ go test ./internal/core -run 'TestSandbox' -count=1
+ok  	pieqi/internal/core	29.699s
+CORE_EXIT=0 elapsed=42.732s
+
+$ go test ./internal/agent/... -count=1
+ok  	pieqi/internal/agent	14.016s
+ok  	pieqi/internal/agent/claude	2.317s
+ok  	pieqi/internal/agent/claude/bridge	2.093s
+ok  	pieqi/internal/agent/transport	0.782s
+AGENT_EXIT=0 elapsed=19.852s
+
+$ git check-ignore -v web/dist/index.html
+.gitignore:5:web/dist/	web/dist/index.html
+
+# 临时创建被忽略的 web/dist/index.html 占位后：
+$ go vet ./internal/sandbox/... ./internal/core ./cmd/pieqi ./internal/agent/transport
+（无输出）
+VET_EXIT=0 elapsed=7.043s
+
+$ go test ./cmd/pieqi -run 'TestAssembleSandboxRuntimeForServer|TestSandboxTransportFactoryFor' -count=1 -v
+--- PASS: TestSandboxTransportFactoryFor_DisabledReturnsNil (0.00s)
+--- PASS: TestSandboxTransportFactoryFor_Dispatch (0.10s)
+--- PASS: TestAssembleSandboxRuntimeForServer_TransportWiring (0.10s)
+--- PASS: TestAssembleSandboxRuntimeForServer_HostUserSIDFailClosed (0.07s)
+--- PASS: TestAssembleSandboxRuntimeForServer_DisabledNoSideEffects (0.00s)
+--- PASS: TestAssembleSandboxRuntimeForServer_MissingSIDFailClosed (0.04s)
+--- PASS: TestAssembleSandboxRuntimeForServer_MissingSecretDenyConfigUnconfigured (0.06s)
+--- PASS: TestAssembleSandboxRuntimeForServer_DisabledIgnoresSecretDenyConfig (0.00s)
+--- PASS: TestAssembleSandboxRuntimeForServer_BuildsSecretPolicyFromConfig (0.06s)
+--- PASS: TestAssembleSandboxRuntimeForServer_LifecycleTimingsFromConfigAndEnv (0.47s，5 子用例全 PASS)
+PASS
+ok  	pieqi/cmd/pieqi	1.331s
+CMD_EXIT=0 elapsed=6.734s
+# 结束后已删除 web/dist/index.html 与空 web/dist
+
+$ test -e web/dist && echo DIST_EXISTS || echo DIST_ABSENT
+DIST_ABSENT
+
+$ test -e /d/pieqi/data/.mvp-probe && echo PROBE_EXISTS || echo PROBE_ABSENT
+PROBE_ABSENT
+
+$ /c/ProgramData/pqsrt/srt-win.exe status | grep -oE '"persistent_grants":\{[^}]*\}|"profile_grant":\{[^}]*\}'
+"persistent_grants":{"pending":[],"roots":[],"state":"none"}
+"profile_grant":{"state":"none"}
+SRT_EXIT=0
+
+$ git status --short
+?? .tmp-g3c-optin-run/
+
+$ go env CGO_ENABLED
+0
+```
+
+- `D:/pieqi/data/.mvp-probe` 不存在；`web/dist` 审计结束后不存在；`srt-win status` `persistent_grants.state=none`、`roots=[]`、`profile_grant.state=none`；工作树仅既有未跟踪 `.tmp-g3c-optin-run/`；`-race` 仍因 `CGO_ENABLED=0`/无 gcc 挂环境遗留（非本次修复项）。
+
+### D. 发现项与裁决
+
+- **必须修复项**：无。首轮 REJECT 三项（并发 Kill 竞态、方案 B 探针证据口径、G0 陈旧记录）均已真实修复并有复跑/文档证据闭环。
+- **非阻塞观察**：
+  1. `internal/agent/transport/local_kill_windows.go:14-16` 对 Windows `ERROR_ACCESS_DENIED` 为无条件幂等化，无法从错误值区分真实权限拒绝；在本类型仅终止自建子进程范围内对应已退出竞态，真实非 benign 错误仍会返回（可留待未来 refine）。
+  2. `docs/notes/sandbox-mvp-progress.md:6` 当前进度仍写「Phase 3 全门禁审计待执行」、`docs/notes/sandbox-mvp-v6-onepage.md:3` 仍写「3.4 落地时建立 leftovers 清单」，属台账时态/指针措辞滞后，非阻塞。
+  3. 方案 B 的 Bash 工具与只读内容比对仍无最终日志（已诚实降级为「未留日志迭代通过/程序断言」并挂账 leftovers）；`.tmp-g3c-optin-run/` 为既有未跟踪目录未清理；`cmd/pieqi` 定向与 `go vet` 依赖被忽略的 `web/dist` 占位；`-race` 无 cgo/gcc 环境。
+- **裁决：PASS（2026-12-19 Phase 3 全门禁复审，HEAD `d2036d0`）。**
