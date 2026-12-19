@@ -500,3 +500,47 @@ func TestSandboxWiring_DoctorTokenProbeExecPathAndFailClosed(t *testing.T) {
 		t.Fatal("expected fail-closed when no token probe executable is available")
 	}
 }
+
+func TestSandboxWiring_DoctorProbeTimeoutEnv(t *testing.T) {
+	helper := writeCmdDoctorExecutable(t, t.TempDir(), "pieqi-helper.exe")
+	base := map[string]string{
+		sandboxEnvUserSID:     cmdDoctorTestSID,
+		sandboxEnvSrtWinPath:  `C:\\ProgramData\\pqsrt\\srt-win.exe`,
+		sandboxEnvControlPipe: cmdWiringTestPipe,
+	}
+	cases := []struct {
+		name    string
+		raw     string
+		want    time.Duration
+		wantErr bool
+	}{
+		{"unset keeps default", "", 0, false},
+		{"7s wired", "7s", 7 * time.Second, false},
+		{"invalid fails closed", "nope", 0, true},
+		{"non-positive fails closed", "0s", 0, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := map[string]string{}
+			for k, v := range base {
+				env[k] = v
+			}
+			if tc.raw != "" {
+				env[sandboxEnvDoctorProbeTimeout] = tc.raw
+			}
+			cfg, err := resolveSandboxDoctorWiringConfig(cmdWiringConfig(t.TempDir()), mapGetenv(env), helper, []string{"fs-helper"}, 1, helper)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected fail-closed error for invalid probe timeout")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolve: %v", err)
+			}
+			if cfg.ProbeTimeout != tc.want {
+				t.Fatalf("ProbeTimeout=%s want %s", cfg.ProbeTimeout, tc.want)
+			}
+		})
+	}
+}

@@ -22,12 +22,13 @@ import (
 
 // M5-6 生产 provider/ACL 接线环境变量（仅 sandbox.enabled=true 的启动装配读取）。
 const (
-	sandboxEnvUserSID      = "PIEQI_SANDBOX_USER_SID"
-	sandboxEnvSrtWinPath   = "PIEQI_SANDBOX_SRTWIN_PATH"
-	sandboxEnvFSHelperPath = "PIEQI_SANDBOX_FSHELPER_PATH"
-	sandboxEnvHolderPID    = "PIEQI_SANDBOX_HOLDER_PID"
-	sandboxEnvDenyHolder   = "PIEQI_SANDBOX_DENY_HOLDER_PID"
-	sandboxEnvControlPipe  = "PIEQI_SANDBOX_CONTROL_PIPE_NAME"
+	sandboxEnvUserSID            = "PIEQI_SANDBOX_USER_SID"
+	sandboxEnvSrtWinPath         = "PIEQI_SANDBOX_SRTWIN_PATH"
+	sandboxEnvFSHelperPath       = "PIEQI_SANDBOX_FSHELPER_PATH"
+	sandboxEnvHolderPID          = "PIEQI_SANDBOX_HOLDER_PID"
+	sandboxEnvDenyHolder         = "PIEQI_SANDBOX_DENY_HOLDER_PID"
+	sandboxEnvControlPipe        = "PIEQI_SANDBOX_CONTROL_PIPE_NAME"
+	sandboxEnvDoctorProbeTimeout = "PIEQI_SANDBOX_DOCTOR_PROBE_TIMEOUT"
 
 	// sandboxDefaultSrtWinPath 与 sandboxd/doctor 真实探针及文档默认安装路径一致。
 	sandboxDefaultSrtWinPath = `C:\ProgramData\pqsrt\srt-win.exe`
@@ -185,6 +186,7 @@ type sandboxDoctorWiringConfig struct {
 	SrtWinPath           string
 	SandboxSID           string
 	HolderPID            int
+	ProbeTimeout         time.Duration
 }
 
 // resolveSandboxControlPipeName 解析真实 controlplane.reachable 探针的本地 pipe 名：
@@ -227,6 +229,14 @@ func resolveSandboxDoctorWiringConfig(cfg *config.Config, getenv func(string) st
 		}
 		holderPID = p
 	}
+	probeTimeout := time.Duration(0)
+	if raw := strings.TrimSpace(getenv(sandboxEnvDoctorProbeTimeout)); raw != "" {
+		d, perr := time.ParseDuration(raw)
+		if perr != nil || d <= 0 {
+			return sandboxDoctorWiringConfig{}, errors.New("PIEQI_SANDBOX_DOCTOR_PROBE_TIMEOUT is invalid (fail-closed)")
+		}
+		probeTimeout = d
+	}
 	pipeName, err := resolveSandboxControlPipeName(cfg, getenv)
 	if err != nil {
 		return sandboxDoctorWiringConfig{}, err
@@ -246,6 +256,7 @@ func resolveSandboxDoctorWiringConfig(cfg *config.Config, getenv func(string) st
 		SrtWinPath:           srtWin,
 		SandboxSID:           sid,
 		HolderPID:            holderPID,
+		ProbeTimeout:         probeTimeout,
 	}, nil
 }
 
@@ -362,6 +373,7 @@ func assembleSandboxRuntimeForServerWithDeps(ctx context.Context, cfg *config.Co
 		DoctorSrtWinPath:           doctorCfg.SrtWinPath,
 		DoctorSandboxSID:           doctorCfg.SandboxSID,
 		DoctorHolderPID:            doctorCfg.HolderPID,
+		DoctorProbeTimeout:         doctorCfg.ProbeTimeout,
 		HelperExe:                  helperExe,
 		HelperArgs:                 helperArgs,
 		HostEnv:                    os.Environ(),

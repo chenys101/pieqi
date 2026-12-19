@@ -124,6 +124,10 @@ type SandboxWiringOptions struct {
 	// DoctorRealProbeConfig 可选完整覆盖（测试注入 fake runner/reachability/dial）；
 	// 未提供时从上面字段构造，TempRoot 始终落在 <DataRoot>/sandbox/doctor-tmp。
 	DoctorRealProbeConfig *doctor.RealProbeConfig
+	// DoctorProbeTimeout bounds each real doctor probe; <=0 keeps the
+	// RealWindowsProbes default. Production injects
+	// PIEQI_SANDBOX_DOCTOR_PROBE_TIMEOUT (fail-closed on invalid values).
+	DoctorProbeTimeout time.Duration
 	// DoctorRequiredChecks 默认 StandardProbeSpecs 中全部 Required 项。
 	DoctorRequiredChecks []string
 	// DoctorListeners 注入监听/隧道配置（敏感端口告警）。
@@ -320,6 +324,9 @@ func resolveSandboxDoctorRealProbeConfig(opts SandboxWiringOptions) (doctor.Real
 	if opts.DoctorRealProbeConfig != nil {
 		cfg := *opts.DoctorRealProbeConfig
 		cfg.FSHelperArgs = append([]string(nil), cfg.FSHelperArgs...)
+		if cfg.Timeout <= 0 && opts.DoctorProbeTimeout > 0 {
+			cfg.Timeout = opts.DoctorProbeTimeout
+		}
 		if strings.TrimSpace(cfg.TempRoot) == "" {
 			cfg.TempRoot = tempRoot
 		}
@@ -357,6 +364,7 @@ func resolveSandboxDoctorRealProbeConfig(opts SandboxWiringOptions) (doctor.Real
 		FSHelperArgs:         append([]string(nil), opts.DoctorFSHelperArgs...),
 		TokenProbeExe:        tokenProbeExe,
 		ControlPlanePipeName: pipeName,
+		Timeout:              opts.DoctorProbeTimeout,
 	}, nil
 }
 
@@ -399,13 +407,14 @@ func buildSandboxDoctor(ctx context.Context, opts SandboxWiringOptions, auditSin
 		required = defaultSandboxDoctorRequiredChecks()
 	}
 	cfg := doctor.Config{
-		Registry:       reg,
-		AuditSink:      auditSink,
-		Backend:        string(model.SandboxBackendSrtWin),
-		PolicyVersion:  model.SandboxPolicyVersion,
-		Listeners:      opts.DoctorListeners,
-		RequiredChecks: required,
-		Now:            opts.Now,
+		Registry:            reg,
+		AuditSink:           auditSink,
+		Backend:             string(model.SandboxBackendSrtWin),
+		PolicyVersion:       model.SandboxPolicyVersion,
+		Listeners:           opts.DoctorListeners,
+		RequiredChecks:      required,
+		DefaultProbeTimeout: opts.DoctorProbeTimeout,
+		Now:                 opts.Now,
 	}
 	return doctor.New(cfg)
 }

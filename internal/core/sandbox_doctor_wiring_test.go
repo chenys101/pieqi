@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"pieqi/internal/sandbox"
 
@@ -34,6 +35,7 @@ func TestSandboxWiring_DefaultRealProbeConfigMapping(t *testing.T) {
 		DoctorSrtWinPath:           `C:\ProgramData\pqsrt\srt-win.exe`,
 		DoctorSandboxSID:           "S-1-5-21-1-2-3-1001",
 		DoctorHolderPID:            4242,
+		DoctorProbeTimeout:         7 * time.Second,
 	}
 	cfg, err := resolveSandboxDoctorRealProbeConfig(opts)
 	if err != nil {
@@ -54,6 +56,9 @@ func TestSandboxWiring_DefaultRealProbeConfigMapping(t *testing.T) {
 	if cfg.SrtWinPath != `C:\ProgramData\pqsrt\srt-win.exe` || cfg.SandboxSID != "S-1-5-21-1-2-3-1001" || cfg.HolderPID != 4242 {
 		t.Fatalf("acl mapping wrong: srt=%q sid=%q holder=%d", cfg.SrtWinPath, cfg.SandboxSID, cfg.HolderPID)
 	}
+	if cfg.Timeout != 7*time.Second {
+		t.Fatalf("RealProbeConfig.Timeout=%s want 7s (probe_timeout must be wired)", cfg.Timeout)
+	}
 
 	probes, err := defaultSandboxDoctorProbes(context.Background(), opts)
 	if err != nil {
@@ -65,6 +70,15 @@ func TestSandboxWiring_DefaultRealProbeConfigMapping(t *testing.T) {
 	seen := map[string]bool{}
 	for _, p := range probes {
 		seen[p.Spec().Name] = true
+	}
+	for _, p := range probes {
+		want := 7 * time.Second
+		if p.Spec().Name == doctor.ProbeNetworkOutboundDenied {
+			want = 90 * time.Second
+		}
+		if p.Spec().Timeout != want {
+			t.Fatalf("probe %s timeout=%s want %s", p.Spec().Name, p.Spec().Timeout, want)
+		}
 	}
 	for _, name := range []string{
 		doctor.ProbeBackendAvailable,
