@@ -606,7 +606,7 @@ func Load(configPath string) (*Config, error) {
 	// 而非"卡住"，30 分钟太容易误伤；超时后 agent 收 Deny、任务继续跑，代价却已经付出。
 	// 2h 覆盖一个午休/一段会议，超时前 5 分钟会经 IM 提醒一次（core.PermissionWire）。
 	v.SetDefault("pieqi.hook_timeout", "2h")
-	v.SetDefault("pieqi.hook_tools", []string{"Bash", "Write", "Edit", "NotebookEdit", "PowerShell"})
+	v.SetDefault("pieqi.hook_tools", []string{"Bash", "Write", "Edit", "NotebookEdit"})
 	v.SetDefault("pieqi.max_concurrent_per_project", 4)
 	v.SetDefault("pieqi.worktree_base", "") // 空 = 建议 <RepoPath>/.worktrees（WorktreeManager）
 	v.SetDefault("pieqi.bots_dir", filepath.Join(DefaultDataRoot(), "bots"))
@@ -760,29 +760,11 @@ func Load(configPath string) (*Config, error) {
 	if legacy := cfg.Pieqi.ACP; legacy.AgentType == "qodercli" || len(legacy.SpawnCommand) > 0 {
 		cfg.Deprecations = append(cfg.Deprecations,
 			"pieqi.acp.* 的 qoder 配置已不再生效（agents.qoder 节已移除）；"+
-				"如需保留自定义启动参数，请走宿主本机配置（agents.spawn_overrides；"+
-				"不接受 API/运行期设置热改）")
+				"如需保留自定义启动参数，请写到运行期设置 ~/.pieqi/settings.json 的 "+
+				"agents.spawn_overrides.qoder")
 	}
 
-	// 4) M0-6（P5）：hook_tools 旧默认四项不含 PowerShell。Windows 上 agent 走
-	//    PowerShell 工具时 PreToolUse hook 不会触发，bypassPermissions 下会直接放行。
-	//    按**最终生效值**检查（配置文件与环境变量覆盖都覆盖）；显式配置仍按用户
-	//    所写生效（不静默覆盖），但必须告警提示补上该工具。默认值已含该工具，
-	//    不会误报。
-	hasPS := false
-	for _, t := range cfg.Pieqi.HookTools {
-		if t == "PowerShell" {
-			hasPS = true
-			break
-		}
-	}
-	if !hasPS {
-		cfg.Deprecations = append(cfg.Deprecations,
-			"pieqi.hook_tools 未包含 PowerShell（旧默认四项在 Windows 上会让 PowerShell 工具调用绕过 PreToolUse hook）；"+
-				"当前配置保持不变，请自行加入 PowerShell")
-	}
-
-	// 5) M1-6 沙箱配置门：
+	// 4) M1-6 沙箱配置门：
 	//    - on_failure 新配置不提供（禁止 fallback/静默降级）；未知值/fallback 加载期告警并忽略；
 	//    - M5-6：sandbox.enabled=true 不再在加载期强制关闭；生产装配在启动前用 doctor 活探
 	//      与 AuditStore/租约对账做 fail-closed 初始化（缺 provider/srt-win/探针失败即拒绝启动），

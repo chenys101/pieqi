@@ -65,7 +65,7 @@ pieqi:
   #     auto_approve_l0 / auto_approve_l1 开关，默认都开）。显式配置它只会得到一条弃用告警。
   cleanup_worktrees: true            # 任务完成即清 worktree（use_worktrees=false 时无操作）
   hook_timeout: 2h                   # 等人类决策的上限（审批卡 / PreToolUse hook）；超时前 5 分钟 IM 提醒
-  hook_tools: [Bash, Write, Edit, NotebookEdit, PowerShell]   # PreToolUse 拦截的工具；读类不拦
+  hook_tools: [Bash, Write, Edit, NotebookEdit]   # PreToolUse 拦截的工具；读类不拦
   max_concurrent_per_project: 4      # 每项目并发上限
   # 注：pieqi.base_branch 已删除 —— 主分支是仓库属性（GitHub 常 main、业务仓常 master），
   #     全局一项无法表达「每项目不同」。worktree 起点按目标仓库现算：
@@ -117,8 +117,6 @@ agents:
   #             "claude_transport": "sdk-bridge"
   #         } }
   #       它可热改、不必重启，也不需要改这个文件。
-  #   • 覆盖 agent 启动命令（spawn_overrides）属**宿主本机配置**：PATCH /api/settings
-  #     一律拒绝该字段；旧 settings.json 中的值仅加载兼容但已忽略（启动期也不生效，加载期告警），运行期变更不热应用。
   #   • 默认启用 claude 与 qoder；dsh / codebuddy 属"需额外凭据"的 agent，
   #     默认不进选择器（选了也只会失败），要用需在 enabled 里显式列出。
   #

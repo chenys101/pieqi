@@ -87,10 +87,6 @@ type ACPAgent struct {
 	// workDir 各随其任务的项目走（换任务即换工作区）。
 	workDir string
 
-	// fsGuard 是会话 FS 代读/代写的临时路径防线（M0-5）；nil = 默认 realFsPathGuard。
-	// M2-9：沙箱模式仍用其做路径形态/兜底校验，但最终写入必须经 sandboxFS（同句柄服务）。
-	fsGuard FsPathGuard
-
 	// sandboxFS 沙箱模式宿主代写服务（M2-9a/9d）；nil 且 sandbox=true 时写入 fail-closed。
 	sandboxFS SandboxFileSystem
 
@@ -2409,7 +2405,7 @@ func (a *ACPAgent) ReadTextFile(ctx context.Context, params acp.ReadTextFileRequ
 			return acp.ReadTextFileResponse{}, toACPFileError(errors.New(
 				"sandbox mode requires filesystem service for read_text_file"))
 		}
-		resolved, err := a.fsPathGuard().ResolvePath(a.workDir, a.fsExtraRoots(), params.Path)
+		resolved, err := a.resolveSessionPath(params.Path)
 		if err != nil {
 			return acp.ReadTextFileResponse{}, toACPFileError(err)
 		}
@@ -2453,12 +2449,12 @@ func (a *ACPAgent) WriteTextFile(ctx context.Context, params acp.WriteTextFileRe
 	path := ""
 	if a.sandbox {
 		// M2-9a：沙箱任务宿主代写以 Filesystem Service 为准（ValidateWrite → 同句柄写入）。
-		// M0-5 FsPathGuard 保留为路径形态/兜底校验（只做 ResolvePath，不落盘）。
+		// 沙箱代写以 SandboxFS 为准；路径先经会话路径归一化校验。
 		if a.sandboxFS == nil {
 			return acp.WriteTextFileResponse{}, toACPFileError(errors.New(
 				"sandbox mode requires filesystem service for write_text_file"))
 		}
-		resolved, err := a.fsPathGuard().ResolvePath(a.workDir, a.fsExtraRoots(), params.Path)
+		resolved, err := a.resolveSessionPath(params.Path)
 		if err != nil {
 			return acp.WriteTextFileResponse{}, toACPFileError(err)
 		}
@@ -2478,11 +2474,20 @@ func (a *ACPAgent) WriteTextFile(ctx context.Context, params acp.WriteTextFileRe
 			path = resolved
 		}
 	} else {
-		// 非沙箱保持原行为：M0-5 路径校验 + 应用内写盘（写/建目录都不变）。
+		// 非沙箱保持 main 行为：会话路径校验 + 应用内写盘。
 		var err error
-		path, err = a.fsPathGuard().WriteTextFile(a.workDir, a.fsExtraRoots(), params.Path, params.Content)
+		path, err = a.resolveSessionPath(params.Path)
 		if err != nil {
 			return acp.WriteTextFileResponse{}, toACPFileError(err)
+		}
+		if dir := filepath.Dir(path); dir != "" && dir != "." {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return acp.WriteTextFileResponse{}, toACPFileError(fmt.Errorf("mkdir %s: %w", dir, err))
+			}
+		}
+		content := restoreLineEndings(path, params.Content)
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			return acp.WriteTextFileResponse{}, toACPFileError(fmt.Errorf("write %s: %w", path, err))
 		}
 	}
 	a.logger.Debug("acp writeTextFile",
@@ -2526,20 +2531,31 @@ func restoreLineEndings(path, content string) string {
 	return strings.ReplaceAll(content, "\n", "\r\n")
 }
 
-// resolveSessionPath 把 agent 给的路径规范成绝对路径，并拒绝逃出 workDir。
-// 相对路径相对 workDir 解析；workDir 未落定（NewSession 之前）直接拒绝。
-//
-// 允许的根有两个：**workDir**（任务项目/worktree）和 **agent 自有数据根**（fsExtraRoots）。
-// 后者是 2026-12-08 补的：codebuddy 会把经验沉淀写进
-// `~/.codebuddy/projects/<slug>/memory/*.md`，按"只认 workDir"判就是越界 ⇒ Write 报
-// "Write error: Internal error"（模型看不到原因），它只能再探目录、再用 Bash 兜底写。
-// 这条锁本来就挡不住它（Bash 工具是它自己 spawn 的，权限完整），拦住 client FS
-// 只让最该用的工具不可用。
+// resolveSessionPath 把 agent 给的路径归一化到 workDir / fsExtraRoots 内（main 语义）。
 func (a *ACPAgent) resolveSessionPath(p string) (string, error) {
-	// M0-5：委托 FsPathGuard 做真实路径校验（symlink/junction、..、UNC/设备、
-	// 8.3 短名）；保留 workDir + fsExtraRoots 白名单，不关闭 G7，M2 可替换为
-	// fs-helper 同句柄实现。
-	return a.fsPathGuard().ResolvePath(a.workDir, a.fsExtraRoots(), p)
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return "", fmt.Errorf("empty file path")
+	}
+	workDir := strings.TrimSpace(a.workDir)
+	if workDir == "" {
+		return "", fmt.Errorf("no workspace yet for fs path %q", p)
+	}
+	abs := p
+	if !filepath.IsAbs(abs) {
+		abs = filepath.Join(workDir, filepath.FromSlash(p))
+	}
+	abs = filepath.Clean(abs)
+	if cursorPathWithin(workDir, abs) {
+		return abs, nil
+	}
+	roots := a.fsExtraRoots()
+	for _, root := range roots {
+		if cursorPathWithin(root, abs) {
+			return abs, nil
+		}
+	}
+	return "", &fsPathError{path: abs, workDir: workDir, roots: roots}
 }
 
 // fsExtraRoots 返回除 workDir 外允许 agent 读写的自有目录。

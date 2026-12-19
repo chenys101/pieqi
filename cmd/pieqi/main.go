@@ -216,11 +216,6 @@ func main() {
 	if err != nil {
 		logger.Fatal("init settings store", zap.Error(err))
 	}
-	for _, d := range settingsStore.Deprecations() {
-		if config.WarnDeprecationOnce(d) {
-			logger.Warn("settings deprecated field", zap.String("hint", d))
-		}
-	}
 
 	// 新建任务的**出厂缺省工作目录**：<dataRoot>/workspace。
 	//

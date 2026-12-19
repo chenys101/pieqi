@@ -27,6 +27,10 @@ type fakeSandboxFS struct {
 	readErr       error
 }
 
+func sameCleanPath(a, b string) bool {
+	return filepath.Clean(a) == filepath.Clean(b)
+}
+
 func (f *fakeSandboxFS) WriteTextFile(_ context.Context, path string, content []byte) (string, error) {
 	f.calls++
 	f.paths = append(f.paths, path)
@@ -52,36 +56,12 @@ func (f *fakeSandboxFS) ReadTextFile(_ context.Context, path string) (string, []
 	return path, f.readContent, nil
 }
 
-type recordingGuardNoWrite struct {
-	resolveCalls int
-	writeCalls   int
-	resolved     string
-}
-
-func (g *recordingGuardNoWrite) ResolvePath(workDir string, extraRoots []string, p string) (string, error) {
-	g.resolveCalls++
-	if g.resolved != "" {
-		return g.resolved, nil
-	}
-	if filepath.IsAbs(p) {
-		return filepath.Clean(p), nil
-	}
-	return filepath.Join(workDir, filepath.FromSlash(p)), nil
-}
-
-func (g *recordingGuardNoWrite) WriteTextFile(workDir string, extraRoots []string, p, content string) (string, error) {
-	g.writeCalls++
-	return filepath.Join(workDir, "guard-bare-write.txt"), nil
-}
-
 func TestACPWriteTextFile_SandboxRoutesThroughFilesystemService(t *testing.T) {
 	work := t.TempDir()
 	fake := &fakeSandboxFS{}
-	guard := &recordingGuardNoWrite{}
 	a := NewACPAgent(config.ACPConfig{AgentType: "codebuddy"}, nil)
 	a.workDir = work
 	a.sandbox = true
-	a.SetFsPathGuard(guard)
 	a.SetSandboxFileSystem(fake)
 
 	target := filepath.Join(work, "sub", "a.txt")
@@ -90,11 +70,8 @@ func TestACPWriteTextFile_SandboxRoutesThroughFilesystemService(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("sandbox WriteTextFile: %v", err)
 	}
-	if fake.calls != 1 || guard.writeCalls != 0 {
-		t.Fatalf("calls fs=%d guardWrite=%d, want 1/0", fake.calls, guard.writeCalls)
-	}
-	if guard.resolveCalls != 1 {
-		t.Fatalf("guard ResolvePath calls=%d, want 1 (fallback path check)", guard.resolveCalls)
+	if fake.calls != 1 {
+		t.Fatalf("calls fs=%d, want 1", fake.calls)
 	}
 	if !sameCleanPath(fake.paths[0], target) || fake.contents[0] != "via-service\n" {
 		t.Fatalf("fs call path=%q content=%q", fake.paths[0], fake.contents[0])
@@ -110,20 +87,15 @@ func TestACPWriteTextFile_SandboxRoutesThroughFilesystemService(t *testing.T) {
 
 func TestACPWriteTextFile_SandboxNilServiceFailsClosed(t *testing.T) {
 	work := t.TempDir()
-	guard := &recordingGuardNoWrite{}
 	a := NewACPAgent(config.ACPConfig{AgentType: "codebuddy"}, nil)
 	a.workDir = work
 	a.sandbox = true
-	a.SetFsPathGuard(guard)
 
 	target := filepath.Join(work, "a.txt")
 	if _, err := a.WriteTextFile(context.Background(), acp.WriteTextFileRequest{
 		Path: target, Content: "x",
 	}); err == nil {
 		t.Fatal("sandbox WriteTextFile without filesystem service must fail closed")
-	}
-	if guard.writeCalls != 0 {
-		t.Fatalf("guard bare write called in sandbox mode: %d", guard.writeCalls)
 	}
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
 		t.Fatalf("file created despite fail-closed: %v", err)
@@ -275,19 +247,17 @@ func TestACPReadTextFile_SandboxRoutesThroughSandboxFS(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake := &fakeSandboxFS{readContent: []byte("a\r\nb\r\n")}
-	guard := &recordingGuardNoWrite{resolved: target}
 	a := NewACPAgent(config.ACPConfig{AgentType: "codebuddy"}, nil)
 	a.workDir = work
 	a.sandbox = true
-	a.SetFsPathGuard(guard)
 	a.SetSandboxFileSystem(fake)
 
 	resp, err := a.ReadTextFile(context.Background(), acp.ReadTextFileRequest{Path: target})
 	if err != nil {
 		t.Fatalf("sandbox ReadTextFile: %v", err)
 	}
-	if fake.readCalls != 1 || guard.resolveCalls != 1 || guard.writeCalls != 0 {
-		t.Fatalf("calls read=%d resolve=%d write=%d want 1/1/0", fake.readCalls, guard.resolveCalls, guard.writeCalls)
+	if fake.readCalls != 1 {
+		t.Fatalf("calls read=%d, want 1", fake.readCalls)
 	}
 	if !sameCleanPath(fake.readPaths[0], target) {
 		t.Fatalf("service path=%q want %q", fake.readPaths[0], target)
@@ -303,11 +273,9 @@ func TestACPReadTextFile_SandboxNilServiceFailsClosed(t *testing.T) {
 	if err := os.WriteFile(target, []byte("host-file"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	guard := &recordingGuardNoWrite{resolved: target}
 	a := NewACPAgent(config.ACPConfig{AgentType: "codebuddy"}, nil)
 	a.workDir = work
 	a.sandbox = true
-	a.SetFsPathGuard(guard)
 
 	resp, err := a.ReadTextFile(context.Background(), acp.ReadTextFileRequest{Path: target})
 	if err == nil {
@@ -325,11 +293,9 @@ func TestACPReadTextFile_SandboxServiceRejectionPropagates(t *testing.T) {
 	work := t.TempDir()
 	target := filepath.Join(work, "secret.txt")
 	fake := &fakeSandboxFS{readErr: errors.New("secret_denied: explicit deny-read")}
-	guard := &recordingGuardNoWrite{resolved: target}
 	a := NewACPAgent(config.ACPConfig{AgentType: "codebuddy"}, nil)
 	a.workDir = work
 	a.sandbox = true
-	a.SetFsPathGuard(guard)
 	a.SetSandboxFileSystem(fake)
 
 	_, err := a.ReadTextFile(context.Background(), acp.ReadTextFileRequest{Path: target})
@@ -348,7 +314,7 @@ func TestACPReadTextFile_SandboxServiceRejectionPropagates(t *testing.T) {
 	}
 }
 
-func TestACPReadTextFile_SandboxPathGuardRejectsOutsideBeforeService(t *testing.T) {
+func TestACPReadTextFile_SandboxRejectsOutsideBeforeService(t *testing.T) {
 	work := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "outside.txt")
 	if err := os.WriteFile(outside, []byte("x"), 0o600); err != nil {
@@ -362,7 +328,7 @@ func TestACPReadTextFile_SandboxPathGuardRejectsOutsideBeforeService(t *testing.
 
 	_, err := a.ReadTextFile(context.Background(), acp.ReadTextFileRequest{Path: outside})
 	if err == nil {
-		t.Fatal("outside path must be rejected by path guard")
+		t.Fatal("outside path must be rejected before service")
 	}
 	if fake.readCalls != 0 {
 		t.Fatalf("service called for outside path: readCalls=%d", fake.readCalls)
