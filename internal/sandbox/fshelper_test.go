@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -252,6 +253,7 @@ func TestFsHelperEnv_ExplicitWhitelistNoHostSecrets(t *testing.T) {
 }
 
 // TestFsHelperChildServer 是子进程探针：以最小 env 由测试二进制自身充当 helper 服务端。
+// mode=child-server 运行 helper 帧服务；mode=env-dump 仅写出自身 env 后退出（基线对照用）。
 func TestFsHelperChildServer(t *testing.T) {
 	args := os.Args
 	idx := -1
@@ -261,7 +263,11 @@ func TestFsHelperChildServer(t *testing.T) {
 			break
 		}
 	}
-	if idx < 0 || idx+1 >= len(args) || args[idx+1] != "child-server" {
+	if idx < 0 || idx+1 >= len(args) {
+		t.Skip("fs-helper child probe")
+	}
+	mode := args[idx+1]
+	if mode != "child-server" && mode != "env-dump" {
 		t.Skip("fs-helper child probe")
 	}
 	if idx+2 < len(args) {
@@ -270,6 +276,9 @@ func TestFsHelperChildServer(t *testing.T) {
 			os.Exit(3)
 		}
 	}
+	if mode == "env-dump" {
+		os.Exit(0)
+	}
 	srv := NewFsHelperServer(NewFilesystemService())
 	if err := srv.Serve(context.Background(), os.Stdin, os.Stdout); err != nil {
 		os.Exit(4)
@@ -277,9 +286,38 @@ func TestFsHelperChildServer(t *testing.T) {
 	os.Exit(0)
 }
 
+// harnessInjectedEnvKeys 探测执行环境（进程创建钩子/沙箱宿主）强制注入到每个子进程的环境键。
+// 这类注入不受 FsHelperEnv 控制；先以显式空 env 启动对照子进程采集基线，测试只放行这些键，
+// 其余非白名单键仍严格失败（干净机器上基线为空，断言与原先一致）。
+func harnessInjectedEnvKeys(t *testing.T, base string) map[string]bool {
+	t.Helper()
+	dump := filepath.Join(base, "baseline-env.txt")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestFsHelperChildServer$", "--", "env-dump", dump)
+	cmd.Env = []string{}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("baseline env child: %v\n%s", err, out)
+	}
+	keys := map[string]bool{}
+	b, err := os.ReadFile(dump)
+	if err != nil {
+		return keys
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if line == "" || strings.HasPrefix(line, "=") {
+			continue
+		}
+		key := strings.ToLower(strings.SplitN(line, "=", 2)[0])
+		if key != "" {
+			keys[key] = true
+		}
+	}
+	return keys
+}
+
 func TestFsHelperProcess_EnvIsolationRoundTripAndCleanup(t *testing.T) {
 	base := t.TempDir()
 	dumpPath := filepath.Join(base, "child-env.txt")
+	injectedKeys := harnessInjectedEnvKeys(t, base)
 	hostEnv := append([]string(nil), os.Environ()...)
 	hostEnv = append(hostEnv,
 		"PIEQI_HOOK_TOKEN=secret-hook-token",
@@ -357,6 +395,9 @@ func TestFsHelperProcess_EnvIsolationRoundTripAndCleanup(t *testing.T) {
 		default:
 			if strings.HasPrefix(strings.ToUpper(line), "=") {
 				continue // Windows 每盘符 CWD 隐藏变量
+			}
+			if injectedKeys[key] {
+				continue // 执行环境强制注入（如 LSBOX_*），非 FsHelperEnv 透传
 			}
 			_ = c.Close()
 			t.Fatalf("unexpected child env key %q in %q", key, line)

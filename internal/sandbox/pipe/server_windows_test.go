@@ -212,6 +212,34 @@ func TestWindowsServer_SDDLIncludesSandboxReadOnlyACE(t *testing.T) {
 	}
 }
 
+// parseSDDLAces 从 SDDL 字符串解析允许型 ACE 的 (mask, sid) 列表。
+// 不按整条 ACE 文本做包含断言：内置 Administrator（RID 500）等账户 SID 在 SDDL 中会被
+// Windows 归一为别名（如 LA），不同账户下 SDDL 文本不同，但 ACE 语义相同。
+func parseSDDLAces(sddl string) [][2]string {
+	var out [][2]string
+	for _, part := range strings.Split(sddl, "(") {
+		part = strings.TrimSuffix(strings.TrimSpace(part), ")")
+		f := strings.Split(part, ";")
+		if len(f) != 6 || f[0] != "A" {
+			continue
+		}
+		out = append(out, [2]string{f[2], f[5]})
+	}
+	return out
+}
+
+// sddlSIDAliases 返回某 SID 在 SDDL 中可能出现的写法：原始 SID + Windows 已知别名。
+func sddlSIDAliases(sid string) map[string]bool {
+	m := map[string]bool{sid: true}
+	switch {
+	case strings.HasSuffix(sid, "-500"):
+		m["LA"] = true // 内置 Administrator
+	case strings.HasSuffix(sid, "-501"):
+		m["LG"] = true // 内置 Guest
+	}
+	return m
+}
+
 func TestWindowsServer_ActualPipeDACL(t *testing.T) {
 	user := currentUserSID(t)
 	sandbox := "S-1-5-21-111111111-222222222-333333333-4242"
@@ -230,21 +258,30 @@ func TestWindowsServer_ActualPipeDACL(t *testing.T) {
 	}
 	sddl := sd.String()
 	t.Logf("actual pipe SDDL: %s", sddl)
-	for _, want := range []string{
-		"(A;;FA;;;BA)",
-		"(A;;FA;;;" + user + ")",
-	} {
-		if !strings.Contains(sddl, want) {
-			t.Fatalf("actual pipe DACL %q missing ACE %q", sddl, want)
+	aces := parseSDDLAces(sddl)
+	hasAce := func(aliases map[string]bool, mask string) bool {
+		for _, a := range aces {
+			if aliases[a[1]] && a[0] == mask {
+				return true
+			}
 		}
+		return false
+	}
+	// 期望：Builtin Administrators 与当前用户为 FA 全权。
+	admins := map[string]bool{"BA": true, "S-1-5-32-544": true}
+	if !hasAce(admins, "FA") {
+		t.Fatalf("actual pipe DACL %q missing (A;;FA;;;BA)", sddl)
+	}
+	if !hasAce(sddlSIDAliases(user), "FA") {
+		t.Fatalf("actual pipe DACL %q missing full-access ACE for current user %s", sddl, user)
 	}
 	// Windows 会把 ACE 中的 GENERIC_READ 归一为文件只读掩码 FR（等价 GR）；
-	// 关键是沙箱 SID 存在且不是 FA/GA 全权。
-	readACE := "(A;;FR;;;" + sandbox + ")"
-	if !strings.Contains(sddl, readACE) && !strings.Contains(sddl, "(A;;GR;;;"+sandbox+")") {
+	// 关键是沙箱 SID 存在只读 ACE 且不是 FA/GA 全权。
+	sandboxAliases := sddlSIDAliases(sandbox)
+	if !hasAce(sandboxAliases, "FR") && !hasAce(sandboxAliases, "GR") {
 		t.Fatalf("actual pipe DACL %q missing read-only ACE for sandbox SID %s", sddl, sandbox)
 	}
-	if strings.Contains(sddl, "(A;;FA;;;"+sandbox+")") || strings.Contains(sddl, "(A;;GA;;;"+sandbox+")") {
+	if hasAce(sandboxAliases, "FA") || hasAce(sandboxAliases, "GA") {
 		t.Fatalf("actual pipe DACL %q grants sandbox SID full access", sddl)
 	}
 }
