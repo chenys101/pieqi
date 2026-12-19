@@ -61,7 +61,7 @@ func absClean(p string) (string, error) {
 	return filepath.Clean(p), nil
 }
 
-// ProjectRootOverlay returns the 8 deny-write items for the project-root layout.
+// ProjectRootOverlay returns the 9 deny-write items for the project-root layout.
 func ProjectRootOverlay(repoRoot string) (WriteOverlay, error) {
 	root, err := absClean(repoRoot)
 	if err != nil {
@@ -76,6 +76,7 @@ func ProjectRootOverlay(repoRoot string) (WriteOverlay, error) {
 		{Path: filepath.Join(gitDir, "modules"), IsDir: true},
 		{Path: filepath.Join(gitDir, "worktrees"), IsDir: true},
 		{Path: filepath.Join(gitDir, "config.worktree"), IsDir: false},
+		{Path: filepath.Join(gitDir, "packed-refs"), IsDir: false},
 		{Path: filepath.Join(root, ".worktrees"), IsDir: true},
 	}
 	out := WriteOverlay{Layout: LayoutProjectRoot, Placeholders: items, DenyPaths: make([]string, 0, len(items))}

@@ -109,6 +109,7 @@ func TestSandboxAutoLease_RealGitRepoOverlaySharedRootsAndCleanup(t *testing.T) 
 	}{
 		{filepath.Join(repo, ".git", "config.worktree"), false},
 		{filepath.Join(repo, ".git", "modules"), true},
+		{filepath.Join(repo, ".git", "packed-refs"), false},
 		{filepath.Join(repo, ".worktrees"), true},
 	} {
 		st, serr := os.Stat(want.path)
@@ -127,16 +128,16 @@ func TestSandboxAutoLease_RealGitRepoOverlaySharedRootsAndCleanup(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ov.DenyPaths) != 8 {
-		t.Fatalf("project overlay deny=%d want 8", len(ov.DenyPaths))
+	if len(ov.DenyPaths) != 9 {
+		t.Fatalf("project overlay deny=%d want 9", len(ov.DenyPaths))
 	}
 	for _, dp := range ov.DenyPaths {
 		if !fakeHasEntryAt(backend, sandbox.SecretDenyPrincipal, sandbox.ACLAccessDenyWrite, dp) {
 			t.Fatalf("overlay deny-write ACE missing for %q: %+v", dp, backend.Entries())
 		}
 	}
-	if got := countFakeEntries(backend, sandbox.SecretDenyPrincipal, sandbox.ACLAccessDenyWrite); got != 8 {
-		t.Fatalf("project overlay deny-write entries=%d want 8", got)
+	if got := countFakeEntries(backend, sandbox.SecretDenyPrincipal, sandbox.ACLAccessDenyWrite); got != 9 {
+		t.Fatalf("project overlay deny-write entries=%d want 9", got)
 	}
 
 	plan, err := rt.PlanForTask(task)

@@ -10,7 +10,7 @@ import (
 	"pieqi/internal/model"
 )
 
-func TestProjectRootOverlay_Has8DenyItemsAndPlaceholders(t *testing.T) {
+func TestProjectRootOverlay_Has9DenyItemsAndPlaceholders(t *testing.T) {
 	repo := t.TempDir()
 	gitDir := filepath.Join(repo, ".git")
 	if err := os.MkdirAll(gitDir, 0o755); err != nil {
@@ -20,12 +20,17 @@ func TestProjectRootOverlay_Has8DenyItemsAndPlaceholders(t *testing.T) {
 	if err := os.WriteFile(cfgPath, []byte("[core]\n\trepositoryformatversion = 0\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	packedRefsPath := filepath.Join(gitDir, "packed-refs")
+	existingPackedRefs := "# pack-refs with: peeled fully-peeled sorted\n"
+	if err := os.WriteFile(packedRefsPath, []byte(existingPackedRefs), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	ov, err := ProjectRootOverlay(repo)
 	if err != nil {
 		t.Fatalf("ProjectRootOverlay: %v", err)
 	}
-	if len(ov.DenyPaths) != 8 || len(ov.Placeholders) != 8 {
-		t.Fatalf("deny=%d placeholders=%d want 8/8", len(ov.DenyPaths), len(ov.Placeholders))
+	if len(ov.DenyPaths) != 9 || len(ov.Placeholders) != 9 {
+		t.Fatalf("deny=%d placeholders=%d want 9/9", len(ov.DenyPaths), len(ov.Placeholders))
 	}
 	want := []string{
 		filepath.Join(gitDir, "config"),
@@ -35,6 +40,7 @@ func TestProjectRootOverlay_Has8DenyItemsAndPlaceholders(t *testing.T) {
 		filepath.Join(gitDir, "modules"),
 		filepath.Join(gitDir, "worktrees"),
 		filepath.Join(gitDir, "config.worktree"),
+		filepath.Join(gitDir, "packed-refs"),
 		filepath.Join(repo, ".worktrees"),
 	}
 	for i, p := range want {
@@ -50,6 +56,11 @@ func TestProjectRootOverlay_Has8DenyItemsAndPlaceholders(t *testing.T) {
 	if !strings.Contains(string(b), "repositoryformatversion") {
 		t.Fatalf("existing .git/config overwritten: %q", string(b))
 	}
+	// 已有 .git/packed-refs 真实内容不能被覆盖。
+	b, _ = os.ReadFile(packedRefsPath)
+	if string(b) != existingPackedRefs {
+		t.Fatalf("existing .git/packed-refs overwritten: %q", string(b))
+	}
 	for _, it := range ov.Placeholders {
 		st, err := os.Stat(it.Path)
 		if err != nil {
@@ -58,13 +69,13 @@ func TestProjectRootOverlay_Has8DenyItemsAndPlaceholders(t *testing.T) {
 		if st.IsDir() != it.IsDir {
 			t.Fatalf("placeholder %q isDir=%v want %v", it.Path, st.IsDir(), it.IsDir)
 		}
-		if !it.IsDir && !sameResolvedPath(it.Path, cfgPath) && st.Size() != 0 {
+		if !it.IsDir && !sameResolvedPath(it.Path, cfgPath) && !sameResolvedPath(it.Path, packedRefsPath) && st.Size() != 0 {
 			t.Fatalf("placeholder file %q size=%d want 0", it.Path, st.Size())
 		}
 	}
 	specs := ov.DenySpecs()
-	if len(specs) != 8 {
-		t.Fatalf("DenySpecs=%d want 8", len(specs))
+	if len(specs) != 9 {
+		t.Fatalf("DenySpecs=%d want 9", len(specs))
 	}
 	for _, sp := range specs {
 		if !sp.DenyWrite || sp.DenyRead {
@@ -211,13 +222,20 @@ func TestPlanLeaseForTask_AppliesProjectOverlayInsideGitRepoOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PlanLeaseForTask: %v", err)
 	}
-	if len(specs) != 8 {
-		t.Fatalf("specs=%d want 8 overlay deny-write specs", len(specs))
+	if len(specs) != 9 {
+		t.Fatalf("specs=%d want 9 overlay deny-write specs", len(specs))
 	}
+	packedRefsDenied := false
 	for _, sp := range specs {
 		if !sp.DenyWrite || sp.DenyRead || sp.Reason != overlayDenyReason {
 			t.Fatalf("bad overlay spec: %+v", sp)
 		}
+		if sameResolvedPath(sp.Path, filepath.Join(repo, ".git", "packed-refs")) {
+			packedRefsDenied = true
+		}
+	}
+	if !packedRefsDenied {
+		t.Fatalf("overlay specs missing .git/packed-refs: %+v", specs)
 	}
 	if len(plan.Grants) != 3 {
 		t.Fatalf("grants=%d want 3 write roots only", len(plan.Grants))
@@ -241,6 +259,28 @@ func TestPlanLeaseForTask_AppliesProjectOverlayInsideGitRepoOnly(t *testing.T) {
 	}
 	if len(plainSpecs) != 0 {
 		t.Fatalf("non-git project got overlay specs: %v", plainSpecs)
+	}
+}
+
+func TestProjectRootOverlay_PackedRefsPlaceholderCreatedEmptyWhenMissing(t *testing.T) {
+	repo := t.TempDir()
+	gitDir := filepath.Join(repo, ".git")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ov, err := ProjectRootOverlay(repo)
+	if err != nil {
+		t.Fatalf("ProjectRootOverlay: %v", err)
+	}
+	if err := ov.EnsurePlaceholders(); err != nil {
+		t.Fatalf("EnsurePlaceholders: %v", err)
+	}
+	st, err := os.Stat(filepath.Join(gitDir, "packed-refs"))
+	if err != nil {
+		t.Fatalf("packed-refs placeholder missing: %v", err)
+	}
+	if st.IsDir() || st.Size() != 0 {
+		t.Fatalf("packed-refs placeholder isDir=%v size=%d want file/0", st.IsDir(), st.Size())
 	}
 }
 
