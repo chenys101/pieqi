@@ -76,10 +76,11 @@ func (id AttemptIdentity) same(other AttemptIdentity) bool {
 }
 
 type attemptRootClaim struct {
-	owner    AttemptIdentity
-	path     string // Resolve 后的 canonical path
-	given    string
-	identity FileIdentity
+	owner     AttemptIdentity
+	path      string // Resolve 后的 canonical path
+	given     string
+	identity  FileIdentity
+	reclaimed bool // 清理确认后可被不同 LogicalTaskID 的新任务接管（Attempt+1 不适用）
 }
 
 // AttemptRegistry 活跃 Attempt 注册表 + 根目录归属表（进程内；线程安全）。
@@ -326,6 +327,9 @@ func (r *AttemptRegistry) ClaimRoot(id AttemptIdentity, root string, opts Resolv
 			}
 			continue
 		}
+		if r.rootClaimReclaimableLocked(id, claim) {
+			continue
+		}
 		if attemptRootIntersects(canonical, res.FileIdentity, claim) {
 			return "", attemptReasonErr(ReasonCrossAttemptRoot, root, ErrCrossAttemptRoot,
 				"root %q conflicts with root %q owned by logical task %s attempt %d (task %s)",
@@ -358,6 +362,9 @@ func (r *AttemptRegistry) CheckRoot(id AttemptIdentity, root string, opts Resolv
 	defer r.mu.Unlock()
 	for _, claim := range r.roots {
 		if claim.owner.same(id) {
+			continue
+		}
+		if r.rootClaimReclaimableLocked(id, claim) {
 			continue
 		}
 		if attemptRootIntersects(canonical, res.FileIdentity, claim) {
@@ -395,6 +402,44 @@ func (r *AttemptRegistry) RootOwner(root string, opts ResolveOptions) (AttemptId
 		return AttemptIdentity{}, false, nil
 	}
 	return best, true, nil
+}
+
+// MarkRootsReclaimed 在该 Attempt 的租约/ACL/秘密 holder/fs-helper 全部确认回收且身份已退休后，
+// 标记其根归属可被「不同 LogicalTaskID」的新任务接管。Attempt+1 继任者（同 LogicalTaskID）仍被拒绝。
+// 身份仍活跃时 fail-closed 返回 false，不改动任何根归属。
+func (r *AttemptRegistry) MarkRootsReclaimed(id AttemptIdentity) bool {
+	if r == nil {
+		return false
+	}
+	id = id.Normalize()
+	if !id.Valid() {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if cur, ok := r.active[id.LogicalTaskID]; ok && cur.same(id) {
+		return false
+	}
+	marked := false
+	for i := range r.roots {
+		if r.roots[i].owner.same(id) {
+			r.roots[i].reclaimed = true
+			marked = true
+		}
+	}
+	return marked
+}
+
+// rootClaimReclaimableLocked 报告 claim 是否已被确认回收且请求方不是同一 LogicalTaskID 的
+// Attempt+1 继任者。调用方必须持有 r.mu。
+func (r *AttemptRegistry) rootClaimReclaimableLocked(id AttemptIdentity, claim attemptRootClaim) bool {
+	if !claim.reclaimed || claim.owner.LogicalTaskID == id.LogicalTaskID {
+		return false
+	}
+	if cur, ok := r.active[claim.owner.LogicalTaskID]; ok && cur.same(claim.owner) {
+		return false
+	}
+	return true
 }
 
 // RootsOf 返回某身份已登记的根目录（canonical 路径副本）。

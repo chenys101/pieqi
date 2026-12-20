@@ -1287,6 +1287,11 @@ func (rt *SandboxRuntime) CleanupTask(task *model.Task) error {
 	if len(errs) > 0 {
 		return &SandboxWiringError{Code: SandboxWiringCodeCleanupFailed, Detail: "sandbox task cleanup failed", Err: errors.Join(errs...)}
 	}
+	// M4-2 根回收只在全部资源确认回收后发生：revoke/ACL/reap/secret 任一步失败都保留根归属，
+	// 跨 Attempt 根相交继续拒绝（fail-closed）。Attempt+1 继任者同 LogicalTaskID，仍被拒绝。
+	if rt.attempts != nil {
+		rt.attempts.MarkRootsReclaimed(sandbox.NewAttemptIdentity(task.EffectiveLogicalTaskID(), task.ID, attempt))
+	}
 	return nil
 }
 
