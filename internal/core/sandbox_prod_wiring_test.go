@@ -588,3 +588,83 @@ func TestSandboxWiring_TaskCleanupOnFailAndComplete(t *testing.T) {
 		})
 	}
 }
+
+// FIX-E：显式 DELETE 销毁后根归属可被不同 LogicalTaskID 的新任务接管；
+// Attempt+1 继任（同 LogicalTaskID）仍必须 cross_attempt_root。
+func TestSandboxWiring_RootReclaimOnDestroyAndAttemptSuccessorRejection(t *testing.T) {
+	store, dataRoot := newWiringTestStore(t)
+	backend := sandbox.NewFakeACLBackend()
+	rt, err := AssembleSandboxRuntime(context.Background(), baseWiringOpts(store, dataRoot, backend, wiringFakeProbes(nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	runner := newWiringRunner(store)
+	rt.AttachTaskRunner(runner)
+	work := t.TempDir()
+	const logicalA = "lt-reclaim-A"
+
+	newGrant := func(task *model.Task, leaseID string) sandbox.LeaseGrant {
+		return sandbox.LeaseGrant{
+			LeaseID: leaseID, LogicalTaskID: task.EffectiveLogicalTaskID(), TaskID: task.ID,
+			Attempt: task.EffectiveAttempt(), Principal: sandbox.AttemptPrincipal(task.ID, task.EffectiveAttempt()),
+			Resource:  sandbox.Resource{Kind: "path", Value: work},
+			Operation: sandbox.OperationWrite, TTL: time.Minute, PolicyVersion: model.SandboxPolicyVersion,
+		}
+	}
+	newTask := func(logical, name string, attempt int) *model.Task {
+		t.Helper()
+		task, err := store.Create(&model.Task{
+			ProjectID: "p-" + name, ProjectPath: work, WorktreePath: work,
+			Prompt: name, Agent: agent.AgentClaude, Status: model.TaskRunning,
+			SandboxMode: model.SandboxModeSandbox, LogicalTaskID: logical, Attempt: attempt,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.EnsureTaskReady(context.Background(), task); err != nil {
+			t.Fatalf("EnsureTaskReady %s: %v", name, err)
+		}
+		return task
+	}
+
+	a := newTask(logicalA, "A", 1)
+	if _, err := rt.apply.Grant(newGrant(a, "l-reclaim-A")); err != nil {
+		t.Fatalf("grant A: %v", err)
+	}
+	// 销毁前：其他 LogicalTaskID 不得接管。
+	pre := sandbox.NewAttemptIdentity("lt-pre", "task-pre", 1)
+	if err := rt.attempts.Activate(pre); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.attempts.ClaimRoot(pre, work, sandbox.ResolveOptions{}); err == nil || sandbox.ReasonCode(err) != sandbox.ReasonCrossAttemptRoot {
+		t.Fatalf("before destroy root must be rejected: err=%v code=%q", err, sandbox.ReasonCode(err))
+	}
+	// 显式 DELETE 触发的销毁链：close → lock → cleanup → revoke/reap/retire → root reclaim。
+	if err := runner.DestroySandboxTask(a.ID, SandboxDestroyReasonDelete); err != nil {
+		t.Fatalf("destroy A: %v", err)
+	}
+	if st, ok := rt.leases.LeaseStatusOf("l-reclaim-A"); !ok || st.State != sandbox.LeaseRevoked {
+		t.Fatalf("A lease not revoked: %+v ok=%v", st, ok)
+	}
+
+	// Attempt+1 继任（同 LogicalTaskID）用旧根仍拒绝：启动前租约物化即 fail-closed。
+	successor, err := store.Create(&model.Task{
+		ProjectID: "p-A2", ProjectPath: work, WorktreePath: work,
+		Prompt: "A2", Agent: agent.AgentClaude, Status: model.TaskRunning,
+		SandboxMode: model.SandboxModeSandbox, LogicalTaskID: logicalA, Attempt: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = rt.EnsureTaskReady(context.Background(), successor)
+	if err == nil || !strings.Contains(err.Error(), sandbox.ReasonCrossAttemptRoot) {
+		t.Fatalf("Attempt+1 successor must not take over old root: err=%v", err)
+	}
+
+	// 新 LogicalTaskID 的同 repo 同布局任务可成功接管。
+	c := newTask("lt-reclaim-C", "C", 1)
+	if _, err := rt.apply.Grant(newGrant(c, "l-reclaim-C")); err != nil {
+		t.Fatalf("new logical task must claim reclaimed root: %v", err)
+	}
+}
