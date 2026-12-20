@@ -105,7 +105,7 @@ func (rt *SandboxRuntime) sandboxTransportConfig(task *model.Task) (pipe.Sandbox
 	// 同仓共享 git roots 走持久 grant（不入 LeasePlan）；srt-win exec 必须一并传入 --write-root。
 	if repo := strings.TrimSpace(task.ProjectPath); repo != "" {
 		if st, serr := os.Stat(filepath.Join(repo, ".git")); serr == nil && st.IsDir() {
-			shared, serr := sandbox.SharedRootsForRepo(repo)
+			shared, serr := sandbox.SharedRootsForRepo(sandbox.CanonicalHostPath(repo))
 			if serr != nil {
 				return pipe.SandboxConfig{}, &SandboxWiringError{Code: SandboxWiringCodeTransportUnavailable, Detail: "resolve sandbox shared write roots failed", Err: serr}
 			}

@@ -414,7 +414,7 @@ func (m *PersistentLeaseManager) Grant(g LeaseGrant) (uint64, error) {
 			return m.revision, err
 		}
 		if isPathResource(g.Resource) {
-			if _, err := m.attempts.ClaimRoot(id, g.Resource.Value, ResolveOptions{}); err != nil {
+			if _, err := m.attempts.ClaimRoot(id, g.Resource.Value, claimRootResolveOptions(g.Resource.Value)); err != nil {
 				return m.revision, err
 			}
 		}
@@ -490,7 +490,7 @@ func (m *PersistentLeaseManager) GrantPlan(grants []LeaseGrant) (uint64, error) 
 				return m.revision, err
 			}
 			if isPathResource(g.Resource) {
-				if _, err := m.attempts.ClaimRoot(id, g.Resource.Value, ResolveOptions{}); err != nil {
+				if _, err := m.attempts.ClaimRoot(id, g.Resource.Value, claimRootResolveOptions(g.Resource.Value)); err != nil {
 					return m.revision, err
 				}
 			}

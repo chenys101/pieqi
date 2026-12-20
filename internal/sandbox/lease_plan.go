@@ -100,6 +100,10 @@ func normalizeLeasePlanRoot(raw string) (string, error) {
 		p = abs
 	}
 	p = filepath.Clean(p)
+	// 宿主声明写根规范化到真实路径：写根可能整体位于 junction 之下（如默认工作区
+	// ~/.pieqi/workspace）；租约/ACL/srt-win 必须拿到真实路径（junction 路径会让
+	// acl forget 的 JSON 输出与请求路径不一致）。
+	p = CanonicalHostPath(p)
 	if st, err := os.Stat(p); err == nil {
 		if !st.IsDir() {
 			return "", &LeasePlanError{Code: LeasePlanCodeScopeInvalid, Detail: fmt.Sprintf("write scope %q is not a directory", p)}

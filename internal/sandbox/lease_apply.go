@@ -106,7 +106,7 @@ func (s *LeaseApplyService) checkAttemptGrant(g LeaseGrant) error {
 		return err
 	}
 	if isPathResource(g.Resource) {
-		if _, err := reg.ClaimRoot(id, g.Resource.Value, ResolveOptions{}); err != nil {
+		if _, err := reg.ClaimRoot(id, g.Resource.Value, claimRootResolveOptions(g.Resource.Value)); err != nil {
 			return err
 		}
 	}

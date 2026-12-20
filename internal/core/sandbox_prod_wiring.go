@@ -626,6 +626,17 @@ func (rt *SandboxRuntime) buildDefaultProvider() (*SandboxFSProvider, error) {
 			}
 			return task.WorktreePath
 		},
+		// 宿主声明的工作区路径可能整体落在 junction 之下（如被迁移的 profile /
+		// 默认工作区 ~/.pieqi/workspace）：只授权 worktree/project 路径自身的 reparse
+		// 祖先链（链接路径与真实目标双授）；工作区内部由 agent 新建的 junction 仍拒绝。
+		AuthorizedReparsePaths: func(task *model.Task) []string {
+			if task == nil {
+				return nil
+			}
+			out := sandbox.AuthorizedReparseAncestors(task.WorktreePath)
+			out = append(out, sandbox.AuthorizedReparseAncestors(task.ProjectPath)...)
+			return out
+		},
 		Forbidden: func(task *model.Task) *sandbox.ForbiddenSet {
 			if task == nil {
 				return nil
@@ -1169,6 +1180,8 @@ func (rt *SandboxRuntime) ensureSharedRoots(task *model.Task) error {
 	if err != nil {
 		return err
 	}
+	// 仓库可能整体位于 junction 之下：共享根用真实路径授权，与 transport --write-root 同源。
+	absRepo = sandbox.CanonicalHostPath(absRepo)
 	principal := "shared-root:" + strings.ToLower(filepath.Clean(absRepo))
 	_, err = ledger.EnsureSharedRoots(context.Background(), rt.apply.Backend, absRepo, principal)
 	return err

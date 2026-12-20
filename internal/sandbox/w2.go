@@ -178,6 +178,12 @@ func (GitRefLister) ListTaskRefs(ctx context.Context, repoPath string) (RefSnaps
 	if repoPath == "" {
 		return nil, errors.New("w2: repo path required")
 	}
+	// 非 git 工作区（如默认工作区 <dataRoot>/workspace）没有 refs/heads/task/** 可快照：
+	// 返回空快照（不视为错误）。若沙箱内随后 git init 并新增 task refs，后续 Check 会
+	// 把新出现的 ref 判为违规（快照为空 → 出现即 diff）。
+	if !gitIsWorkTree(ctx, repoPath) {
+		return RefSnapshot{}, nil
+	}
 	cmd := exec.CommandContext(ctx, "git",
 		"-c", "core.fsmonitor=false",
 		"-c", "core.hooksPath=",
