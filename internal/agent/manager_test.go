@@ -1016,3 +1016,101 @@ func TestOpenWithoutAgentFactoriesKeepsSingleAgent(t *testing.T) {
 		t.Fatalf("sessionID = %q, want s-only（单 agent 语义下 cfg.Agent 应被忽略）", got)
 	}
 }
+
+type blockingCloseFakeAdapter struct {
+	*fakeAdapter
+	closeEntered chan struct{}
+	release      chan struct{}
+	closeDone    chan struct{}
+	closeOnce    sync.Once
+}
+
+func (a *blockingCloseFakeAdapter) Close(ctx context.Context) error {
+	a.closeOnce.Do(func() {
+		close(a.closeEntered)
+		<-a.release
+		_ = a.fakeAdapter.Close(ctx)
+		close(a.closeDone)
+	})
+	return nil
+}
+
+func TestAgentManager_CloseWithReason_ConcurrentWaitsForAdapterClose(t *testing.T) {
+	base := newFakeAdapter("sess-concurrent")
+	adapter := &blockingCloseFakeAdapter{
+		fakeAdapter:  base,
+		closeEntered: make(chan struct{}),
+		release:      make(chan struct{}),
+		closeDone:    make(chan struct{}),
+	}
+	m := NewAgentManager(ManagerConfig{}, nil)
+	m.primary = func() (AgentAdapter, AgentKind, error) { return adapter, AgentKindACP, nil }
+	var closedN int
+	var closedMu sync.Mutex
+	callbackDone := make(chan struct{})
+	m.SetOnSessionClosed(func(taskID, reason string) {
+		closedMu.Lock()
+		closedN++
+		closedMu.Unlock()
+		// 回调内再次 Close 同 task 必须立即 no-op，不重入死锁（session 已摘表）。
+		_ = m.CloseWithReason(taskID, SessionCloseOther)
+		close(callbackDone)
+	})
+	if _, _, err := m.Open(context.Background(), "task-c", "proj", SessionConfig{TaskID: "task-c"}); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if m.Adapter("task-c") == nil {
+		t.Fatal("adapter not registered after Open")
+	}
+
+	firstDone := make(chan struct{})
+	go func() {
+		_ = m.CloseWithReason("task-c", SessionCloseDelete)
+		close(firstDone)
+	}()
+	select {
+	case <-adapter.closeEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first close did not enter adapter.Close")
+	}
+	// 第二个并发 Close 必须等待在途 adapter.Close 完成（不能见 map 已删就提前返回）。
+	secondDone := make(chan struct{})
+	go func() {
+		_ = m.CloseWithReason("task-c", SessionCloseOther)
+		close(secondDone)
+	}()
+	select {
+	case <-secondDone:
+		t.Fatal("concurrent Close returned before in-flight adapter.Close completed")
+	case <-time.After(60 * time.Millisecond):
+	}
+	close(adapter.release)
+	select {
+	case <-firstDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first Close did not finish")
+	}
+	select {
+	case <-secondDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("second Close did not finish after adapter.Close")
+	}
+	select {
+	case <-callbackDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("onSessionClosed callback not completed")
+	}
+	closedMu.Lock()
+	n := closedN
+	closedMu.Unlock()
+	if n != 1 {
+		t.Fatalf("onSessionClosed calls=%d want 1", n)
+	}
+	if m.Adapter("task-c") != nil {
+		t.Fatal("session still visible after close")
+	}
+	// 关闭完成后再次 Close 幂等 no-op。
+	if err := m.CloseWithReason("task-c", SessionCloseOther); err != nil {
+		t.Fatalf("post-close CloseWithReason: %v", err)
+	}
+}

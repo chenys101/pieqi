@@ -11,8 +11,9 @@ import ApprovalSummary from '@/features/approval/components/ApprovalSummary.vue'
 import ApprovalSegments from '@/features/approval/components/ApprovalSegments.vue'
 import { anchorDecisionEntry, logDecisionRendered } from '../decisionReveal'
 import type { ApprovalRequest } from '@/types/approval'
+import { APPROVAL_SANDBOX_HINT } from '@/features/sandbox/messages'
 
-const props = defineProps<{ decision: ApprovalRequest; loading?: boolean }>()
+const props = defineProps<{ decision: ApprovalRequest; loading?: boolean; sandbox?: boolean }>()
 const emit = defineEmits<{ approve: []; approveTurn: []; approveSession: []; deny: [] }>()
 
 /** 前瞻性 Diff 展开/收起（不展开不请求） */
@@ -50,6 +51,13 @@ watch(() => props.decision.id, reveal)
       <div class="text-sm font-medium text-warning">⚠ 需决策：{{ decision.tool }}</div>
       <ApprovalSummary :text="decision.summary" />
       <ApprovalSegments :segments="decision.segments" />
+
+      <!-- 沙箱边界提示：只加一行；选项 / 风险分级 / L3 确认交互一律不动 -->
+      <p
+        v-if="props.sandbox"
+        class="mt-1.5 text-[11px] text-text-secondary"
+        data-testid="approval-sandbox-hint"
+      >{{ APPROVAL_SANDBOX_HINT }}</p>
 
       <!-- P1：展开前瞻性 Diff（决策前看将发生什么） -->
       <ApprovalDiffCard v-if="showDiff" :task-id="decision.taskId" :decision-id="decision.id" />

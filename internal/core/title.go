@@ -48,6 +48,10 @@ const titlePromptPrefix = "为下面这个开发任务起一个不超过 20 个�
 // errTitleEmpty 所有后端都跑通了但没产出可用标题（模型给了拒绝/元回复/空串）。
 var errTitleEmpty = errors.New("标题生成无可用结果")
 
+// errTitleSandboxSkipped 2.6：沙箱任务跳过标题生成（不额外起标题会话/不走
+// claude -p 宿主进程，避免沙箱任务触发未受控的标题后端；标题保留空由前端截断）。
+var errTitleSandboxSkipped = errors.New("sandbox task skips title generation")
+
 // titleAgentTimeout 用任务自己的 agent 生成标题的上限。
 //
 // 要比 claude -p 那 60s 宽松得多：dsh 冷启动单是 initialize 实测就 >90s
@@ -268,6 +272,9 @@ func (f *TitleInFlight) resetDone() {
 // 不阻塞任务创建流程；成功后写入 task.Title 并经 WS 推送。失败**不影响主流程**，
 // 但一定留痕（WARN）。
 func (tr *TaskRunner) GenerateTitleAsync(taskID string) {
+	if t, ok := tr.store.Get(taskID); ok && t != nil && t.IsSandbox() {
+		return // 2.6：沙箱任务跳过标题生成（不占用 inflight、不启后端）
+	}
 	if !tr.titleInflight.claim(taskID) {
 		return // 已在生成中（补齐与创建撞上），谁都不该再起一轮
 	}
@@ -313,6 +320,9 @@ func (tr *TaskRunner) applyTitle(taskID, title string) {
 // 顺序即优先级：任务自己的 agent → claude -p。全部失败时把**每一级**的原因都写进
 // 返回的 error（而不是只报最后一级），否则排查时永远只看到兜底那一项。
 func (tr *TaskRunner) generateTitle(t *model.Task) (string, error) {
+	if t != nil && t.IsSandbox() {
+		return "", errTitleSandboxSkipped
+	}
 	var errs []error
 	for _, b := range tr.titleBackends(t) {
 		title, err := b.gen(context.Background())
@@ -335,6 +345,9 @@ func (tr *TaskRunner) generateTitle(t *model.Task) (string, error) {
 
 // titleBackends 按优先级列出可用的标题后端。
 func (tr *TaskRunner) titleBackends(t *model.Task) []titleBackend {
+	if t != nil && t.IsSandbox() {
+		return nil
+	}
 	out := make([]titleBackend, 0, 2)
 	if tr.titleAgentAvailable(t) {
 		out = append(out, titleBackend{name: "agent", gen: func(ctx context.Context) (string, error) {
@@ -574,7 +587,7 @@ func (tr *TaskRunner) BackfillTitles(force bool) int {
 	}
 	n := 0
 	for _, t := range tr.store.List() {
-		if t == nil || strings.TrimSpace(t.Title) != "" || strings.TrimSpace(t.Prompt) == "" {
+		if t == nil || t.IsSandbox() || strings.TrimSpace(t.Title) != "" || strings.TrimSpace(t.Prompt) == "" {
 			continue
 		}
 		if !force && tr.titleInflight.AlreadyTried(t.ID) {

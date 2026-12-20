@@ -1,0 +1,90 @@
+package sandbox
+
+import (
+	"context"
+)
+
+// LeaseReconcileReport 启动对账结果。
+type LeaseReconcileReport struct {
+	Loaded         int               `json:"loaded"`
+	Active         []ActiveAttempt   `json:"active,omitempty"`
+	OrphanLeases   []string          `json:"orphan_leases,omitempty"`
+	OrphanAttempts []AttemptIdentity `json:"orphan_attempts,omitempty"`
+	Reclaimed      ReconcileResult   `json:"reclaimed"`
+	Revision       uint64            `json:"revision"`
+}
+
+// ReconcileLeasesOnStartup 启动时加载核对 lease/Attempt，回收孤儿且不误伤活跃 Attempt。
+func ReconcileLeasesOnStartup(ctx context.Context, manager *PersistentLeaseManager, attempts *AttemptRegistry, reaper *Reaper, active []ActiveAttempt) (LeaseReconcileReport, error) {
+	var report LeaseReconcileReport
+	if manager == nil {
+		return report, &LeaseStoreError{Code: LeaseStoreCodeUnavailable, Detail: "lease manager is required"}
+	}
+	if reaper == nil {
+		return report, &LeaseStoreError{Code: LeaseStoreCodeUnavailable, Detail: "reaper is required"}
+	}
+	if err := ctxErr(ctx); err != nil {
+		return report, err
+	}
+	keep := activeAttemptSet(active)
+	activeNorm := make([]ActiveAttempt, 0, len(keep))
+	for _, a := range active {
+		tid := validReapTaskID(a.TaskID)
+		if tid == "" {
+			continue
+		}
+		activeNorm = append(activeNorm, ActiveAttempt{TaskID: tid, Attempt: normalizedAttempt(a.Attempt)})
+	}
+	report.Active = activeNorm
+	report.Loaded = len(manager.PersistedAttempts())
+
+	// 1) 活跃 Attempt 注册 + 根归属重建（跨 Attempt 根冲突 fail-closed）。
+	if attempts != nil {
+		for _, a := range activeNorm {
+			id := AttemptIdentity{LogicalTaskID: a.TaskID, TaskID: a.TaskID, Attempt: a.Attempt}.Normalize()
+			if err := attempts.Activate(id); err != nil {
+				return report, err
+			}
+		}
+		for _, g := range manager.Plan().Grants {
+			if _, ok := keep[activeAttemptKey(g.TaskID, g.Attempt)]; !ok {
+				continue
+			}
+			if !isPathResource(g.Resource) {
+				continue
+			}
+			id := AttemptIdentity{LogicalTaskID: logicalTaskIDOrTaskID(g), TaskID: g.TaskID, Attempt: g.Attempt}.Normalize()
+			if _, err := attempts.ClaimRoot(id, g.Resource.Value, ResolveOptions{}); err != nil {
+				return report, err
+			}
+		}
+	}
+
+	// 2) 孤儿租约标 orphan（持久化 + revision 推进）。
+	orphans, rev, err := manager.MarkOrphans(activeNorm)
+	if err != nil {
+		return report, err
+	}
+	report.OrphanLeases = orphans
+	report.Revision = rev
+
+	// 3) 孤儿 Attempt 在注册表退休；活跃 Attempt 保留。
+	if attempts != nil {
+		for _, id := range manager.PersistedAttempts() {
+			if _, ok := keep[activeAttemptKey(id.TaskID, id.Attempt)]; ok {
+				continue
+			}
+			attempts.Retire(id)
+			report.OrphanAttempts = append(report.OrphanAttempts, id)
+		}
+	}
+
+	// 4) Reaper 回收后端孤儿 ACL/SID 与秘密 holder（活跃集合原样保留）。
+	reclaimed, err := reaper.Reconcile(ctx, activeNorm)
+	if err != nil {
+		return report, err
+	}
+	report.Reclaimed = reclaimed
+	report.Revision = manager.CurrentRevision()
+	return report, nil
+}

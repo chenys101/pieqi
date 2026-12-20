@@ -19,6 +19,8 @@ import { useArtifactsStore } from '@/stores/artifacts'
 import { useNotificationStore } from '@/stores/notification'
 import { paneForDecision } from './decisionReveal'
 import type { PendingImage } from '@/types/image'
+import { isSandboxMode } from '@/types/task'
+import { isSandboxFailureTask } from '@/features/sandbox/messages'
 
 /**
  * @param taskId 当前路由的任务 id（由页面从 `route.params.id` 传入）。
@@ -348,6 +350,73 @@ export function useSessionPage(taskId: ComputedRef<string>) {
     router.replace('/dashboard')
   }
 
+  // M4-1：failed 任务显式创建 Attempt+1（新 TaskID/Attempt+1；旧 Attempt 保持 failed）。
+  // 确认不用原生 confirm()：沿用删除的内联确认条口径（用户要看着当前任务/错误决定）。
+  const retryConfirming = ref(false)
+  const retrying = ref(false)
+  const canRetry = computed(() => !!task.value && task.value.status === 'failed')
+  // M4-3：failed 沙箱任务可显式确认降级为无沙箱 Attempt+1（与继承沙箱的重试分开）。
+  const downgradeConfirming = ref(false)
+  const downgrading = ref(false)
+  const canDowngradeRetry = computed(
+    () => !!task.value && task.value.status === 'failed' && isSandboxMode(task.value.sandboxMode),
+  )
+  /** 沙箱失败通知的展示判据：沙箱 + failed + 有 failureClass 或可解析错误码。 */
+  const isSandboxFailure = computed(() => isSandboxFailureTask(task.value))
+  /** 沙箱任务：审批条/卡的边界提示判据（非沙箱、旧任务不显示）。 */
+  const isSandboxModeTask = computed(() => !!task.value && isSandboxMode(task.value.sandboxMode))
+
+  function askRetry() {
+    if (canRetry.value) {
+      downgradeConfirming.value = false
+      retryConfirming.value = true
+    }
+  }
+
+  function askDowngrade() {
+    if (canDowngradeRetry.value) {
+      retryConfirming.value = false
+      downgradeConfirming.value = true
+    }
+  }
+
+  async function doDowngrade() {
+    const cur = task.value
+    if (!cur || downgrading.value) return
+    downgrading.value = true
+    try {
+      // 显式确认字段 + sandboxMode=off：后端据此校验并固化新 Attempt 的 sandbox_mode_at_start=off。
+      const next = await taskStore.createNextAttempt(cur.id, {
+        start: true,
+        sandboxMode: 'off',
+        confirmSandboxDowngrade: true,
+      })
+      downgradeConfirming.value = false
+      notify.success('已创建无沙箱 Attempt ' + (next.attempt ?? '') + '（新任务，未隔离）')
+      await router.push('/sessions/' + next.id)
+    } catch (err) {
+      notify.error(err instanceof Error ? err.message : '创建无沙箱 Attempt 失败')
+    } finally {
+      downgrading.value = false
+    }
+  }
+
+  async function doRetry() {
+    const cur = task.value
+    if (!cur || retrying.value) return
+    retrying.value = true
+    try {
+      const next = await taskStore.createNextAttempt(cur.id, { start: true })
+      retryConfirming.value = false
+      notify.success(`已创建 Attempt ${next.attempt ?? ''}（新任务）`)
+      await router.push(`/sessions/${next.id}`)
+    } catch (err) {
+      notify.error(err instanceof Error ? err.message : '创建新 Attempt 失败')
+    } finally {
+      retrying.value = false
+    }
+  }
+
   return {
     route,
     router,
@@ -393,5 +462,17 @@ export function useSessionPage(taskId: ComputedRef<string>) {
     removeConfirming,
     askRemove,
     doRemove,
+    retryConfirming,
+    retrying,
+    canRetry,
+    askRetry,
+    doRetry,
+    downgradeConfirming,
+    downgrading,
+    canDowngradeRetry,
+    askDowngrade,
+    doDowngrade,
+    isSandboxFailure,
+    isSandboxModeTask,
   }
 }

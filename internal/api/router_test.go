@@ -325,14 +325,6 @@ func TestAPI_AuthMiddleware(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("with token status=%d, want 200", w.Code)
 	}
-	// /internal/hook 不需要 auth
-	w = httptest.NewRecorder()
-	req, _ = http.NewRequest("POST", "/internal/hook", bytes.NewReader([]byte(`{"task_id":"x"}`)))
-	req.Header.Set("Content-Type", "application/json")
-	r.ServeHTTP(w, req)
-	if w.Code == http.StatusUnauthorized {
-		t.Fatal("internal/hook should not require auth")
-	}
 }
 
 func TestAPI_HookCallback(t *testing.T) {
@@ -342,7 +334,7 @@ func TestAPI_HookCallback(t *testing.T) {
 	// 异步发起 hook 回调（会阻塞），用 goroutine + 超时
 	resultCh := make(chan int, 1)
 	go func() {
-		body, _ := json.Marshal(core.HookPayload{TaskID: task.ID, ToolName: "Bash", ToolUseID: "c1", Summary: "rm"})
+		body, _ := json.Marshal(core.HookPayload{TaskID: task.ID, ToolName: "Bash", ToolUseID: "c1", Summary: "rm", RequestID: "req-1"})
 		w := httptest.NewRecorder()
 		req, _ := http.NewRequest("POST", "/internal/hook", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")

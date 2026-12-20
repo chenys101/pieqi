@@ -1,0 +1,414 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"pieqi/internal/config"
+	"pieqi/internal/core"
+	"pieqi/internal/model"
+	"pieqi/internal/sandbox"
+
+	"github.com/chenys101/pieqi/sandboxd/controlpipe"
+	"github.com/chenys101/pieqi/sandboxd/doctor"
+	"go.uber.org/zap"
+)
+
+// M5-6 生产 provider/ACL 接线环境变量（仅 sandbox.enabled=true 的启动装配读取）。
+const (
+	sandboxEnvUserSID            = "PIEQI_SANDBOX_USER_SID"
+	sandboxEnvSrtWinPath         = "PIEQI_SANDBOX_SRTWIN_PATH"
+	sandboxEnvFSHelperPath       = "PIEQI_SANDBOX_FSHELPER_PATH"
+	sandboxEnvHolderPID          = "PIEQI_SANDBOX_HOLDER_PID"
+	sandboxEnvDenyHolder         = "PIEQI_SANDBOX_DENY_HOLDER_PID"
+	sandboxEnvControlPipe        = "PIEQI_SANDBOX_CONTROL_PIPE_NAME"
+	sandboxEnvDoctorProbeTimeout = "PIEQI_SANDBOX_DOCTOR_PROBE_TIMEOUT"
+
+	// sandboxDefaultSrtWinPath 与 sandboxd/doctor 真实探针及文档默认安装路径一致。
+	sandboxDefaultSrtWinPath = `C:\ProgramData\pqsrt\srt-win.exe`
+)
+
+// sandboxDoctorPortConfig 把当前监听/隧道配置注入 doctor 敏感端口告警分析（不 bind/dial/scan）。
+func sandboxDoctorPortConfig(cfg *config.Config) *doctor.PortConfig {
+	if cfg == nil {
+		return nil
+	}
+	authMode := "loopback"
+	if cfg.Auth.Access.Enabled {
+		authMode = "cf_access"
+	} else if strings.TrimSpace(cfg.Auth.Cloudflared.Mode) != "" {
+		authMode = "token"
+	}
+	mode := strings.TrimSpace(cfg.Auth.Cloudflared.Mode)
+	addr := fmt.Sprintf(":%d", cfg.Server.Port)
+	return &doctor.PortConfig{
+		Listeners: []doctor.ListenerInfo{{
+			Name:      "server",
+			Kind:      "http",
+			Address:   addr,
+			Port:      cfg.Server.Port,
+			Sensitive: true,
+			AuthMode:  authMode,
+		}},
+		CloudTunnelEnabled: mode != "",
+		CloudTunnelMode:    mode,
+	}
+}
+
+// sandboxWiringDeps 生产沙箱装配的可注入依赖（Deps）：
+//   - 生产默认全部构造真实类型（SrtWinACLBackend / fs-helper-backed SandboxFSProvider），
+//     缺配置/格式非法/可执行不可用一律 fail-closed，绝不默认退回 fake；
+//   - 测试可注入 fake CLI runner / ProviderFactory / ACLBackendFactory / fake doctor probes，
+//     不执行真实 srt-win、不修改系统、不启动机器级服务。
+type sandboxWiringDeps struct {
+	Getenv                func(string) string
+	CurrentUserSID        func() (string, error)
+	ACLRunner             sandbox.ACLCommandRunner
+	ACLBackendFactory     func() (sandbox.ACLBackend, error)
+	ProviderFactory       func(ctx context.Context, rt *core.SandboxRuntime) (*core.SandboxFSProvider, error)
+	SecretPolicyBuilder   func(*config.Config, string) (func(*model.Task) ([]sandbox.DenySpec, error), error)
+	DoctorProbes          []doctor.Probe
+	DoctorProbeBuilder    func(ctx context.Context, opts core.SandboxWiringOptions) ([]doctor.Probe, error)
+	DoctorRealProbeConfig *doctor.RealProbeConfig
+	Now                   func() time.Time
+}
+
+func defaultSandboxWiringDeps() sandboxWiringDeps {
+	return sandboxWiringDeps{Getenv: os.Getenv, CurrentUserSID: sandbox.CurrentUserSID, Now: time.Now}
+}
+
+func sandboxWiringGetenv(deps sandboxWiringDeps, key string) string {
+	if deps.Getenv != nil {
+		return deps.Getenv(key)
+	}
+	return os.Getenv(key)
+}
+
+func parseSandboxHolderPID(raw string) (int, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, errors.New("holder pid is empty")
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return 0, errors.New("holder pid must be a positive integer")
+	}
+	return n, nil
+}
+
+// productionSandboxACLBackend 构造生产 srt-win ACL adapter（默认依赖）。
+// 安装/身份解析（sandbox SID）由 M5-3 installer 提供；缺失/非法即 fail-closed（不伪造 SID）。
+func productionSandboxACLBackend() (sandbox.ACLBackend, error) {
+	return productionSandboxACLBackendWith(os.Getenv, nil, os.Getpid())
+}
+
+// productionSandboxACLBackendWith 按 env 构造真实 *sandbox.SrtWinACLBackend（只构造，不执行命令）。
+//   - PIEQI_SANDBOX_USER_SID 必须存在且格式合法；
+//   - PIEQI_SANDBOX_SRTWIN_PATH 可选，缺省 C:\ProgramData\pqsrt\srt-win.exe，必须存在且非目录；
+//   - PIEQI_SANDBOX_HOLDER_PID 可选，缺省当前进程 PID（真实 pid，不伪造）；
+//   - PIEQI_SANDBOX_DENY_HOLDER_PID 可选，缺省复用 HolderPID（独立长存活 holder 服务待接线，见文档）；
+//   - 错误文本不含 SID/路径明文。
+func productionSandboxACLBackendWith(getenv func(string) string, runner sandbox.ACLCommandRunner, defaultHolderPID int) (sandbox.ACLBackend, error) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	sid := strings.TrimSpace(getenv(sandboxEnvUserSID))
+	if sid == "" {
+		return nil, errors.New("PIEQI_SANDBOX_USER_SID is required (sandboxd installer M5-3 not wired)")
+	}
+	if err := sandbox.ValidateSandboxSID(sid); err != nil {
+		return nil, errors.New("PIEQI_SANDBOX_USER_SID format is invalid (fail-closed)")
+	}
+	binary := strings.TrimSpace(getenv(sandboxEnvSrtWinPath))
+	if binary == "" {
+		binary = sandboxDefaultSrtWinPath
+	}
+	if err := sandbox.ValidateExecutable(binary); err != nil {
+		return nil, errors.New("srt-win executable is unavailable (PIEQI_SANDBOX_SRTWIN_PATH or default path; fail-closed)")
+	}
+	holderPID := defaultHolderPID
+	if raw := strings.TrimSpace(getenv(sandboxEnvHolderPID)); raw != "" {
+		p, err := parseSandboxHolderPID(raw)
+		if err != nil {
+			return nil, errors.New("PIEQI_SANDBOX_HOLDER_PID is invalid (fail-closed)")
+		}
+		holderPID = p
+	}
+	if holderPID <= 0 {
+		return nil, errors.New("sandbox holder pid is invalid (fail-closed)")
+	}
+	denyHolderPID := holderPID
+	if raw := strings.TrimSpace(getenv(sandboxEnvDenyHolder)); raw != "" {
+		p, err := parseSandboxHolderPID(raw)
+		if err != nil {
+			return nil, errors.New("PIEQI_SANDBOX_DENY_HOLDER_PID is invalid (fail-closed)")
+		}
+		denyHolderPID = p
+	}
+	backend := sandbox.NewSrtWinACLBackend(binary, strconv.Itoa(holderPID), sid, runner)
+	backend.DenyHolderPID = strconv.Itoa(denyHolderPID)
+	return backend, nil
+}
+
+// resolveSandboxFSHelper 解析真实 fs-helper 可执行入口：
+//   - PIEQI_SANDBOX_FSHELPER_PATH 显式覆盖入口（仍以 fs-helper 子命令参数启动，兼容 pieqi 二进制）；
+//   - 缺省使用当前 pieqi 可执行文件（execPath）；
+//   - 缺路径/不存在/非目录/不可执行 => fail-closed（错误不含路径明文）。
+func resolveSandboxFSHelper(execPath string, getenv func(string) string) (string, []string, error) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	exe := strings.TrimSpace(getenv(sandboxEnvFSHelperPath))
+	if exe == "" {
+		exe = strings.TrimSpace(execPath)
+	}
+	if exe == "" {
+		return "", nil, errors.New("fs-helper executable path is missing (set PIEQI_SANDBOX_FSHELPER_PATH or run from pieqi executable; fail-closed)")
+	}
+	if err := sandbox.ValidateExecutable(exe); err != nil {
+		return "", nil, fmt.Errorf("fs-helper executable unavailable: %w", err)
+	}
+	return exe, []string{"fs-helper"}, nil
+}
+
+// sandboxDoctorWiringConfig 是 cmd/pieqi 注入给 core 默认真实 doctor 探针构建器的输入映射。
+type sandboxDoctorWiringConfig struct {
+	FSHelperExe          string
+	FSHelperArgs         []string
+	TokenProbeExe        string
+	ControlPlanePipeName string
+	SrtWinPath           string
+	SandboxSID           string
+	HolderPID            int
+	ProbeTimeout         time.Duration
+}
+
+// resolveSandboxControlPipeName 解析真实 controlplane.reachable 探针的本地 pipe 名：
+// 环境变量 PIEQI_SANDBOX_CONTROL_PIPE_NAME 优先，否则 sandbox.control_plane_pipe；
+// 默认空/非法一律 fail-closed（错误不含配置原值）。
+func resolveSandboxControlPipeName(cfg *config.Config, getenv func(string) string) (string, error) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	raw := strings.TrimSpace(getenv(sandboxEnvControlPipe))
+	if raw == "" && cfg != nil {
+		raw = strings.TrimSpace(cfg.Sandbox.ControlPlanePipeName)
+	}
+	if raw == "" {
+		return "", errors.New("sandbox control plane pipe name is not configured (set sandbox.control_plane_pipe or PIEQI_SANDBOX_CONTROL_PIPE_NAME; fail-closed)")
+	}
+	if err := controlpipe.ValidatePipeName(raw); err != nil {
+		return "", errors.New("sandbox control plane pipe name is invalid (fail-closed)")
+	}
+	return raw, nil
+}
+
+// resolveSandboxDoctorWiringConfig 把 provider/ACL 配置复用到真实 doctor 探针字段映射：
+// fs-helper exe/args 来自 provider 解析结果；control plane pipe 来自配置/env；
+// srt-win 路径/sandbox SID/holder PID 与 ACL/provider 使用同一来源。
+func resolveSandboxDoctorWiringConfig(cfg *config.Config, getenv func(string) string, helperExe string, helperArgs []string, defaultHolderPID int, defaultTokenProbeExe string) (sandboxDoctorWiringConfig, error) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	sid := strings.TrimSpace(getenv(sandboxEnvUserSID))
+	srtWin := strings.TrimSpace(getenv(sandboxEnvSrtWinPath))
+	if srtWin == "" {
+		srtWin = sandboxDefaultSrtWinPath
+	}
+	holderPID := defaultHolderPID
+	if raw := strings.TrimSpace(getenv(sandboxEnvHolderPID)); raw != "" {
+		p, err := parseSandboxHolderPID(raw)
+		if err != nil {
+			return sandboxDoctorWiringConfig{}, errors.New("PIEQI_SANDBOX_HOLDER_PID is invalid (fail-closed)")
+		}
+		holderPID = p
+	}
+	probeTimeout := time.Duration(0)
+	if raw := strings.TrimSpace(getenv(sandboxEnvDoctorProbeTimeout)); raw != "" {
+		d, perr := time.ParseDuration(raw)
+		if perr != nil || d <= 0 {
+			return sandboxDoctorWiringConfig{}, errors.New("PIEQI_SANDBOX_DOCTOR_PROBE_TIMEOUT is invalid (fail-closed)")
+		}
+		probeTimeout = d
+	}
+	pipeName, err := resolveSandboxControlPipeName(cfg, getenv)
+	if err != nil {
+		return sandboxDoctorWiringConfig{}, err
+	}
+	tokenProbeExe := strings.TrimSpace(defaultTokenProbeExe)
+	if tokenProbeExe == "" || sandbox.ValidateExecutable(tokenProbeExe) != nil {
+		tokenProbeExe = strings.TrimSpace(helperExe)
+	}
+	if tokenProbeExe == "" || sandbox.ValidateExecutable(tokenProbeExe) != nil {
+		return sandboxDoctorWiringConfig{}, errors.New("sandbox token probe executable is unavailable (fail-closed)")
+	}
+	return sandboxDoctorWiringConfig{
+		FSHelperExe:          strings.TrimSpace(helperExe),
+		FSHelperArgs:         append([]string(nil), helperArgs...),
+		TokenProbeExe:        tokenProbeExe,
+		ControlPlanePipeName: pipeName,
+		SrtWinPath:           srtWin,
+		SandboxSID:           sid,
+		HolderPID:            holderPID,
+		ProbeTimeout:         probeTimeout,
+	}, nil
+}
+
+// sandboxTaskLeaseWriteRoots 返回任务 LeasePlan 的写根：worktree（默认写根）+ 私有根内
+// 允许写的 CodeBuddy 状态子目录（方案 B，最小写面）。回调执行时宿主预建状态目录，
+// 使后续 LeasePlan 物化与生产 TransportFactory 的 --write-root 自动覆盖它们。
+func sandboxTaskLeaseWriteRoots(dataRoot string) func(task *model.Task) ([]string, error) {
+	return func(task *model.Task) ([]string, error) {
+		if task == nil {
+			return nil, errors.New("sandbox lease write roots: task is nil")
+		}
+		stateRoots, err := sandbox.TaskStateWriteRoots(dataRoot, task.ID, task.EffectiveAttempt())
+		if err != nil {
+			return nil, err
+		}
+		roots := make([]string, 0, 1+len(stateRoots))
+		roots = append(roots, strings.TrimSpace(task.WorktreePath))
+		roots = append(roots, stateRoots...)
+		return roots, nil
+	}
+}
+
+// sandboxSecretPolicyBuilder 可注入（测试可替换）；生产默认为配置驱动构建器。
+var sandboxSecretPolicyBuilder = core.BuildSandboxSecretDenyPolicy
+
+// assembleSandboxRuntimeForServer 是 main 的生产装配入口；enabled=false 时直接返回 (nil, nil)，
+// 不读 env、不建目录、不构造 provider/ACL、不调用工厂。
+func assembleSandboxRuntimeForServer(ctx context.Context, cfg *config.Config, dataRoot string, logger *zap.Logger, store *core.TaskStore, execPath string) (*core.SandboxRuntime, error) {
+	return assembleSandboxRuntimeForServerWithDeps(ctx, cfg, dataRoot, logger, store, execPath, defaultSandboxWiringDeps())
+}
+
+func assembleSandboxRuntimeForServerWithDeps(ctx context.Context, cfg *config.Config, dataRoot string, logger *zap.Logger, store *core.TaskStore, execPath string, deps sandboxWiringDeps) (*core.SandboxRuntime, error) {
+	if cfg == nil || !cfg.Sandbox.Enabled {
+		return nil, nil
+	}
+	if logger == nil {
+		logger = zap.NewNop()
+	}
+	if store == nil {
+		return nil, &core.SandboxWiringError{Code: core.SandboxWiringCodeLeaseStoreFailed, Detail: "task store is nil"}
+	}
+	getenv := deps.Getenv
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	var backend sandbox.ACLBackend
+	var err error
+	if deps.ACLBackendFactory != nil {
+		backend, err = deps.ACLBackendFactory()
+		if err != nil {
+			return nil, &core.SandboxWiringError{Code: core.SandboxWiringCodeACLBackendUnavailable, Detail: "sandbox acl backend unavailable (fail-closed)", Err: err}
+		}
+	} else {
+		backend, err = productionSandboxACLBackendWith(getenv, deps.ACLRunner, os.Getpid())
+		if err != nil {
+			return nil, &core.SandboxWiringError{Code: core.SandboxWiringCodeACLBackendUnavailable, Detail: err.Error()}
+		}
+	}
+	if backend == nil {
+		return nil, &core.SandboxWiringError{Code: core.SandboxWiringCodeACLBackendUnavailable, Detail: "sandbox acl backend unavailable (fail-closed)"}
+	}
+	if deps.ACLBackendFactory == nil && strings.TrimSpace(sandboxWiringGetenv(deps, sandboxEnvDenyHolder)) == "" {
+		logger.Warn("sandbox deny holder reuses session holder pid; independent long-lived holder service not wired (pending)")
+	}
+	// M5-6 secret-policy：enabled=true 时必须从生产配置构造显式秘密 deny 策略并注入；
+	// 配置缺失/空/非法返回结构化错误（fail-closed，不进入后续审计/doctor/租约装配）。
+	policyBuilder := deps.SecretPolicyBuilder
+	if policyBuilder == nil {
+		policyBuilder = sandboxSecretPolicyBuilder
+	}
+	secretPolicy, err := policyBuilder(cfg, dataRoot)
+	if err != nil {
+		return nil, err
+	}
+	helperExe, helperArgs, err := resolveSandboxFSHelper(execPath, getenv)
+	if err != nil {
+		return nil, &core.SandboxWiringError{Code: core.SandboxWiringCodeProviderUnavailable, Detail: "sandbox filesystem provider unavailable", Err: err}
+	}
+	doctorCfg, err := resolveSandboxDoctorWiringConfig(cfg, getenv, helperExe, helperArgs, os.Getpid(), execPath)
+	if err != nil {
+		return nil, &core.SandboxWiringError{Code: core.SandboxWiringCodeDoctorConfigInvalid, Detail: "sandbox doctor wiring config invalid (fail-closed)", Err: err}
+	}
+	// 3.2 前置：沙箱 ACP Named Pipe 传输需当前宿主用户 SID（pipe DACL 全权限 ACE）；
+	// 取不到/格式非法即启动 fail-closed（绝不回退 LocalTransport）。
+	userSIDFn := deps.CurrentUserSID
+	if userSIDFn == nil {
+		userSIDFn = sandbox.CurrentUserSID
+	}
+	userSID, uerr := userSIDFn()
+	userSID = strings.TrimSpace(userSID)
+	if uerr != nil || userSID == "" {
+		return nil, &core.SandboxWiringError{Code: core.SandboxWiringCodeTransportUnavailable, Detail: "sandbox host user SID unavailable (fail-closed)", Err: uerr}
+	}
+	if verr := sandbox.ValidateSandboxSID(userSID); verr != nil {
+		return nil, &core.SandboxWiringError{Code: core.SandboxWiringCodeTransportUnavailable, Detail: "sandbox host user SID format is invalid (fail-closed)", Err: verr}
+	}
+	nowFn := deps.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	opts := core.SandboxWiringOptions{
+		Enabled:                    true,
+		DataRoot:                   dataRoot,
+		Logger:                     logger,
+		LeaseRepo:                  store.SandboxLeaseRepo(),
+		ActiveAttempts:             core.ActiveSandboxAttempts(store),
+		AuditDir:                   filepath.Join(dataRoot, "sandbox", "audit"),
+		ACLBackend:                 backend,
+		DoctorListeners:            sandboxDoctorPortConfig(cfg),
+		DoctorFSHelperExe:          doctorCfg.FSHelperExe,
+		DoctorFSHelperArgs:         doctorCfg.FSHelperArgs,
+		DoctorTokenProbeExe:        doctorCfg.TokenProbeExe,
+		DoctorControlPlanePipeName: doctorCfg.ControlPlanePipeName,
+		DoctorSrtWinPath:           doctorCfg.SrtWinPath,
+		DoctorSandboxSID:           doctorCfg.SandboxSID,
+		DoctorHolderPID:            doctorCfg.HolderPID,
+		DoctorProbeTimeout:         doctorCfg.ProbeTimeout,
+		HelperExe:                  helperExe,
+		HelperArgs:                 helperArgs,
+		HostEnv:                    os.Environ(),
+		Now:                        nowFn,
+		SecretDenyPolicy:           secretPolicy,
+		// 3.2 架构裁决（方案 B）：写根 = 任务 worktree + 私有根内 CodeBuddy 必需状态子目录；
+		// 不授写整个私有根，auth/models/settings 等只读副本保持不可写。
+		LeaseWriteRoots: sandboxTaskLeaseWriteRoots(dataRoot),
+		// 3.2 前置：沙箱 ACP Named Pipe 传输配置（srt-win 路径/SID/holder 与 ACL 后端同源）。
+		TransportSrtWinPath: doctorCfg.SrtWinPath,
+		TransportUserSID:    userSID,
+		TransportSandboxSID: doctorCfg.SandboxSID,
+		TransportHolderPID:  uint32(doctorCfg.HolderPID),
+		// 2.4：默认与 ACP idle reaper（pieqi.acp.idle_timeout 默认 15m）对齐。
+		SandboxIdleTTL: cfg.Pieqi.ACP.IdleTimeout,
+	}
+	if v := strings.TrimSpace(sandboxWiringGetenv(deps, "PIEQI_SANDBOX_CANCEL_SETTLE_TIMEOUT")); v != "" {
+		if d, perr := time.ParseDuration(v); perr == nil && d > 0 {
+			opts.SandboxCancelSettleTimeout = d
+		} else {
+			logger.Warn("ignore invalid PIEQI_SANDBOX_CANCEL_SETTLE_TIMEOUT (duration required)",
+				zap.String("value_len", strconv.Itoa(len(v))))
+		}
+	}
+	if deps.ProviderFactory != nil {
+		opts.ProviderFactory = deps.ProviderFactory
+	}
+	if deps.DoctorProbes != nil {
+		opts.DoctorProbes = deps.DoctorProbes
+	}
+	if deps.DoctorProbeBuilder != nil {
+		opts.DoctorProbeBuilder = deps.DoctorProbeBuilder
+	}
+	if deps.DoctorRealProbeConfig != nil {
+		opts.DoctorRealProbeConfig = deps.DoctorRealProbeConfig
+	}
+	return core.AssembleSandboxRuntime(ctx, opts)
+}

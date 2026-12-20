@@ -143,6 +143,23 @@ type fakeModelConn struct {
 	promptMetas []map[string]any
 	// setAfterPrompt 记录调用顺序：set 必须发生在 prompt **之前**（否则这一轮没换）。
 	order []string
+	// M2-3 authenticate 测试：记录 methodId / 可注入错误或阻塞。
+	authCalls []string
+	authErr   error
+	authBlock bool
+}
+
+// Authenticate 实现 acpAuthenticator（M2-3 通用 authenticate 单测）。
+func (f *fakeModelConn) Authenticate(ctx context.Context, params acp.AuthenticateRequest) (acp.AuthenticateResponse, error) {
+	f.authCalls = append(f.authCalls, params.MethodId)
+	if f.authBlock {
+		<-ctx.Done()
+		return acp.AuthenticateResponse{}, ctx.Err()
+	}
+	if f.authErr != nil {
+		return acp.AuthenticateResponse{}, f.authErr
+	}
+	return acp.AuthenticateResponse{}, nil
 }
 
 type setCall struct{ session, config, value string }
@@ -197,7 +214,7 @@ func (f *fakeModelConn) Cancel(context.Context, acp.CancelNotification) error { 
 func (f *fakeModelConn) CloseSession(context.Context, acp.CloseSessionRequest) (acp.CloseSessionResponse, error) {
 	return acp.CloseSessionResponse{}, nil
 }
-func (f *fakeModelConn) Done() <-chan struct{} { return make(chan struct{}) }
+func (f *fakeModelConn) Done() <-chan struct{}  { return make(chan struct{}) }
 func (f *fakeModelConn) SetLogger(*slog.Logger) {}
 
 var _ acpConn = (*fakeModelConn)(nil)
@@ -403,7 +420,7 @@ func TestACPAgent_EmptyModelFallsBackToFirstOption(t *testing.T) {
 	t.Run("_meta 通道 + 空 model → 不发 set（该通道会抛错）", func(t *testing.T) {
 		conn := &fakeModelConn{
 			newSessionResp: acp.NewSessionResponse{
-				SessionId: "s2",
+				SessionId:     "s2",
 				ConfigOptions: []acp.SessionConfigOption{},
 				Meta: map[string]any{modelCatalogMetaKey: []any{
 					map[string]any{

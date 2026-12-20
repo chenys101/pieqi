@@ -127,7 +127,10 @@ type gzipResponseWriter struct {
 }
 
 func (w *gzipResponseWriter) WriteHeader(code int) {
-	if w.wroteHeader {
+	// gin 的 Context.Render(-1, ...) / c.Redirect 会先以 -1 调 WriteHeader：
+	// 底层 responseWriter 对非正数 code 是 no-op，这里必须同样忽略，否则会把
+	// wroteHeader 置真并吞掉随后 http.Redirect 写入的真实 3xx 状态码（如 bootstrap 302）。
+	if code <= 0 || w.wroteHeader {
 		return
 	}
 	w.wroteHeader = true
@@ -190,7 +193,8 @@ func GzipMiddleware() gin.HandlerFunc {
 			return
 		}
 
-		gw := &gzipResponseWriter{ResponseWriter: c.Writer}
+		orig := c.Writer
+		gw := &gzipResponseWriter{ResponseWriter: orig}
 		c.Writer = gw
 		c.Next()
 
@@ -200,5 +204,9 @@ func GzipMiddleware() gin.HandlerFunc {
 			gzipWriterPool.Put(gw.gz)
 			gw.gz = nil
 		}
+		// gin 的 404/405 路径在 c.Next() 之后才写默认响应体（serveError）：
+		// 必须恢复原始 writer，否则响应体写进已收尾的 gzip 包装，产生截断的 gzip 流，
+		// 客户端会看到 200 + unexpected EOF 且丢失 404 状态。
+		c.Writer = orig
 	}
 }

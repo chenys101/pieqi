@@ -2,6 +2,7 @@ package model
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -79,9 +80,9 @@ type Decision struct {
 	// 而路径 B（Claude 文本提问）没有工具语义，硬套一个等级只会给出假信息。
 	// 空串 = 未知（旧持久化任务 / choice 类决策），前端按 L2 的视觉强度兜底：
 	// 未定级不等于低风险，"不知道"必须往保守那侧倒。
-	Risk      RiskLevel `json:"risk,omitempty"`
-	ToolName  string    `json:"tool_name,omitempty"` // 路径 A: Bash/Edit/...；路径 B: 空
-	Summary   string    `json:"summary"`             // 路径 A: 工具摘要；路径 B: 问题文本
+	Risk     RiskLevel `json:"risk,omitempty"`
+	ToolName string    `json:"tool_name,omitempty"` // 路径 A: Bash/Edit/...；路径 B: 空
+	Summary  string    `json:"summary"`             // 路径 A: 工具摘要；路径 B: 问题文本
 	// Segments 复合 shell 命令的逐段风险（仅路径 A；len<2 时不下发）。
 	// 整卡 Risk 仍是最严段；本字段只帮人定位「哪一段在拖后腿」，不参与放行。
 	Segments  []DecisionSegment `json:"segments,omitempty"`
@@ -123,7 +124,98 @@ const (
 	EventModelSwitch TaskEventType = "model_switch" // 会话内切换模型：Input 载 {from,to}，Text 放人读摘要
 	EventModeSwitch  TaskEventType = "mode_switch"  // 会话内切换模式：Input 载 {from,to}，Text 放人读摘要
 	EventPlan        TaskEventType = "plan"         // ACP Agent Plan：Input 载 PlanPayload（完整 entries 替换）
+
+	// ---- 沙箱 v5 M1-4 事件模型（追加，不改旧事件类型；旧前端忽略未知类型）----
+	// ToolInvocation 每次工具调用必产（含只读调用，ReadOnly 标记供前端不渲染成审批卡）。
+	EventToolInvocation TaskEventType = "tool_invocation"
+	// PermissionEvaluation 权限判定（Classify/Forbidden/LeaseCheck）结果，与 decision 分离。
+	EventPermissionEvaluation TaskEventType = "permission_evaluation"
+	// PermissionDecision 最终决策（auto/manual/policy/timeout），免审也产并标 decision=auto。
+	EventPermissionDecision TaskEventType = "permission_decision"
 )
+
+// DenialSource 拒绝/判定来源（沙箱 v5 冻结枚举）。
+//
+// tool_best_effort 是工具侧尽力而为的观测（例如 OS ACL 拒绝没有结构化事件时由工具推断），
+// 永不升级为权威 OS 事件；权威 OS 事件仅 windows_audit / network_proxy 等 OS 来源。
+type DenialSource string
+
+const (
+	DenialSourcePolicy         DenialSource = "policy"
+	DenialSourceNetworkProxy   DenialSource = "network_proxy"
+	DenialSourceWindowsAudit   DenialSource = "windows_audit"
+	DenialSourceToolBestEffort DenialSource = "tool_best_effort"
+)
+
+// IsAuthoritativeOS 报告该来源是否为权威 OS 事件；tool_best_effort 永不升级。
+func (d DenialSource) IsAuthoritativeOS() bool {
+	return d == DenialSourceWindowsAudit || d == DenialSourceNetworkProxy
+}
+
+// NormalizeDenialSource 空值按 policy；未知值按 tool_best_effort（保守：不当作权威 OS）。
+func NormalizeDenialSource(d DenialSource) DenialSource {
+	switch d {
+	case DenialSourcePolicy, DenialSourceNetworkProxy, DenialSourceWindowsAudit, DenialSourceToolBestEffort:
+		return d
+	case "":
+		return DenialSourcePolicy
+	default:
+		return DenialSourceToolBestEffort
+	}
+}
+
+// PermissionDecision 决策取值（写入 PermissionDecisionPayload.Decision）。
+const (
+	PermissionDecisionAuto        = "auto"
+	PermissionDecisionManualAllow = "manual_allow"
+	PermissionDecisionManualDeny  = "manual_deny"
+	PermissionDecisionPolicyDeny  = "policy_deny"
+	PermissionDecisionTimeoutDeny = "timeout_deny"
+)
+
+// ToolInvocationPayload 是 EventToolInvocation 的 Input 结构化载荷。
+type ToolInvocationPayload struct {
+	ToolUseID     string   `json:"tool_use_id,omitempty"`
+	ReqID         string   `json:"req_id,omitempty"`
+	ToolName      string   `json:"tool_name,omitempty"`
+	ToolKind      string   `json:"tool_kind,omitempty"`
+	CanonicalOp   string   `json:"canonical_op,omitempty"`
+	Resources     []string `json:"resources,omitempty"`
+	ParserVersion string   `json:"parser_version,omitempty"`
+	Unclassified  bool     `json:"unclassified,omitempty"`
+	// ReadOnly 只读调用标记（前端据此不渲染成审批卡；本批后端保证数据/标记）。
+	ReadOnly     bool         `json:"read_only,omitempty"`
+	DenialSource DenialSource `json:"denial_source,omitempty"`
+}
+
+// PermissionEvaluationPayload 是 EventPermissionEvaluation 的 Input 结构化载荷。
+type PermissionEvaluationPayload struct {
+	ReqID         string       `json:"req_id,omitempty"`
+	ToolUseID     string       `json:"tool_use_id,omitempty"`
+	ToolName      string       `json:"tool_name,omitempty"`
+	ToolKind      string       `json:"tool_kind,omitempty"`
+	CanonicalOp   string       `json:"canonical_op,omitempty"`
+	Resources     []string     `json:"resources,omitempty"`
+	ParserVersion string       `json:"parser_version,omitempty"`
+	Unclassified  bool         `json:"unclassified,omitempty"`
+	Verdict       string       `json:"verdict"` // in_lease | out_of_lease | forbidden
+	Reason        string       `json:"reason,omitempty"`
+	ReadOnly      bool         `json:"read_only,omitempty"`
+	DenialSource  DenialSource `json:"denial_source,omitempty"`
+}
+
+// PermissionDecisionPayload 是 EventPermissionDecision 的 Input 结构化载荷。
+type PermissionDecisionPayload struct {
+	ReqID       string       `json:"req_id,omitempty"`
+	ToolUseID   string       `json:"tool_use_id,omitempty"`
+	ToolName    string       `json:"tool_name,omitempty"`
+	ToolKind    string       `json:"tool_kind,omitempty"`
+	CanonicalOp string       `json:"canonical_op,omitempty"`
+	Decision    string       `json:"decision"` // auto | manual_allow | manual_deny | policy_deny | timeout_deny
+	Source      DenialSource `json:"source,omitempty"`
+	Reason      string       `json:"reason,omitempty"`
+	ReadOnly    bool         `json:"read_only,omitempty"`
+}
 
 // ModelSwitchPayload 是 EventModelSwitch 的 Input 结构化载荷。
 //
@@ -186,14 +278,18 @@ type PlanPayload struct {
 // TaskEvent 执行流中的一个事件,按时间顺序追加到 Task.Events。
 // 前端详情视图按 Seq 顺序渲染,实时展示 claude code 执行过程。
 type TaskEvent struct {
-	Seq       int             `json:"seq"` // 单调递增序号,前端判断是否新增
-	Type      TaskEventType   `json:"type"`
-	Text      string          `json:"text,omitempty"`      // type=text 时
-	ToolName  string          `json:"tool_name,omitempty"` // tool_use/tool_result 的工具名
-	ToolUseID string          `json:"tool_use_id,omitempty"`
-	Input     json.RawMessage `json:"input,omitempty"`    // tool_use 的参数(原样 JSON)
-	Result    string          `json:"result,omitempty"`   // tool_result 文本化内容
-	IsError   bool            `json:"is_error,omitempty"` // tool_result 是否失败
+	Seq int `json:"seq"` // 单调递增序号,前端判断是否新增
+	// LogicalTaskID / Attempt：事件归属的执行身份（沙箱 v5 (LogicalTaskID, Attempt)）。
+	// 由 TaskStore.AppendEvent/Create 统一补齐；旧事件缺省为空/0，消费方按 Task 身份兜底。
+	LogicalTaskID string          `json:"logical_task_id,omitempty"`
+	Attempt       int             `json:"attempt,omitempty"`
+	Type          TaskEventType   `json:"type"`
+	Text          string          `json:"text,omitempty"`      // type=text 时
+	ToolName      string          `json:"tool_name,omitempty"` // tool_use/tool_result 的工具名
+	ToolUseID     string          `json:"tool_use_id,omitempty"`
+	Input         json.RawMessage `json:"input,omitempty"`    // tool_use 的参数(原样 JSON)
+	Result        string          `json:"result,omitempty"`   // tool_result 文本化内容
+	IsError       bool            `json:"is_error,omitempty"` // tool_result 是否失败
 	// Images 该事件随附的图片。
 	//
 	// 两类来源，**前端按 Stored 决定画不画**：
@@ -361,17 +457,18 @@ type Task struct {
 	// 随会话协商刷新，不跨 agent 复用。
 	Modes []ModeOption `json:"modes,omitempty"`
 	// Plan 当前 ACP Agent Plan 快照（整表替换；nil = 尚未收到 / 已清空）。
-	Plan *PlanPayload `json:"plan,omitempty"`
-	ProjectID       string      `json:"project_id"`
-	ProjectPath     string      `json:"project_path"`             // repo root，REQ-01 分组依据
-	WorktreePath    string      `json:"worktree_path"`            // worktree 建好后填
-	ClaudeSessionID string      `json:"claude_session_id"`        // uuid.New()，--resume 目标
-	ACPSessionID    string      `json:"acp_session_id,omitempty"` // ACP 路径：真实协议 sessionId（session/load/resume 目标）。PrintAgent 回退路径仍用 ClaudeSessionID。
-	Status          TaskStatus  `json:"status"`
-	Prompt          string      `json:"prompt"`
-	Title           string      `json:"title,omitempty"`  // 一句话标题（异步大模型摘要生成；缺失时前端用 prompt 智能截断兜底）
-	Output          string      `json:"output,omitempty"` // 流式累积的最新文本
-	Events          []TaskEvent `json:"events,omitempty"` // 执行事件流(文本/工具调用/结果),供详情视图
+	Plan            *PlanPayload `json:"plan,omitempty"`
+	ProjectID       string       `json:"project_id"`
+	ProjectPath     string       `json:"project_path"`             // repo root，REQ-01 分组依据
+	WorktreePath    string       `json:"worktree_path"`            // worktree 建好后填
+	Worktree        bool         `json:"worktree,omitempty"`       // 单任务可选强制 worktree 布局
+	ClaudeSessionID string       `json:"claude_session_id"`        // uuid.New()，--resume 目标
+	ACPSessionID    string       `json:"acp_session_id,omitempty"` // ACP 路径：真实协议 sessionId（session/load/resume 目标）。PrintAgent 回退路径仍用 ClaudeSessionID。
+	Status          TaskStatus   `json:"status"`
+	Prompt          string       `json:"prompt"`
+	Title           string       `json:"title,omitempty"`  // 一句话标题（异步大模型摘要生成；缺失时前端用 prompt 智能截断兜底）
+	Output          string       `json:"output,omitempty"` // 流式累积的最新文本
+	Events          []TaskEvent  `json:"events,omitempty"` // 执行事件流(文本/工具调用/结果),供详情视图
 	// NextEventSeq 是**下一个**事件序号（单调递增，不从 0 开始计数）。
 	//
 	// 为什么不能继续用 len(Events)+1 推：事件保留上限会把最旧的裁掉，
@@ -433,14 +530,159 @@ type Task struct {
 	// DependsOn 同需求内前置 Task id（DAG）；短路径应为空。
 	DependsOn []string `json:"depends_on,omitempty"`
 	// NodeID 计划职责稳定身份（ADR-0023）；空 = 读路径视作自身 ID。
+	// NodeID 只在 plan/需求内作依赖身份，不作全局键（跨需求可重名）。
 	NodeID string `json:"node_id,omitempty"`
-	// Attempt 同一 Node 执行序号；0/缺省按 1。
+	// LogicalTaskID 逻辑任务 ID（沙箱 v5 身份模型）：执行身份 = (LogicalTaskID, Attempt)。
+	//   - plan materialize 每个节点生成新值（Attempt=1）；
+	//   - Attempt+1 复用同一 LogicalTaskID（跨 Attempt 权限/租约/凭据默认不继承）；
+	//   - plan 替换（重建）生成新值；
+	//   - 短路径任务 = TaskID；旧任务读取/回填 = TaskID。
+	LogicalTaskID string `json:"logical_task_id,omitempty"`
+	// Attempt 同一逻辑任务执行序号；0/缺省按 1（见 NormalizeAttempt）。
 	Attempt int `json:"attempt,omitempty"`
+	// SandboxMode 沙箱模式快照（JSON 字段 sandbox_mode_at_start，M1-6 字段冻结）。
+	// 每个 Attempt 创建/启动时快照，启动后不可修改；默认空/off（旧任务兼容）。
+	SandboxMode SandboxMode `json:"sandbox_mode_at_start,omitempty"`
+	// SandboxLayout 沙箱实际生效布局快照（project_root | worktree；非沙箱任务留空）。
+	// 创建 / Attempt+1 时按 core.SandboxLayoutSnapshot 固化，与 SandboxMode 同属快照语义：
+	// 运行期不改，旧任务无该字段（omitempty）→ 前端按 undefined 兼容。
+	SandboxLayout string `json:"sandbox_layout,omitempty"`
+	// FailureClass 失败分类（M1-6 字段冻结；M4-3 行为：仅沙箱任务可携带沙箱失败分类，
+	// 与 sandbox_mode_at_start 对齐；非沙箱任务该字段视为空）。取值见 FailureClass* 常量。
+	FailureClass string `json:"failure_class,omitempty"`
+	// VersionMeta 任务元数据版本记录（M5-5）：创建/Attempt+1 时固化 contract/backend/
+	// payload_hash/policy/parser 版本与来源；运行期不漂移，旧任务缺失按 legacy unknown 兼容。
+	VersionMeta *TaskMetaVersion `json:"version_meta,omitempty"`
+
+	// --- Attempt 正式化（M4-1）---
+	// AttemptBaseRef 记录本 Attempt 的基线信息（worktree 起点 base ref/commit）与来源 Attempt 的
+	// 节点状态（Attempt+1 创建时写入；Attempt=1 为空）。仅 Attempt+1 路径设置。
+	AttemptBaseRef *AttemptBaseRef `json:"attempt_base_ref,omitempty"`
+	// SupersededByTaskID / SupersededAt：旧 Attempt 被新 Attempt 接替的留痕。
+	// 旧 Attempt 状态保持 failed（禁止就地改 completed）；新 Attempt 创建时回写。
+	SupersededByTaskID string     `json:"superseded_by_task_id,omitempty"`
+	SupersededAt       *time.Time `json:"superseded_at,omitempty"`
+	// AttemptIdempotencyKey 创建本 Attempt 时的幂等键（可选；同一 source Attempt 重试同一 key 返回本任务）。
+	AttemptIdempotencyKey string `json:"attempt_idempotency_key,omitempty"`
 
 	CreatedAt  time.Time  `json:"created_at"`
 	UpdatedAt  time.Time  `json:"updated_at"`
 	StartedAt  *time.Time `json:"started_at,omitempty"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
+}
+
+// AttemptBaseRef 记录 Attempt+1 的基线信息与来源 Attempt 的节点状态（M4-1）。
+//
+//   - BaseRef/Commit：新 Attempt worktree 的起点（需求集成分支 tip 或仓库默认基线；无 git 时为空）；
+//   - SourceTaskID/SourceAttempt：被接替的旧 Attempt 身份；
+//   - NodeID/NodeStatus/NodeCompleted：创建时来源节点（旧 Attempt）的状态快照（旧 Attempt 恒为 failed，
+//     NodeCompleted 为 false，表示节点尚未完成，下游仍等待新 Attempt 的 Node completed）。
+type AttemptBaseRef struct {
+	BaseRef       string     `json:"base_ref,omitempty"`
+	Commit        string     `json:"commit,omitempty"`
+	SourceTaskID  string     `json:"source_task_id,omitempty"`
+	SourceAttempt int        `json:"source_attempt,omitempty"`
+	NodeID        string     `json:"node_id,omitempty"`
+	NodeStatus    TaskStatus `json:"node_status,omitempty"`
+	NodeCompleted bool       `json:"node_completed,omitempty"`
+	CapturedAt    time.Time  `json:"captured_at,omitempty"`
+}
+
+// SandboxMode 任务沙箱模式快照（M1-6 字段冻结）。
+//
+// 每个 Attempt 在创建/启动时快照，启动后不可修改；默认 off/空（旧任务兼容）。
+// 取值：off | sandbox（兼容 on/true/enabled 归一为 sandbox）。
+type SandboxMode string
+
+const (
+	SandboxModeOff     SandboxMode = "off"
+	SandboxModeSandbox SandboxMode = "sandbox"
+)
+
+// NormalizeSandboxMode 把输入归一为 off/sandbox；空/off/false/0 归 off。
+func NormalizeSandboxMode(v string) SandboxMode {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "sandbox", "on", "true", "1", "enabled":
+		return SandboxModeSandbox
+	default:
+		return SandboxModeOff
+	}
+}
+
+// IsSandbox 报告该模式是否为沙箱模式。
+func (m SandboxMode) IsSandbox() bool { return NormalizeSandboxMode(string(m)) == SandboxModeSandbox }
+
+// FailureClass 取值（M4-3 行为；与 sandbox_mode_at_start 对齐：仅沙箱任务可携带）。
+const (
+	// FailureClassSandboxDenied 沙箱准入/策略/环境失败（不支持传输、混合模式冲突、
+	// git 卫生/W2 冻结、hook settings、沙箱 env 等）；可经用户显式确认降级 Attempt+1。
+	FailureClassSandboxDenied = "sandbox_denied"
+	// FailureClassSandboxInitFailed 沙箱初始化失败（G11 fail-closed，不静默降级）。
+	FailureClassSandboxInitFailed = "sandbox_init_failed"
+)
+
+// EffectiveFailureClass 返回有效失败分类：仅沙箱任务（sandbox_mode_at_start=sandbox）
+// 才承认失败分类；非沙箱任务/旧任务一律返回空（与模式快照对齐，避免降级任务沿用沙箱失败归因）。
+func (t *Task) EffectiveFailureClass() string {
+	if t == nil || !t.IsSandbox() {
+		return ""
+	}
+	return strings.TrimSpace(t.FailureClass)
+}
+
+// IsSandboxFailure 报告任务是否携带沙箱失败分类（供 UI 判定降级候选）。
+func (t *Task) IsSandboxFailure() bool { return t.EffectiveFailureClass() != "" }
+
+// NormalizeAttempt 把缺省/非法 Attempt 归一为 1（0/缺省按 1）。
+func NormalizeAttempt(attempt int) int {
+	if attempt <= 0 {
+		return 1
+	}
+	return attempt
+}
+
+// EffectiveAttempt 返回任务的有效 Attempt（0/缺省按 1；nil-safe）。
+func (t *Task) EffectiveAttempt() int {
+	if t == nil {
+		return 1
+	}
+	return NormalizeAttempt(t.Attempt)
+}
+
+// EffectiveLogicalTaskID 返回任务的逻辑任务 ID；旧数据为空时回退 TaskID。
+func (t *Task) EffectiveLogicalTaskID() string {
+	if t == nil {
+		return ""
+	}
+	if t.LogicalTaskID != "" {
+		return t.LogicalTaskID
+	}
+	return t.ID
+}
+
+// IsSandbox 报告该任务是否处于沙箱模式（默认 off/空 => false，旧任务兼容）。
+func (t *Task) IsSandbox() bool {
+	if t == nil {
+		return false
+	}
+	return t.SandboxMode.IsSandbox()
+}
+
+// EffectiveSandboxMode 返回归一后的沙箱模式（空/未知按 off）。
+func (t *Task) EffectiveSandboxMode() SandboxMode {
+	if t == nil {
+		return SandboxModeOff
+	}
+	return NormalizeSandboxMode(string(t.SandboxMode))
+}
+
+// NextAttempt 返回同一 LogicalTaskID 的下一个 Attempt 元数据（复用 LogicalTaskID，Attempt+1）。
+// 实际创建入口见 core.CreateNextAttempt / POST /api/tasks/:id/attempts（M4-1）。
+func (t *Task) NextAttempt() (logicalTaskID string, attempt int) {
+	if t == nil {
+		return "", 1
+	}
+	return t.EffectiveLogicalTaskID(), t.EffectiveAttempt() + 1
 }
 
 // TaskUsage 上下文用量快照（映射 agent.UsageInfo）。

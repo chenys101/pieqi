@@ -42,6 +42,10 @@ const (
 	startSkipDepsUnsatisfied  = "dependencies not satisfied"
 	startSkipAlreadyActivated = "already activated"
 	startSkipActivateFailed   = "activate failed"
+	// startSkipSandboxUnsupportedTransport planned 票沙箱模式 + sdk-bridge 等不支持传输时 fail-closed。
+	startSkipSandboxUnsupportedTransport = "sandbox_unsupported_transport"
+	// startSkipSandboxMixedMode planned 票与同仓另一模式活跃任务互斥（M3-6）。
+	startSkipSandboxMixedMode = "sandbox_mixed_mode_conflict"
 )
 
 // DepsSatisfied 报告同需求内 DependsOn 是否均已满足。
@@ -60,11 +64,57 @@ func DepsSatisfied(store *TaskStore, t *model.Task) bool {
 			continue
 		}
 		dep, ok := store.Get(depID)
-		if !ok || !NodeDone(dep) {
+		if !ok {
+			return false
+		}
+		// M4-1：下游按 Node completed 判定。前置票可能是旧 Attempt（failed），
+		// 需解析到同一逻辑节点的最新 Attempt，新 Attempt 成功后才算节点完成。
+		latest := store.latestAttemptForNode(dep)
+		if !NodeDone(latest) {
 			return false
 		}
 	}
 	return true
+}
+
+// latestAttemptForNode 返回与 dep 同一逻辑节点的最新 Attempt 快照（无更新则返回 dep）。
+func (s *TaskStore) latestAttemptForNode(dep *model.Task) *model.Task {
+	if s == nil || dep == nil {
+		return dep
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	latest := dep
+	for _, t := range s.tasks {
+		if t == nil || t.ID == dep.ID || !sameLogicalNode(dep, t) {
+			continue
+		}
+		if t.EffectiveAttempt() > latest.EffectiveAttempt() ||
+			(t.EffectiveAttempt() == latest.EffectiveAttempt() && t.CreatedAt.After(latest.CreatedAt)) {
+			cp := *t
+			cp.Events = nil
+			latest = &cp
+		}
+	}
+	return latest
+}
+
+// latestAttemptForNodeLocked 同 latestAttemptForNode，但供已持 TaskStore 写锁的 mutator 使用。
+func latestAttemptForNodeLocked(tasks map[string]*model.Task, dep *model.Task) *model.Task {
+	if dep == nil {
+		return nil
+	}
+	latest := dep
+	for _, t := range tasks {
+		if t == nil || t.ID == dep.ID || !sameLogicalNode(dep, t) {
+			continue
+		}
+		if t.EffectiveAttempt() > latest.EffectiveAttempt() ||
+			(t.EffectiveAttempt() == latest.EffectiveAttempt() && t.CreatedAt.After(latest.CreatedAt)) {
+			latest = t
+		}
+	}
+	return latest
 }
 
 // ReadyPlannedTasks 列出某需求下依赖已满足、仍为 planned 的任务。
@@ -133,7 +183,10 @@ func (s *TaskStore) depsSatisfiedLocked(t *model.Task) bool {
 			continue
 		}
 		dep, ok := s.tasks[depID]
-		if !ok || !NodeDone(dep) {
+		if !ok {
+			return false
+		}
+		if !NodeDone(latestAttemptForNodeLocked(s.tasks, dep)) {
 			return false
 		}
 	}
@@ -181,6 +234,22 @@ func (tr *TaskRunner) startPlannedTasks(requirementID string, candidates []*mode
 				zap.String("task", ready.ID),
 				zap.String("requirement", requirementID))
 			skips = append(skips, StartSkip{TaskID: ready.ID, Reason: startSkipAgentUnset})
+			continue
+		}
+		if err := tr.sandboxGate(ready); err != nil {
+			tr.logger.Info("start ready planned skipped: sandbox unsupported transport",
+				zap.String("task", ready.ID),
+				zap.String("requirement", requirementID),
+				zap.Error(err))
+			skips = append(skips, StartSkip{TaskID: ready.ID, Reason: startSkipSandboxUnsupportedTransport})
+			continue
+		}
+		if err := tr.sandboxMixedModeGate(ready); err != nil {
+			tr.logger.Info("start ready planned skipped: sandbox mixed mode conflict",
+				zap.String("task", ready.ID),
+				zap.String("requirement", requirementID),
+				zap.Error(err))
+			skips = append(skips, StartSkip{TaskID: ready.ID, Reason: startSkipSandboxMixedMode})
 			continue
 		}
 		impl := false
@@ -240,6 +309,28 @@ func (tr *TaskRunner) startPlannedTasks(requirementID string, candidates []*mode
 		}
 	}
 	return skips
+}
+
+// dependsOnCompleted 判断 t 是否显式依赖 completed（直接 TaskID 或同一逻辑节点的旧 Attempt）。
+func dependsOnCompleted(store *TaskStore, t, completed *model.Task) bool {
+	if t == nil || completed == nil {
+		return false
+	}
+	for _, d := range t.DependsOn {
+		if d == "" {
+			continue
+		}
+		if d == completed.ID {
+			return true
+		}
+		if store == nil {
+			continue
+		}
+		if dep, ok := store.Get(d); ok && sameLogicalNode(dep, completed) {
+			return true
+		}
+	}
+	return false
 }
 
 // plannedByNodeOrder 按 pinned plan 的节点顺序给出下一批待唤醒的 planned：

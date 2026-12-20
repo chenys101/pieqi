@@ -806,6 +806,7 @@ var unsafeTextTokens = []string{
 
 	// —— 提权 / 包装 ——
 	"runas", "start-job", "start-threadjob", "invoke-expression", "iex ",
+	"-encodedcommand", "cmd /c", "cmd.exe /c",
 	"invoke-webrequest", "invoke-restmethod", "start-bitstransfer",
 
 	// —— 内联代码里"能写/能起进程"的 API（ADR-0015）——

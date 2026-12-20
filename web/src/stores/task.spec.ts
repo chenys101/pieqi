@@ -10,6 +10,7 @@ vi.mock('@/services/api/tasks', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/services/api/tasks')>()),
   getTasks: vi.fn(),
   createTask: vi.fn(),
+  createNextAttempt: vi.fn(),
 }))
 
 /** 最小 Task fixture */
@@ -126,6 +127,40 @@ describe('TaskStore', () => {
     expect(s.error).toBe('offline')
   })
 
+  it('createNextAttempt：透传显式降级确认并 upsert 新 Attempt', async () => {
+    const s = useTaskStore()
+    vi.mocked(api.createNextAttempt).mockResolvedValueOnce({
+      task: {
+        id: 't2',
+        prompt: 'x',
+        project_id: 'erp',
+        project_path: 'G:/ws/erp',
+        status: 'planned',
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+        sandbox_mode_at_start: 'off',
+      } as never,
+      taskId: 't2',
+      logicalTaskId: 't1',
+      attempt: 2,
+      previousTaskId: 't1',
+      idempotent: false,
+    })
+    const next = await s.createNextAttempt('t1', {
+      start: true,
+      sandboxMode: 'off',
+      confirmSandboxDowngrade: true,
+    })
+    expect(api.createNextAttempt).toHaveBeenCalledWith('t1', {
+      start: true,
+      sandboxMode: 'off',
+      confirmSandboxDowngrade: true,
+    })
+    expect(next.id).toBe('t2')
+    expect(next.sandboxMode).toBe('off')
+    expect(s.byId('t2')).toBeTruthy()
+  })
+
   it('getters：running / waiting / failed / needsAttention / counts', () => {
     const s = useTaskStore()
     s.applySnapshot([
@@ -194,7 +229,7 @@ describe('TaskStore', () => {
     await s.createTask('G:/ws/erp', '看图', 'qoder', 'qwen', imgs)
 
     // 第 6 位是 mode：这里没传，显式写 undefined，钉住 images 仍在第 5 位
-    expect(api.createTask).toHaveBeenCalledWith('G:/ws/erp', '看图', 'qoder', 'qwen', imgs, undefined)
+    expect(api.createTask).toHaveBeenCalledWith('G:/ws/erp', '看图', 'qoder', 'qwen', imgs, undefined, undefined)
     // 本地乐观插入也要发生（详情页靠它立刻渲染）
     expect(s.tasks.map((t) => t.id)).toEqual(['t1'])
   })
@@ -210,5 +245,6 @@ describe('TaskStore', () => {
     const last = vi.mocked(api.createTask).mock.calls.at(-1)!
     expect(last[1]).toBe('纯文本')
     expect(last[4]).toBeUndefined()
+    expect(last[6]).toBeUndefined() // 第 7 位 opts：未触碰不发
   })
 })

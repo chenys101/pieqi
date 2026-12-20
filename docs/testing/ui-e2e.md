@@ -8,6 +8,32 @@
 
 ---
 
+## 0. 硬 Gate：真实构建产物 + 指纹（2026-12-19）
+
+**没有真实构建产物，就没有前端验收。** 这一节先于下面三层执行；缺任一项都不得判定 UI 改造完成。
+
+- 历史事故：3001 曾返回 `http=200 bytes=12` 的 `placeholder` 页（`GET /` 只有 12 字节），
+  而 jsdom 单测与 `http.3001_root=200` 全绿。状态 200 证明不了页面真身。
+- 硬 Gate 三件套：`npm run build` 产出真实 `web/dist` → 守卫校验并生成指纹 → 嵌入二进制后可被外部读取核对。
+  真机 layout/interaction 数字（§6）必须在这三件套之后才跑。
+
+| 层 | 落点 | 判据 |
+|---|---|---|
+| 构建守卫 | `web/scripts/guard-dist.mjs`（串在 `npm run build` 末尾） | `index.html` 含 `<div id="app">` 与 `/assets/index-*.js`、不含 `placeholder`；`assets` 下 js/css 齐全且总字节 > 10000；引用的每个资源都存在 |
+| 指纹 | `web/dist/build-fingerprint.txt` | 内容含 dist 内容 sha256 / 构建时间 / package version；由守卫生成，`web/dist` 保持 gitignore |
+| 嵌入兜底 | `web/embed_guard_test.go`（`go test ./web/...`） | 断言 `//go:embed all:dist` 嵌进来的仍是真产物；用陈旧 dist 直接 `go build` 会在测试期被抓 |
+
+指纹暴露**零后端改动**：`cmd/pieqi/web.go` 的 `NoRoute` 会把 `dist` 内任意文件按路径 serve，
+所以部署后 `GET /build-fingerprint.txt` 直接拿到与本地 `web/dist/build-fingerprint.txt` 一致的内容。
+若线上读不到或内容与本地不一致，说明部署的不是这次构建的产物 —— 此时一切 UI 结论作废。
+
+验收命令（仓库根 / web 各一次）：
+
+```bash
+cd web && npm run build          # 末尾自动跑 guard-dist.mjs；失败即非零退出，不得继续 go build
+cat dist/build-fingerprint.txt   # 记录 sha256 / built_at / package_version
+cd .. && go test ./web/...       # 嵌入兜底；无真实 dist 时编译期就失败（这正是 Gate 的目的）
+```
 ## 1. 一图流
 
 ```
@@ -385,3 +411,98 @@ git commit -m "feat(approval): ..."
 ```
 
 **关键点：整个循环里没有一张图进入模型上下文。**
+
+
+---
+
+## 12. 沙箱 P0 页面验收（FE-IMPL-B，2026-12-19）
+
+> 这一节只补 P0 新增页面的**用例与命令**；结论数字与线上取证写在
+> `D:/pieqi-mvp/evidence/fe-impl-b-report.md`，历史行式记录不改。
+
+### 12.1 夹具口径
+
+- `web/e2e/fixtures/api-payloads.mjs`：长会话任务加 `sandbox_mode_at_start=sandbox` /
+  `sandbox_layout=worktree` / `attempt=2`；失败长标题任务加 `failure_class=sandbox_denied` /
+  `attempt=2` 与带 `[sandbox_repo_session_busy]` + Windows 绝对路径 + `(active task e2e-holder-1)` 的 error。
+- `web/e2e/fixtures/page-fixture.ts` 增加 `?mode=taskcards`（挂生产 TaskCard 本体，量徽标不撑破卡片）。
+- `web/e2e/mock-api.mjs` 的 `/__writes` 原样记录 POST body，三态语义直接断言请求体。
+- **真实状态机**：`decision` 只在 `waiting_input` 存在，`failed` 任务没有审批条。
+  所以「失败通知 vs 审批条」不伪造同屏：失败屏量通知对输入条，等待审批屏量审批条对输入条，两屏都不溢出。
+
+### 12.2 用例与判据
+
+| 层 | 文件 | 判据 |
+|---|---|---|
+| layout | `web/e2e/layout/sandbox.spec.ts` | 390×844 / 834×1112 / 1440×900：整页 `hOverflow=0`、可点元素 `blocked=[]`、卡片底部 ≤ 提交按钮顶部；失败通知底部 ≤ 发送按钮顶部；徽标在卡片内且高 ≤ 24px |
+| interaction | `web/e2e/interaction/sandbox.spec.ts` | 未触碰提交无 `sandbox_enabled`/`worktree`；显式开 + 选 worktree → `sandbox_enabled:true` + `worktree:true`；显式关 → `sandbox_enabled:false` 且无 worktree；沙箱审批条显示边界提示、非沙箱 L3 不显示且二次确认仍生效；仅沙箱卡片有徽标；失败通知码表文案 + holder 站内跳转 |
+| visual | `web/e2e/visual/fixture.spec.ts` | 新增 `taskcards`、`sandbox-failure` 两个场景 × 三视口 × 双主题；因共享 Shell 头部新增沙箱布局/Attempt 徽标，既有场景基线一并重拍 |
+
+### 12.3 命令
+
+```bash
+cd web
+npm run test:e2e:safe          # health → layout → visual → interaction；结论只读 SUMMARY.md
+npm run test:e2e:summary
+# 数值/视觉确认是设计变更后才回写，不允许用更新命令消红
+npm run test:e2e:update-baseline
+npm run test:e2e:update-snapshots
+```
+
+### 12.4 线上复量（只指 3001，绝不指 3000）
+
+```bash
+curl --noproxy '*' -s -o /dev/null -w "root http=%{http_code} bytes=%{size_download}
+" http://127.0.0.1:3001/
+curl --noproxy '*' -s http://127.0.0.1:3001/ | grep -o 'id="app"'
+curl --noproxy '*' -s http://127.0.0.1:3001/build-fingerprint.txt   # 与本地 web/dist/build-fingerprint.txt 逐字一致
+ONLINE_ONLY=1 ONLINE_BASE_URL=http://127.0.0.1:3001 npm run test:e2e:online
+```
+
+`test:e2e:online` 在用例层拦掉所有非 GET，只能验证只读页面；写交互（三态请求体、审批点击）
+必须在 :3101 夹具的 interaction 层验证，不能拿线上复量冒充。
+
+---
+
+## 13. 需求级沙箱 P1 验收（FE-IMPL-C，2026-12-19）
+
+> 这一节只补 P1 新增用例与稳定性结论；结论数字与线上取证写在
+> `D:/pieqi-mvp/evidence/fe-impl-c-report.md`，历史行式记录不改。
+
+### 13.1 夹具口径
+
+- `web/e2e/fixtures/api-payloads.mjs`：新增 `e2e-req-sandbox-on`（`requirement.sandbox_enabled=true` +
+  票 `sandbox_mode_at_start=sandbox` / `sandbox_layout=worktree`）与 `e2e-req-sandbox-off`（旧数据缺省，
+  两者皆空）；`reqTask` 增可选 `opts.sandboxMode/sandboxLayout/failureClass`（未给时不落键，零回归）。
+- `web/e2e/fixtures/page-fixture.ts` + `mock-api.mjs`：新增 `/requirements/new` 夹具路由（挂生产
+  NewRequirementPage），POST /api/requirements 由 `/__writes` 记账（只读不改数据）。
+
+### 13.2 用例与判据
+
+| 层 | 文件 | 判据 |
+|---|---|---|
+| layout | `web/e2e/layout/requirement-sandbox.spec.ts` | 390×844 / 834×1112 / 1440×900：整页 `hOverflow=0`、可点元素 `blocked=[]`、运行环境卡片/沙箱条/票卡提示盒横向在视口内、`selfHOverflow=0`；开关真点击后仍 0 溢出 |
+| interaction | `web/e2e/interaction/requirement-sandbox.spec.ts` | 新建需求未触碰 → 无 `sandbox_enabled`；显式开→`true`、开再关→`false`；需求默认开启 → 票卡「任务执行沙箱」+「强制独立 worktree」；旧数据缺省 → 无提示（零回归） |
+| vitest | `requirementsSandbox.spec.ts` / `RequirementSandboxHint.spec.ts` / `newRequirementPageUx.spec.ts` | create/patch 三态 body、票卡提示"或"判据、表单开关三态 |
+
+### 13.3 偶发红定位与修复（FE-IMPL-B 遗留）
+
+- 复现：`npx playwright test --project=layout -g "AC-3.2|AC-3.4/3.5" --repeat-each=10` → 1/10 失败，
+  签名 `AC-3.4/3.5` 的 `covered.length` Expected>0 / Received=0；失败时页面快照已显示覆盖编号 ⇒
+  **读早于数据落地**的时序竞态，不是产品回归。
+- 根因：`waitGit`（等 `/git` 响应到浏览器）与 `.metrics` / `acRows` 渲染不同步；`.trow/.tn/<small>`
+  由 tasks 落地就渲染，但「覆盖 AC-x.y」文字依赖 outcome/acRows 稍后一拍。AC=0 票的 `<small>`
+  同样存在却无覆盖文字，故 `waitForSelector` 只等节点存在会假绿/假红。
+- 最小修复（**不加长 timeout、不禁用用例、不改断言阈值**）：AC-3.2 等 `.metrics .mc` 首个可见；
+  AC-3.4/3.5 用 `expect.poll` 轮询覆盖编号个数 >0，再读回文案逐条核对。修复后同命令 10/10、5/5 通过。
+- 另观察到一次 `waitForResponse: /git Timeout 12000ms`（失败快照 `main` 为空 = 夹具冷启动未加载），
+  属环境冷启动偶发，与产品代码无路径关联；单跑复验 PASS，非 blocking，留档观察。
+
+### 13.4 命令
+
+```bash
+cd web
+npx playwright test --project=layout -g "AC-3.2|AC-3.4/3.5" --repeat-each=10   # 稳定性
+npx playwright test --project=layout --project=interaction -g "requirement-sandbox"
+npm run test:e2e:safe && npm run test:e2e:summary
+```

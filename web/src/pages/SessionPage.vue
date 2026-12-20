@@ -24,6 +24,7 @@ import Drawer from '@/components/ui/Drawer.vue'
 import ContentColumn from '@/components/layout/ContentColumn.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import Button from '@/components/ui/Button.vue'
+import SandboxFailureNotice from '@/features/sandbox/SandboxFailureNotice.vue'
 import { isPlanSessionTitle } from '@/utils/metaTask'
 
 const route = useRoute()
@@ -72,6 +73,18 @@ const {
   removeConfirming,
   askRemove,
   doRemove,
+  retryConfirming,
+  retrying,
+  canRetry,
+  askRetry,
+  doRetry,
+  downgradeConfirming,
+  downgrading,
+  canDowngradeRetry,
+  askDowngrade,
+  doDowngrade,
+  isSandboxFailure,
+  isSandboxModeTask,
 } = useSessionPage(taskId)
 
 const promoteOpen = ref(false)
@@ -94,14 +107,73 @@ const showPromote = computed(() => canPromoteToRequirement(task.value))
           :show-feedback="!isWide"
           :feedback-active="mobilePane === 'feedback'"
           :can-promote="showPromote"
+          :can-retry="canRetry"
+          :can-downgrade-retry="canDowngradeRetry"
           @cancel="cancel"
           @remove="askRemove"
           @feedback="openFeedback"
           @promote="promoteOpen = true"
+          @retry="askRetry"
+          @downgrade="askDowngrade"
         />
 
         <!-- 移动端切到「变更反馈」时，时间线整段让位（v-show：不卸载，切回来保留滚动位置） -->
         <div v-show="!isMobile || mobilePane === 'timeline'" class="flex min-h-0 flex-1 flex-col">
+          <!-- 沙箱失败通知：只增强失败提示，不替换既有降级确认流程（确认条仍在下方） -->
+          <div v-if="isSandboxFailure" class="shrink-0 px-3 pb-2 md:px-4" data-testid="session-sandbox-failure-dock">
+            <ContentColumn :resizable="false">
+              <SandboxFailureNotice :task="task!" :retrying="retrying" @retry="askRetry" />
+            </ContentColumn>
+          </div>
+
+          <!-- Attempt+1 确认条：显式用户动作；旧 Attempt 保持 failed，新任务以新 TaskID 运行 -->
+          <div v-if="retryConfirming" class="shrink-0 px-3 pb-2 md:px-4" data-testid="attempt-retry-confirm">
+            <ContentColumn :resizable="false">
+              <div class="flex flex-wrap items-center gap-2 rounded-lg border border-accent/40 bg-accent/5 px-3 py-2">
+                <span class="min-w-0 flex-1 text-xs text-text-secondary">
+                  将创建新的 Attempt（新任务），旧 Attempt 保持 failed；新 Attempt 初始不继承旧审批/租约。确认继续？
+                </span>
+                <Button variant="ghost" size="sm" :disabled="retrying" @click="retryConfirming = false">取消</Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  :disabled="retrying"
+                  data-testid="attempt-retry-confirm-btn"
+                  @click="doRetry"
+                >
+                  {{ retrying ? '创建中…' : '确认重试' }}
+                </Button>
+              </div>
+            </ContentColumn>
+          </div>
+
+          <!-- 沙箱降级确认条（M4-3）：显式确认后才以无沙箱模式创建 Attempt+1；未确认不发请求 -->
+          <div v-if="downgradeConfirming" class="shrink-0 px-3 pb-2 md:px-4" data-testid="sandbox-downgrade-confirm">
+            <ContentColumn :resizable="false">
+              <div class="flex flex-wrap items-center gap-2 rounded-lg border border-warning/50 bg-warning/5 px-3 py-2">
+                <span class="min-w-0 flex-1 text-xs text-text-secondary">
+                  将在无沙箱（未隔离）模式下创建新的 Attempt（新任务），旧 Attempt 保持 failed；新 Attempt 不再受 OS 写隔离，agent 可直接修改工作区外文件。确认降级？
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  :disabled="downgrading"
+                  data-testid="sandbox-downgrade-cancel"
+                  @click="downgradeConfirming = false"
+                >取消</Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  :disabled="downgrading"
+                  data-testid="sandbox-downgrade-confirm-btn"
+                  @click="doDowngrade"
+                >
+                  {{ downgrading ? '创建中…' : '确认降级' }}
+                </Button>
+              </div>
+            </ContentColumn>
+          </div>
+
           <!-- 内联确认条：紧贴任务头部，用户看着任务名确认删的是不是它 -->
           <div v-if="removeConfirming" class="shrink-0 px-3 pb-2 md:px-4">
             <ContentColumn :resizable="false">
@@ -129,6 +201,7 @@ const showPromote = computed(() => canPromoteToRequirement(task.value))
               <div class="max-h-[45vh] overflow-y-auto overscroll-contain">
                 <ApprovalBanner
                   :decision="decision"
+                  :sandbox="isSandboxModeTask"
                   :loading="approvalBusy"
                   @approve="onApprove"
                   @approve-turn="onApproveTurn"

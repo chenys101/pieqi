@@ -37,10 +37,10 @@ func TestClassifyShellCommand_RunnerAndPowerShell(t *testing.T) {
 		{`Get-ChildItem "C:\Users\13631\.dsh\sessions" -Directory | Select-Object Name`, "read"},
 		{`$p = "x"; Get-Content $p -Raw | ConvertFrom-Json | Select-Object -ExpandProperty rows`, "execute"}, // 赋值+管道：$p 是变量但不是 VAR=val，保守
 		// PowerShell 的输出整形（Out-String / Out-Null）是管道尾，不算动作。
-		{`git -C D:\code\go\pieqi status --short | Select-Object -First 5`, "read"},
+		{`git -C D:\code\go\pieqi status --short | Select-Object -First 5`, "execute"}, // M0-7：-C 值不跳过，至少 L2
 		{`git log --oneline origin/main..HEAD | Select-String "fix"`, "read"},
 		{`git -C D:\code\go\pieqi fetch origin 2>&1 | Out-Null`, "execute"}, // Out-Null 不在白名单：保守
-		{`git -C D:\code\go\pieqi fetch origin`, "read"},
+		{`git -C D:\code\go\pieqi fetch origin`, "execute"},                 // M0-7：-C 值不跳过，至少 L2
 		{`Get-ChildItem build -Filter "tmp-*" | Select-Object Name`, "read"},
 		{`Select-String -Path "C:\Users\x\logs\pieqi.log" -Pattern "acp permission" | Select-Object -First 5`, "read"},
 		{`netstat -ano -p TCP | Select-String ":3000 .*LISTENING"`, "read"},
@@ -171,11 +171,11 @@ func TestNonCommandToolKind(t *testing.T) {
 	}
 
 	bad := []struct{ name, raw string }{
-		{"job_kill", `{"job_id":"abc"}`},                 // 会终止进程：不在表里
-		{"lsp_rename", `{"file":"a.go","line":1}`},       // 工具名带写动词
-		{"lsp", `{"file":"a.go","new_name":"B"}`},        // 未知参数键
-		{"lsp", `{"command":"apply_edit"}`},              // 参数值带写动词
-		{"unknown_tool", `{"query":"x"}`},                // 不在表里
+		{"job_kill", `{"job_id":"abc"}`},                   // 会终止进程：不在表里
+		{"lsp_rename", `{"file":"a.go","line":1}`},         // 工具名带写动词
+		{"lsp", `{"file":"a.go","new_name":"B"}`},          // 未知参数键
+		{"lsp", `{"command":"apply_edit"}`},                // 参数值带写动词
+		{"unknown_tool", `{"query":"x"}`},                  // 不在表里
 		{"job_output", `{"job_id":"a","action":"delete"}`}, // 参数值带写动词
 	}
 	for _, tc := range bad {
@@ -193,9 +193,9 @@ func TestNonCommandToolKind(t *testing.T) {
 // 由参数分档补上；别的 agent 不享受这条（避免把同名不同参数语义的工具洗成只读）。
 func TestApplyToolKindFix_NonCommandTool(t *testing.T) {
 	req := PermissionRequest{
-		ToolKind: "other",
+		ToolKind:  "other",
 		ToolTitle: "lsp",
-		RawInput: []byte(`{"query":"NewACPClient","file":"internal/agent/acp.go"}`),
+		RawInput:  []byte(`{"query":"NewACPClient","file":"internal/agent/acp.go"}`),
 	}
 	if got := applyToolKindFix(req, "dsh"); got.ToolKind != "read" {
 		t.Errorf("dsh lsp 查询 → %q，want read", got.ToolKind)
@@ -213,16 +213,14 @@ func TestApplyToolKindFix_NonCommandTool(t *testing.T) {
 
 // TestGitKindFor_FetchIsRead 钉住 ADR-0015 对 fetch 的改动（双向）。
 func TestGitKindFor_FetchIsRead(t *testing.T) {
-	for _, cmd := range []string{"git fetch", "git fetch origin", "git -C D:\\x fetch --prune"} {
+	for _, cmd := range []string{"git fetch", "git fetch origin"} {
 		got, ok := gitKindFor(cmd)
 		if !ok || got != "read" {
 			t.Errorf("%q → (%q,%v)，want (read,true)", cmd, got, ok)
 		}
 	}
-	// push / pull 不受影响。
-	for _, cmd := range []string{"git push", "git pull", "git push --force"} {
-		if got, _ := gitKindFor(cmd); got == "read" || got == "edit" {
-			t.Errorf("%q → %q，want execute/delete（影响远端仍需人工）", cmd, got)
-		}
+	// M0-7（P6）：带 -C 的 fetch 不再判 read（全局选项值参与校验）。
+	if got, ok := gitKindFor("git -C D:\\x fetch --prune"); !ok || got != "execute" {
+		t.Errorf("git -C ... fetch → (%q,%v)，want (execute,true)", got, ok)
 	}
 }

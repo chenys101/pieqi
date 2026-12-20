@@ -4,12 +4,10 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 
-	"pieqi/internal/exechide"
 	"pieqi/internal/model"
 
 	"go.uber.org/zap"
@@ -79,7 +77,10 @@ func WorktreePathFor(worktreeBase string, project *model.Project, taskID string)
 // Create 在 project 的 repo 下建一个 worktree + 新分支 task/<taskID>。
 // 返回 worktree 绝对路径。
 func (wm *WorktreeManager) Create(ctx context.Context, project *model.Project, taskID string) (string, error) {
-	branch := TaskWorktreeBranch(taskID)
+	branch, _, err := taskWorktreeRef(taskID)
+	if err != nil {
+		return "", err
+	}
 	worktreePath, err := WorktreePathFor(wm.worktreeBase, project, taskID)
 	if err != nil {
 		return "", err
@@ -140,7 +141,7 @@ func EnsureRequirementWorktree(ctx context.Context, projectPath, branch string) 
 	if repo == "" || branch == "" {
 		return "", fmt.Errorf("project path and branch required")
 	}
-	if !gitRefExists(ctx, repo, branch) {
+	if !validLocalBranchName(branch) || !localBranchRefExists(ctx, repo, branch) {
 		return "", fmt.Errorf("integration branch %q not found", branch)
 	}
 	path := RequirementWorktreePath(repo, branch)
@@ -194,7 +195,11 @@ func resolveBaseRef(ctx context.Context, repoPath string) (string, error) {
 }
 
 func gitRefExists(ctx context.Context, repoPath, ref string) bool {
-	_, err := runGit(ctx, repoPath, "rev-parse", "--verify", "--quiet", ref)
+	r := strings.TrimSpace(ref)
+	if r == "" || strings.HasPrefix(r, "-") || strings.ContainsAny(r, " \t\r\n") {
+		return false
+	}
+	_, err := runGit(ctx, repoPath, "rev-parse", "--verify", "--quiet", r)
 	return err == nil
 }
 
@@ -207,8 +212,12 @@ func GitRefExists(ctx context.Context, repoPath, ref string) bool {
 // 硬边界：path 不得等于或落在「会删掉整个 RepoPath」——拒绝清理项目根。
 // 分支：删 task/<id>，并兼容旧 pieqi/<id>。
 func (wm *WorktreeManager) Cleanup(ctx context.Context, project *model.Project, taskID, worktreePath string) error {
+	baseBranch, _, err := taskWorktreeRef(taskID)
+	if err != nil {
+		return err
+	}
 	branches := []string{
-		TaskWorktreeBranch(taskID),
+		baseBranch,
 		legacyTaskWorktreeBranchPrefix + strings.TrimSpace(taskID),
 	}
 
@@ -233,7 +242,11 @@ func (wm *WorktreeManager) Cleanup(ctx context.Context, project *model.Project, 
 		}
 	}
 	for _, branch := range branches {
-		if branch == "" || branch == taskWorktreeBranchPrefix || branch == legacyTaskWorktreeBranchPrefix {
+		if !validLocalBranchName(branch) {
+			continue
+		}
+		// M0-9：只删 refs/heads 下确实存在的本地分支（先 show-ref 精确校验，再按短名删除）。
+		if !localBranchRefExists(ctx, project.RepoPath, branch) {
 			continue
 		}
 		out, err := runGit(ctx, project.RepoPath, "branch", "-D", branch)
@@ -245,10 +258,14 @@ func (wm *WorktreeManager) Cleanup(ctx context.Context, project *model.Project, 
 }
 
 // runGit 在 dir 下执行 git 命令，返回 combined output。
+// M0-9：统一经 hostGitCommand（禁用 fsmonitor、空 hooksPath、关闭 maintenance/gc；
+// merge/checkout 使用隔离 git config）。
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Dir = dir
-	exechide.Command(cmd)
+	cmd, cleanup, err := hostGitCommand(ctx, dir, args...)
+	if err != nil {
+		return "", err
+	}
+	defer cleanup()
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }

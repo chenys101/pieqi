@@ -1,7 +1,7 @@
 // Task API（协议见 docs/frontend-v2/baseline.md §2，不修改后端）
 
 import { request, adaptTask } from './client'
-import type { TaskGroupDto, TaskDto, InterveneRequestDto } from '@/types/api'
+import type { AttemptBaseRefDto, CreateAttemptResponseDto, TaskGroupDto, TaskDto, InterveneRequestDto } from '@/types/api'
 import type { Task, TaskGroup, TaskStatus } from '@/types/task'
 import { groupKey } from '@/utils/format'
 import { timestamp } from '@/utils/date'
@@ -70,7 +70,18 @@ export async function getTaskDto(id: string): Promise<TaskDto> {
  * model 为模型选择值（见 GET /api/agents/{agent}/models）；空串 = 用 agent 自己的默认。
  * ⚠️ 它是**不透明串**，必须原样取自清单、原样回传，前端不得解析或拼接 ——
  * 自己拼的取值会让 agent 在建会话时报未知模型（任务直接失败）。
+ *
+ * opts 承载「运行环境」卡片的显式选择：
+ * - sandboxEnabled 只有用户**显式操作过**才传（true/false 都发）；未触碰时字段完全不进 body，
+ *   后端据此走全局默认（三态语义由 *bool 的 nil 表达，不新增 override 字段）。
+ * - worktree 仅在 true 时发（false 与缺省等价，都是项目根布局）。
+ * 布局实际生效值由后端固化到 sandbox_layout，前端选择值只是输入。
  */
+export interface CreateTaskOptions {
+  sandboxEnabled?: boolean
+  worktree?: boolean
+}
+
 export async function createTask(
   projectPath: string,
   prompt: string,
@@ -78,20 +89,22 @@ export async function createTask(
   model?: string,
   images?: ImagePayload[],
   mode?: string,
+  opts?: CreateTaskOptions,
 ): Promise<TaskDto> {
-  return request<TaskDto>('/tasks', {
-    method: 'POST',
-    body: {
-      // 空串时**不发**该字段（而不是发 ""）：后端据此走"用默认目录"的分支，
-      // 发送空串虽然后端也按缺省处理，但 omit 更准确地表达了"用户没有指定项目"。
-      project_path: projectPath || undefined,
-      prompt,
-      agent: agent || undefined,
-      model: model || undefined,
-      mode: mode || undefined,
-      images: images?.length ? images : undefined,
-    },
-  })
+  const body: Record<string, unknown> = {
+    // 空串时**不发**该字段（而不是发 ""）：后端据此走"用默认目录"的分支，
+    // 发送空串虽然后端也按缺省处理，但 omit 更准确地表达了"用户没有指定项目"。
+    project_path: projectPath || undefined,
+    prompt,
+    agent: agent || undefined,
+    model: model || undefined,
+    mode: mode || undefined,
+    images: images?.length ? images : undefined,
+  }
+  // 三态语义：未触碰时连键都不放（不只是值为 undefined）—— 后端据此走全局默认。
+  if (opts?.sandboxEnabled !== undefined) body.sandbox_enabled = opts.sandboxEnabled
+  if (opts?.worktree === true) body.worktree = true
+  return request<TaskDto>('/tasks', { method: 'POST', body })
 }
 
 export interface IntervenePayload {
@@ -212,6 +225,65 @@ export async function startPlannedTask(
     },
   })
   return adaptTask(dto)
+}
+
+/** POST /api/tasks/:id/attempts 请求体（M4-1 Attempt+1） */
+export interface CreateAttemptPayload {
+  /** 覆盖新 Attempt 的沙箱模式（缺省继承旧 Attempt） */
+  sandboxMode?: string
+  sandboxEnabled?: boolean
+  sandbox?: boolean
+  /** M4-3：显式确认把沙箱 Attempt 降级为无沙箱（sandbox_mode=off）；未确认后端 400 拒绝 */
+  confirmSandboxDowngrade?: boolean
+  /** 幂等键：同一来源重试返回既有 Attempt */
+  idempotencyKey?: string
+  /** 创建后立即启动（缺省 true）；false 时保持 planned，可经 /start 启动 */
+  start?: boolean
+}
+
+export interface CreateAttemptResult {
+  task: TaskDto
+  taskId: string
+  logicalTaskId: string
+  attempt: number
+  previousTaskId: string
+  idempotent: boolean
+  attemptBaseRef?: AttemptBaseRefDto
+}
+
+/**
+ * POST /api/tasks/:id/attempts — 为 failed 任务显式创建 Attempt+1（M4-1）。
+ *
+ * 返回新任务（新 TaskID、同 LogicalTaskID、Attempt+1）；旧 Attempt 保持 failed。
+ * 后端会拒绝非 failed 来源/已有活跃 Attempt/重复并发（409），默认创建后立即启动。
+ */
+export async function createNextAttempt(
+  taskId: string,
+  payload: CreateAttemptPayload = {},
+): Promise<CreateAttemptResult> {
+  const dto = await request<CreateAttemptResponseDto>(
+    `/tasks/${encodeURIComponent(taskId)}/attempts`,
+    {
+      method: 'POST',
+      body: {
+        sandbox_mode: payload.sandboxMode || undefined,
+        sandbox_enabled: payload.sandboxEnabled,
+        sandbox: payload.sandbox,
+        confirm_sandbox_downgrade: payload.confirmSandboxDowngrade,
+        idempotency_key: payload.idempotencyKey || undefined,
+        start: payload.start,
+      },
+    },
+  )
+  return {
+    task: dto.task,
+    taskId: dto.task_id,
+    logicalTaskId: dto.logical_task_id,
+    attempt: dto.attempt,
+    previousTaskId: dto.previous_task_id,
+    idempotent: dto.idempotent === true,
+    attemptBaseRef: dto.attempt_base_ref,
+  }
 }
 
 /** POST /api/tasks/:id/cancel */

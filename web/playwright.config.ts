@@ -43,6 +43,10 @@ const MOCK_PORT = Number(process.env.E2E_MOCK_PORT || 3101)
  *
  * 基线图的生成环境必须**稳定**：改这个变量会改变字体渲染，视觉基线要重拍。
  */
+// 隔离 A1 真机（web/e2e/sandbox）：外部脚本启动 Go harness + 生产前端后，
+// 用 E2E_BASE_URL 指向随机端口（不是 3000），不拉起 :3100/:3101 夹具。
+const E2E_SANDBOX_A1 = process.env.E2E_SANDBOX_A1 === '1'
+
 const CHANNEL = process.env.E2E_CHANNEL || 'chrome'
 const channelOpt = CHANNEL === 'chromium' ? {} : { channel: CHANNEL }
 
@@ -176,6 +180,23 @@ export default defineConfig({
     },
     {
       /**
+       * 隔离 A1 真机（M3-1）：web/e2e/sandbox 的 spec 打 E2E_BASE_URL 指向的
+       * 隔离 Go harness（真实 internal/api + auth + fake agent/lease/audit；
+       * 127.0.0.1:0 随机端口，绝不指向 :3000）。只在显式 --project=sandbox-a1
+       * 时运行，不参与默认 npm run test:e2e。
+       */
+      name: 'sandbox-a1',
+      testDir: './e2e/sandbox',
+      fullyParallel: false,
+      workers: 1,
+      timeout: 45_000,
+      use: {
+        baseURL: process.env.E2E_BASE_URL || 'http://127.0.0.1:9',
+      },
+    },
+
+    {
+      /**
        * ④ 线上复量：打**真实服务**，验证"部署后这屏还能用"。
        *
        * 见 docs/testing/ui-e2e-online.md。三条纪律：
@@ -229,7 +250,7 @@ export default defineConfig({
    * 不会影响断言。如果哪天觉得碍事，用 `ONLINE_ONLY=1` 跳过：
    * 判据是"跑 online 时不该需要夹具服务"，而不是"少等几秒"。
    */
-  webServer: process.env.ONLINE_ONLY
+  webServer: process.env.ONLINE_ONLY || E2E_SANDBOX_A1
     ? undefined
     : [
         {

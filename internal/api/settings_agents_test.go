@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"pieqi/internal/agent"
-	"pieqi/internal/config"
 	"pieqi/internal/core"
 
 	"github.com/gin-gonic/gin"
@@ -150,17 +149,10 @@ func TestAgentCatalogSource_Dynamic(t *testing.T) {
 // agentRuntimeForTest 复刻 main.agentRuntimeFromSettings 的映射（测试侧独立一份，
 // 避免 api 包反向依赖 cmd 包）。
 func agentRuntimeForTest(s core.Settings) agent.AgentRuntimeConfig {
-	rt := agent.AgentRuntimeConfig{
+	return agent.AgentRuntimeConfig{
 		Enabled:         s.Agents.Enabled,
 		ClaudeTransport: s.Agents.ClaudeTransport,
 	}
-	if len(s.Agents.SpawnOverrides) > 0 {
-		rt.Overrides = make(map[string]config.ACPConfig, len(s.Agents.SpawnOverrides))
-		for name, cmd := range s.Agents.SpawnOverrides {
-			rt.Overrides[name] = config.ACPConfig{SpawnCommand: cmd}
-		}
-	}
-	return rt
 }
 
 func c2Req(_ http.ResponseWriter, body string) *http.Request {
@@ -168,5 +160,3 @@ func c2Req(_ http.ResponseWriter, body string) *http.Request {
 	r.Header.Set("Content-Type", "application/json")
 	return r
 }
-
-

@@ -91,7 +91,7 @@ func reloadRestart(port int, restartWith func(stagedPath string) error, hasStage
 func waitServing(port int, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	client := &http.Client{Timeout: 2 * time.Second}
-	u := fmt.Sprintf("http://127.0.0.1:%d/ready", port)
+	u := internalBaseURL(port) + "/ready"
 	// 先等旧进程把端口放出来（它会在 500ms 后开始 swap/让位），再开始探。
 	time.Sleep(1500 * time.Millisecond)
 	for time.Now().Before(deadline) {

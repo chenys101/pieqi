@@ -563,6 +563,8 @@ export interface TicketVM {
   agent?: string
   /** 执行模型；空 = agent 默认 */
   model?: string
+  /** 当前执行 Attempt 的沙箱模式（来自 task.sandboxMode，"sandbox" = 沙箱任务） */
+  sandboxMode?: string
   /**
    * 这个执行节点里包含的票（SSDD Split 章：多票合成一个节点）。
    *
@@ -667,6 +669,7 @@ export function buildTickets(nodes: PlanNodeRevision[], tasks: Task[]): TicketVM
       // 已物化的票以 task 为准（任务表可改）；未物化才看节点上的预填
       agent: last?.agent || n.agent || undefined,
       model: last?.model || n.model || undefined,
+      sandboxMode: last?.sandboxMode || undefined,
       tickets: n.tickets ?? [],
     })
   }
@@ -690,6 +693,7 @@ export function buildTickets(nodes: PlanNodeRevision[], tasks: Task[]): TicketVM
       prompt: last.prompt,
       agent: last.agent,
       model: last.model || undefined,
+      sandboxMode: last.sandboxMode || undefined,
     })
   }
   return out

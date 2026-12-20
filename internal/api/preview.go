@@ -450,7 +450,7 @@ func (s *Server) serveStaticDirFallback(c *gin.Context, prefix, dir, clean strin
 		"a{color:#2563eb;text-decoration:none}li{margin:6px 0}" +
 		"p{color:#666;font-size:13px}</style>")
 	b.WriteString("<h3>" + title + "</h3>")
-	b.WriteString("<p>" + html.EscapeString(base + "/") + "</p><ul>")
+	b.WriteString("<p>" + html.EscapeString(base+"/") + "</p><ul>")
 	for _, f := range files {
 		href := prefix + base + "/" + f
 		b.WriteString("<li><a href=\"" + html.EscapeString(href) + "\">" + html.EscapeString(f) + "</a></li>")

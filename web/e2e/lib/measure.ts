@@ -43,6 +43,15 @@ export const TARGETS: Record<string, string> = {
   // 夹具页的容器（生产里对应 App 布局的主区 / 审批列表）
   main: '[data-e2e="main"]',
   approvalList: '[data-e2e="approval-list"]',
+  // 沙箱 P0 新增：新建页卡片 / 任务卡徽标 / 失败通知 / 审批条（只量尺寸，不做遮挡判定）
+  sandboxCard: '[data-testid="sandbox-environment-card"]',
+  sandboxBadge: '[data-testid="sandbox-badge"]',
+  sandboxFailureNotice: '[data-testid="sandbox-failure-notice"]',
+  approvalBanner: '[data-testid="approval-banner"]',
+  // P1：新建需求页运行环境卡片 / 需求详情沙箱条 / 票卡沙箱提示（只量尺寸，不做遮挡判定）
+  reqSandboxCard: '[data-testid="new-requirement-sandbox-card"]',
+  reqSandboxEnvBar: '[data-testid="requirement-sandbox-env"]',
+  reqTicketSandbox: '[data-testid="req-ticket-sandbox"]',
 }
 
 /**

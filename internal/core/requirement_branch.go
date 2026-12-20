@@ -43,7 +43,10 @@ func EnsureIntegrationBranch(ctx context.Context, repoPath, branch string) error
 	if repoPath == "" || branch == "" {
 		return fmt.Errorf("repo path and branch required")
 	}
-	if gitRefExists(ctx, repoPath, branch) {
+	if !validLocalBranchName(branch) {
+		return fmt.Errorf("invalid integration branch name: %q", branch)
+	}
+	if localBranchRefExists(ctx, repoPath, branch) {
 		return nil
 	}
 	base, err := resolveBaseRef(ctx, repoPath)

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"pieqi/internal/model"
+	"pieqi/internal/sandbox"
 )
 
 const gitProbeTimeout = 10 * time.Second
@@ -46,7 +47,8 @@ func InspectRequirementGit(ctx context.Context, repoPath, integrationBranch stri
 	st.OnBase = sameBranch(st.Branch, base)
 
 	if st.IntegrationBranch != "" {
-		st.BranchExists = gitRefExists(ctx, st.RepoPath, st.IntegrationBranch)
+		// M0-9：集成分支必须是真实存在的本地 refs/heads 分支（不接受任意 rev/选项注入）。
+		st.BranchExists = localBranchRefExists(ctx, st.RepoPath, st.IntegrationBranch)
 	}
 	if st.BranchExists && st.BaseExists && st.IntegrationBranch != st.Base {
 		// base...branch：左边(第一个字段)=只在 base 的=需求分支落后数，右边=只在 branch 的=领先数。
@@ -120,12 +122,9 @@ func requirementGitNote(st *model.RequirementGitStatus) string {
 	}
 }
 
-// MergeRequirementBranch 把需求分支合入基线（--no-ff）。
-//
-// 三条硬边界，都是为了不制造更难查的状态：
-//   - 工作区脏：合并在脏工作区里失败会把错误摊在别人的改动上 —— 直接拒绝；
-//   - 不在基线：替用户 checkout 会静默改变他正在干的事 —— 说清楚让他自己切；
-//   - 冲突：先取冲突文件再 `merge --abort`，不留半合入的 MERGE_HEAD。
+// MergeRequirementBranch 把需求分支合入当前基线（--no-ff）。
+// 档 A（lean）：回归 main 语义（需求 merge 拆分剥离）；宿主 git 的 -c 硬化与
+// refspec 校验仍由 runGit/hostGitCommand 提供，且沙箱侧 MergeTaskBranch/W2 守卫保留。
 func MergeRequirementBranch(ctx context.Context, repoPath, integrationBranch string) (*model.RequirementMergeResult, error) {
 	branch := strings.TrimSpace(integrationBranch)
 	res := &model.RequirementMergeResult{Branch: branch}
@@ -171,7 +170,89 @@ func MergeRequirementBranch(ctx context.Context, repoPath, integrationBranch str
 		if len(conflicts) > 0 {
 			res.Message = "合并冲突，已回滚；冲突文件：" + strings.Join(conflicts, ", ")
 		} else {
-			// 没有冲突标记 ⇒ 失败发生在合并之前（untracked 会被覆盖、索引锁等）。
+			res.Message = "合并失败，已回滚：" + firstNonEmptyLine(out)
+		}
+		return res, nil
+	}
+	res.Merged = true
+	if head, herr := runGit(ctx, repoPath, "rev-parse", "--short", "HEAD"); herr == nil {
+		res.Commit = strings.TrimSpace(head)
+	}
+	return res, nil
+}
+
+// MergeTaskBranch 把任务分支合入需求集成分支（--no-ff）。
+//
+// source 严格只允许本地 refs/heads/task/<taskID>（validateMergeBranchRef）；
+// target 省略时合并到当前分支，提供时必须是 feature/ 或 req/ 集成分支且当前已检出。
+func MergeTaskBranch(ctx context.Context, repoPath, taskBranch string, target ...string) (*model.RequirementMergeResult, error) {
+	branch := strings.TrimSpace(taskBranch)
+	res := &model.RequirementMergeResult{Branch: branch}
+	fullRef, vErr := validateMergeBranchRef(branch)
+	if vErr != nil {
+		res.Message = vErr.Error()
+		return res, nil
+	}
+	// M2-6b：沙箱任务 merge 前 W2 检查（未登记守卫=非沙箱路径 no-op；违规/已冻结则拒绝）。
+	if taskID := strings.TrimPrefix(fullRef, "refs/heads/task/"); taskID != "" {
+		if err := CheckW2BeforeMerge(ctx, taskID); err != nil {
+			res.Message = err.Error()
+			return res, err
+		}
+	}
+	repoPath = strings.TrimSpace(repoPath)
+	if repoPath == "" {
+		res.Message = "需求没有关联仓库路径"
+		return res, nil
+	}
+	if out, err := runGit(ctx, repoPath, "rev-parse", "--is-inside-work-tree"); err != nil || strings.TrimSpace(out) != "true" {
+		res.Message = "目标目录不是 git 工作区"
+		return res, nil
+	}
+	if !localBranchRefExists(ctx, repoPath, branch) {
+		res.Message = "任务分支 " + branch + " 不存在"
+		return res, nil
+	}
+	curOut, err := runGit(ctx, repoPath, "rev-parse", "--abbrev-ref", "HEAD")
+	if err != nil {
+		res.Message = "无法确定当前分支"
+		return res, nil
+	}
+	current := strings.TrimSpace(curOut)
+	targetBranch := current
+	if len(target) > 0 && strings.TrimSpace(target[0]) != "" {
+		targetBranch = strings.TrimSpace(target[0])
+		if _, terr := validateIntegrationBranchRef(targetBranch); terr != nil {
+			res.Message = terr.Error()
+			return res, nil
+		}
+		if current != targetBranch {
+			res.Message = fmt.Sprintf("当前在 %s，请先切到 %s 再合并（系统不替你切分支）", current, targetBranch)
+			return res, nil
+		}
+	}
+	res.Base = targetBranch
+	if _, err := runGit(ctx, repoPath, "merge-base", "--is-ancestor", fullRef, "HEAD"); err == nil {
+		res.AlreadyMerged = true
+		res.Merged = true
+		res.Message = "任务分支已合入 " + targetBranch + "，无需再合"
+		return res, nil
+	}
+	if out, err := runGit(ctx, repoPath, "status", "--porcelain"); err == nil && strings.TrimSpace(out) != "" {
+		res.Message = "工作区有未提交改动，先提交或 stash 再合并"
+		return res, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	msg := "merge task " + branch + " into " + targetBranch
+	out, err := runGit(ctx, repoPath, "merge", "--no-ff", "--no-edit", "-m", msg, fullRef)
+	if err != nil {
+		conflicts := mergeConflictFiles(ctx, repoPath)
+		_, _ = runGit(context.Background(), repoPath, "merge", "--abort")
+		res.Conflicts = conflicts
+		if len(conflicts) > 0 {
+			res.Message = "合并冲突，已回滚；冲突文件：" + strings.Join(conflicts, ", ")
+		} else {
 			res.Message = "合并失败，已回滚：" + firstNonEmptyLine(out)
 		}
 		return res, nil
@@ -212,6 +293,21 @@ func firstNonEmptyLine(s string) string {
 // 任一不成立就跳过并写原因 —— 回收是清理，不是清理「看不顺眼的东西」。
 // dryRun=true 只出清单，不动物理文件（界面默认走这一档）。
 func ReapRequirementWorktrees(ctx context.Context, repoPath string, tasks []*model.Task, integrationBranch string, dryRun bool) *model.RequirementCleanupResult {
+	return reapRequirementWorktrees(ctx, repoPath, tasks, integrationBranch, dryRun, nil)
+}
+
+// ReapRequirementWorktreesWithFS 带沙箱任务 Filesystem Service provider 的回收入口（M2-9f）。
+// 非沙箱任务仍走原 git worktree remove / os.RemoveAll 行为；沙箱任务删除 worktree 必须
+// 经 TaskFilesystem.DeleteTree（Filesystem Service 同句柄校验），缺 provider/越界 fail-closed。
+func ReapRequirementWorktreesWithFS(ctx context.Context, repoPath string, tasks []*model.Task, integrationBranch string, dryRun bool, provider func(task *model.Task) *sandbox.TaskFilesystem) *model.RequirementCleanupResult {
+	var p sandboxFSProvider
+	if provider != nil {
+		p = sandboxFSProvider(provider)
+	}
+	return reapRequirementWorktrees(ctx, repoPath, tasks, integrationBranch, dryRun, p)
+}
+
+func reapRequirementWorktrees(ctx context.Context, repoPath string, tasks []*model.Task, integrationBranch string, dryRun bool, provider sandboxFSProvider) *model.RequirementCleanupResult {
 	repoPath = strings.TrimSpace(repoPath)
 	branch := strings.TrimSpace(integrationBranch)
 	res := &model.RequirementCleanupResult{DryRun: dryRun, Integration: branch}
@@ -233,12 +329,14 @@ func ReapRequirementWorktrees(ctx context.Context, repoPath string, tasks []*mod
 			continue
 		}
 		wt := strings.TrimSpace(t.WorktreePath)
-		branches := []string{TaskWorktreeBranch(t.ID)}
-		existing := branches[:0]
-		for _, b := range branches {
-			if b != "" && gitRefExists(ctx, root, b) {
-				existing = append(existing, b)
-			}
+		// M0-9：cleanup 只按 refs/heads/task/<taskID> 本地分支名判定与删除。
+		taskBranch, fullTaskRef, berr := taskWorktreeRef(t.ID)
+		if berr != nil || !strings.HasPrefix(fullTaskRef, "refs/heads/task/") {
+			continue
+		}
+		existing := []string{}
+		if localBranchRefExists(ctx, root, taskBranch) {
+			existing = append(existing, taskBranch)
 		}
 		if wt == "" && len(existing) == 0 {
 			continue
@@ -284,7 +382,11 @@ func ReapRequirementWorktrees(ctx context.Context, repoPath string, tasks []*mod
 			continue
 		}
 		for _, b := range existing {
-			n, _ := commitsAhead(ctx, root, target, b)
+			if !strings.HasPrefix("refs/heads/"+b, "refs/heads/task/") {
+				item.Action, item.Reason = "skipped", "分支不在 refs/heads/task/ 命名空间："+b
+				break
+			}
+			n, _ := commitsAhead(ctx, root, target, "refs/heads/"+b)
 			if n > 0 {
 				item.Action = "skipped"
 				item.Reason = fmt.Sprintf("分支 %s 有 %d 个提交未合入 %s", b, n, target)
@@ -309,13 +411,37 @@ func ReapRequirementWorktrees(ctx context.Context, repoPath string, tasks []*mod
 		freed := int64(0)
 		if wt != "" && dirExists(wt) {
 			freed = dirSize(wt)
+			var sandboxFS *sandbox.TaskFilesystem
+			if t.IsSandbox() {
+				sandboxFS = sandboxTaskFilesystem(provider, t)
+				if sandboxFS == nil {
+					item.Action, item.Reason = "skipped", "沙箱任务缺少 Filesystem Service（fail-closed）"
+					res.Items = append(res.Items, item)
+					res.Skipped++
+					continue
+				}
+				if verr := sandboxFS.ValidateDelete(ctx, wt); verr != nil {
+					item.Action, item.Reason = "skipped", "经 Filesystem Service 删除校验失败："+verr.Error()
+					res.Items = append(res.Items, item)
+					res.Skipped++
+					continue
+				}
+			}
 			out, err := runGit(ctx, root, "worktree", "remove", "--force", wt)
 			if err != nil {
 				// 内含 .gocache/.gotmp 时 git 会拒绝；登记可以先 prune，
 				// 目录由我们删（已确认干净且限定在 .worktrees/）。
 				_ = out
 				_, _ = runGit(ctx, root, "worktree", "prune")
-				if rerr := os.RemoveAll(wt); rerr != nil {
+				var rerr error
+				if sandboxFS != nil {
+					// M2-9f：沙箱任务上下文经 TaskFilesystem.DeleteTree / Filesystem Service 删除，
+					// 不回退裸 os.RemoveAll；缺服务/越界/被拒即 fail-closed。
+					rerr = sandboxFS.DeleteTree(ctx, wt)
+				} else {
+					rerr = os.RemoveAll(wt)
+				}
+				if rerr != nil {
 					item.Action, item.Reason = "skipped", "删除目录失败："+rerr.Error()
 					res.Items = append(res.Items, item)
 					res.Skipped++
@@ -324,6 +450,9 @@ func ReapRequirementWorktrees(ctx context.Context, repoPath string, tasks []*mod
 			}
 		}
 		for _, b := range existing {
+			if !localBranchRefExists(ctx, root, b) {
+				continue
+			}
 			_, _ = runGit(ctx, root, "branch", "-D", b)
 		}
 		item.Action = "removed"
@@ -337,8 +466,8 @@ func ReapRequirementWorktrees(ctx context.Context, repoPath string, tasks []*mod
 // cleanupCompareRef 分支上的提交要合进哪个 ref 才算「已合入」。
 // 需求分支优先；没有（老需求）退到基线；都没有返回空 = 无法判定。
 func cleanupCompareRef(ctx context.Context, repoPath, integrationBranch string) string {
-	if integrationBranch != "" && gitRefExists(ctx, repoPath, integrationBranch) {
-		return integrationBranch
+	if integrationBranch != "" && localBranchRefExists(ctx, repoPath, integrationBranch) {
+		return "refs/heads/" + strings.TrimSpace(integrationBranch)
 	}
 	if base, err := resolveBaseRef(ctx, repoPath); err == nil {
 		return base

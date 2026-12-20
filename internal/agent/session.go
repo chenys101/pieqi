@@ -19,6 +19,8 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+
+	"pieqi/internal/agent/transport"
 )
 
 // Caps 描述一个 agent 会话的能力；续问策略（§3.3）只看它做决策：
@@ -92,8 +94,8 @@ type Event struct {
 	ToolTitle  string
 	ToolStatus string // tool_start: pending/in_progress；tool_end: completed/failed
 	ToolKind   string
-	RawInput  json.RawMessage
-	RawOutput json.RawMessage
+	RawInput   json.RawMessage
+	RawOutput  json.RawMessage
 	// Images 工具结果里可展示给人的图片（当前只有读图类工具会带，见 ToolCallUpdateInfo.Images）。
 	//
 	// ⚠️ 这一层是**中转层**，默认不透传任何字段。加这个字段之前，图片在
@@ -152,6 +154,15 @@ type OpenParams struct {
 	// Model 透传给 SessionConfig.Model —— 本次会话首轮要用的模型（不透明选择值，
 	// 空 = 用 agent 自己的默认）。语义与取值见 SessionConfig.Model。
 	Model string
+	// Sandbox / SandboxEnv 透传给 SessionConfig（M2-2 沙箱 env 隔离）。
+	Sandbox    bool
+	SandboxEnv []string
+	// SandboxFS 透传给 SessionConfig.SandboxFS（2.5：默认多 agent 链路全链透传）。
+	SandboxFS SandboxFileSystem
+	// TransportFactory 可选：ACP 传输工厂（沙箱注入 SandboxPipeTransport）。
+	TransportFactory transport.Factory
+	// Attempt 透传给 SessionConfig.Attempt（执行身份 Attempt 分量）。
+	Attempt int
 }
 
 // SessionProvider 创建 AgentSession 的工厂（按 agent 名注册）。

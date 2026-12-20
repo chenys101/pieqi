@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"pieqi/internal/model"
+	"pieqi/internal/sandbox"
 )
 
 // MigratePlanDocsOnBranchChange 分支短名变化时，把规划文档目录与需求 worktree
@@ -23,6 +24,20 @@ import (
 //   - <新> 已存在 → 拒绝覆盖（避免两条需求的文档搅在一起）；
 //   - 旧 worktree 目录在、新路径不在 → git worktree move。
 func MigratePlanDocsOnBranchChange(ctx context.Context, projectPath, oldBranch, newBranch string) error {
+	return migratePlanDocsOnBranchChange(ctx, projectPath, oldBranch, newBranch, nil)
+}
+
+// MigratePlanDocsOnBranchChangeWithFS 在沙箱任务上下文中经 TaskFilesystem/Filesystem Service
+// 完成 docs/changes 目录创建与迁移（M2-9f）。fs 为 nil 或目标越出租约时 fail-closed。
+func MigratePlanDocsOnBranchChangeWithFS(ctx context.Context, projectPath, oldBranch, newBranch string, fs *sandbox.TaskFilesystem) error {
+	if fs == nil {
+		return fmt.Errorf("sandbox filesystem service is required for plan docs migration")
+	}
+	return migratePlanDocsOnBranchChange(ctx, projectPath, oldBranch, newBranch,
+		func(string) (*sandbox.TaskFilesystem, error) { return fs, nil })
+}
+
+func migratePlanDocsOnBranchChange(ctx context.Context, projectPath, oldBranch, newBranch string, resolveFS func(root string) (*sandbox.TaskFilesystem, error)) error {
 	projectPath = strings.TrimSpace(projectPath)
 	oldBranch = strings.TrimSpace(oldBranch)
 	newBranch = strings.TrimSpace(newBranch)
@@ -49,7 +64,15 @@ func MigratePlanDocsOnBranchChange(ctx context.Context, projectPath, oldBranch, 
 	for _, root := range roots {
 		oldDir := filepath.Join(root, filepath.FromSlash("docs/changes"), oldSlug)
 		newDir := filepath.Join(root, filepath.FromSlash("docs/changes"), newSlug)
-		if err := renamePlanDocsDir(oldDir, newDir); err != nil {
+		var fs *sandbox.TaskFilesystem
+		if resolveFS != nil {
+			var rerr error
+			fs, rerr = resolveFS(root)
+			if rerr != nil {
+				return rerr
+			}
+		}
+		if err := renamePlanDocsDir(ctx, oldDir, newDir, fs); err != nil {
 			return err
 		}
 	}
@@ -96,7 +119,9 @@ func uniqueExistingDirs(paths ...string) []string {
 }
 
 // renamePlanDocsDir 旧目录存在且新目录不存在时 Renames；旧不存在 → noop。
-func renamePlanDocsDir(oldDir, newDir string) error {
+// fs 非 nil（沙箱任务上下文）时 MkdirAll/Rename 经 Filesystem Service 同句柄校验；
+// fs 为 nil 保留非沙箱原 os.* 行为。
+func renamePlanDocsDir(ctx context.Context, oldDir, newDir string, fs *sandbox.TaskFilesystem) error {
 	st, err := os.Stat(oldDir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -111,6 +136,15 @@ func renamePlanDocsDir(oldDir, newDir string) error {
 		return fmt.Errorf("规划文档目录已存在，拒绝覆盖: %s", newDir)
 	} else if !os.IsNotExist(err) {
 		return err
+	}
+	if fs != nil {
+		if err := fs.EnsureDir(ctx, filepath.Dir(newDir)); err != nil {
+			return fmt.Errorf("mkdir %s: %w", filepath.Dir(newDir), err)
+		}
+		if err := fs.Rename(ctx, oldDir, newDir); err != nil {
+			return fmt.Errorf("rename %s → %s: %w", oldDir, newDir, err)
+		}
+		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(newDir), 0o755); err != nil {
 		return err
@@ -145,10 +179,14 @@ func (s *RequirementStore) ChangeIntegrationBranch(requirementID, newBranch stri
 	}
 
 	ctx := context.Background()
+	resolveFS, rerr := s.planDocsSandboxResolver(requirementID)
+	if rerr != nil {
+		return nil, fmt.Errorf("migrate plan docs: %w", rerr)
+	}
 	if err := EnsureIntegrationBranch(ctx, r.ProjectPath, newBranch); err != nil {
 		return nil, fmt.Errorf("prepare integration branch: %w", err)
 	}
-	if err := MigratePlanDocsOnBranchChange(ctx, r.ProjectPath, oldBranch, newBranch); err != nil {
+	if err := migratePlanDocsOnBranchChange(ctx, r.ProjectPath, oldBranch, newBranch, resolveFS); err != nil {
 		return nil, fmt.Errorf("migrate plan docs: %w", err)
 	}
 
@@ -174,6 +212,45 @@ func (s *RequirementStore) ChangeIntegrationBranch(requirementID, newBranch stri
 		}
 		return true
 	})
+}
+
+// planDocsSandboxResolver 判定该需求是否处于沙箱任务上下文：若存在沙箱任务，
+// 则必须由宿主注入 Filesystem Service provider；缺 provider/取不到 TaskFilesystem 一律 fail-closed。
+func (s *RequirementStore) planDocsSandboxResolver(requirementID string) (func(root string) (*sandbox.TaskFilesystem, error), error) {
+	if s == nil {
+		return nil, nil
+	}
+	s.mu.RLock()
+	ts := s.tasks
+	provider := s.sandboxFS
+	s.mu.RUnlock()
+	if ts == nil {
+		return nil, nil
+	}
+	var selected *model.Task
+	for _, t := range tasksInRequirement(ts, requirementID) {
+		if t == nil || !t.IsSandbox() {
+			continue
+		}
+		if selected == nil {
+			selected = t
+		}
+		if IsPlanSessionTask(t) {
+			selected = t
+			break
+		}
+	}
+	if selected == nil {
+		return nil, nil
+	}
+	if provider == nil {
+		return nil, fmt.Errorf("sandbox filesystem service is required for requirement worktree writes")
+	}
+	fs := provider(selected)
+	if fs == nil {
+		return nil, fmt.Errorf("sandbox filesystem service unavailable for task %s", selected.ID)
+	}
+	return func(string) (*sandbox.TaskFilesystem, error) { return fs, nil }, nil
 }
 
 func (s *RequirementStore) rewritePlanSessionWorktrees(requirementID, oldWT, newWT string) {

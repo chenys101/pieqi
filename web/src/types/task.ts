@@ -20,6 +20,20 @@ export function isInterventionable(s: TaskStatus): boolean {
   return s === 'running' || s === 'waiting_input' || s === 'pending' || isTerminalStatus(s)
 }
 
+/** 沙箱模式判定：与后端 model.NormalizeSandboxMode 对齐（sandbox/on/true/1/enabled）。 */
+export function isSandboxMode(mode?: string): boolean {
+  switch ((mode || '').trim().toLowerCase()) {
+    case 'sandbox':
+    case 'on':
+    case 'true':
+    case '1':
+    case 'enabled':
+      return true
+    default:
+      return false
+  }
+}
+
 /**
  * 前端 Task 模型（camelCase）。
  * 与 TaskDto 的差异由 services/api 适配器抹平（方案 §55）。
@@ -44,6 +58,17 @@ export interface Task {
   verify?: string
   /** 同一 Node 的执行序号（1 起）；缺省按 1 */
   attempt?: number
+  /** 逻辑任务 ID（Attempt+1 复用；短路径 = id） */
+  logicalTaskId?: string
+  /** Attempt+1 基线信息（base ref/commit/来源节点状态） */
+  attemptBaseRef?: AttemptBaseRef
+  /** 被新 Attempt 接替的旧 Attempt 记录（新 Attempt 上不设；旧 Attempt 上为接替者 id） */
+  supersededByTaskId?: string
+  /** 沙箱模式快照（off/sandbox） */
+  sandboxMode?: string
+  /** 沙箱实际生效布局（后端快照；旧任务/非沙箱缺省 undefined，前端不猜） */
+  sandboxLayout?: 'project_root' | 'worktree'
+  failureClass?: string
   status: TaskStatus
   /** 执行 Agent 业务名（claude / qoder，取值见 GET /api/agents） */
   agent: string
@@ -92,6 +117,18 @@ export interface Task {
    * UI 必须**隐藏**用量显示，而不是渲染 0%（那是"未知"被读成"空"）。
    */
   usage?: TaskUsage
+}
+
+/** Attempt+1 基线信息（后端 model.AttemptBaseRef） */
+export interface AttemptBaseRef {
+  baseRef?: string
+  commit?: string
+  sourceTaskId?: string
+  sourceAttempt?: number
+  nodeId?: string
+  nodeStatus?: string
+  nodeCompleted?: boolean
+  capturedAt?: string
 }
 
 /**

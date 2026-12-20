@@ -152,7 +152,13 @@ html[data-theme='dark'] .ap {
 .ap-top .sub {
   font-size: 11.5px;
   color: var(--text3);
-  flex: none;
+  /* 允许路径/分支在窄屏收缩而非把新增的沙箱徽标顶出视口（834 平板实测）。
+     底座是 title 属性（若存在）；视觉上以省略号表示被截断，信息不丢。 */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 0 1 auto;
 }
 .ap-top .sp {
   margin-left: auto;
@@ -2737,4 +2743,40 @@ table.ac code,
   .cvact-page {
     position: static;
   }
+}
+
+/* 需求级沙箱默认值（P1）：内联开启态徽标（仅开启时出现，不占状态条高度）。 */
+.req-sandbox-on {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-weak);
+  color: var(--accent);
+  font-weight: 600;
+  font-size: 11.5px;
+  white-space: nowrap;
+  cursor: help;
+}
+/* 更多菜单里的开关行：label 与 Switch 同排，整行可点标签即切换由 Switch 自身负责。 */
+.ap-top .mitem-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  cursor: default;
+  white-space: nowrap;
+}
+.ap-top .mitem-switch:hover {
+  background: transparent;
+  color: var(--text2);
+}
+
+/* 票卡上的「强制独立 worktree」提示：弱化、可换行跟随票名，不撑破行。 */
+.req-ticket-worktree {
+  display: inline-block;
+  vertical-align: middle;
+  color: var(--text3);
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: help;
 }

@@ -190,7 +190,8 @@ export const useTaskStore = defineStore('task', {
      *  agent 为 agent 业务名（claude / qoder）；省略 = 后端默认（Claude Code）。
      *  model 为模型选择值（不透明串，见 GET /api/agents/{agent}/models）；省略 = agent 默认。
      *  images 为随首轮 prompt 一起发出的图片（纯 base64，见 imageAttach.ts）；
-     *  省略/空数组 = 纯文本（与不带图完全一致，不是降级）。 */
+     *  省略/空数组 = 纯文本（与不带图完全一致，不是降级）。
+     *  opts 为显式运行环境选择；省略 = 用户未触碰，后端走默认。 */
     async createTask(
       projectPath: string,
       prompt: string,
@@ -198,9 +199,21 @@ export const useTaskStore = defineStore('task', {
       model?: string,
       images?: ImagePayload[],
       mode?: string,
+      opts?: import('@/services/api/tasks').CreateTaskOptions,
     ): Promise<Task> {
-      const dto = await api.createTask(projectPath, prompt, agent, model, images, mode)
+      const dto = await api.createTask(projectPath, prompt, agent, model, images, mode, opts)
       const task = adaptTask(dto)
+      this.upsertTask(task)
+      return task
+    },
+
+    /** failed → 创建 Attempt+1（新任务），成功后 upsert 返回的新任务 */
+    async createNextAttempt(
+      id: string,
+      opts?: import('@/services/api/tasks').CreateAttemptPayload,
+    ): Promise<Task> {
+      const res = await api.createNextAttempt(id, opts)
+      const task = adaptTask(res.task)
       this.upsertTask(task)
       return task
     },

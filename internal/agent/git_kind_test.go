@@ -83,14 +83,17 @@ func TestGitKindFor_ReadOnlyWithParams(t *testing.T) {
 //
 // 不处理 `-C`/`-c` 就会把它们的**值**当子命令 ——
 // `git -C /other status` 会取到 `/other`，既不认识也可能误判。
+//
+// M0-7（P6）：带 `-C`/`-c`/`--git-dir`/`--work-tree`/`--exec-path` 的命令即使
+// 子命令是 status/log 也不再判 read，统一至少 execute（L2 人工审批）。
 func TestGitKindFor_GlobalOptionsAreSkipped(t *testing.T) {
 	cases := map[string]string{
-		"git -C /other/repo status":             "read",
-		"git -C D:/code/go/pieqi log --oneline": "read",
-		"git -c core.pager=cat log":             "read",
+		"git -C /other/repo status":             "execute",
+		"git -C D:/code/go/pieqi log --oneline": "execute",
+		"git -c core.pager=cat log":             "execute",
 		"git --no-pager diff":                   "read",
 		"git --no-pager log -5":                 "read",
-		"git --git-dir=/x status":               "read",
+		"git --git-dir=/x status":               "execute",
 	}
 	for c, want := range cases {
 		got, ok := gitKindFor(c)
@@ -100,6 +103,53 @@ func TestGitKindFor_GlobalOptionsAreSkipped(t *testing.T) {
 		}
 		if got != want {
 			t.Errorf("%q → %q，want %q", c, got, want)
+		}
+	}
+}
+
+// TestGitKindFor_DangerousGlobalOptionValuesAreNotRead M0-7（P6）表驱动：
+// 全局选项值能改变执行语义（-c 可设 core.fsmonitor 等、-C/--git-dir/--work-tree
+// 可指向任意仓库、--exec-path 可换二进制），任何 read/edit 子命令都必须升级为 execute；
+// 已判 L3 的破坏性命令保持 delete；普通 git status 仍 read。
+func TestGitKindFor_DangerousGlobalOptionValuesAreNotRead(t *testing.T) {
+	cases := []struct {
+		cmd  string
+		want string
+		ok   bool
+	}{
+		// 普通命令不受影响
+		{"git status", "read", true},
+		{"git --no-pager status", "read", true},
+		{"git --literal-pathspecs status", "read", true},
+		// 危险全局选项：值不再跳过 ⇒ 非 read/edit
+		{"git -c core.fsmonitor=evil.bat status", "execute", true},
+		{"git -c core.pager=cat log", "execute", true},
+		{"git -ccore.pager=cat log", "execute", true},
+		{"git -c core.pager=cat add -A", "execute", true},
+		{"git -C /other/repo status", "execute", true},
+		{"git -C/other/repo status", "execute", true},
+		{"git --git-dir=/x status", "execute", true},
+		{"git --git-dir /x status", "execute", true},
+		{"git --work-tree=/x status", "execute", true},
+		{"git --work-tree /x log", "execute", true},
+		{"git --exec-path=/x status", "execute", true},
+		{"git --exec-path /x status", "execute", true},
+		{"git -C /x add -A", "execute", true},
+		// 更严的档位不能因升级规则降档
+		{"git -C /x reset --hard", "delete", true},
+		{"git -c core.fsmonitor=x clean -fd", "delete", true},
+		// 危险选项 + 未知/不安全的子命令形态：维持不认识（调用方 L2）
+		{"git -C /x checkout main", "", false},
+		{"git -c core.fsmonitor=x rebase main", "", false},
+	}
+	for _, tc := range cases {
+		got, ok := gitKindFor(tc.cmd)
+		if ok != tc.ok {
+			t.Errorf("%q → ok=%v, want %v (kind=%q)", tc.cmd, ok, tc.ok, got)
+			continue
+		}
+		if ok && got != tc.want {
+			t.Errorf("%q → %q, want %q", tc.cmd, got, tc.want)
 		}
 	}
 }

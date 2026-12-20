@@ -3,6 +3,8 @@
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import StatusBadge from '@/components/task/StatusBadge.vue'
+import SandboxBadge from '@/features/sandbox/SandboxBadge.vue'
+import { failureCodeOf } from '@/features/sandbox/messages'
 import type { Task } from '@/types/task'
 import { timeAgo, duration } from '@/utils/date'
 
@@ -30,6 +32,8 @@ function open() {
     class="cursor-pointer rounded-lg border border-border bg-surface p-4 transition-colors hover:border-accent/50 hover:bg-elevated"
     role="button"
     tabindex="0"
+    data-testid="task-card"
+    :data-task-id="task.id"
     @click="open"
     @keydown.enter="open"
   >
@@ -37,6 +41,14 @@ function open() {
       <h3 class="line-clamp-2 min-w-0 flex-1 text-sm font-medium" :title="task.prompt">
         {{ task.title }}
       </h3>
+      <!-- 徽标 shrink-0 + 标题 min-w-0 line-clamp-2：长标题截断，徽标不撑破卡片 -->
+      <SandboxBadge
+        class="shrink-0"
+        :mode="task.sandboxMode"
+        :failure-class="task.failureClass"
+        :code="failureCodeOf(task)"
+        :status="task.status"
+      />
       <StatusBadge :status="task.status" />
     </div>
     <div class="mt-2 flex items-center gap-2 text-xs text-muted">

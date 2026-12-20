@@ -1,6 +1,6 @@
 {
   "agents@desktop": {
-    "domNodes": 211,
+    "domNodes": 232,
     "lcpMs": null,
     "cls": 0,
     "hOverflow": 0,
@@ -26,11 +26,15 @@
         "w": 1149,
         "h": 900
       },
-      "approvalList": null
+      "approvalList": null,
+      "sandboxCard": null,
+      "sandboxBadge": null,
+      "sandboxFailureNotice": null,
+      "approvalBanner": null
     }
   },
   "agents@mobile": {
-    "domNodes": 189,
+    "domNodes": 200,
     "lcpMs": null,
     "cls": 0,
     "hOverflow": 0,
@@ -50,11 +54,15 @@
         "w": 365,
         "h": 610
       },
-      "approvalList": null
+      "approvalList": null,
+      "sandboxCard": null,
+      "sandboxBadge": null,
+      "sandboxFailureNotice": null,
+      "approvalBanner": null
     }
   },
   "agents@tablet": {
-    "domNodes": 211,
+    "domNodes": 232,
     "lcpMs": null,
     "cls": 0,
     "hOverflow": 0,
@@ -80,11 +88,15 @@
         "w": 543,
         "h": 1112
       },
-      "approvalList": null
+      "approvalList": null,
+      "sandboxCard": null,
+      "sandboxBadge": null,
+      "sandboxFailureNotice": null,
+      "approvalBanner": null
     }
   },
   "approval@desktop": {
-    "domNodes": 103,
+    "domNodes": 125,
     "lcpMs": null,
     "cls": 0,
     "hOverflow": 0,
@@ -112,12 +124,16 @@
       },
       "approvalList": {
         "w": 840,
-        "h": 437
-      }
+        "h": 460
+      },
+      "sandboxCard": null,
+      "sandboxBadge": null,
+      "sandboxFailureNotice": null,
+      "approvalBanner": null
     }
   },
   "approval@mobile": {
-    "domNodes": 81,
+    "domNodes": 93,
     "lcpMs": null,
     "cls": 0,
     "hOverflow": 0,
@@ -139,12 +155,16 @@
       },
       "approvalList": {
         "w": 365,
-        "h": 471
-      }
+        "h": 510
+      },
+      "sandboxCard": null,
+      "sandboxBadge": null,
+      "sandboxFailureNotice": null,
+      "approvalBanner": null
     }
   },
   "approval@tablet": {
-    "domNodes": 103,
+    "domNodes": 125,
     "lcpMs": null,
     "cls": 0,
     "hOverflow": 0,
@@ -172,12 +192,16 @@
       },
       "approvalList": {
         "w": 543,
-        "h": 437
-      }
+        "h": 460
+      },
+      "sandboxCard": null,
+      "sandboxBadge": null,
+      "sandboxFailureNotice": null,
+      "approvalBanner": null
     }
   },
   "dashboard@desktop": {
-    "domNodes": 145,
+    "domNodes": 167,
     "lcpMs": null,
     "cls": 0,
     "hOverflow": 0,
@@ -203,11 +227,15 @@
         "w": 1149,
         "h": 900
       },
-      "approvalList": null
+      "approvalList": null,
+      "sandboxCard": null,
+      "sandboxBadge": null,
+      "sandboxFailureNotice": null,
+      "approvalBanner": null
     }
   },
   "dashboard@mobile": {
-    "domNodes": 123,
+    "domNodes": 135,
     "lcpMs": null,
     "cls": 0,
     "hOverflow": 0,
@@ -227,11 +255,15 @@
         "w": 365,
         "h": 610
       },
-      "approvalList": null
+      "approvalList": null,
+      "sandboxCard": null,
+      "sandboxBadge": null,
+      "sandboxFailureNotice": null,
+      "approvalBanner": null
     }
   },
   "dashboard@tablet": {
-    "domNodes": 145,
+    "domNodes": 167,
     "lcpMs": null,
     "cls": 0,
     "hOverflow": 0,
@@ -257,11 +289,15 @@
         "w": 543,
         "h": 1112
       },
-      "approvalList": null
+      "approvalList": null,
+      "sandboxCard": null,
+      "sandboxBadge": null,
+      "sandboxFailureNotice": null,
+      "approvalBanner": null
     }
   },
   "detail@desktop": {
-    "domNodes": 213,
+    "domNodes": 249,
     "lcpMs": null,
     "cls": 0,
     "hOverflow": 0,
@@ -301,21 +337,25 @@
       },
       "contentColumn": {
         "w": 1077,
-        "h": 623
+        "h": 639
       },
       "contentInner": {
         "w": 1077,
-        "h": 623
+        "h": 639
       },
       "main": {
         "w": 1149,
         "h": 900
       },
-      "approvalList": null
+      "approvalList": null,
+      "sandboxCard": null,
+      "sandboxBadge": null,
+      "sandboxFailureNotice": null,
+      "approvalBanner": null
     }
   },
   "detail@mobile": {
-    "domNodes": 185,
+    "domNodes": 211,
     "lcpMs": null,
     "cls": 0,
     "hOverflow": 0,
@@ -349,21 +389,25 @@
       "feedbackRail": null,
       "contentColumn": {
         "w": 341,
-        "h": 623
+        "h": 639
       },
       "contentInner": {
         "w": 341,
-        "h": 623
+        "h": 639
       },
       "main": {
         "w": 365,
         "h": 610
       },
-      "approvalList": null
+      "approvalList": null,
+      "sandboxCard": null,
+      "sandboxBadge": null,
+      "sandboxFailureNotice": null,
+      "approvalBanner": null
     }
   },
   "detail@tablet": {
-    "domNodes": 207,
+    "domNodes": 243,
     "lcpMs": null,
     "cls": 0,
     "hOverflow": 0,
@@ -403,21 +447,25 @@
       },
       "contentColumn": {
         "w": 471,
-        "h": 623
+        "h": 639
       },
       "contentInner": {
         "w": 471,
-        "h": 623
+        "h": 639
       },
       "main": {
         "w": 543,
         "h": 1112
       },
-      "approvalList": null
+      "approvalList": null,
+      "sandboxCard": null,
+      "sandboxBadge": null,
+      "sandboxFailureNotice": null,
+      "approvalBanner": null
     }
   },
   "newtask@desktop": {
-    "domNodes": 135,
+    "domNodes": 165,
     "lcpMs": null,
     "cls": 0,
     "hOverflow": 0,
@@ -461,11 +509,18 @@
         "w": 1149,
         "h": 900
       },
-      "approvalList": null
+      "approvalList": null,
+      "sandboxCard": {
+        "w": 1117,
+        "h": 87
+      },
+      "sandboxBadge": null,
+      "sandboxFailureNotice": null,
+      "approvalBanner": null
     }
   },
   "newtask@mobile": {
-    "domNodes": 107,
+    "domNodes": 127,
     "lcpMs": null,
     "cls": 0,
     "hOverflow": 0,
@@ -503,11 +558,18 @@
         "w": 365,
         "h": 610
       },
-      "approvalList": null
+      "approvalList": null,
+      "sandboxCard": {
+        "w": 341,
+        "h": 103
+      },
+      "sandboxBadge": null,
+      "sandboxFailureNotice": null,
+      "approvalBanner": null
     }
   },
   "newtask@tablet": {
-    "domNodes": 129,
+    "domNodes": 159,
     "lcpMs": null,
     "cls": 0,
     "hOverflow": 0,
@@ -551,11 +613,18 @@
         "w": 543,
         "h": 1112
       },
-      "approvalList": null
+      "approvalList": null,
+      "sandboxCard": {
+        "w": 511,
+        "h": 87
+      },
+      "sandboxBadge": null,
+      "sandboxFailureNotice": null,
+      "approvalBanner": null
     }
   },
   "settings@desktop": {
-    "domNodes": 244,
+    "domNodes": 341,
     "lcpMs": null,
     "cls": 0,
     "hOverflow": 0,
@@ -581,11 +650,15 @@
         "w": 1149,
         "h": 900
       },
-      "approvalList": null
+      "approvalList": null,
+      "sandboxCard": null,
+      "sandboxBadge": null,
+      "sandboxFailureNotice": null,
+      "approvalBanner": null
     }
   },
   "settings@mobile": {
-    "domNodes": 222,
+    "domNodes": 309,
     "lcpMs": null,
     "cls": 0,
     "hOverflow": 0,
@@ -605,11 +678,15 @@
         "w": 365,
         "h": 610
       },
-      "approvalList": null
+      "approvalList": null,
+      "sandboxCard": null,
+      "sandboxBadge": null,
+      "sandboxFailureNotice": null,
+      "approvalBanner": null
     }
   },
   "settings@tablet": {
-    "domNodes": 244,
+    "domNodes": 341,
     "lcpMs": null,
     "cls": 0,
     "hOverflow": 0,
@@ -635,7 +712,11 @@
         "w": 543,
         "h": 1112
       },
-      "approvalList": null
+      "approvalList": null,
+      "sandboxCard": null,
+      "sandboxBadge": null,
+      "sandboxFailureNotice": null,
+      "approvalBanner": null
     }
   }
 }

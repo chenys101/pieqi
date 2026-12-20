@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"pieqi/internal/model"
 	"go.uber.org/zap"
+	"pieqi/internal/model"
 )
 
 // TestCleanTitle 验证模型生成标题的清洗：去引号/前缀、折叠空白、限长。
@@ -149,8 +149,8 @@ func TestTaskRunner_ParseStreamAccumulatesEvents(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	got, _ := store.Get(task.ID)
-	if len(got.Events) < 4 {
-		t.Fatalf("events=%d, want >=4: %+v", len(got.Events), got.Events)
+	if len(got.Events) < 5 {
+		t.Fatalf("events=%d, want >=5: %+v", len(got.Events), got.Events)
 	}
 	// 第1个 text
 	if got.Events[0].Type != model.EventText || got.Events[0].Text != "看看文件" {
@@ -164,17 +164,22 @@ func TestTaskRunner_ParseStreamAccumulatesEvents(t *testing.T) {
 	if !strings.Contains(string(tu.Input), "git log") {
 		t.Fatalf("tool_use input=%s", string(tu.Input))
 	}
+	// M1-4：tool_invocation（只读命令 git log 标 read_only）
+	inv := got.Events[2]
+	if inv.Type != model.EventToolInvocation || inv.ToolUseID != "call_1" {
+		t.Fatalf("events[2]=%+v", inv)
+	}
 	// tool_result 关联到 call_1,带结果文本
-	tr3 := got.Events[2]
+	tr3 := got.Events[3]
 	if tr3.Type != model.EventToolResult || tr3.ToolUseID != "call_1" || tr3.ToolName != "Bash" {
-		t.Fatalf("events[2]=%+v", tr3)
+		t.Fatalf("events[3]=%+v", tr3)
 	}
 	if !strings.Contains(tr3.Result, "c8d8a9c") {
 		t.Fatalf("tool_result=%q", tr3.Result)
 	}
 	// 最后一个 text
-	if got.Events[3].Type != model.EventText || got.Events[3].Text != "总结" {
-		t.Fatalf("events[3]=%+v", got.Events[3])
+	if got.Events[4].Type != model.EventText || got.Events[4].Text != "总结" {
+		t.Fatalf("events[4]=%+v", got.Events[4])
 	}
 }
 
@@ -375,7 +380,7 @@ func TestTaskRunner_NotifyWaitingInput(t *testing.T) {
 		"", "bypassPermissions", false, "", 0, nil, 0, 0)
 
 	task, _ := store.Create(&model.Task{
-		ProjectID: "cb",
+		ProjectID:      "cb",
 		OriginChannel:  "wechat",
 		OriginChatID:   "chat-1",
 		OriginIdentity: "u1",

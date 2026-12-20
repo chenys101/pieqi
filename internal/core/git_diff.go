@@ -17,8 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"pieqi/internal/exechide"
 )
 
 // gitCmdTimeout 单条 git 命令的超时（防止大 repo 卡死请求）。
@@ -28,9 +26,17 @@ const gitCmdTimeout = 15 * time.Second
 func gitOutput(repo string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), gitCmdTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Dir = repo
-	exechide.Command(cmd)
+	out, err := gitOutputCtx(ctx, repo, args...)
+	return out, err
+}
+
+// gitOutputCtx 是 gitOutput 的显式 ctx 版本（全部经 hostGitCommand 硬化）。
+func gitOutputCtx(ctx context.Context, repo string, args ...string) (string, error) {
+	cmd, cleanup, err := hostGitCommand(ctx, repo, args...)
+	if err != nil {
+		return "", fmt.Errorf("git %s: %w", args[0], err)
+	}
+	defer cleanup()
 	out, err := cmd.Output()
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok && len(ee.Stderr) > 0 {
@@ -95,13 +101,10 @@ func GitCatFileAtHead(repo, head, path string) ([]byte, bool) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), gitCmdTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "cat-file", "-e", head+":"+path)
-	cmd.Dir = repo
-	exechide.Command(cmd)
-	if err := cmd.Run(); err != nil {
+	if _, err := gitOutputCtx(ctx, repo, "cat-file", "-e", head+":"+path); err != nil {
 		return nil, false
 	}
-	out, err := gitOutput(repo, "cat-file", "-p", head+":"+path)
+	out, err := gitOutputCtx(ctx, repo, "cat-file", "-p", head+":"+path)
 	if err != nil {
 		return nil, false
 	}

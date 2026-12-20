@@ -30,6 +30,8 @@ type RequirementStore struct {
 	launch func(ctx context.Context, t *model.Task)
 	// logger 只用于**本来会被静默吞掉**的诊断：AC 闸门 fail-open 与跳过留痕。
 	logger *zap.Logger
+	// sandboxFS 沙箱任务 Filesystem Service 提供者（M2-9f：需求/项目 worktree 管理面写）。
+	sandboxFS sandboxFSProvider
 }
 
 // NewRequirementStore 包装已打开的 Store（通常来自 TaskStore.Backend()）。

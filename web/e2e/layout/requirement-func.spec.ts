@@ -155,6 +155,9 @@ test('AC-3.1 AC=0 度量行无百分比且给出「无验收标准」', async ({
 test('AC-3.2 度量行标签与数字分离（<i> 标签 + 独立文本节点）', async ({ page }) => {
   await openRequirement(page, 'e2e-req-ac0', 'delivery')
   await waitGit(page)
+  // waitGit 等的是 /git 响应到浏览器；metrics 与之并发、且 .metrics 是 v-if（数据落地才渲染）。
+  // 数据尚未写入 ref 时 chips 为空是真实竞态（全量跑偶发红），改为等真实条件出现，不放宽阈值。
+  await expect(page.locator('.metrics .mc').first()).toBeVisible()
   const chips = await page.locator('.metrics .mc').evaluateAll((els) =>
     els.map((el) => {
       const first = el.firstElementChild
@@ -188,9 +191,18 @@ test('AC-3.4/3.5 票行「覆盖 acN」与 AC 清单同源', async ({ page }) =>
   // 有清单时：出现的编号逐一可在清单里找到。
   await page.goto('/__e2e/requirement/e2e-req-pending?v=tickets', { waitUntil: 'domcontentloaded' })
   await page.waitForSelector('.trow .tn small')
+  // .trow/.tn/<small> 由 tasks 落地就渲染，但「覆盖 AC-x.y」的文字依赖 outcome/acRows
+  // 稍后一拍才写入（AC=0 票的 <small> 同样存在但无覆盖文字）。waitForSelector 只等节点存在，
+  // 读早了 covered.length=0 —— 全量跑偶发红的根因。改为轮询真实断言目标，不放宽阈值、
+  // 不加长固定 timeout。
+  await expect
+    .poll(async () => {
+      const withList = await page.locator('.trow .tn small').allInnerTexts()
+      return [...withList.join(' ').matchAll(/AC-\d+\.\d+/g)].length
+    }, { message: '有清单时应渲染覆盖编号' })
+    .toBeGreaterThan(0)
   const withList = await page.locator('.trow .tn small').allInnerTexts()
   const covered = [...withList.join(' ').matchAll(/AC-\d+\.\d+/g)].map((m) => m[0])
-  expect(covered.length, '有清单时应渲染覆盖编号').toBeGreaterThan(0)
   for (const ac of covered) {
     expect(['AC-2.1', 'AC-2.2', 'AC-2.3']).toContain(ac)
   }

@@ -89,8 +89,9 @@ const (
 // ACPAgent.NewSession 内部转换为 acp.McpServer（Stdio/HTTP/SSE 传输），
 // 这里只暴露最常用的 stdio 形态字段，避免接口层泄漏 SDK 类型。
 type MCPServer struct {
-	Name string `json:"name"` // server 标识
-	URL  string `json:"url"`  // stdio 时为启动命令；http/sse 时为端点 URL
+	Name      string `json:"name"`                // server 标识
+	URL       string `json:"url"`                 // stdio 时为启动命令；http/sse 时为端点 URL
+	Transport string `json:"transport,omitempty"` // 可选显式传输：stdio | http | sse（空按 URL 推断）
 }
 
 // SessionConfig NewSession 的参数。
@@ -138,6 +139,18 @@ type SessionConfig struct {
 	// Mode 打开会话时指定的运行模式（ACP SessionModeId；空 = 沿用 agent 协商默认）。
 	// 取值必须来自该会话 session/new 下发的 availableModes，原样回传。
 	Mode string
+	// Sandbox 是否沙箱模式（M2-2）。false 时传输层保持原 os.Environ() 行为不变。
+	// true 时必须提供 SandboxEnv（由 internal/sandbox.BuildTaskEnv 构造的零继承白名单 env），
+	// 缺失则 fail-closed（绝不回退继承宿主环境）。
+	Sandbox bool
+	// SandboxEnv 沙箱模式的完整子进程环境（仅 Sandbox=true 时使用）。
+	SandboxEnv []string
+	// SandboxFS 沙箱模式宿主代写服务（M2-9a/9d）；core/main 用 sandbox.TaskFilesystem 适配。
+	// Sandbox=true 且 nil 时 WriteTextFile 等宿主代写 fail-closed（不回退裸写）。
+	SandboxFS SandboxFileSystem
+	// Attempt 是执行身份 (LogicalTaskID, Attempt) 的 Attempt 分量。
+	// 0/缺省按 1 处理；沙箱传输用于绑定任务与校验客户端身份。
+	Attempt int
 }
 
 // UsageInfo 一次上下文用量上报（映射 ACP 的 SessionUsageUpdate）。
@@ -243,6 +256,7 @@ type ImagePromptCapable interface {
 // 为什么需要它：同样一句"不支持图片"，用户能做的动作完全不同 ——
 //   - 走了一次性回退（桥不可用 → claude -p）：这是**瞬时故障**，稍后重试就好；
 //   - 对端本就不支持：只能换 agent 或去掉图。
+//
 // 分不清这两者时，用户会对着一个"重试就能好"的提示去做无用的排查（或反之）。
 //
 // 返回空串 = 没有额外可说的（调用方用通用文案）。
@@ -279,6 +293,14 @@ type PermissionRequest struct {
 	ToolKind   string          // 工具类别（可选）
 	Status     string          // 工具当前状态（可选）
 	RawInput   json.RawMessage // 工具原始入参（可选）
+	// CanonicalOp 规范化操作（M1-2 Resolver 填写；如 shell.exec / fs.read / fs.write / mcp.call）。
+	CanonicalOp string
+	// Resources 解析出的资源列表（M1-2；路径/命令/URL 等，均从 RawInput 重新规范化得出）。
+	Resources []string
+	// ParserVersion 命中 parser 的版本（M1-2；未注册/解析失败也有值）。
+	ParserVersion string
+	// Unclassified 分类器无法可靠分类（M1-2）：默认人工审批，不得自动放行。
+	Unclassified bool
 	// ContentText 取自 toolCall.content 里的文本块（ACP switch_mode 常把方案正文放这里）。
 	// 空 = 没有文本 content；审批摘要优先用它（见 core.buildPermSummary）。
 	ContentText string
