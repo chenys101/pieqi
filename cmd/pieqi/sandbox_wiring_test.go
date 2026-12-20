@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -49,6 +51,13 @@ func TestAssembleSandboxRuntimeForServer_DisabledNoSideEffects(t *testing.T) {
 
 func TestAssembleSandboxRuntimeForServer_MissingSIDFailClosed(t *testing.T) {
 	t.Setenv("PIEQI_SANDBOX_USER_SID", "")
+	// SID 未显式配置时会尝试从已安装 srt-win 的 status 发现沙箱账户；指向一个
+	// 不可执行的占位文件使发现失败，确认仍按 fail-closed 返回 ACL backend unavailable。
+	srtWin := filepath.Join(t.TempDir(), "srt-win-placeholder.exe")
+	if err := os.WriteFile(srtWin, []byte("placeholder"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PIEQI_SANDBOX_SRTWIN_PATH", srtWin)
 	dataRoot := t.TempDir()
 	store, err := core.NewTaskStore(filepath.Join(dataRoot, "tasks"))
 	if err != nil {
@@ -200,5 +209,54 @@ func TestAssembleSandboxRuntimeForServer_LifecycleTimingsFromConfigAndEnv(t *tes
 				t.Fatalf("timings=(%s,%s) want (%s,%s)", idle, settle, tc.wantIdle, tc.wantSettle)
 			}
 		})
+	}
+}
+
+func TestResolveSandboxUserSID_EnvOverrideAndDiscovery(t *testing.T) {
+	oldDiscover := sandboxSIDDiscoverer
+	defer func() { sandboxSIDDiscoverer = oldDiscover }()
+
+	const envSID = "S-1-5-21-1-2-3-1001"
+	const discoveredSID = "S-1-5-21-9-8-7-1006"
+	calls := 0
+	sandboxSIDDiscoverer = func(srtWin string) (string, error) {
+		calls++
+		return discoveredSID, nil
+	}
+	// 显式 env 优先，且不触发发现。
+	got, err := resolveSandboxUserSID(mapGetenv(map[string]string{sandboxEnvUserSID: envSID}), "ignored")
+	if err != nil || got != envSID || calls != 0 {
+		t.Fatalf("env override: sid=%q err=%v calls=%d", got, err, calls)
+	}
+	// 未设置 env → 走发现。
+	got, err = resolveSandboxUserSID(mapGetenv(nil), "srt-win.exe")
+	if err != nil || got != discoveredSID || calls != 1 {
+		t.Fatalf("discovery: sid=%q err=%v calls=%d", got, err, calls)
+	}
+	// 发现失败 → fail-closed。
+	sandboxSIDDiscoverer = func(string) (string, error) { return "", errors.New("boom") }
+	if sid, err := resolveSandboxUserSID(mapGetenv(map[string]string{sandboxEnvUserSID: "  "}), "srt-win.exe"); err == nil || sid != "" {
+		t.Fatalf("discovery failure must fail closed: sid=%q err=%v", sid, err)
+	}
+}
+
+func TestCanonicalSandboxWiringDataRoot(t *testing.T) {
+	if _, err := canonicalSandboxWiringDataRoot("   "); err == nil {
+		t.Fatal("empty data root must fail closed")
+	}
+	if _, err := canonicalSandboxWiringDataRoot(filepath.Join(t.TempDir(), "does-not-exist")); err == nil {
+		t.Fatal("unresolvable data root must fail closed")
+	}
+	root := t.TempDir()
+	got, err := canonicalSandboxWiringDataRoot(root)
+	if err != nil {
+		t.Fatalf("canonical root: %v", err)
+	}
+	want, err := sandbox.ResolveHostRealPath(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.EqualFold(got, filepath.Clean(want)) {
+		t.Fatalf("canonical root=%q want %q", got, want)
 	}
 }

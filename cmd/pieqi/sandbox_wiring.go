@@ -108,8 +108,38 @@ func productionSandboxACLBackend() (sandbox.ACLBackend, error) {
 	return productionSandboxACLBackendWith(os.Getenv, nil, os.Getpid())
 }
 
+// sandboxSIDDiscoverer 可注入（测试可替换）：从已安装 srt-win 的 status 输出解析
+// 沙箱账户 SID（M5-3 安装器未接线时的生产默认来源）。
+var sandboxSIDDiscoverer = func(srtWinPath string) (string, error) {
+	return sandbox.DiscoverSandboxSID(srtWinPath, 10*time.Second)
+}
+
+// resolveSandboxUserSID 解析沙箱主体账户 SID：PIEQI_SANDBOX_USER_SID 显式优先；
+// 未设置时从已安装的 srt-win（status → user.user.sid）发现。缺失/非法/发现失败一律
+// fail-closed，错误文本不含 SID/路径明文（不伪造 SID）。
+func resolveSandboxUserSID(getenv func(string) string, srtWinPath string) (string, error) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	if sid := strings.TrimSpace(getenv(sandboxEnvUserSID)); sid != "" {
+		if err := sandbox.ValidateSandboxSID(sid); err != nil {
+			return "", errors.New("PIEQI_SANDBOX_USER_SID format is invalid (fail-closed)")
+		}
+		return sid, nil
+	}
+	sid, err := sandboxSIDDiscoverer(srtWinPath)
+	if err != nil {
+		return "", errors.New("sandbox user SID is unavailable (set PIEQI_SANDBOX_USER_SID or install srt-win; fail-closed)")
+	}
+	sid = strings.TrimSpace(sid)
+	if err := sandbox.ValidateSandboxSID(sid); err != nil {
+		return "", errors.New("discovered sandbox user SID format is invalid (fail-closed)")
+	}
+	return sid, nil
+}
+
 // productionSandboxACLBackendWith 按 env 构造真实 *sandbox.SrtWinACLBackend（只构造，不执行命令）。
-//   - PIEQI_SANDBOX_USER_SID 必须存在且格式合法；
+//   - PIEQI_SANDBOX_USER_SID 显式设置时必须格式合法；未设置时从 srt-win status 发现沙箱账户 SID；
 //   - PIEQI_SANDBOX_SRTWIN_PATH 可选，缺省 C:\ProgramData\pqsrt\srt-win.exe，必须存在且非目录；
 //   - PIEQI_SANDBOX_HOLDER_PID 可选，缺省当前进程 PID（真实 pid，不伪造）；
 //   - PIEQI_SANDBOX_DENY_HOLDER_PID 可选，缺省复用 HolderPID（独立长存活 holder 服务待接线，见文档）；
@@ -118,19 +148,16 @@ func productionSandboxACLBackendWith(getenv func(string) string, runner sandbox.
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	sid := strings.TrimSpace(getenv(sandboxEnvUserSID))
-	if sid == "" {
-		return nil, errors.New("PIEQI_SANDBOX_USER_SID is required (sandboxd installer M5-3 not wired)")
-	}
-	if err := sandbox.ValidateSandboxSID(sid); err != nil {
-		return nil, errors.New("PIEQI_SANDBOX_USER_SID format is invalid (fail-closed)")
-	}
 	binary := strings.TrimSpace(getenv(sandboxEnvSrtWinPath))
 	if binary == "" {
 		binary = sandboxDefaultSrtWinPath
 	}
 	if err := sandbox.ValidateExecutable(binary); err != nil {
 		return nil, errors.New("srt-win executable is unavailable (PIEQI_SANDBOX_SRTWIN_PATH or default path; fail-closed)")
+	}
+	sid, err := resolveSandboxUserSID(getenv, binary)
+	if err != nil {
+		return nil, err
 	}
 	holderPID := defaultHolderPID
 	if raw := strings.TrimSpace(getenv(sandboxEnvHolderPID)); raw != "" {
@@ -216,10 +243,13 @@ func resolveSandboxDoctorWiringConfig(cfg *config.Config, getenv func(string) st
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	sid := strings.TrimSpace(getenv(sandboxEnvUserSID))
 	srtWin := strings.TrimSpace(getenv(sandboxEnvSrtWinPath))
 	if srtWin == "" {
 		srtWin = sandboxDefaultSrtWinPath
+	}
+	sid, sidErr := resolveSandboxUserSID(getenv, srtWin)
+	if sidErr != nil {
+		return sandboxDoctorWiringConfig{}, sidErr
 	}
 	holderPID := defaultHolderPID
 	if raw := strings.TrimSpace(getenv(sandboxEnvHolderPID)); raw != "" {
@@ -260,6 +290,31 @@ func resolveSandboxDoctorWiringConfig(cfg *config.Config, getenv func(string) st
 	}, nil
 }
 
+// canonicalSandboxWiringDataRoot 把宿主数据根解析为真实路径（跟随 junction/symlink）。
+//
+// 宿主数据根（默认 ~/.pieqi）可能被用户迁到别的盘并以 junction 挂回（本机即如此），
+// 而沙箱路径策略拒绝未授权 reparse 祖先：audit 目录、doctor 临时根、任务私有根、
+// lease 写根全部从 dataRoot 派生，不规范化就会在装配/租约物化时被
+// unauthorized_reparse_point 拒绝。这里在装配入口一次规范化，让所有沙箱自有路径
+// 落在真实路径上（宿主数据根本身由宿主配置，不是 agent 输入）。解析失败 fail-closed。
+func canonicalSandboxWiringDataRoot(dataRoot string) (string, error) {
+	root := strings.TrimSpace(dataRoot)
+	if root == "" {
+		return "", errors.New("sandbox data root is empty (fail-closed)")
+	}
+	// 注意：Go 的 filepath.EvalSymlinks 在 Windows 上不解析 junction（本机 ~/.pieqi 即
+	// junction）；sandbox.ResolveHostRealPath 走句柄最终路径，junction/symlink 一并跟随。
+	resolved, err := sandbox.ResolveHostRealPath(root)
+	if err != nil {
+		return "", errors.New("sandbox data root is not resolvable (fail-closed)")
+	}
+	abs, err := filepath.Abs(resolved)
+	if err != nil {
+		return "", errors.New("sandbox data root is not absolute (fail-closed)")
+	}
+	return filepath.Clean(abs), nil
+}
+
 // sandboxTaskLeaseWriteRoots 返回任务 LeasePlan 的写根：worktree（默认写根）+ 私有根内
 // 允许写的 CodeBuddy 状态子目录（方案 B，最小写面）。回调执行时宿主预建状态目录，
 // 使后续 LeasePlan 物化与生产 TransportFactory 的 --write-root 自动覆盖它们。
@@ -298,6 +353,11 @@ func assembleSandboxRuntimeForServerWithDeps(ctx context.Context, cfg *config.Co
 	if store == nil {
 		return nil, &core.SandboxWiringError{Code: core.SandboxWiringCodeLeaseStoreFailed, Detail: "task store is nil"}
 	}
+	canonicalRoot, rootErr := canonicalSandboxWiringDataRoot(dataRoot)
+	if rootErr != nil {
+		return nil, &core.SandboxWiringError{Code: core.SandboxWiringCodeAuditPathInvalid, Detail: rootErr.Error()}
+	}
+	dataRoot = canonicalRoot
 	getenv := deps.Getenv
 	if getenv == nil {
 		getenv = os.Getenv

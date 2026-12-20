@@ -1603,7 +1603,10 @@ func (tr *TaskRunner) buildSandboxTaskEnv(task *model.Task) ([]string, error) {
 	if task == nil || !task.IsSandbox() {
 		return nil, nil
 	}
-	dataRoot := config.DefaultDataRoot()
+	dataRoot := strings.TrimSpace(tr.sandboxDataRoot)
+	if dataRoot == "" {
+		dataRoot = config.DefaultDataRoot()
+	}
 	attempt := task.EffectiveAttempt()
 	te, err := sandbox.BuildTaskEnv(sandbox.TaskEnvOptions{
 		TaskID:                  task.ID,
@@ -2128,7 +2131,11 @@ func (tr *TaskRunner) DestroySandboxTaskPrivateConfig(taskID string) {
 	if !ok || task == nil || !task.IsSandbox() {
 		return
 	}
-	if err := sandbox.RemoveTaskPrivateRoot(config.DefaultDataRoot(), task.ID, task.EffectiveAttempt()); err != nil && tr.logger != nil {
+	dataRoot := strings.TrimSpace(tr.sandboxDataRoot)
+	if dataRoot == "" {
+		dataRoot = config.DefaultDataRoot()
+	}
+	if err := sandbox.RemoveTaskPrivateRoot(dataRoot, task.ID, task.EffectiveAttempt()); err != nil && tr.logger != nil {
 		tr.logger.Warn("sandbox task: remove private config root failed",
 			zap.String("task", task.ID), zap.Error(err))
 	}
