@@ -53,6 +53,12 @@
   - 3001 生命周期：由任务内 `Start-Process` 启动的进程位于 agent 进程树内，会被回收（E2E-C/D 多次无 FATAL 消失）。属测试部署方式，非 doctor 修复范围；建议长期用脱离进程树的启动方式。
   - 审计丢弃：并发高峰时 doctor_check 审计行数少于实际调用数（异步 sink 丢弃）；审计只作旁证，任务侧日志/证据为准。
 
+## 3.6 FIX-E 根归属回收（2026-12-20）
+
+- **回查口径**：E2E-D（mvp，HEAD `00e69c8`）把「DELETE A 后同仓 C 成功」记为 PASS，但证据显示 A 在 PID 12388 上认领根；3001 于 16:28:55 无 FATAL 消失，16:34:24 以 PID 16408 重启后，phase2 证据记 `current_3001_pid=16408`，C 于 16:36:42 创建并成功。进程级 `AttemptRegistry` 随重启清零，且启动 Reconcile 只重建**活跃** Attempt 的根（A 已完成），故 C 未看到 A 的根归属——该 PASS 是重启假象，不是锁/根回收语义。E2E-LEAN-D2（PID 15680 全程未重启）C/C2 稳定 `cross_attempt_root` 才是同一进程内的真实语义。
+- **修复**：`AttemptRegistry` 根归属新增 `reclaimed` 状态，仅在 `SandboxRuntime.CleanupTask` 确认 revoke/ACL/reap/secret 全部成功后由 `MarkRootsReclaimed` 标记；`ClaimRoot/CheckRoot` 跳过已被回收且请求方为**不同 LogicalTaskID** 的旧根。Attempt+1 继任（同 LogicalTaskID）、仍活跃 Attempt、未确认回收 Attempt 的根继续拒绝，fail-closed 不变。
+- **判定**：旧「建议每次 Attempt 用全新 repo」不再是唯一解；显式 DELETE/失败清理后的新逻辑任务可复用同 repo，但需真机复测 D1（本任务不部署/不重启 3001）。
+
 ## P1 复核结论（FE-IMPL-C，2026-12-19）
 
 需求级沙箱默认值 UI 与 `sandbox_layout` 快照口径复核。以下为**追加**，不删历史。
