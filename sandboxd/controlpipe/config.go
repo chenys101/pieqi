@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/chenys101/pieqi/sandboxd/contract"
+	"github.com/chenys101/pieqi/sandboxd/trust"
 )
 
 // SecurityConfig holds DACL/peer-validation security inputs. Empty UserSID
@@ -73,61 +74,36 @@ type OperationResult struct {
 }
 
 // ValidateSIDString lexically validates a SID string (S-1-<authority>[-<sub>...]).
+// The shared rule lives in sandboxd/trust.
 func ValidateSIDString(sid string) error {
-	s := strings.TrimSpace(sid)
-	if s == "" {
-		return errors.New("empty SID")
-	}
-	if !strings.HasPrefix(strings.ToUpper(s), "S-1-") {
-		return fmt.Errorf("invalid SID %q: must start with S-1-", sid)
-	}
-	parts := strings.Split(s, "-")
-	if len(parts) < 4 {
-		return fmt.Errorf("invalid SID %q: too few parts", sid)
-	}
-	for _, part := range parts[2:] {
-		if part == "" {
-			return fmt.Errorf("invalid SID %q: empty component", sid)
-		}
-		for _, r := range part {
-			if r < '0' || r > '9' {
-				return fmt.Errorf("invalid SID %q: non-numeric component %q", sid, part)
-			}
-		}
-	}
-	return nil
+	return trust.ValidateSIDFormat(sid)
 }
 
 // ValidateSecurityConfig validates that at least one sandbox SID exists, is a
-// valid SID, and is not the current user/SYSTEM/Administrators/Everyone/Users/
-// Anonymous/Authenticated Users.
+// valid SID, and is not the current user or any broad/system principal
+// (SYSTEM/Administrators/Everyone/Users/Anonymous/Authenticated Users/Guest,
+// using the shared rule in sandboxd/trust).
 func ValidateSecurityConfig(cfg SecurityConfig) error {
 	user := strings.TrimSpace(cfg.UserSID)
 	if user == "" {
 		return errors.New("controlpipe: SecurityConfig.UserSID is required")
 	}
-	if err := ValidateSIDString(user); err != nil {
-		return fmt.Errorf("controlpipe: invalid UserSID: %w", err)
+	if err := trust.ValidateSandboxSID(user); err != nil {
+		return errors.New("controlpipe: invalid UserSID")
 	}
 	if len(cfg.SandboxSIDs) == 0 {
 		return errors.New("controlpipe: at least one sandbox SID is required (explicit deny ACE)")
 	}
-	forbidden := map[string]string{
-		strings.ToUpper(user): "current user",
-		SIDSystem:             "SYSTEM",
-		SIDAdministrators:     "Administrators",
-		SIDEveryone:           "Everyone",
-		SIDUsers:              "Users",
-		SIDAnonymous:          "Anonymous",
-		SIDAuthUsers:          "Authenticated Users",
-	}
 	for _, raw := range cfg.SandboxSIDs {
 		s := strings.TrimSpace(raw)
-		if err := ValidateSIDString(s); err != nil {
-			return fmt.Errorf("controlpipe: invalid sandbox SID: %w", err)
+		if err := trust.ValidateSandboxSID(s); err != nil {
+			if trust.SIDErrorCode(err) == trust.CodeSIDBroadRejected {
+				return errors.New("controlpipe: sandbox SID must not be a broad or system principal")
+			}
+			return errors.New("controlpipe: invalid sandbox SID")
 		}
-		if why, bad := forbidden[strings.ToUpper(s)]; bad {
-			return fmt.Errorf("controlpipe: sandbox SID %s must not be %s", s, why)
+		if strings.EqualFold(s, user) {
+			return errors.New("controlpipe: sandbox SID must not be the current user")
 		}
 	}
 	return nil

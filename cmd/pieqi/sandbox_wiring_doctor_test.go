@@ -88,10 +88,11 @@ func TestSandboxWiring_DoctorProbeConfigInjectionMapping(t *testing.T) {
 			var captured core.SandboxWiringOptions
 			called := false
 			deps := sandboxWiringDeps{
-				Getenv:        mapGetenv(env),
-				TrustVerifier: &cmdFakeTrustVerifier{},
-				SIDDiscoverer: cmdFakeSIDDiscoverer(cmdDoctorTestSID),
-				ACLRunner:     runner,
+				SrtContractReader: cmdMissingSrtContractReader{},
+				Getenv:            mapGetenv(env),
+				TrustVerifier:     &cmdFakeTrustVerifier{},
+				SIDDiscoverer:     cmdFakeSIDDiscoverer(cmdDoctorTestSID),
+				ACLRunner:         runner,
 				DoctorProbeBuilder: func(_ context.Context, opts core.SandboxWiringOptions) ([]doctor.Probe, error) {
 					called = true
 					captured = opts
@@ -152,6 +153,7 @@ func TestSandboxWiring_DoctorProbeConfigDefaultFSHelperUsesExecPath(t *testing.T
 	cfg := cmdWiringConfig(secretDir)
 	var captured core.SandboxWiringOptions
 	deps := sandboxWiringDeps{
+		SrtContractReader: cmdMissingSrtContractReader{},
 		Getenv: mapGetenv(map[string]string{
 			sandboxEnvUserSID:    cmdDoctorTestSID,
 			sandboxEnvSrtWinPath: srtWin,
@@ -183,14 +185,15 @@ func TestSandboxWiring_DoctorProbeConfigDefaultFSHelperUsesExecPath(t *testing.T
 
 func TestSandboxWiring_DoctorConfigPipeFailClosed(t *testing.T) {
 	cases := []struct {
-		name    string
-		cfgPipe string
-		envPipe string
-		leak    string
+		name       string
+		cfgPipe    string
+		envPipe    string
+		leak       string
+		wantErrSub string
 	}{
-		{"missing-pipe", "", "", ""},
-		{"invalid-config-pipe", "not-a-pipe-LEAKME", "", "not-a-pipe-LEAKME"},
-		{"invalid-env-pipe", cmdWiringTestPipe, "SK-PIPE-SECRET-LEAKME", "SK-PIPE-SECRET-LEAKME"},
+		{"missing-pipe", "", "", "", "control plane pipe name is not configured"},
+		{"invalid-config-pipe", "not-a-pipe-LEAKME", "", "not-a-pipe-LEAKME", "control plane pipe name is invalid"},
+		{"invalid-env-pipe", cmdWiringTestPipe, "SK-PIPE-SECRET-LEAKME", "SK-PIPE-SECRET-LEAKME", "control plane pipe name is invalid"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -208,10 +211,19 @@ func TestSandboxWiring_DoctorConfigPipeFailClosed(t *testing.T) {
 				env[sandboxEnvControlPipe] = tc.envPipe
 			}
 			probeCalls := 0
+			sidDiscoverCalls := 0
+			runner := &sandboxFakeACLRunner{}
+			resolver := cmdTestSrtWinResolver(filepath.Join(tmp, "srt-win.exe"))
 			deps := sandboxWiringDeps{
-				Getenv:        mapGetenv(env),
-				TrustVerifier: &cmdFakeTrustVerifier{},
-				SIDDiscoverer: cmdFakeSIDDiscoverer(cmdDoctorTestSID),
+				SrtContractReader: cmdMissingSrtContractReader{},
+				Getenv:            mapGetenv(env),
+				TrustVerifier:     &cmdFakeTrustVerifier{},
+				SrtWinResolver:    resolver,
+				SIDDiscoverer: func(string) (string, error) {
+					sidDiscoverCalls++
+					return cmdDoctorTestSID, nil
+				},
+				ACLRunner: runner,
 				ACLBackendFactory: func() (sandbox.ACLBackend, error) {
 					return sandbox.NewFakeACLBackend(), nil
 				},
@@ -228,6 +240,18 @@ func TestSandboxWiring_DoctorConfigPipeFailClosed(t *testing.T) {
 			}
 			if got := core.SandboxWiringErrorCode(err); got != core.SandboxWiringCodeDoctorConfigInvalid {
 				t.Fatalf("code=%q want %q (err=%v)", got, core.SandboxWiringCodeDoctorConfigInvalid, err)
+			}
+			if !strings.Contains(err.Error(), tc.wantErrSub) {
+				t.Fatalf("error %q does not prove pipe validation path ran (want %q)", err.Error(), tc.wantErrSub)
+			}
+			if sidDiscoverCalls != 1 {
+				t.Fatalf("injected SID discoverer calls=%d want 1 (SID resolved before pipe validation)", sidDiscoverCalls)
+			}
+			if resolver.Calls() != 1 {
+				t.Fatalf("injected resolver calls=%d want 1", resolver.Calls())
+			}
+			if calls := runner.Calls(); len(calls) != 0 {
+				t.Fatalf("real srt-win runner called in injected path: %+v", calls)
 			}
 			if probeCalls != 0 {
 				t.Fatalf("doctor probe builder called before config validation: %d", probeCalls)
@@ -268,9 +292,10 @@ func TestSandboxWiring_DoctorConfigFSHelperFailClosedWithProviderFactory(t *test
 			}
 			providerCalls := 0
 			deps := sandboxWiringDeps{
-				Getenv:        mapGetenv(env),
-				TrustVerifier: &cmdFakeTrustVerifier{},
-				SIDDiscoverer: cmdFakeSIDDiscoverer(cmdDoctorTestSID),
+				SrtContractReader: cmdMissingSrtContractReader{},
+				Getenv:            mapGetenv(env),
+				TrustVerifier:     &cmdFakeTrustVerifier{},
+				SIDDiscoverer:     cmdFakeSIDDiscoverer(cmdDoctorTestSID),
 				ACLBackendFactory: func() (sandbox.ACLBackend, error) {
 					return sandbox.NewFakeACLBackend(), nil
 				},
@@ -364,9 +389,10 @@ func TestSandboxWiring_DoctorProbeFailureMatrixFailClosed(t *testing.T) {
 			cfg := cmdWiringConfig("")
 			providerCalls := 0
 			deps := sandboxWiringDeps{
-				Getenv:        mapGetenv(map[string]string{sandboxEnvFSHelperPath: fsHelper}),
-				TrustVerifier: &cmdFakeTrustVerifier{},
-				SIDDiscoverer: cmdFakeSIDDiscoverer(cmdDoctorTestSID),
+				SrtContractReader: cmdMissingSrtContractReader{},
+				Getenv:            mapGetenv(map[string]string{sandboxEnvFSHelperPath: fsHelper}),
+				TrustVerifier:     &cmdFakeTrustVerifier{},
+				SIDDiscoverer:     cmdFakeSIDDiscoverer(cmdDoctorTestSID),
 				ACLBackendFactory: func() (sandbox.ACLBackend, error) {
 					return sandbox.NewFakeACLBackend(), nil
 				},
@@ -432,9 +458,10 @@ func TestSandboxWiring_DoctorSelfTestProviderSeam(t *testing.T) {
 	tmp := t.TempDir()
 	fsHelper := writeCmdDoctorExecutable(t, tmp, "pieqi-helper.exe")
 	deps := sandboxWiringDeps{
-		Getenv:        mapGetenv(map[string]string{sandboxEnvFSHelperPath: fsHelper}),
-		TrustVerifier: &cmdFakeTrustVerifier{},
-		SIDDiscoverer: cmdFakeSIDDiscoverer(cmdDoctorTestSID),
+		SrtContractReader: cmdMissingSrtContractReader{},
+		Getenv:            mapGetenv(map[string]string{sandboxEnvFSHelperPath: fsHelper}),
+		TrustVerifier:     &cmdFakeTrustVerifier{},
+		SIDDiscoverer:     cmdFakeSIDDiscoverer(cmdDoctorTestSID),
 		ACLBackendFactory: func() (sandbox.ACLBackend, error) {
 			return sandbox.NewFakeACLBackend(), nil
 		},

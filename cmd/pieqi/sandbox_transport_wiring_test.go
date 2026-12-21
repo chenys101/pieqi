@@ -81,11 +81,12 @@ func TestAssembleSandboxRuntimeForServer_TransportWiring(t *testing.T) {
 	const hostSID = "S-1-5-21-1-2-3-1099"
 	var captured core.SandboxWiringOptions
 	deps := sandboxWiringDeps{
-		Getenv:         mapGetenv(env),
-		TrustVerifier:  &cmdFakeTrustVerifier{},
-		SIDDiscoverer:  cmdFakeSIDDiscoverer(cmdDoctorTestSID),
-		CurrentUserSID: func() (string, error) { return hostSID, nil },
-		ACLRunner:      &sandboxFakeACLRunner{},
+		SrtContractReader: cmdMissingSrtContractReader{},
+		Getenv:            mapGetenv(env),
+		TrustVerifier:     &cmdFakeTrustVerifier{},
+		SIDDiscoverer:     cmdFakeSIDDiscoverer(cmdDoctorTestSID),
+		CurrentUserSID:    func() (string, error) { return hostSID, nil },
+		ACLRunner:         &sandboxFakeACLRunner{},
 		DoctorProbeBuilder: func(_ context.Context, opts core.SandboxWiringOptions) ([]doctor.Probe, error) {
 			captured = opts
 			return cmdDoctorProbeSpecsHealthy("", nil), nil
@@ -152,11 +153,12 @@ func TestAssembleSandboxRuntimeForServer_HostUserSIDFailClosed(t *testing.T) {
 		sandboxEnvHolderPID:    "4242",
 	}
 	deps := sandboxWiringDeps{
-		Getenv:         mapGetenv(env),
-		TrustVerifier:  &cmdFakeTrustVerifier{},
-		SIDDiscoverer:  cmdFakeSIDDiscoverer(cmdDoctorTestSID),
-		CurrentUserSID: func() (string, error) { return "", os.ErrInvalid },
-		ACLRunner:      &sandboxFakeACLRunner{},
+		SrtContractReader: cmdMissingSrtContractReader{},
+		Getenv:            mapGetenv(env),
+		TrustVerifier:     &cmdFakeTrustVerifier{},
+		SIDDiscoverer:     cmdFakeSIDDiscoverer(cmdDoctorTestSID),
+		CurrentUserSID:    func() (string, error) { return "", os.ErrInvalid },
+		ACLRunner:         &sandboxFakeACLRunner{},
 		DoctorProbeBuilder: func(_ context.Context, _ core.SandboxWiringOptions) ([]doctor.Probe, error) {
 			return cmdDoctorProbeSpecsHealthy("", nil), nil
 		},

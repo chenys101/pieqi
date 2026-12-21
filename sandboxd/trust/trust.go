@@ -130,6 +130,13 @@ func (v *ExecVerifier) Verify(path string) (TrustedExec, error) {
 	return v.verifyPlatform(clean, allowed)
 }
 
+// ValidateTrustPath accepts only local absolute fixed paths and rejects empty,
+// relative, UNC, device/extended-length and alternate-data-stream forms. It
+// returns the cleaned path. Errors are sanitized (no path plaintext).
+func ValidateTrustPath(path string) (string, error) {
+	return validateTrustPath(path)
+}
+
 // validateTrustPath accepts only local absolute fixed paths and rejects empty,
 // relative, UNC, device/extended-length and alternate-data-stream forms.
 func validateTrustPath(path string) (string, error) {

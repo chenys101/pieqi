@@ -14,12 +14,54 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	sandboxconfig "github.com/chenys101/pieqi/sandboxd/config"
 	"github.com/chenys101/pieqi/sandboxd/contract"
 	"github.com/chenys101/pieqi/sandboxd/daemon"
+	"github.com/chenys101/pieqi/sandboxd/trust"
 	"github.com/chenys101/pieqi/sandboxd/version"
 )
+
+// attachUnifiedDeployment resolves the machine-level srt-win deployment (and
+// sandbox SID from the trust-verified executable) when real doctor probes are
+// configured, so doctor.real_probes.srt_win_path/sandbox_sid are validated
+// against the single unified authority instead of becoming a second one.
+func attachUnifiedDeployment(opts *sandboxconfig.ResolveOptions) error {
+	doctorFile := opts.Overrides.Doctor
+	if doctorFile == nil && opts.File != nil {
+		doctorFile = opts.File.Doctor
+	}
+	if doctorFile == nil || !doctorFile.AllowRealProbes || doctorFile.RealProbes == nil {
+		return nil
+	}
+	resolver := trust.NewSrtWinResolver(trust.SrtWinResolverOptions{})
+	resolved, err := resolver.Resolve()
+	if err != nil {
+		code := trust.ResolverErrorCode(err)
+		if code == "" {
+			code = "srt_unresolved"
+		}
+		return fmt.Errorf("unified srt-win deployment resolution failed (%s)", code)
+	}
+	sid, err := trust.DiscoverStatusSID(resolved.Path, 10*time.Second)
+	if err != nil {
+		code := trust.SIDErrorCode(err)
+		if code == "" {
+			if tcode := trust.ErrorCode(err); tcode != "" {
+				code = tcode
+			} else {
+				code = trust.CodeSIDDiscoveryFailed
+			}
+		}
+		return fmt.Errorf("unified sandbox SID resolution failed (%s)", code)
+	}
+	opts.Deployment = &sandboxconfig.Deployment{
+		SrtWinPath: resolved.Path,
+		SandboxSID: sid,
+	}
+	return nil
+}
 
 type capabilityInfo struct {
 	Version  string                 `json:"version"`
@@ -187,6 +229,10 @@ func runDaemonCommand(ctx context.Context, args []string, stdout, stderr io.Writ
 		opts.Overrides.SelfTestTimeout = &v
 	}
 
+	if err := attachUnifiedDeployment(&opts); err != nil {
+		fmt.Fprintf(stderr, "sandboxd run: %v\n", err)
+		return 2
+	}
 	resolved, err := sandboxconfig.Resolve(opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "sandboxd run: %v\n", err)
@@ -250,6 +296,10 @@ func runConfigValidateCommand(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		opts.Overrides.Doctor = df
+	}
+	if err := attachUnifiedDeployment(&opts); err != nil {
+		fmt.Fprintf(stderr, "sandboxd config validate: %v\n", err)
+		return 2
 	}
 	resolved, err := sandboxconfig.Resolve(opts)
 	if err != nil {

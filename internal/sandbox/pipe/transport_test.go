@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"pieqi/internal/agent/transport"
+
+	"github.com/chenys101/pieqi/sandboxd/trust"
 )
 
 type fakeProcess struct {
@@ -131,6 +133,7 @@ func newTestSandboxTransport(t *testing.T, proc *fakeProcess, b backend, snap Pr
 		CmdExe:         `C:/Windows/System32/cmd.exe`,
 		ConnectTimeout: 2 * time.Second,
 		Snapshot:       func() (ProcessSnapshot, error) { return snap, nil },
+		TrustVerifier:  pipeFakeTrustVerifier{},
 		newServer: func(Config) (*Server, error) {
 			return srv, nil
 		},
@@ -228,6 +231,7 @@ func TestStartSandboxTransport_FailureCleansUp(t *testing.T) {
 		SrtWinPath: "srt-win.exe", UserSID: "S-1-5-18", SandboxSID: "S-1-5-19",
 		ConnectTimeout: 50 * time.Millisecond,
 		Snapshot:       func() (ProcessSnapshot, error) { return fakeSnapshotWithClient(2002, 3002), nil },
+		TrustVerifier:  pipeFakeTrustVerifier{},
 		newServer:      func(Config) (*Server, error) { return srv, nil },
 		spawnProcess: func(ctx context.Context, path string, args []string, dir string, env []string) (agentProcess, error) {
 			return proc, nil
@@ -486,4 +490,10 @@ func TestSandboxTransport_CloseKillWaitConcurrentIdempotent(t *testing.T) {
 	if err := spt.Wait(); err == nil || err.Error() != waitErrs[0].Error() {
 		t.Fatalf("Wait repeat=%v want %v", err, waitErrs[0])
 	}
+}
+
+type pipeFakeTrustVerifier struct{}
+
+func (pipeFakeTrustVerifier) Verify(path string) (trust.TrustedExec, error) {
+	return trust.TrustedExec{Path: path, SHA256: "fake"}, nil
 }

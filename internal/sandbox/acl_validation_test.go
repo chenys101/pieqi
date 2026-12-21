@@ -11,9 +11,7 @@ import (
 func TestValidateSandboxSID(t *testing.T) {
 	valid := []string{
 		"S-1-5-21-1-2-3-1001",
-		"S-1-5-18",
 		"s-1-5-21-3623811015-3361044348-30300820-1013",
-		"S-1-0-0",
 	}
 	for _, sid := range valid {
 		if err := ValidateSandboxSID(sid); err != nil {
@@ -37,8 +35,34 @@ func TestValidateSandboxSID(t *testing.T) {
 		if err == nil {
 			t.Fatalf("invalid SID %q accepted", sid)
 		}
+		if SIDErrorCode(err) != SIDCodeInvalid {
+			t.Fatalf("invalid SID %q code=%q want %q", sid, SIDErrorCode(err), SIDCodeInvalid)
+		}
 		if sid != "" && strings.Contains(err.Error(), sid) {
 			t.Fatalf("validation error leaked SID %q: %q", sid, err.Error())
+		}
+	}
+	// Broad/system principals must be rejected by the shared rule (same as sandboxd).
+	broad := []string{
+		"S-1-5-18",     // SYSTEM
+		"S-1-5-32-544", // Administrators
+		"S-1-1-0",      // Everyone
+		"S-1-5-32-545", // Users
+		"S-1-5-11",     // Authenticated Users
+		"S-1-5-32-546", // Guests
+		"S-1-5-7",      // Anonymous
+		"s-1-5-18",
+	}
+	for _, sid := range broad {
+		err := ValidateSandboxSID(sid)
+		if err == nil {
+			t.Fatalf("broad/system SID %q accepted", sid)
+		}
+		if SIDErrorCode(err) != SIDCodeBroadRejected {
+			t.Fatalf("broad SID %q code=%q want %q", sid, SIDErrorCode(err), SIDCodeBroadRejected)
+		}
+		if strings.Contains(err.Error(), sid) {
+			t.Fatalf("broad rejection leaked SID %q: %q", sid, err.Error())
 		}
 	}
 }

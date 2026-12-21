@@ -1,31 +1,33 @@
 package sandbox
 
-import (
-	"encoding/json"
-	"errors"
-	"strings"
+import "github.com/chenys101/pieqi/sandboxd/trust"
+
+// parseSandboxSIDFromStatusJSON 解析 `srt-win status` 的 JSON 输出，统一走
+// 共享解析器：marker_user_sid 与 user.user.sid 同时存在且不一致即失败
+// （status_sid_conflict）；只有一个则使用它；宽泛/系统主体与非法格式拒绝。
+func parseSandboxSIDFromStatusJSON(out []byte) (string, error) {
+	return trust.ParseStatusSIDJSON(out)
+}
+
+// ParseSandboxSIDFromStatusJSON 导出给 cmd/pieqi/doctor 等调用方复用同一解析器。
+func ParseSandboxSIDFromStatusJSON(out []byte) (string, error) {
+	return trust.ParseStatusSIDJSON(out)
+}
+
+// SIDError / 结构化 SID 原因码（与 sandboxd/trust 共享同一规则）。
+type SIDError = trust.SIDError
+
+const (
+	SIDCodeNotConfigured          = trust.CodeSIDNotConfigured
+	SIDCodeDiscoveryFailed        = trust.CodeSIDDiscoveryFailed
+	SIDCodeSandboxAccountNotFound = trust.CodeSandboxAccountNotFound
+	SIDCodeInvalid                = trust.CodeSIDInvalid
+	SIDCodeBroadRejected          = trust.CodeSIDBroadRejected
+	SIDCodeStatusConflict         = trust.CodeStatusSIDConflict
+	SIDCodeTokenSIDMismatch       = trust.CodeTokenSIDMismatch
 )
 
-// parseSandboxSIDFromStatusJSON 解析 `srt-win status` 的 JSON 输出，取出沙箱主体账户
-// 的 SID（user.user.sid）。独立函数便于跨平台单测。
-func parseSandboxSIDFromStatusJSON(out []byte) (string, error) {
-	var st struct {
-		User struct {
-			User struct {
-				Exists bool   `json:"exists"`
-				SID    string `json:"sid"`
-			} `json:"user"`
-		} `json:"user"`
-	}
-	if err := json.Unmarshal(out, &st); err != nil {
-		return "", errors.New("sandbox sid discovery: srt-win status output is not valid JSON")
-	}
-	if !st.User.User.Exists {
-		return "", errors.New("sandbox sid discovery: srt-win sandbox user is not provisioned")
-	}
-	sid := strings.TrimSpace(st.User.User.SID)
-	if err := ValidateSandboxSID(sid); err != nil {
-		return "", errors.New("sandbox sid discovery: srt-win sandbox user SID is invalid")
-	}
-	return sid, nil
+// SIDErrorCode 返回结构化 SID 失败原因码。
+func SIDErrorCode(err error) string {
+	return trust.SIDErrorCode(err)
 }

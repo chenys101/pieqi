@@ -22,6 +22,7 @@ import (
 	"github.com/chenys101/pieqi/sandboxd/daemon"
 	"github.com/chenys101/pieqi/sandboxd/doctor"
 	"github.com/chenys101/pieqi/sandboxd/lifecycle"
+	"github.com/chenys101/pieqi/sandboxd/trust"
 )
 
 const (
@@ -264,10 +265,23 @@ type Overrides struct {
 	Doctor *DoctorFile
 }
 
+// Deployment is the unified srt-win/SID resolution result supplied by the
+// caller (main process/startup wiring). doctor.real_probes.srt_win_path and
+// sandbox_sid must not act as a second authority: when explicit they must
+// agree with Deployment (conflict fails closed); when omitted they are filled
+// from Deployment.
+type Deployment struct {
+	SrtWinPath string
+	SandboxSID string
+}
+
 // ResolveOptions combines an optional config file with CLI overrides.
 type ResolveOptions struct {
 	File      *File
 	Overrides Overrides
+	// Deployment optionally supplies the unified resolver/SID result for
+	// consistency checking/filling of doctor.real_probes fields.
+	Deployment *Deployment
 }
 
 // RealProbeFields records which explicit real probe fields were supplied
@@ -384,7 +398,10 @@ func Resolve(opts ResolveOptions) (*Resolved, error) {
 		if hasControlChars(res.UserSID) {
 			return nil, newError(CodeInvalidConfig, "user_sid contains control characters", nil)
 		}
-		if err := controlpipe.ValidateSIDString(res.UserSID); err != nil {
+		if err := trust.ValidateSandboxSID(res.UserSID); err != nil {
+			if trust.SIDErrorCode(err) == trust.CodeSIDBroadRejected {
+				return nil, newError(CodeInvalidConfig, "user_sid must not be a broad or system principal", err)
+			}
 			return nil, newError(CodeInvalidConfig, "user_sid is invalid", err)
 		}
 	}
@@ -420,12 +437,11 @@ func Resolve(opts ResolveOptions) (*Resolved, error) {
 		if sid == "" || hasControlChars(sid) {
 			return nil, newError(CodeInvalidConfig, "sandbox_sid is invalid", nil)
 		}
-		if err := controlpipe.ValidateSIDString(sid); err != nil {
+		if err := trust.ValidateSandboxSID(sid); err != nil {
+			if trust.SIDErrorCode(err) == trust.CodeSIDBroadRejected {
+				return nil, newError(CodeInvalidConfig, "sandbox_sid must not be a broad or system principal", err)
+			}
 			return nil, newError(CodeInvalidConfig, "sandbox_sid is invalid", err)
-		}
-		up := strings.ToUpper(sid)
-		if isBroadSID(up) {
-			return nil, newError(CodeInvalidConfig, "sandbox_sid must not be a broad or system principal", nil)
 		}
 		if res.UserSID != "" && strings.EqualFold(sid, res.UserSID) {
 			return nil, newError(CodeInvalidConfig, "sandbox_sid must not equal user_sid", nil)
@@ -475,7 +491,7 @@ func Resolve(opts ResolveOptions) (*Resolved, error) {
 		doctorFile = file.Doctor
 	}
 	if doctorFile != nil {
-		rd, err := resolveDoctor(doctorFile, res.UserSID)
+		rd, err := resolveDoctor(doctorFile, res.UserSID, opts.Deployment)
 		if err != nil {
 			return nil, err
 		}
@@ -490,17 +506,6 @@ func Resolve(opts ResolveOptions) (*Resolved, error) {
 	}
 
 	return res, nil
-}
-
-func isBroadSID(up string) bool {
-	switch up {
-	case controlpipe.SIDSystem, controlpipe.SIDAdministrators,
-		controlpipe.SIDEveryone, controlpipe.SIDUsers,
-		controlpipe.SIDAnonymous, controlpipe.SIDAuthUsers:
-		return true
-	default:
-		return false
-	}
 }
 
 func resolveLifecycle(lf *LifecycleFile, out *ResolvedLifecycle) error {
@@ -527,7 +532,7 @@ func resolveLifecycle(lf *LifecycleFile, out *ResolvedLifecycle) error {
 	return nil
 }
 
-func resolveDoctor(df *DoctorFile, userSID string) (*ResolvedDoctor, error) {
+func resolveDoctor(df *DoctorFile, userSID string, deployment *Deployment) (*ResolvedDoctor, error) {
 	enabled := true
 	if df.Enabled != nil {
 		enabled = *df.Enabled
@@ -564,7 +569,7 @@ func resolveDoctor(df *DoctorFile, userSID string) (*ResolvedDoctor, error) {
 		if !df.AllowRealProbes {
 			return nil, newError(CodeInvalidConfig, "doctor.real_probes requires doctor.allow_real_probes=true", nil)
 		}
-		cfg, fields, err := resolveRealProbes(df.RealProbes, userSID)
+		cfg, fields, err := resolveRealProbes(df.RealProbes, userSID, deployment)
 		if err != nil {
 			return nil, err
 		}
@@ -589,7 +594,7 @@ func resolveDoctor(df *DoctorFile, userSID string) (*ResolvedDoctor, error) {
 	return rd, nil
 }
 
-func resolveRealProbes(rp *RealProbesFile, userSID string) (doctor.RealProbeConfig, RealProbeFields, error) {
+func resolveRealProbes(rp *RealProbesFile, userSID string, deployment *Deployment) (doctor.RealProbeConfig, RealProbeFields, error) {
 	var fields RealProbeFields
 	fields.FSHelperExe = strings.TrimSpace(rp.FSHelperExe) != ""
 	fields.FSHelperArgs = rp.FSHelperArgs != nil
@@ -626,17 +631,26 @@ func resolveRealProbes(rp *RealProbesFile, userSID string) (doctor.RealProbeConf
 		return doctor.RealProbeConfig{}, fields, newError(CodeInvalidConfig, "doctor.real_probes.control_plane_pipe_name is invalid", err)
 	}
 	sandboxSID := strings.TrimSpace(rp.SandboxSID)
+	if deployment != nil && strings.TrimSpace(deployment.SandboxSID) != "" {
+		unified := strings.TrimSpace(deployment.SandboxSID)
+		if sandboxSID != "" && !strings.EqualFold(sandboxSID, unified) {
+			return doctor.RealProbeConfig{}, fields, newError(CodeInvalidConfig, "doctor.real_probes.sandbox_sid conflicts with unified sandbox SID", nil)
+		}
+		if sandboxSID == "" {
+			sandboxSID = unified
+		}
+	}
 	if sandboxSID == "" {
 		return doctor.RealProbeConfig{}, fields, newError(CodeInvalidConfig, "doctor.real_probes.sandbox_sid is required", nil)
 	}
 	if hasControlChars(sandboxSID) {
 		return doctor.RealProbeConfig{}, fields, newError(CodeInvalidConfig, "doctor.real_probes.sandbox_sid is invalid", nil)
 	}
-	if err := controlpipe.ValidateSIDString(sandboxSID); err != nil {
+	if err := trust.ValidateSandboxSID(sandboxSID); err != nil {
+		if trust.SIDErrorCode(err) == trust.CodeSIDBroadRejected {
+			return doctor.RealProbeConfig{}, fields, newError(CodeInvalidConfig, "doctor.real_probes.sandbox_sid must not be a broad or system principal", err)
+		}
 		return doctor.RealProbeConfig{}, fields, newError(CodeInvalidConfig, "doctor.real_probes.sandbox_sid is invalid", err)
-	}
-	if isBroadSID(strings.ToUpper(sandboxSID)) {
-		return doctor.RealProbeConfig{}, fields, newError(CodeInvalidConfig, "doctor.real_probes.sandbox_sid must not be a broad or system principal", nil)
 	}
 	if userSID != "" && strings.EqualFold(sandboxSID, userSID) {
 		return doctor.RealProbeConfig{}, fields, newError(CodeInvalidConfig, "doctor.real_probes.sandbox_sid must not equal user_sid", nil)
@@ -652,6 +666,25 @@ func resolveRealProbes(rp *RealProbesFile, userSID string) (doctor.RealProbeConf
 	srtWin, err := validateAbsPath("doctor.real_probes.srt_win_path", rp.SrtWinPath, false)
 	if err != nil {
 		return doctor.RealProbeConfig{}, fields, err
+	}
+	if srtWin != "" {
+		clean, perr := trust.ValidateTrustPath(srtWin)
+		if perr != nil {
+			return doctor.RealProbeConfig{}, fields, newError(CodeInvalidConfig, "doctor.real_probes.srt_win_path must be a local absolute path", nil)
+		}
+		srtWin = clean
+	}
+	if deployment != nil && strings.TrimSpace(deployment.SrtWinPath) != "" {
+		unified, perr := trust.ValidateTrustPath(strings.TrimSpace(deployment.SrtWinPath))
+		if perr != nil {
+			return doctor.RealProbeConfig{}, fields, newError(CodeInvalidConfig, "unified srt-win deployment path is invalid", nil)
+		}
+		if srtWin != "" && !sameDeploymentPath(srtWin, unified) {
+			return doctor.RealProbeConfig{}, fields, newError(CodeInvalidConfig, "doctor.real_probes.srt_win_path conflicts with unified srt-win deployment", nil)
+		}
+		if srtWin == "" {
+			srtWin = unified
+		}
 	}
 	hostSecret, err := validateAbsPath("doctor.real_probes.host_secret_path", rp.HostSecretPath, false)
 	if err != nil {
@@ -689,6 +722,10 @@ func resolveRealProbes(rp *RealProbesFile, userSID string) (doctor.RealProbeConf
 		NetworkCurlMaxTimeSec:   rp.NetworkCurlMaxTimeSec,
 	}
 	return cfg, fields, nil
+}
+
+func sameDeploymentPath(a, b string) bool {
+	return strings.EqualFold(filepath.Clean(strings.TrimSpace(a)), filepath.Clean(strings.TrimSpace(b)))
 }
 
 func validateAbsPath(field, raw string, required bool) (string, error) {

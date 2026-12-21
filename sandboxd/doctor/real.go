@@ -239,6 +239,13 @@ func (st *realState) statusInfo(ctx context.Context) (srtStatus, error) {
 	return info, nil
 }
 
+// statusSandboxSID resolves the sandbox principal SID from `srt-win status`
+// using the shared rule (marker_user_sid and user.user.sid must agree when
+// both are present; broad/system principals are rejected).
+func statusSandboxSID(info srtStatus) (string, error) {
+	return trust.ResolveStatusSID(info.User.MarkerUserSID, info.User.User.Exists, info.User.User.SID)
+}
+
 func (st *realState) sandboxSID(ctx context.Context) (string, error) {
 	if st.sid != "" {
 		return st.sid, nil
@@ -247,12 +254,9 @@ func (st *realState) sandboxSID(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sid := strings.TrimSpace(info.User.MarkerUserSID)
-	if sid == "" {
-		sid = strings.TrimSpace(info.User.User.SID)
-	}
-	if sid == "" {
-		return "", errors.New("srt-win sandbox SID missing")
+	sid, err := statusSandboxSID(info)
+	if err != nil {
+		return "", err
 	}
 	st.sid = sid
 	return sid, nil
@@ -521,13 +525,14 @@ func (st *realState) probeBackend(ctx context.Context) (out Outcome) {
 			Name: "backend_status", Expected: "srt-win status ok", Observed: "failed", Count: 1, OK: false,
 		})
 	}
-	statusSID := strings.TrimSpace(info.User.MarkerUserSID)
-	if statusSID == "" {
-		statusSID = strings.TrimSpace(info.User.User.SID)
-	}
-	if statusSID == "" {
-		return backendFail("backend_unavailable", "srt-win status missing sandbox principal SID", SampleSummary{
-			Name: "backend_status", Expected: "sandbox sid present", Observed: "missing", Count: 1, OK: false,
+	statusSID, statusSIDErr := statusSandboxSID(info)
+	if statusSIDErr != nil {
+		code := trust.SIDErrorCode(statusSIDErr)
+		if code == "" {
+			code = "backend_unavailable"
+		}
+		return backendFail(code, "srt-win status sandbox principal SID is invalid", SampleSummary{
+			Name: "backend_status", Expected: "sandbox sid present and consistent", Observed: code, Count: 1, OK: false,
 		})
 	}
 	expectedSID := strings.TrimSpace(st.cfg.SandboxSID)

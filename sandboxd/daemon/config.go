@@ -10,6 +10,7 @@ import (
 	"github.com/chenys101/pieqi/sandboxd/controlpipe/doctoradapter"
 	"github.com/chenys101/pieqi/sandboxd/doctor"
 	"github.com/chenys101/pieqi/sandboxd/lifecycle"
+	"github.com/chenys101/pieqi/sandboxd/trust"
 )
 
 // Config configures the foreground sandboxd daemon host.
@@ -82,20 +83,20 @@ func New(cfg Config) (*Daemon, error) {
 	}
 	userSID := strings.TrimSpace(cfg.Security.UserSID)
 	if userSID != "" {
-		if err := controlpipe.ValidateSIDString(userSID); err != nil {
+		if err := trust.ValidateSandboxSID(userSID); err != nil {
+			if trust.SIDErrorCode(err) == trust.CodeSIDBroadRejected {
+				return nil, newError(CodeInvalidConfig, "user SID must not be a broad or system principal", err)
+			}
 			return nil, newError(CodeInvalidConfig, "user SID is invalid", err)
 		}
 	}
 	for _, raw := range cfg.Security.SandboxSIDs {
 		sid := strings.TrimSpace(raw)
-		if err := controlpipe.ValidateSIDString(sid); err != nil {
+		if err := trust.ValidateSandboxSID(sid); err != nil {
+			if trust.SIDErrorCode(err) == trust.CodeSIDBroadRejected {
+				return nil, newError(CodeInvalidConfig, "sandbox SID must not be a broad or system principal", err)
+			}
 			return nil, newError(CodeInvalidConfig, "sandbox SID is invalid", err)
-		}
-		up := strings.ToUpper(sid)
-		if up == controlpipe.SIDSystem || up == controlpipe.SIDAdministrators ||
-			up == controlpipe.SIDEveryone || up == controlpipe.SIDUsers ||
-			up == controlpipe.SIDAnonymous || up == controlpipe.SIDAuthUsers {
-			return nil, newError(CodeInvalidConfig, "sandbox SID must not be a broad or system principal", nil)
 		}
 	}
 	if userSID != "" {

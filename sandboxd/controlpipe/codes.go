@@ -52,7 +52,7 @@ const (
 const (
 	SIDSystem         = "S-1-5-18"
 	SIDAdministrators = "S-1-5-32-544"
-	SIDEveryone       = "S-1-5-1"
+	SIDEveryone       = "S-1-1-0"
 	SIDUsers          = "S-1-5-32-545"
 	SIDAnonymous      = "S-1-5-7"
 	SIDAuthUsers      = "S-1-5-11"

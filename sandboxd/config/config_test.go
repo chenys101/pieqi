@@ -736,3 +736,114 @@ func TestConfigSourceAuditNoSystemMutation(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveRealProbesUnifiedDeploymentConsistency(t *testing.T) {
+	root := t.TempDir()
+	helperExe := filepath.Join(root, "fs-helper.exe")
+	tempRoot := filepath.Join(root, "doctor-tmp")
+	srtWin := filepath.Join(root, "srt-win.exe")
+	otherSrtWin := filepath.Join(root, "other-srt-win.exe")
+	realPipe := testPipe
+
+	realBlock := func(srtPath, sid string) map[string]any {
+		rp := map[string]any{
+			"fs_helper_exe":           helperExe,
+			"control_plane_pipe_name": realPipe,
+			"temp_root":               tempRoot,
+		}
+		if srtPath != "" {
+			rp["srt_win_path"] = srtPath
+		}
+		if sid != "" {
+			rp["sandbox_sid"] = sid
+		}
+		return map[string]any{"allow_real_probes": true, "real_probes": rp}
+	}
+	resolveWith := func(m map[string]any, dep *Deployment) (*Resolved, error) {
+		p := writeConfigMap(t, m)
+		f, err := LoadFile(p)
+		if err != nil {
+			return nil, err
+		}
+		return Resolve(ResolveOptions{File: f, Deployment: dep})
+	}
+
+	// Matching explicit fields + unified deployment accepted.
+	m := baseConfigMap(t)
+	m["doctor"] = realBlock(srtWin, testSandboxSID)
+	res, err := resolveWith(m, &Deployment{SrtWinPath: srtWin, SandboxSID: testSandboxSID})
+	if err != nil {
+		t.Fatalf("matching deployment rejected: %v", err)
+	}
+	if res.Doctor == nil || res.Doctor.RealProbeConfig == nil ||
+		res.Doctor.RealProbeConfig.SrtWinPath != srtWin ||
+		res.Doctor.RealProbeConfig.SandboxSID != testSandboxSID {
+		t.Fatalf("resolved real probes = %+v", res.Doctor)
+	}
+
+	// Path conflict fails closed without leaking paths.
+	m = baseConfigMap(t)
+	m["doctor"] = realBlock(srtWin, testSandboxSID)
+	if _, err := resolveWith(m, &Deployment{SrtWinPath: otherSrtWin, SandboxSID: testSandboxSID}); err == nil {
+		t.Fatal("conflicting srt_win_path accepted")
+	} else {
+		assertConfigError(t, err, CodeInvalidConfig)
+		for _, leak := range []string{srtWin, otherSrtWin} {
+			if strings.Contains(err.Error(), leak) {
+				t.Fatalf("conflict error leaked path: %v", err)
+			}
+		}
+	}
+
+	// SID conflict fails closed without leaking SIDs.
+	m = baseConfigMap(t)
+	m["doctor"] = realBlock(srtWin, testSandboxSID)
+	if _, err := resolveWith(m, &Deployment{SrtWinPath: srtWin, SandboxSID: testSandboxSID2}); err == nil {
+		t.Fatal("conflicting sandbox_sid accepted")
+	} else {
+		assertConfigError(t, err, CodeInvalidConfig)
+		for _, leak := range []string{testSandboxSID, testSandboxSID2} {
+			if strings.Contains(err.Error(), leak) {
+				t.Fatalf("conflict error leaked SID: %v", err)
+			}
+		}
+	}
+
+	// Omitted fields are filled from the unified deployment result.
+	m = baseConfigMap(t)
+	m["doctor"] = realBlock("", "")
+	res, err = resolveWith(m, &Deployment{SrtWinPath: srtWin, SandboxSID: testSandboxSID})
+	if err != nil {
+		t.Fatalf("deployment fill rejected: %v", err)
+	}
+	if res.Doctor == nil || res.Doctor.RealProbeConfig == nil ||
+		res.Doctor.RealProbeConfig.SrtWinPath != srtWin ||
+		res.Doctor.RealProbeConfig.SandboxSID != testSandboxSID {
+		t.Fatalf("deployment did not fill real probes: %+v", res.Doctor)
+	}
+
+	// Shared broad/system SID rejection (Guest/Authenticated Users/SYSTEM).
+	for _, sid := range []string{"S-1-5-32-546", "S-1-5-11", "S-1-5-18"} {
+		m = baseConfigMap(t)
+		m["doctor"] = realBlock(srtWin, sid)
+		if _, err := resolveWith(m, nil); err == nil {
+			t.Fatalf("broad real_probes sandbox_sid %q accepted", sid)
+		} else {
+			assertConfigError(t, err, CodeInvalidConfig)
+		}
+		m = baseConfigMap(t)
+		m["sandbox_sids"] = []string{sid}
+		if _, err := resolveWith(m, nil); err == nil {
+			t.Fatalf("broad sandbox_sids %q accepted", sid)
+		} else {
+			assertConfigError(t, err, CodeInvalidConfig)
+		}
+		m = baseConfigMap(t)
+		m["user_sid"] = sid
+		if _, err := resolveWith(m, nil); err == nil {
+			t.Fatalf("broad user_sid %q accepted", sid)
+		} else {
+			assertConfigError(t, err, CodeInvalidConfig)
+		}
+	}
+}

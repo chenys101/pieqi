@@ -67,6 +67,7 @@ func TestAssembleSandboxRuntimeForServer_MissingSIDFailClosed(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Sandbox.Enabled = true
 	deps := defaultSandboxWiringDeps()
+	deps.SrtContractReader = cmdMissingSrtContractReader{}
 	deps.Getenv = mapGetenv(map[string]string{
 		sandboxEnvUserSID:    "",
 		sandboxEnvSrtWinPath: srtWin,
@@ -98,6 +99,7 @@ func TestAssembleSandboxRuntimeForServer_MissingSecretDenyConfigUnconfigured(t *
 	cfg := &config.Config{}
 	cfg.Sandbox.Enabled = true
 	deps := defaultSandboxWiringDeps()
+	deps.SrtContractReader = cmdMissingSrtContractReader{}
 	deps.Getenv = mapGetenv(map[string]string{
 		sandboxEnvUserSID:    "S-1-5-21-1-2-3-1001",
 		sandboxEnvSrtWinPath: srtWin,
@@ -161,6 +163,7 @@ func TestAssembleSandboxRuntimeForServer_BuildsSecretPolicyFromConfig(t *testing
 		return nil, &core.SandboxWiringError{Code: "test_policy_builder_stop", Detail: "stop before core assembly"}
 	}
 	deps := defaultSandboxWiringDeps()
+	deps.SrtContractReader = cmdMissingSrtContractReader{}
 	deps.Getenv = mapGetenv(map[string]string{
 		sandboxEnvUserSID:    "S-1-5-21-1-2-3-1001",
 		sandboxEnvSrtWinPath: srtWin,
@@ -213,10 +216,11 @@ func TestAssembleSandboxRuntimeForServer_LifecycleTimingsFromConfigAndEnv(t *tes
 				"PIEQI_SANDBOX_CANCEL_SETTLE_TIMEOUT": tc.envVal,
 			}
 			deps := sandboxWiringDeps{
-				Getenv:        mapGetenv(env),
-				TrustVerifier: &cmdFakeTrustVerifier{},
-				SIDDiscoverer: cmdFakeSIDDiscoverer(cmdDoctorTestSID),
-				ACLRunner:     &sandboxFakeACLRunner{},
+				SrtContractReader: cmdMissingSrtContractReader{},
+				Getenv:            mapGetenv(env),
+				TrustVerifier:     &cmdFakeTrustVerifier{},
+				SIDDiscoverer:     cmdFakeSIDDiscoverer(cmdDoctorTestSID),
+				ACLRunner:         &sandboxFakeACLRunner{},
 				DoctorProbeBuilder: func(_ context.Context, opts core.SandboxWiringOptions) ([]doctor.Probe, error) {
 					return cmdDoctorProbeSpecsHealthy("", nil), nil
 				},
@@ -321,8 +325,9 @@ func TestSandboxWiring_TrustFailureFailsClosedBeforeSIDDiscovery(t *testing.T) {
 		Reason: "injected trust failure",
 	}}
 	deps := sandboxWiringDeps{
-		Getenv:        mapGetenv(env),
-		TrustVerifier: verifier,
+		SrtContractReader: cmdMissingSrtContractReader{},
+		Getenv:            mapGetenv(env),
+		TrustVerifier:     verifier,
 		SIDDiscoverer: func(string) (string, error) {
 			discoverCalls++
 			return cmdDoctorTestSID, nil
@@ -376,8 +381,9 @@ func TestSandboxWiring_DoctorTrustFailureFailsClosedBeforeSIDDiscovery(t *testin
 		Reason: "injected doctor trust failure",
 	}}
 	deps := sandboxWiringDeps{
-		Getenv:        mapGetenv(env),
-		TrustVerifier: verifier,
+		SrtContractReader: cmdMissingSrtContractReader{},
+		Getenv:            mapGetenv(env),
+		TrustVerifier:     verifier,
 		SIDDiscoverer: func(string) (string, error) {
 			discoverCalls++
 			return cmdDoctorTestSID, nil
@@ -423,6 +429,7 @@ func TestSandboxWiring_FakeTrustAndSIDAvoidRealSrtWin(t *testing.T) {
 	runner := &sandboxFakeACLRunner{}
 	verifier := &cmdFakeTrustVerifier{}
 	deps := sandboxWiringDeps{
+		SrtContractReader: cmdMissingSrtContractReader{},
 		Getenv: mapGetenv(map[string]string{
 			sandboxEnvSrtWinPath:   srtWin,
 			sandboxEnvFSHelperPath: fsHelper,

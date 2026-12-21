@@ -25,6 +25,46 @@ func mapGetenv(values map[string]string) func(string) string {
 	return func(key string) string { return values[key] }
 }
 
+type cmdMissingSrtContractReader struct{}
+
+func (cmdMissingSrtContractReader) ReadSrtContract() (sandbox.SrtContract, bool, error) {
+	return sandbox.SrtContract{}, false, nil
+}
+
+type cmdFakeSrtWinResolver struct {
+	mu     sync.Mutex
+	result sandbox.ResolvedSrtWin
+	err    error
+	calls  int
+}
+
+func (f *cmdFakeSrtWinResolver) Resolve() (sandbox.ResolvedSrtWin, error) {
+	f.mu.Lock()
+	f.calls++
+	res := f.result
+	err := f.err
+	f.mu.Unlock()
+	if err != nil {
+		return sandbox.ResolvedSrtWin{}, err
+	}
+	return res, nil
+}
+
+func (f *cmdFakeSrtWinResolver) Calls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+func cmdTestSrtWinResolver(path string) *cmdFakeSrtWinResolver {
+	return &cmdFakeSrtWinResolver{result: sandbox.ResolvedSrtWin{
+		Path:    path,
+		Source:  sandbox.SrtWinSourceRegistry,
+		Version: "test",
+		SHA256:  strings.Repeat("A", 64),
+	}}
+}
+
 type cmdFakeTrustVerifier struct {
 	mu    sync.Mutex
 	calls int
@@ -130,8 +170,9 @@ func TestSandboxWiring_ProductionACLBackendConstructionAndValidation(t *testing.
 	const validSID = "S-1-5-21-1-2-3-1001"
 	runner := &sandboxFakeACLRunner{}
 	backend, err := productionSandboxACLBackendWith(mapGetenv(map[string]string{
-		sandboxEnvUserSID:    validSID,
-		sandboxEnvSrtWinPath: srtWin,
+		sandboxEnvUserSID:        validSID,
+		sandboxEnvSrtWinPath:     srtWin,
+		sandboxEnvSrtWinOverride: "1",
 	}), runner, 4242, &cmdFakeTrustVerifier{}, cmdFailingSIDDiscoverer)
 	if err != nil {
 		t.Fatalf("production ACL backend: %v", err)
@@ -145,10 +186,11 @@ func TestSandboxWiring_ProductionACLBackendConstructionAndValidation(t *testing.
 			sw.Binary, sw.HolderPID, sw.SandboxSID, sw.DenyHolderPID, sw.Runner != nil)
 	}
 	backend2, err := productionSandboxACLBackendWith(mapGetenv(map[string]string{
-		sandboxEnvUserSID:    validSID,
-		sandboxEnvSrtWinPath: srtWin,
-		sandboxEnvHolderPID:  "555",
-		sandboxEnvDenyHolder: "666",
+		sandboxEnvUserSID:        validSID,
+		sandboxEnvSrtWinPath:     srtWin,
+		sandboxEnvSrtWinOverride: "1",
+		sandboxEnvHolderPID:      "555",
+		sandboxEnvDenyHolder:     "666",
 	}), runner, 4242, &cmdFakeTrustVerifier{}, cmdFailingSIDDiscoverer)
 	if err != nil {
 		t.Fatalf("production ACL backend with holder overrides: %v", err)
@@ -177,7 +219,11 @@ func TestSandboxWiring_ProductionACLBackendConstructionAndValidation(t *testing.
 	}
 	for _, tc := range badCases {
 		t.Run(tc.name, func(t *testing.T) {
-			b, err := productionSandboxACLBackendWith(mapGetenv(tc.env), runner, 4242, &cmdFakeTrustVerifier{}, cmdFailingSIDDiscoverer)
+			env := map[string]string{sandboxEnvSrtWinOverride: "1"}
+			for k, v := range tc.env {
+				env[k] = v
+			}
+			b, err := productionSandboxACLBackendWith(mapGetenv(env), runner, 4242, &cmdFakeTrustVerifier{}, cmdFailingSIDDiscoverer)
 			if err == nil || b != nil {
 				t.Fatalf("expected fail-closed error, backend=%v err=%v", b, err)
 			}
@@ -228,6 +274,7 @@ func TestSandboxWiring_DisabledDoesNotReadEnvOrFactories(t *testing.T) {
 	dataRoot := t.TempDir()
 	getenvCalls, aclCalls, providerCalls, policyCalls := 0, 0, 0, 0
 	deps := sandboxWiringDeps{
+		SrtContractReader: cmdMissingSrtContractReader{},
 		Getenv: func(string) string {
 			getenvCalls++
 			return "should-not-be-read"
@@ -375,10 +422,11 @@ func TestSandboxWiring_FailClosedConfigMatrix(t *testing.T) {
 				cfg = cmdWiringConfig(secretDir)
 			}
 			deps := sandboxWiringDeps{
-				Getenv:        mapGetenv(tc.env(srtWin, secretDir, fsHelperMissing, fsHelperDir)),
-				TrustVerifier: &cmdFakeTrustVerifier{},
-				SIDDiscoverer: cmdFakeSIDDiscoverer(cmdDoctorTestSID),
-				Now:           time.Now,
+				SrtContractReader: cmdMissingSrtContractReader{},
+				Getenv:            mapGetenv(tc.env(srtWin, secretDir, fsHelperMissing, fsHelperDir)),
+				TrustVerifier:     &cmdFakeTrustVerifier{},
+				SIDDiscoverer:     cmdFakeSIDDiscoverer(cmdDoctorTestSID),
+				Now:               time.Now,
 			}
 			rt, err := assembleSandboxRuntimeForServerWithDeps(
 				context.Background(), cfg, dataRoot, zap.NewNop(), store, tc.execPath(srtWin), deps)
@@ -414,6 +462,7 @@ func TestSandboxWiring_RealACLAdapterSequenceAndCleanup(t *testing.T) {
 	fsHelper := writeSandboxTempFile(t, filepath.Join(tmp, "pieqi-helper.exe"), "placeholder", 0o755)
 	runner := &sandboxFakeACLRunner{}
 	deps := sandboxWiringDeps{
+		SrtContractReader: cmdMissingSrtContractReader{},
 		Getenv: mapGetenv(map[string]string{
 			sandboxEnvUserSID:      validSID,
 			sandboxEnvSrtWinPath:   srtWin,
@@ -545,9 +594,10 @@ func TestSandboxWiring_InjectedFactoriesUsedAndErrorsFailClosed(t *testing.T) {
 	store, dataRoot := newCmdWiringStore(t)
 	aclCalls, providerCalls := 0, 0
 	deps := sandboxWiringDeps{
-		Getenv:        mapGetenv(map[string]string{sandboxEnvFSHelperPath: os.Args[0]}),
-		TrustVerifier: &cmdFakeTrustVerifier{},
-		SIDDiscoverer: cmdFakeSIDDiscoverer(cmdDoctorTestSID),
+		SrtContractReader: cmdMissingSrtContractReader{},
+		Getenv:            mapGetenv(map[string]string{sandboxEnvFSHelperPath: os.Args[0]}),
+		TrustVerifier:     &cmdFakeTrustVerifier{},
+		SIDDiscoverer:     cmdFakeSIDDiscoverer(cmdDoctorTestSID),
 		ACLBackendFactory: func() (sandbox.ACLBackend, error) {
 			aclCalls++
 			return sandbox.NewFakeACLBackend(), nil

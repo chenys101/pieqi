@@ -71,9 +71,9 @@ func TestRealWindowsProbes_Gated(t *testing.T) {
 	if err := json.Unmarshal([]byte(preRes.Stdout), &preStatus); err != nil {
 		t.Fatalf("parse pre-run status: %v", err)
 	}
-	sid := strings.TrimSpace(preStatus.User.MarkerUserSID)
-	if sid == "" {
-		sid = strings.TrimSpace(preStatus.User.User.SID)
+	sid, sidErr := statusSandboxSID(preStatus)
+	if sidErr != nil {
+		t.Fatalf("resolve status sandbox SID: %v", sidErr)
 	}
 	if sid == "" {
 		t.Fatal("srt-win sandbox SID missing")

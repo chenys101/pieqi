@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"pieqi/internal/agent/transport"
+
+	"github.com/chenys101/pieqi/sandboxd/trust"
 )
 
 const (
@@ -35,6 +37,10 @@ type SandboxConfig struct {
 	MaxLineBytes   int
 	// Snapshot optionally overrides process snapshot (tests).
 	Snapshot func() (ProcessSnapshot, error)
+	// TrustVerifier verifies SrtWinPath before every spawn. Production default
+	// (nil) uses the built-in release-manifest allowlist and platform path/
+	// reparse/hash/owner+DACL checks; tests inject fakes.
+	TrustVerifier trust.Verifier
 
 	// Test seams (unexported).
 	spawnProcess func(ctx context.Context, path string, args []string, dir string, env []string) (agentProcess, error)
@@ -162,6 +168,17 @@ func StartSandboxTransport(ctx context.Context, cfg SandboxConfig, spec transpor
 	}
 	if strings.TrimSpace(spec.Command) == "" {
 		return nil, errors.New("pipe: sandbox transport requires inner command")
+	}
+	trustVerifier := cfg.TrustVerifier
+	if trustVerifier == nil {
+		trustVerifier = trust.NewVerifier(trust.DefaultSrtWinSHA256)
+	}
+	if _, err := trustVerifier.Verify(cfg.SrtWinPath); err != nil {
+		code := trust.ErrorCode(err)
+		if code == "" {
+			code = "unverified"
+		}
+		return nil, fmt.Errorf("pipe: srt-win trust verification failed (%s; fail-closed)", code)
 	}
 	newSrv := cfg.newServer
 	if newSrv == nil {

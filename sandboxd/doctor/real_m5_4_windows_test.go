@@ -26,7 +26,7 @@ func TestControlPlaneReachable_DefaultDialTempServer(t *testing.T) {
 	srv, err := controlpipe.NewServer(controlpipe.Config{
 		PipeName: pipeName,
 		Security: controlpipe.SecurityConfig{
-			SandboxSIDs: []string{"S-1-5-21-2222222222-3333333333-4444444444-1006"},
+			SandboxSIDs: []string{"S-1-5-21-2222222222-3333333333-3444444444-1006"},
 		},
 		ServerProfile: contract.ServerProfile{
 			Versions: contract.VersionRange{Min: contract.ContractVersion, Max: contract.ContractVersion},
