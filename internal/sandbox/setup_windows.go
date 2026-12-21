@@ -625,3 +625,10 @@ func parseSrtWinVersionOutput(out string) string {
 	}
 	return fields[0]
 }
+
+// DefaultPlatformGrantCleaner returns the production persistent grant cleaner
+// backed by the documented srt-win status / acl forget CLI. It must only be
+// invoked after trust verification of the srt-win executable.
+func DefaultPlatformGrantCleaner() PersistentGrantManager {
+	return NewSrtWinGrantCleaner(nil, 10*time.Second)
+}

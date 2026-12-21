@@ -411,3 +411,165 @@ func TestSandboxStatusDoctorMigrationSourceAssertions(t *testing.T) {
 		t.Fatalf("registry resolver report=%+v healthy=%v", regDiag.Resolver, regDiag.Healthy)
 	}
 }
+
+type cliSetupGrants struct {
+	status      sandbox.PersistentGrantStatus
+	listErr     error
+	forgetErr   map[string]error
+	listCalls   int
+	forgetCalls []string
+}
+
+func (f *cliSetupGrants) ListPersistentGrants(string) (sandbox.PersistentGrantStatus, error) {
+	f.listCalls++
+	if f.listErr != nil {
+		return sandbox.PersistentGrantStatus{}, f.listErr
+	}
+	return f.status, nil
+}
+
+func (f *cliSetupGrants) ForgetPersistentGrant(_ string, root string) (sandbox.GrantForgetResult, error) {
+	f.forgetCalls = append(f.forgetCalls, root)
+	if err := f.forgetErr[root]; err != nil {
+		return sandbox.GrantForgetResult{}, err
+	}
+	return sandbox.GrantForgetResult{Path: root, Status: "removed"}, nil
+}
+
+type cliGrantOwnership struct {
+	owned map[string]bool
+	known map[string]bool
+}
+
+func (f *cliGrantOwnership) Owns(root string) (bool, bool) {
+	return f.owned[root], f.known[root]
+}
+
+func TestSandboxSetupCLI_UninstallJSONAndNonElevated(t *testing.T) {
+	owned := `D:\pieqi\work`
+	foreign := `D:\other\work`
+	oldContract := sandbox.SrtContract{
+		Schema: 1, InstallPath: filepath.Join(t.TempDir(), "old"), Version: "0.0.0",
+		ExeSHA256: strings.Repeat("B", 64), Complete: 1,
+	}
+	e := newCLISetupEnv(t, true)
+	e.reg.contract = oldContract
+	e.reg.found = true
+	e.reg.keyExists = true
+	grants := &cliSetupGrants{status: sandbox.PersistentGrantStatus{State: "present", Roots: []string{owned, foreign}}}
+	e.deps.Grants = grants
+	e.deps.GrantOwnership = &cliGrantOwnership{
+		owned: map[string]bool{owned: true, foreign: false},
+		known: map[string]bool{owned: true, foreign: true},
+	}
+
+	code, out, errOut := runCLISetup(t, []string{"--uninstall", "--json"}, e.deps)
+	if code != 0 {
+		t.Fatalf("uninstall exit=%d out=%s err=%s", code, out, errOut)
+	}
+	var res sandbox.SetupResult
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatalf("uninstall json: %v out=%s", err, out)
+	}
+	if !res.OK || res.Action != sandbox.SetupActionUninstall {
+		t.Fatalf("uninstall result=%+v", res)
+	}
+	if res.Registry == nil || res.Registry.Action != "deleted" || e.reg.found || e.reg.keyExists {
+		t.Fatalf("registry not deleted: report=%+v found=%v keyExists=%v", res.Registry, e.reg.found, e.reg.keyExists)
+	}
+	if res.Grants == nil || len(res.Grants.Cleaned) != 1 || res.Grants.Cleaned[0] != owned ||
+		len(res.Grants.Residual) != 1 || res.Grants.Residual[0].Path != foreign {
+		t.Fatalf("grants report=%+v", res.Grants)
+	}
+	if len(grants.forgetCalls) != 1 || grants.forgetCalls[0] != owned {
+		t.Fatalf("forget calls=%v", grants.forgetCalls)
+	}
+
+	// Non-elevated uninstall has zero side effects.
+	e2 := newCLISetupEnv(t, false)
+	e2.reg.contract = oldContract
+	e2.reg.found = true
+	e2.reg.keyExists = true
+	grants2 := &cliSetupGrants{status: sandbox.PersistentGrantStatus{State: "present", Roots: []string{owned}}}
+	e2.deps.Grants = grants2
+	e2.deps.GrantOwnership = &cliGrantOwnership{owned: map[string]bool{owned: true}, known: map[string]bool{owned: true}}
+	code, out, errOut = runCLISetup(t, []string{"--uninstall", "--json"}, e2.deps)
+	if code != 1 {
+		t.Fatalf("non-elevated uninstall exit=%d want 1 out=%s err=%s", code, out, errOut)
+	}
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatalf("non-elevated json: %v out=%s", err, out)
+	}
+	if res.OK || res.ReasonCode != sandbox.SetupCodeElevationRequired {
+		t.Fatalf("non-elevated res=%+v", res)
+	}
+	if grants2.listCalls != 0 || len(grants2.forgetCalls) != 0 || e2.reg.deleteCalls != 0 || e2.reg.ensureCalls != 0 {
+		t.Fatalf("non-elevated uninstall had side effects: grants=%+v reg=%+v", grants2, e2.reg)
+	}
+}
+
+func TestSandboxSetupCLI_ActionMutualExclusionAndUsage(t *testing.T) {
+	e := newCLISetupEnv(t, true)
+	for _, args := range [][]string{
+		{"--uninstall", "--register"},
+		{"--uninstall", "--migrate"},
+		{"--uninstall", "--upgrade"},
+		{"--register", "--upgrade"},
+		{"--migrate", "--upgrade"},
+	} {
+		code, _, errOut := runCLISetup(t, args, e.deps)
+		if code != 2 {
+			t.Fatalf("args %v exit=%d want 2 (err=%s)", args, code, errOut)
+		}
+		if !strings.Contains(errOut, "mutually exclusive") {
+			t.Fatalf("args %v missing mutual exclusion message: %s", args, errOut)
+		}
+	}
+	code, _, errOut := runCLISetup(t, []string{"--help"}, e.deps)
+	if code != 2 {
+		t.Fatalf("--help exit=%d want 2", code)
+	}
+	for _, want := range []string{"--upgrade", "--uninstall"} {
+		if !strings.Contains(errOut, want) {
+			t.Fatalf("usage missing %q:\n%s", want, errOut)
+		}
+	}
+}
+
+func TestSandboxSetupCLI_UpgradeJSONAndPrecheck(t *testing.T) {
+	e := newCLISetupEnv(t, true)
+	e.reg.contract = sandbox.SrtContract{
+		Schema: 1, InstallPath: filepath.Join(t.TempDir(), "old"), Version: "0.0.0",
+		ExeSHA256: strings.Repeat("B", 64), Complete: 1,
+	}
+	e.reg.found = true
+	e.reg.keyExists = true
+	code, out, errOut := runCLISetup(t, []string{"--upgrade", "--install-dir", e.dir, "--json"}, e.deps)
+	if code != 0 {
+		t.Fatalf("upgrade exit=%d out=%s err=%s", code, out, errOut)
+	}
+	var res sandbox.SetupResult
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatalf("upgrade json: %v out=%s", err, out)
+	}
+	if !res.OK || res.Action != sandbox.SetupActionUpgrade || res.Registry == nil || res.Registry.Action != "upgraded" {
+		t.Fatalf("upgrade result=%+v registry=%+v", res, res.Registry)
+	}
+	if e.reg.contract.InstallPath != e.dir || e.reg.contract.Version != "0.0.1" ||
+		e.reg.contract.ExeSHA256 != strings.Repeat("a", 64) || e.reg.contract.Complete != 1 {
+		t.Fatalf("upgraded contract=%+v", e.reg.contract)
+	}
+
+	// Upgrade without an existing contract fails before side effects.
+	e2 := newCLISetupEnv(t, true)
+	code, out, errOut = runCLISetup(t, []string{"--upgrade", "--install-dir", e2.dir, "--json"}, e2.deps)
+	if code != 1 {
+		t.Fatalf("upgrade no contract exit=%d want 1 (out=%s err=%s)", code, out, errOut)
+	}
+	if err := json.Unmarshal([]byte(out), &res); err != nil || res.ReasonCode != sandbox.SetupCodeUpgradeNoContract {
+		t.Fatalf("upgrade no contract json err=%v res=%+v", err, res)
+	}
+	if e2.acl.inspectCalls != 0 || e2.acl.hardenCalls != 0 || e2.trust.calls != 0 {
+		t.Fatalf("upgrade no contract touched ACL/trust: acl=%+v trust=%d", e2.acl, e2.trust.calls)
+	}
+}

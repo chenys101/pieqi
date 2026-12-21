@@ -259,6 +259,7 @@ type fakeSetupRegistry struct {
 	readErr     error
 	ensureErr   error
 	deleteErr   error
+	deleteNoop  bool
 	writeErr    map[string]error
 	writeErrFn  func(name string, value any) error
 	calls       []string
@@ -360,6 +361,9 @@ func (f *fakeSetupRegistry) DeleteKey() error {
 	}
 	if f.deleteErr != nil {
 		return f.deleteErr
+	}
+	if f.deleteNoop {
+		return nil
 	}
 	f.keyExists = false
 	f.found = false

@@ -41,3 +41,14 @@ func DefaultPlatformSIDDiscoverer() func(string) (string, error) {
 func DefaultPlatformExeStatusQuerier() func(string) (SrtWinStatus, error) {
 	return func(string) (SrtWinStatus, error) { return SrtWinStatus{}, errSetupUnsupported }
 }
+
+type unsupportedGrantCleaner struct{}
+
+func (unsupportedGrantCleaner) ListPersistentGrants(string) (PersistentGrantStatus, error) {
+	return PersistentGrantStatus{}, errSetupUnsupported
+}
+func (unsupportedGrantCleaner) ForgetPersistentGrant(string, string) (GrantForgetResult, error) {
+	return GrantForgetResult{}, errSetupUnsupported
+}
+
+func DefaultPlatformGrantCleaner() PersistentGrantManager { return unsupportedGrantCleaner{} }

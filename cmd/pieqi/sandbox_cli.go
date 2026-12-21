@@ -24,9 +24,9 @@ func runSandbox(args []string) int {
 //   - `sandbox paths discover|plan|apply|check|explain`（M2-1 只读/计划）；
 //   - `sandbox g3c diagnose`（M3-7 G3-C opt-in 覆盖率诊断，默认 enabled=false 时零副作用）；
 //   - `sandbox status` / `sandbox doctor`（契约 v5 P2 只读部署契约诊断，enabled=false 也可运行）；
-//   - `sandbox setup --register`（契约 v5 P2：提权检查 → ACL 加固 → 信任校验 → 注册表登记；非提权零副作用失败）。
+//   - `sandbox setup --register|--migrate|--upgrade|--uninstall`（契约 v5 P2/P4：提权检查 → ACL 加固 → 信任校验 → 注册表登记/升级；卸载先清 pieqi 持久 grant 再删注册键；非提权零副作用失败）。
 func runSandboxWith(args []string, out, errOut io.Writer) int {
-	const usage = "usage: pieqi sandbox paths discover|plan|apply|check|explain [flags] | pieqi sandbox g3c diagnose [flags] | pieqi sandbox status [--json] | pieqi sandbox doctor [--json] | pieqi sandbox setup [--register|--migrate] [--install-dir <abs>] [--version <v>] [--force] [--json]"
+	const usage = "usage: pieqi sandbox paths discover|plan|apply|check|explain [flags] | pieqi sandbox g3c diagnose [flags] | pieqi sandbox status [--json] | pieqi sandbox doctor [--json] | pieqi sandbox setup [--register|--migrate|--upgrade|--uninstall] [--install-dir <abs>] [--version <v>] [--force] [--json]"
 	if len(args) >= 1 {
 		switch args[0] {
 		case "g3c":

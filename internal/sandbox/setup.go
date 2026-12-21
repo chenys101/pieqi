@@ -27,8 +27,14 @@ import (
 // contains sandbox SID or token plaintext.
 
 const (
-	// SetupActionRegister is the only implemented setup action.
+	// SetupActionRegister is the default setup action (register/repair).
 	SetupActionRegister = "register"
+	// SetupActionUpgrade replaces an existing complete registry contract while
+	// preserving the old complete contract on failure.
+	SetupActionUpgrade = "upgrade"
+	// SetupActionUninstall removes pieqi's registry contract after cleaning
+	// pieqi-owned persistent grants (when srt-win is trusted).
+	SetupActionUninstall = "uninstall"
 
 	// SetupEnvUserSID is the explicit sandbox principal SID override env var
 	// (same as PIEQI_SANDBOX_USER_SID used by doctor/wiring).
@@ -63,11 +69,23 @@ const (
 	SetupCodeRegistryVerifyFailed   = "setup_registry_verify_failed"
 	SetupCodeRegistryRollbackFailed = "setup_registry_rollback_failed"
 	SetupCodeFinalVerifyFailed      = "setup_final_verify_failed"
+
+	// Uninstall / upgrade structured reason codes.
+	SetupCodeUpgradeNoContract          = "setup_upgrade_no_contract"
+	SetupCodeUpgradeContractInvalid     = "setup_upgrade_contract_invalid"
+	SetupCodeSrtWinUnverified           = "setup_uninstall_srt_unverified"
+	SetupCodeGrantCleanerUnavailable    = "setup_uninstall_grant_cleaner_unavailable"
+	SetupCodeGrantQueryFailed           = "setup_uninstall_grant_query_failed"
+	SetupCodeGrantForgetFailed          = "setup_uninstall_grant_forget_failed"
+	SetupCodeGrantResidual              = "setup_uninstall_grant_residual"
+	SetupCodeRegistryDeleteFailed       = "setup_registry_delete_failed"
+	SetupCodeRegistryDeleteVerifyFailed = "setup_registry_delete_verify_failed"
 )
 
 const (
-	setupStepOK     = "ok"
-	setupStepFailed = "failed"
+	setupStepOK      = "ok"
+	setupStepFailed  = "failed"
+	setupStepSkipped = "skipped"
 
 	aclTrusteeSystem     = "SYSTEM"
 	aclTrusteeAdmins     = "Administrators"
@@ -151,6 +169,53 @@ type SrtWinStatus struct {
 	SID     string `json:"-"`
 }
 
+// PersistentGrantStatus is the read-only persistent-grant view parsed from a
+// trusted `srt-win status` JSON output.
+type PersistentGrantStatus struct {
+	State   string   `json:"state,omitempty"`
+	Roots   []string `json:"roots,omitempty"`
+	Pending []string `json:"pending,omitempty"`
+}
+
+// GrantForgetResult is the per-root outcome of `srt-win acl forget --json`.
+type GrantForgetResult struct {
+	Path   string `json:"path"`
+	Status string `json:"status"` // "removed" or "absent" (idempotent)
+}
+
+// PersistentGrantManager abstracts querying and cleaning srt-win persistent
+// grants. Implementations MUST only be invoked after the srt-win executable
+// has passed trust verification.
+type PersistentGrantManager interface {
+	ListPersistentGrants(srtWinPath string) (PersistentGrantStatus, error)
+	ForgetPersistentGrant(srtWinPath, root string) (GrantForgetResult, error)
+}
+
+// GrantOwnership classifies whether a persistent grant root was created by
+// pieqi. known=false means ownership cannot be determined; callers must not
+// delete such roots and must report them as residual.
+type GrantOwnership interface {
+	Owns(root string) (owned bool, known bool)
+}
+
+// SetupGrantResidual is a persistent grant root that was deliberately not
+// forgotten during uninstall.
+type SetupGrantResidual struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"` // ownership_unknown | not_pieqi_owned | forget_failed | pending
+}
+
+// SetupGrantReport is the structured uninstall grant-cleanup report.
+type SetupGrantReport struct {
+	Status     string               `json:"status"` // cleaned | skipped_unverified | residual | failed
+	State      string               `json:"state,omitempty"`
+	ReasonCode string               `json:"reason_code,omitempty"`
+	Note       string               `json:"note,omitempty"`
+	Found      []string             `json:"found,omitempty"`
+	Cleaned    []string             `json:"cleaned,omitempty"`
+	Residual   []SetupGrantResidual `json:"residual,omitempty"`
+}
+
 // SetupDeps injects all system operations used by RunSetup.
 type SetupDeps struct {
 	Elevation     ElevationChecker
@@ -161,6 +226,10 @@ type SetupDeps struct {
 	ExeStatus     func(srtWinPath string) (SrtWinStatus, error)
 	Resolver      SrtWinResolver
 	Getenv        func(string) string
+	// Grants/GrantOwnership are used by --uninstall only. Tests inject fakes;
+	// production uses the trusted srt-win CLI and pieqi's on-disk ledgers.
+	Grants         PersistentGrantManager
+	GrantOwnership GrantOwnership
 }
 
 // SetupOptions configures one setup run.
@@ -235,6 +304,8 @@ type SetupResult struct {
 	Registry          *SetupRegistryReport `json:"registry,omitempty"`
 	ResolverSource    string               `json:"resolver_source,omitempty"`
 	FinalVerification *SetupFinalReport    `json:"final_verification,omitempty"`
+	Grants            *SetupGrantReport    `json:"grants,omitempty"`
+	Boundaries        []string             `json:"boundaries,omitempty"`
 	Warnings          []string             `json:"warnings,omitempty"`
 }
 
@@ -409,9 +480,13 @@ func RunSetup(opts SetupOptions, deps SetupDeps) SetupResult {
 		action = SetupActionRegister
 	}
 	res := newSetupResult(action)
-	if action != SetupActionRegister {
+	if action == SetupActionUninstall {
+		return runSetupUninstall(res, opts, deps)
+	}
+	if action != SetupActionRegister && action != SetupActionUpgrade {
 		return res.fail("parse", SetupCodeUnsupportedAction, "unsupported setup action")
 	}
+	isUpgrade := action == SetupActionUpgrade
 
 	// (a) Elevation check first: non-elevated runs must have zero side effects.
 	if deps.Elevation == nil {
@@ -426,6 +501,42 @@ func RunSetup(opts SetupOptions, deps SetupDeps) SetupResult {
 			"administrator elevation is required; rerun pieqi sandbox setup from an elevated terminal")
 	}
 	res.addStep("elevation", setupStepOK, "", "elevated administrator token")
+
+	// Upgrade requires an existing complete, well-formed registry contract and
+	// validates it before touching ACLs or trust state.
+	var upgradeExisting SrtContract
+	if isUpgrade {
+		if deps.Registry == nil {
+			return res.fail("upgrade_precheck", SetupCodeRegistryReadFailed, "registry store is not configured")
+		}
+		existing, found, rerr := deps.Registry.Read()
+		if rerr != nil {
+			code := ResolverErrorCode(rerr)
+			if code == "" {
+				code = SetupCodeRegistryReadFailed
+			}
+			return res.fail("upgrade_precheck", code, "cannot read existing srt registry contract")
+		}
+		if !found {
+			return res.fail("upgrade_precheck", SetupCodeUpgradeNoContract,
+				"no existing srt registry contract to upgrade; use --register for first installation")
+		}
+		if existing.Complete != 1 {
+			return res.fail("upgrade_precheck", SetupCodeUpgradeContractInvalid,
+				"existing srt registry contract is incomplete; use --register --force to repair")
+		}
+		cleanExistingInstall, perr := trust.ValidateTrustPath(existing.InstallPath)
+		if perr != nil || isVolumeRootPath(cleanExistingInstall) ||
+			existing.Schema != SrtContractSchema ||
+			strings.TrimSpace(existing.Version) == "" ||
+			hasControlRune(existing.Version) ||
+			!isHexSHA256(strings.TrimSpace(existing.ExeSHA256)) {
+			return res.fail("upgrade_precheck", SetupCodeUpgradeContractInvalid,
+				"existing srt registry contract is invalid")
+		}
+		upgradeExisting = existing
+		res.addStep("upgrade_precheck", setupStepOK, "", "existing srt registry contract validated")
+	}
 
 	explicitVersion := strings.TrimSpace(opts.Version)
 	if explicitVersion != "" && hasControlRune(explicitVersion) {
@@ -728,18 +839,26 @@ func RunSetup(opts SetupOptions, deps SetupDeps) SetupResult {
 	res.VersionSource = versionSource
 	res.addStep("status_sid", setupStepOK, "", "sandbox SID/version discovery completed")
 
-	// (f) Registry registration: explicit DACL, 64-bit view, Complete=0 first,
-	// Complete=1 last after read-back verification.
+	// (f) Registry registration / upgrade: explicit DACL, 64-bit view,
+	// Complete=0 first, Complete=1 last after read-back verification.
 	if deps.Registry == nil {
 		return res.fail("registry_register", SetupCodeRegistryReadFailed, "registry store is not configured")
 	}
-	existing, found, rerr := deps.Registry.Read()
-	if rerr != nil {
-		code := ResolverErrorCode(rerr)
-		if code == "" {
-			code = SetupCodeRegistryReadFailed
+	var existing SrtContract
+	var found bool
+	if isUpgrade {
+		existing = upgradeExisting
+		found = true
+	} else {
+		var rerr error
+		existing, found, rerr = deps.Registry.Read()
+		if rerr != nil {
+			code := ResolverErrorCode(rerr)
+			if code == "" {
+				code = SetupCodeRegistryReadFailed
+			}
+			return res.fail("registry_register", code, "cannot read existing srt registry contract")
 		}
-		return res.fail("registry_register", code, "cannot read existing srt registry contract")
 	}
 	desired := SrtContract{
 		Schema:      SrtContractSchema,
@@ -784,6 +903,55 @@ func RunSetup(opts SetupOptions, deps SetupDeps) SetupResult {
 		return true
 	}
 
+	// Upgrade rollback restores the previous complete contract (Complete=0
+	// first, old values, then Complete=1) so a failed upgrade never leaves a
+	// half-written contract.
+	upgradeRollbackDone := false
+	restoreUpgradeOld := func() bool {
+		if !regModified || upgradeRollbackDone {
+			return true
+		}
+		ok := true
+		if err := deps.Registry.WriteDWORD("Complete", 0); err != nil {
+			ok = false
+		}
+		if err := deps.Registry.WriteDWORD("Schema", upgradeExisting.Schema); err != nil {
+			ok = false
+		}
+		if err := deps.Registry.WriteString("InstallPath", upgradeExisting.InstallPath); err != nil {
+			ok = false
+		}
+		if err := deps.Registry.WriteString("Version", upgradeExisting.Version); err != nil {
+			ok = false
+		}
+		if err := deps.Registry.WriteString("ExeSHA256", upgradeExisting.ExeSHA256); err != nil {
+			ok = false
+		}
+		if err := deps.Registry.WriteDWORD("Complete", 1); err != nil {
+			ok = false
+		}
+		rb, rbf, rberr := deps.Registry.Read()
+		if rberr != nil || !rbf || !contractMatches(rb, upgradeExisting) {
+			ok = false
+		}
+		upgradeRollbackDone = true
+		if !ok {
+			res.addReasonCode(SetupCodeRegistryRollbackFailed)
+			res.addWarning("upgrade rollback failed: previous srt registry contract could not be fully restored")
+			return false
+		}
+		if res.Registry != nil {
+			res.Registry.RolledBack = true
+		}
+		return true
+	}
+	rollbackActive := func(forceZero bool) bool {
+		if isUpgrade {
+			return restoreUpgradeOld()
+		}
+		return rollbackRegistry(forceZero)
+	}
+
 	if found && contractMatches(existing, desired) {
 		res.Registry = &SetupRegistryReport{
 			Action:      "unchanged",
@@ -796,7 +964,7 @@ func RunSetup(opts SetupOptions, deps SetupDeps) SetupResult {
 		}
 		res.addStep("registry_register", setupStepOK, "", "existing srt registry contract matches; no changes written")
 	} else {
-		if found && !opts.Force {
+		if found && !isUpgrade && !opts.Force {
 			return res.fail("registry_register", SetupCodeRegistryConflict,
 				"existing srt registry contract differs from requested install; rerun with --force to replace")
 		}
@@ -811,13 +979,15 @@ func RunSetup(opts SetupOptions, deps SetupDeps) SetupResult {
 		regCreated = created
 		regModified = true
 		regAction := "updated"
-		if created {
+		if isUpgrade {
+			regAction = "upgraded"
+		} else if created {
 			regAction = "created"
 		}
 		res.Registry = &SetupRegistryReport{Action: regAction, Security: "explicit"}
 
 		if err := deps.Registry.WriteDWORD("Complete", 0); err != nil {
-			rollbackRegistry(true)
+			rollbackActive(true)
 			return res.fail("registry_register", SetupCodeRegistryWriteFailed, "failed to write Complete=0 to srt registry contract")
 		}
 		valueWrites := []struct {
@@ -831,22 +1001,22 @@ func RunSetup(opts SetupOptions, deps SetupDeps) SetupResult {
 		}
 		for _, w := range valueWrites {
 			if err := w.fn(); err != nil {
-				rollbackRegistry(false)
+				rollbackActive(false)
 				return res.fail("registry_register", SetupCodeRegistryWriteFailed, "failed to write srt registry contract value "+w.name)
 			}
 		}
 		rb, rbfound, rberr := deps.Registry.Read()
 		if rberr != nil || !rbfound || !contractFieldsMatch(rb, desired) || rb.Complete != 0 {
-			rollbackRegistry(false)
+			rollbackActive(false)
 			return res.fail("registry_register", SetupCodeRegistryVerifyFailed, "srt registry contract verification failed before commit")
 		}
 		if err := deps.Registry.WriteDWORD("Complete", 1); err != nil {
-			rollbackRegistry(true)
+			rollbackActive(true)
 			return res.fail("registry_register", SetupCodeRegistryWriteFailed, "failed to write Complete=1 to srt registry contract")
 		}
 		rb2, rb2found, rb2err := deps.Registry.Read()
 		if rb2err != nil || !rb2found || !contractMatches(rb2, desired) {
-			rollbackRegistry(true)
+			rollbackActive(true)
 			return res.fail("registry_register", SetupCodeRegistryVerifyFailed, "srt registry contract verification failed after commit")
 		}
 		res.Registry.Schema = desired.Schema
@@ -862,7 +1032,7 @@ func RunSetup(opts SetupOptions, deps SetupDeps) SetupResult {
 	if deps.Resolver != nil {
 		resolved, err := deps.Resolver.Resolve()
 		if err != nil {
-			rollbackRegistry(true)
+			rollbackActive(true)
 			code := ResolverErrorCode(err)
 			if code == "" {
 				code = TrustErrorCode(err)
@@ -881,16 +1051,16 @@ func RunSetup(opts SetupOptions, deps SetupDeps) SetupResult {
 			!strings.EqualFold(strings.TrimSpace(resolved.SHA256), exeSHA) ||
 			strings.TrimSpace(resolved.Version) != version ||
 			!sameSetupPath(resolved.Path, cleanExe) {
-			rollbackRegistry(true)
+			rollbackActive(true)
 			final.OK = false
 			final.ReasonCode = SetupCodeFinalVerifyFailed
 			res.FinalVerification = &final
 			return res.fail("final_verify", SetupCodeFinalVerifyFailed, "resolved deployment does not match registered contract")
 		}
 	} else {
-		rb, found, err := deps.Registry.Read()
-		if err != nil || !found || !contractMatches(rb, desired) {
-			rollbackRegistry(true)
+		rb, rbfound, err := deps.Registry.Read()
+		if err != nil || !rbfound || !contractMatches(rb, desired) {
+			rollbackActive(true)
 			final.OK = false
 			final.ReasonCode = SetupCodeFinalVerifyFailed
 			res.FinalVerification = &final
@@ -991,6 +1161,29 @@ func FormatSetupText(res SetupResult) string {
 		if res.Registry.RolledBack {
 			fmt.Fprintln(&b, "REGISTRY_ROLLED_BACK=true")
 		}
+	}
+	if res.Grants != nil {
+		fmt.Fprintln(&b, "GRANTS_STATUS="+res.Grants.Status)
+		if res.Grants.State != "" {
+			fmt.Fprintln(&b, "GRANTS_STATE="+res.Grants.State)
+		}
+		if res.Grants.ReasonCode != "" {
+			fmt.Fprintln(&b, "GRANTS_REASON_CODE="+res.Grants.ReasonCode)
+		}
+		if res.Grants.Note != "" {
+			fmt.Fprintln(&b, "GRANTS_NOTE="+res.Grants.Note)
+		}
+		fmt.Fprintf(&b, "GRANTS_CLEANED_COUNT=%d\n", len(res.Grants.Cleaned))
+		fmt.Fprintf(&b, "GRANTS_RESIDUAL_COUNT=%d\n", len(res.Grants.Residual))
+		for _, p := range res.Grants.Cleaned {
+			fmt.Fprintln(&b, "GRANT_CLEANED="+p)
+		}
+		for _, r := range res.Grants.Residual {
+			fmt.Fprintln(&b, "GRANT_RESIDUAL="+r.Path+" reason="+r.Reason)
+		}
+	}
+	for _, boundary := range res.Boundaries {
+		fmt.Fprintln(&b, "BOUNDARY="+boundary)
 	}
 	if res.ResolverSource != "" {
 		fmt.Fprintln(&b, "RESOLVER_SOURCE="+res.ResolverSource)
