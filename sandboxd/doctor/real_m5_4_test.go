@@ -99,6 +99,9 @@ func mkRealProbes(t *testing.T, cfg RealProbeConfig) []Probe {
 		}
 		cfg.TokenProbeExe = exe
 	}
+	if cfg.TrustVerifier == nil {
+		cfg.TrustVerifier = &fakeTrustVerifier{}
+	}
 	probes, err := RealWindowsProbes(cfg)
 	if err != nil {
 		t.Fatalf("RealWindowsProbes: %v", err)

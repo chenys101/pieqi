@@ -71,6 +71,8 @@ type sandboxWiringDeps struct {
 	CurrentUserSID        func() (string, error)
 	ACLRunner             sandbox.ACLCommandRunner
 	ACLBackendFactory     func() (sandbox.ACLBackend, error)
+	TrustVerifier         sandbox.TrustVerifier
+	SIDDiscoverer         func(srtWinPath string) (string, error)
 	ProviderFactory       func(ctx context.Context, rt *core.SandboxRuntime) (*core.SandboxFSProvider, error)
 	SecretPolicyBuilder   func(*config.Config, string) (func(*model.Task) ([]sandbox.DenySpec, error), error)
 	DoctorProbes          []doctor.Probe
@@ -79,8 +81,22 @@ type sandboxWiringDeps struct {
 	Now                   func() time.Time
 }
 
+func defaultSandboxTrustVerifier() sandbox.TrustVerifier {
+	return sandbox.SrtWinTrustVerifier{}
+}
+
+func defaultSandboxSIDDiscoverer(srtWinPath string) (string, error) {
+	return sandbox.DiscoverSandboxSID(srtWinPath, 10*time.Second)
+}
+
 func defaultSandboxWiringDeps() sandboxWiringDeps {
-	return sandboxWiringDeps{Getenv: os.Getenv, CurrentUserSID: sandbox.CurrentUserSID, Now: time.Now}
+	return sandboxWiringDeps{
+		Getenv:         os.Getenv,
+		CurrentUserSID: sandbox.CurrentUserSID,
+		TrustVerifier:  defaultSandboxTrustVerifier(),
+		SIDDiscoverer:  defaultSandboxSIDDiscoverer,
+		Now:            time.Now,
+	}
 }
 
 func sandboxWiringGetenv(deps sandboxWiringDeps, key string) string {
@@ -105,21 +121,35 @@ func parseSandboxHolderPID(raw string) (int, error) {
 // productionSandboxACLBackend 构造生产 srt-win ACL adapter（默认依赖）。
 // 安装/身份解析（sandbox SID）由 M5-3 installer 提供；缺失/非法即 fail-closed（不伪造 SID）。
 func productionSandboxACLBackend() (sandbox.ACLBackend, error) {
-	return productionSandboxACLBackendWith(os.Getenv, nil, os.Getpid())
+	return productionSandboxACLBackendWith(os.Getenv, nil, os.Getpid(), nil, nil)
 }
 
-// sandboxSIDDiscoverer 可注入（测试可替换）：从已安装 srt-win 的 status 输出解析
-// 沙箱账户 SID（M5-3 安装器未接线时的生产默认来源）。
-var sandboxSIDDiscoverer = func(srtWinPath string) (string, error) {
-	return sandbox.DiscoverSandboxSID(srtWinPath, 10*time.Second)
+func sandboxTrustFailureError(err error) error {
+	code := sandbox.TrustErrorCode(err)
+	if code == "" {
+		code = "unverified"
+	}
+	return fmt.Errorf("srt-win trust verification failed (%s; fail-closed)", code)
 }
 
 // resolveSandboxUserSID 解析沙箱主体账户 SID：PIEQI_SANDBOX_USER_SID 显式优先；
 // 未设置时从已安装的 srt-win（status → user.user.sid）发现。缺失/非法/发现失败一律
 // fail-closed，错误文本不含 SID/路径明文（不伪造 SID）。
-func resolveSandboxUserSID(getenv func(string) string, srtWinPath string) (string, error) {
+//
+// 无论是否显式配置 SID，首次执行 srt-win 前都必须先通过信任验证（路径/reparse/
+// 句柄身份/SHA-256 允许清单/Owner+DACL）；验证失败时不得执行 srt-win status。
+func resolveSandboxUserSID(getenv func(string) string, srtWinPath string, verifier sandbox.TrustVerifier, discoverer func(string) (string, error)) (string, error) {
 	if getenv == nil {
 		getenv = os.Getenv
+	}
+	if verifier == nil {
+		verifier = defaultSandboxTrustVerifier()
+	}
+	if discoverer == nil {
+		discoverer = defaultSandboxSIDDiscoverer
+	}
+	if _, err := verifier.Verify(srtWinPath); err != nil {
+		return "", sandboxTrustFailureError(err)
 	}
 	if sid := strings.TrimSpace(getenv(sandboxEnvUserSID)); sid != "" {
 		if err := sandbox.ValidateSandboxSID(sid); err != nil {
@@ -127,7 +157,7 @@ func resolveSandboxUserSID(getenv func(string) string, srtWinPath string) (strin
 		}
 		return sid, nil
 	}
-	sid, err := sandboxSIDDiscoverer(srtWinPath)
+	sid, err := discoverer(srtWinPath)
 	if err != nil {
 		return "", errors.New("sandbox user SID is unavailable (set PIEQI_SANDBOX_USER_SID or install srt-win; fail-closed)")
 	}
@@ -144,7 +174,7 @@ func resolveSandboxUserSID(getenv func(string) string, srtWinPath string) (strin
 //   - PIEQI_SANDBOX_HOLDER_PID 可选，缺省当前进程 PID（真实 pid，不伪造）；
 //   - PIEQI_SANDBOX_DENY_HOLDER_PID 可选，缺省复用 HolderPID（独立长存活 holder 服务待接线，见文档）；
 //   - 错误文本不含 SID/路径明文。
-func productionSandboxACLBackendWith(getenv func(string) string, runner sandbox.ACLCommandRunner, defaultHolderPID int) (sandbox.ACLBackend, error) {
+func productionSandboxACLBackendWith(getenv func(string) string, runner sandbox.ACLCommandRunner, defaultHolderPID int, verifier sandbox.TrustVerifier, discoverer func(string) (string, error)) (sandbox.ACLBackend, error) {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
@@ -155,7 +185,7 @@ func productionSandboxACLBackendWith(getenv func(string) string, runner sandbox.
 	if err := sandbox.ValidateExecutable(binary); err != nil {
 		return nil, errors.New("srt-win executable is unavailable (PIEQI_SANDBOX_SRTWIN_PATH or default path; fail-closed)")
 	}
-	sid, err := resolveSandboxUserSID(getenv, binary)
+	sid, err := resolveSandboxUserSID(getenv, binary, verifier, discoverer)
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +269,7 @@ func resolveSandboxControlPipeName(cfg *config.Config, getenv func(string) strin
 // resolveSandboxDoctorWiringConfig 把 provider/ACL 配置复用到真实 doctor 探针字段映射：
 // fs-helper exe/args 来自 provider 解析结果；control plane pipe 来自配置/env；
 // srt-win 路径/sandbox SID/holder PID 与 ACL/provider 使用同一来源。
-func resolveSandboxDoctorWiringConfig(cfg *config.Config, getenv func(string) string, helperExe string, helperArgs []string, defaultHolderPID int, defaultTokenProbeExe string) (sandboxDoctorWiringConfig, error) {
+func resolveSandboxDoctorWiringConfig(cfg *config.Config, getenv func(string) string, helperExe string, helperArgs []string, defaultHolderPID int, defaultTokenProbeExe string, verifier sandbox.TrustVerifier, discoverer func(string) (string, error)) (sandboxDoctorWiringConfig, error) {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
@@ -247,7 +277,7 @@ func resolveSandboxDoctorWiringConfig(cfg *config.Config, getenv func(string) st
 	if srtWin == "" {
 		srtWin = sandboxDefaultSrtWinPath
 	}
-	sid, sidErr := resolveSandboxUserSID(getenv, srtWin)
+	sid, sidErr := resolveSandboxUserSID(getenv, srtWin, verifier, discoverer)
 	if sidErr != nil {
 		return sandboxDoctorWiringConfig{}, sidErr
 	}
@@ -362,6 +392,14 @@ func assembleSandboxRuntimeForServerWithDeps(ctx context.Context, cfg *config.Co
 	if getenv == nil {
 		getenv = os.Getenv
 	}
+	verifier := deps.TrustVerifier
+	if verifier == nil {
+		verifier = defaultSandboxTrustVerifier()
+	}
+	discoverer := deps.SIDDiscoverer
+	if discoverer == nil {
+		discoverer = defaultSandboxSIDDiscoverer
+	}
 	var backend sandbox.ACLBackend
 	var err error
 	if deps.ACLBackendFactory != nil {
@@ -370,7 +408,7 @@ func assembleSandboxRuntimeForServerWithDeps(ctx context.Context, cfg *config.Co
 			return nil, &core.SandboxWiringError{Code: core.SandboxWiringCodeACLBackendUnavailable, Detail: "sandbox acl backend unavailable (fail-closed)", Err: err}
 		}
 	} else {
-		backend, err = productionSandboxACLBackendWith(getenv, deps.ACLRunner, os.Getpid())
+		backend, err = productionSandboxACLBackendWith(getenv, deps.ACLRunner, os.Getpid(), verifier, discoverer)
 		if err != nil {
 			return nil, &core.SandboxWiringError{Code: core.SandboxWiringCodeACLBackendUnavailable, Detail: err.Error()}
 		}
@@ -395,7 +433,7 @@ func assembleSandboxRuntimeForServerWithDeps(ctx context.Context, cfg *config.Co
 	if err != nil {
 		return nil, &core.SandboxWiringError{Code: core.SandboxWiringCodeProviderUnavailable, Detail: "sandbox filesystem provider unavailable", Err: err}
 	}
-	doctorCfg, err := resolveSandboxDoctorWiringConfig(cfg, getenv, helperExe, helperArgs, os.Getpid(), execPath)
+	doctorCfg, err := resolveSandboxDoctorWiringConfig(cfg, getenv, helperExe, helperArgs, os.Getpid(), execPath, verifier, discoverer)
 	if err != nil {
 		return nil, &core.SandboxWiringError{Code: core.SandboxWiringCodeDoctorConfigInvalid, Detail: "sandbox doctor wiring config invalid (fail-closed)", Err: err}
 	}

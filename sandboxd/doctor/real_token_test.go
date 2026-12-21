@@ -362,6 +362,7 @@ func TestDoctorBackend_TokenAssertionFailures(t *testing.T) {
 			if tc.tokenExe == "__empty__" {
 				probes, err = RealWindowsProbes(RealProbeConfig{
 					TempRoot: root, HolderPID: 4242, Runner: runner, SandboxSID: tc.cfgSID,
+					TrustVerifier: &fakeTrustVerifier{},
 				})
 				if err != nil {
 					t.Fatalf("RealWindowsProbes: %v", err)

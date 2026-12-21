@@ -94,6 +94,7 @@ func TestRealWindowsProbes_ConfigAndFakeBackend(t *testing.T) {
 	probes, err := RealWindowsProbes(RealProbeConfig{
 		SrtWinPath: `C:\ProgramData\pqsrt\srt-win.exe`,
 		TempRoot:   root, HolderPID: 4242, Runner: runner, TokenProbeExe: exe,
+		TrustVerifier: &fakeTrustVerifier{},
 	})
 	if err != nil {
 		t.Fatalf("RealWindowsProbes: %v", err)
@@ -184,6 +185,7 @@ func TestRealWindowsProbes_FakeExecAndCleanup(t *testing.T) {
 		probes, err := RealWindowsProbes(RealProbeConfig{
 			SrtWinPath: `C:\ProgramData\pqsrt\srt-win.exe`,
 			TempRoot:   root, HolderPID: 4242, Runner: runner,
+			TrustVerifier: &fakeTrustVerifier{},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -293,6 +295,7 @@ func TestRealWindowsProbes_EnvAndHostCredential(t *testing.T) {
 		probes, err := RealWindowsProbes(RealProbeConfig{
 			SrtWinPath: `C:\ProgramData\pqsrt\srt-win.exe`,
 			TempRoot:   root, HolderPID: 4242, Runner: runner,
+			TrustVerifier: &fakeTrustVerifier{},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -362,6 +365,7 @@ func TestRealWindowsProbes_EnvAndHostCredential(t *testing.T) {
 			SrtWinPath: `C:\ProgramData\pqsrt\srt-win.exe`,
 			TempRoot:   root, HolderPID: 4242, Runner: runner,
 			HostSecretPath: filepath.Join(root, "does-not-exist.txt"),
+			TrustVerifier:  &fakeTrustVerifier{},
 		})
 		if err != nil {
 			t.Fatal(err)

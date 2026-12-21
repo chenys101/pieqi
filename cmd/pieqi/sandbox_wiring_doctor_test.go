@@ -73,7 +73,7 @@ func TestSandboxWiring_DoctorProbeConfigInjectionMapping(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg := cmdWiringConfig(secretDir)
-					cfg.Server.Port = 3999
+			cfg.Server.Port = 3999
 			cfg.Sandbox.ControlPlanePipeName = tc.cfgPipe
 			env := map[string]string{
 				sandboxEnvUserSID:      cmdDoctorTestSID,
@@ -88,8 +88,10 @@ func TestSandboxWiring_DoctorProbeConfigInjectionMapping(t *testing.T) {
 			var captured core.SandboxWiringOptions
 			called := false
 			deps := sandboxWiringDeps{
-				Getenv:    mapGetenv(env),
-				ACLRunner: runner,
+				Getenv:        mapGetenv(env),
+				TrustVerifier: &cmdFakeTrustVerifier{},
+				SIDDiscoverer: cmdFakeSIDDiscoverer(cmdDoctorTestSID),
+				ACLRunner:     runner,
 				DoctorProbeBuilder: func(_ context.Context, opts core.SandboxWiringOptions) ([]doctor.Probe, error) {
 					called = true
 					captured = opts
@@ -154,7 +156,9 @@ func TestSandboxWiring_DoctorProbeConfigDefaultFSHelperUsesExecPath(t *testing.T
 			sandboxEnvUserSID:    cmdDoctorTestSID,
 			sandboxEnvSrtWinPath: srtWin,
 		}),
-		ACLRunner: &sandboxFakeACLRunner{},
+		TrustVerifier: &cmdFakeTrustVerifier{},
+		SIDDiscoverer: cmdFakeSIDDiscoverer(cmdDoctorTestSID),
+		ACLRunner:     &sandboxFakeACLRunner{},
 		DoctorProbeBuilder: func(_ context.Context, opts core.SandboxWiringOptions) ([]doctor.Probe, error) {
 			captured = opts
 			return cmdDoctorProbeSpecsHealthy("", nil), nil
@@ -205,7 +209,9 @@ func TestSandboxWiring_DoctorConfigPipeFailClosed(t *testing.T) {
 			}
 			probeCalls := 0
 			deps := sandboxWiringDeps{
-				Getenv: mapGetenv(env),
+				Getenv:        mapGetenv(env),
+				TrustVerifier: &cmdFakeTrustVerifier{},
+				SIDDiscoverer: cmdFakeSIDDiscoverer(cmdDoctorTestSID),
 				ACLBackendFactory: func() (sandbox.ACLBackend, error) {
 					return sandbox.NewFakeACLBackend(), nil
 				},
@@ -262,7 +268,9 @@ func TestSandboxWiring_DoctorConfigFSHelperFailClosedWithProviderFactory(t *test
 			}
 			providerCalls := 0
 			deps := sandboxWiringDeps{
-				Getenv: mapGetenv(env),
+				Getenv:        mapGetenv(env),
+				TrustVerifier: &cmdFakeTrustVerifier{},
+				SIDDiscoverer: cmdFakeSIDDiscoverer(cmdDoctorTestSID),
 				ACLBackendFactory: func() (sandbox.ACLBackend, error) {
 					return sandbox.NewFakeACLBackend(), nil
 				},
@@ -356,7 +364,9 @@ func TestSandboxWiring_DoctorProbeFailureMatrixFailClosed(t *testing.T) {
 			cfg := cmdWiringConfig("")
 			providerCalls := 0
 			deps := sandboxWiringDeps{
-				Getenv: mapGetenv(map[string]string{sandboxEnvFSHelperPath: fsHelper}),
+				Getenv:        mapGetenv(map[string]string{sandboxEnvFSHelperPath: fsHelper}),
+				TrustVerifier: &cmdFakeTrustVerifier{},
+				SIDDiscoverer: cmdFakeSIDDiscoverer(cmdDoctorTestSID),
 				ACLBackendFactory: func() (sandbox.ACLBackend, error) {
 					return sandbox.NewFakeACLBackend(), nil
 				},
@@ -422,7 +432,9 @@ func TestSandboxWiring_DoctorSelfTestProviderSeam(t *testing.T) {
 	tmp := t.TempDir()
 	fsHelper := writeCmdDoctorExecutable(t, tmp, "pieqi-helper.exe")
 	deps := sandboxWiringDeps{
-		Getenv: mapGetenv(map[string]string{sandboxEnvFSHelperPath: fsHelper}),
+		Getenv:        mapGetenv(map[string]string{sandboxEnvFSHelperPath: fsHelper}),
+		TrustVerifier: &cmdFakeTrustVerifier{},
+		SIDDiscoverer: cmdFakeSIDDiscoverer(cmdDoctorTestSID),
 		ACLBackendFactory: func() (sandbox.ACLBackend, error) {
 			return sandbox.NewFakeACLBackend(), nil
 		},
@@ -478,7 +490,7 @@ func TestSandboxWiring_DoctorTokenProbeExecPathAndFailClosed(t *testing.T) {
 		sandboxEnvUserSID:      cmdDoctorTestSID,
 		sandboxEnvFSHelperPath: helper,
 	}
-	doctorCfg, err := resolveSandboxDoctorWiringConfig(cfg, mapGetenv(env), helper, []string{"fs-helper"}, 4242, execPath)
+	doctorCfg, err := resolveSandboxDoctorWiringConfig(cfg, mapGetenv(env), helper, []string{"fs-helper"}, 4242, execPath, &cmdFakeTrustVerifier{}, cmdFakeSIDDiscoverer(cmdDoctorTestSID))
 	if err != nil {
 		t.Fatalf("resolveSandboxDoctorWiringConfig: %v", err)
 	}
@@ -488,14 +500,14 @@ func TestSandboxWiring_DoctorTokenProbeExecPathAndFailClosed(t *testing.T) {
 	if doctorCfg.FSHelperExe != helper {
 		t.Fatalf("FSHelperExe=%q want env helper %q", doctorCfg.FSHelperExe, helper)
 	}
-	doctorCfg, err = resolveSandboxDoctorWiringConfig(cfg, mapGetenv(env), helper, []string{"fs-helper"}, 4242, "")
+	doctorCfg, err = resolveSandboxDoctorWiringConfig(cfg, mapGetenv(env), helper, []string{"fs-helper"}, 4242, "", &cmdFakeTrustVerifier{}, cmdFakeSIDDiscoverer(cmdDoctorTestSID))
 	if err != nil {
 		t.Fatalf("fallback resolve: %v", err)
 	}
 	if doctorCfg.TokenProbeExe != helper {
 		t.Fatalf("fallback TokenProbeExe=%q want helper %q", doctorCfg.TokenProbeExe, helper)
 	}
-	if _, err := resolveSandboxDoctorWiringConfig(cfg, mapGetenv(env), filepath.Join(tmp, "missing.exe"), []string{"fs-helper"}, 4242, ""); err == nil {
+	if _, err := resolveSandboxDoctorWiringConfig(cfg, mapGetenv(env), filepath.Join(tmp, "missing.exe"), []string{"fs-helper"}, 4242, "", &cmdFakeTrustVerifier{}, cmdFakeSIDDiscoverer(cmdDoctorTestSID)); err == nil {
 		t.Fatal("expected fail-closed when no token probe executable is available")
 	}
 }
@@ -527,7 +539,7 @@ func TestSandboxWiring_DoctorProbeTimeoutEnv(t *testing.T) {
 			if tc.raw != "" {
 				env[sandboxEnvDoctorProbeTimeout] = tc.raw
 			}
-			cfg, err := resolveSandboxDoctorWiringConfig(cmdWiringConfig(t.TempDir()), mapGetenv(env), helper, []string{"fs-helper"}, 1, helper)
+			cfg, err := resolveSandboxDoctorWiringConfig(cmdWiringConfig(t.TempDir()), mapGetenv(env), helper, []string{"fs-helper"}, 1, helper, &cmdFakeTrustVerifier{}, cmdFakeSIDDiscoverer(cmdDoctorTestSID))
 			if tc.wantErr {
 				if err == nil {
 					t.Fatal("expected fail-closed error for invalid probe timeout")

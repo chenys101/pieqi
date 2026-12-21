@@ -82,6 +82,8 @@ func TestAssembleSandboxRuntimeForServer_TransportWiring(t *testing.T) {
 	var captured core.SandboxWiringOptions
 	deps := sandboxWiringDeps{
 		Getenv:         mapGetenv(env),
+		TrustVerifier:  &cmdFakeTrustVerifier{},
+		SIDDiscoverer:  cmdFakeSIDDiscoverer(cmdDoctorTestSID),
 		CurrentUserSID: func() (string, error) { return hostSID, nil },
 		ACLRunner:      &sandboxFakeACLRunner{},
 		DoctorProbeBuilder: func(_ context.Context, opts core.SandboxWiringOptions) ([]doctor.Probe, error) {
@@ -151,6 +153,8 @@ func TestAssembleSandboxRuntimeForServer_HostUserSIDFailClosed(t *testing.T) {
 	}
 	deps := sandboxWiringDeps{
 		Getenv:         mapGetenv(env),
+		TrustVerifier:  &cmdFakeTrustVerifier{},
+		SIDDiscoverer:  cmdFakeSIDDiscoverer(cmdDoctorTestSID),
 		CurrentUserSID: func() (string, error) { return "", os.ErrInvalid },
 		ACLRunner:      &sandboxFakeACLRunner{},
 		DoctorProbeBuilder: func(_ context.Context, _ core.SandboxWiringOptions) ([]doctor.Probe, error) {

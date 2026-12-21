@@ -25,6 +25,37 @@ func mapGetenv(values map[string]string) func(string) string {
 	return func(key string) string { return values[key] }
 }
 
+type cmdFakeTrustVerifier struct {
+	mu    sync.Mutex
+	calls int
+	err   error
+}
+
+func (f *cmdFakeTrustVerifier) Verify(path string) (sandbox.TrustedExec, error) {
+	f.mu.Lock()
+	f.calls++
+	err := f.err
+	f.mu.Unlock()
+	if err != nil {
+		return sandbox.TrustedExec{}, err
+	}
+	return sandbox.TrustedExec{Path: path, SHA256: "fake"}, nil
+}
+
+func (f *cmdFakeTrustVerifier) Calls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+func cmdFakeSIDDiscoverer(sid string) func(string) (string, error) {
+	return func(string) (string, error) { return sid, nil }
+}
+
+func cmdFailingSIDDiscoverer(string) (string, error) {
+	return "", errors.New("fake sid discovery failure")
+}
+
 func writeSandboxTempFile(t *testing.T, path, content string, mode os.FileMode) string {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), mode); err != nil {
@@ -101,7 +132,7 @@ func TestSandboxWiring_ProductionACLBackendConstructionAndValidation(t *testing.
 	backend, err := productionSandboxACLBackendWith(mapGetenv(map[string]string{
 		sandboxEnvUserSID:    validSID,
 		sandboxEnvSrtWinPath: srtWin,
-	}), runner, 4242)
+	}), runner, 4242, &cmdFakeTrustVerifier{}, cmdFailingSIDDiscoverer)
 	if err != nil {
 		t.Fatalf("production ACL backend: %v", err)
 	}
@@ -118,7 +149,7 @@ func TestSandboxWiring_ProductionACLBackendConstructionAndValidation(t *testing.
 		sandboxEnvSrtWinPath: srtWin,
 		sandboxEnvHolderPID:  "555",
 		sandboxEnvDenyHolder: "666",
-	}), runner, 4242)
+	}), runner, 4242, &cmdFakeTrustVerifier{}, cmdFailingSIDDiscoverer)
 	if err != nil {
 		t.Fatalf("production ACL backend with holder overrides: %v", err)
 	}
@@ -146,7 +177,7 @@ func TestSandboxWiring_ProductionACLBackendConstructionAndValidation(t *testing.
 	}
 	for _, tc := range badCases {
 		t.Run(tc.name, func(t *testing.T) {
-			b, err := productionSandboxACLBackendWith(mapGetenv(tc.env), runner, 4242)
+			b, err := productionSandboxACLBackendWith(mapGetenv(tc.env), runner, 4242, &cmdFakeTrustVerifier{}, cmdFailingSIDDiscoverer)
 			if err == nil || b != nil {
 				t.Fatalf("expected fail-closed error, backend=%v err=%v", b, err)
 			}
@@ -344,8 +375,10 @@ func TestSandboxWiring_FailClosedConfigMatrix(t *testing.T) {
 				cfg = cmdWiringConfig(secretDir)
 			}
 			deps := sandboxWiringDeps{
-				Getenv: mapGetenv(tc.env(srtWin, secretDir, fsHelperMissing, fsHelperDir)),
-				Now:    time.Now,
+				Getenv:        mapGetenv(tc.env(srtWin, secretDir, fsHelperMissing, fsHelperDir)),
+				TrustVerifier: &cmdFakeTrustVerifier{},
+				SIDDiscoverer: cmdFakeSIDDiscoverer(cmdDoctorTestSID),
+				Now:           time.Now,
 			}
 			rt, err := assembleSandboxRuntimeForServerWithDeps(
 				context.Background(), cfg, dataRoot, zap.NewNop(), store, tc.execPath(srtWin), deps)
@@ -388,9 +421,11 @@ func TestSandboxWiring_RealACLAdapterSequenceAndCleanup(t *testing.T) {
 			sandboxEnvHolderPID:    "4242",
 			sandboxEnvDenyHolder:   "777",
 		}),
-		ACLRunner:    runner,
-		DoctorProbes: safeSandboxWiringProbes(),
-		Now:          time.Now,
+		TrustVerifier: &cmdFakeTrustVerifier{},
+		SIDDiscoverer: cmdFakeSIDDiscoverer(validSID),
+		ACLRunner:     runner,
+		DoctorProbes:  safeSandboxWiringProbes(),
+		Now:           time.Now,
 	}
 	cfg := cmdWiringConfig(secretDir)
 	rt, err := assembleSandboxRuntimeForServerWithDeps(context.Background(), cfg, dataRoot, zap.NewNop(), store, "", deps)
@@ -510,7 +545,9 @@ func TestSandboxWiring_InjectedFactoriesUsedAndErrorsFailClosed(t *testing.T) {
 	store, dataRoot := newCmdWiringStore(t)
 	aclCalls, providerCalls := 0, 0
 	deps := sandboxWiringDeps{
-		Getenv: mapGetenv(map[string]string{sandboxEnvFSHelperPath: os.Args[0]}),
+		Getenv:        mapGetenv(map[string]string{sandboxEnvFSHelperPath: os.Args[0]}),
+		TrustVerifier: &cmdFakeTrustVerifier{},
+		SIDDiscoverer: cmdFakeSIDDiscoverer(cmdDoctorTestSID),
 		ACLBackendFactory: func() (sandbox.ACLBackend, error) {
 			aclCalls++
 			return sandbox.NewFakeACLBackend(), nil

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/chenys101/pieqi/sandboxd/contract"
+	"github.com/chenys101/pieqi/sandboxd/trust"
 )
 
 // CommandResult is the result of one external command invocation.
@@ -107,6 +108,11 @@ type RealProbeConfig struct {
 	// fixed and small (single attempt each, no scanning/flooding).
 	NetworkConnectTimeoutMS int
 	NetworkCurlMaxTimeSec   int
+
+	// TrustVerifier verifies the srt-win executable before every execution.
+	// Production default (nil) uses the built-in release-manifest allowlist
+	// and platform owner/DACL/path/reparse/hash checks; tests inject fakes.
+	TrustVerifier trust.Verifier
 }
 
 type realState struct {
@@ -114,6 +120,7 @@ type realState struct {
 	mu     sync.Mutex
 	runner CommandRunner
 	sid    string
+	verify trust.Verifier
 }
 
 // RealWindowsProbes returns the real Windows live probe set: the seven srt-win
@@ -143,7 +150,10 @@ func RealWindowsProbes(cfg RealProbeConfig) ([]Probe, error) {
 		return nil, errors.New("doctor: TempRoot must not be a drive root")
 	}
 	cfg.TempRoot = root
-	st := &realState{cfg: cfg, runner: cfg.Runner, sid: cfg.SandboxSID}
+	if cfg.TrustVerifier == nil {
+		cfg.TrustVerifier = trust.NewVerifier(trust.DefaultSrtWinSHA256)
+	}
+	st := &realState{cfg: cfg, runner: cfg.Runner, sid: cfg.SandboxSID, verify: cfg.TrustVerifier}
 	names := []string{
 		ProbeBackendAvailable,
 		ProbeACLWorkReadAllowed,
@@ -199,6 +209,15 @@ type srtStatus struct {
 }
 
 func (st *realState) run(ctx context.Context, args []string, stdin string, env []string) (CommandResult, error) {
+	if st.verify != nil {
+		if _, err := st.verify.Verify(st.cfg.SrtWinPath); err != nil {
+			code := trust.ErrorCode(err)
+			if code == "" {
+				code = "unverified"
+			}
+			return CommandResult{}, errors.New("srt-win trust verification failed (" + code + ")")
+		}
+	}
 	return st.runner.Run(ctx, st.cfg.SrtWinPath, args, stdin, env)
 }
 
