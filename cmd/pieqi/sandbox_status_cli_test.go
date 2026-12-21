@@ -325,7 +325,7 @@ func TestSandboxDoctorCLI_SIDDiscoveryFailureAndEnvSource(t *testing.T) {
 	}
 }
 
-func TestSandboxCLI_StatusDoctorRunnableWhenDisabledAndSetupUnimplemented(t *testing.T) {
+func TestSandboxCLI_StatusDoctorRunnableWhenDisabledAndSetupElevationRequired(t *testing.T) {
 	base := t.TempDir()
 	cfgPath := filepath.Join(base, "config.yaml")
 	if err := os.WriteFile(cfgPath, []byte("server:\n  port: 3000\nsandbox:\n  enabled: false\n"), 0o644); err != nil {
@@ -353,13 +353,17 @@ func TestSandboxCLI_StatusDoctorRunnableWhenDisabledAndSetupUnimplemented(t *tes
 		t.Fatalf("disabled doctor code=%d err=%s", code, errOut.String())
 	}
 
+	origSetupDeps := sandboxSetupDepsFactory
+	sandboxSetupDepsFactory = func() sandbox.SetupDeps { return newCLISetupEnv(t, false).deps }
+	defer func() { sandboxSetupDepsFactory = origSetupDeps }()
+
 	out.Reset()
 	errOut.Reset()
-	if code := runSandboxWith([]string{"setup"}, &out, &errOut); code == 0 {
-		t.Fatalf("setup unexpectedly succeeded: out=%s", out.String())
+	if code := runSandboxWith([]string{"setup"}, &out, &errOut); code != 1 {
+		t.Fatalf("non-elevated setup code=%d want 1 out=%s err=%s", code, out.String(), errOut.String())
 	}
-	if !strings.Contains(errOut.String(), "not implemented") {
-		t.Fatalf("setup stderr=%q", errOut.String())
+	if !strings.Contains(out.String(), sandbox.SetupCodeElevationRequired) {
+		t.Fatalf("setup output missing elevation_required: out=%s err=%s", out.String(), errOut.String())
 	}
 
 	out.Reset()

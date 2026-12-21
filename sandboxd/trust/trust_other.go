@@ -49,6 +49,9 @@ func (v *ExecVerifier) verifyPlatform(clean string, allowed map[string]struct{})
 	return TrustedExec{Path: clean, SHA256: sum}, nil
 }
 
+// CheckPathNoReparse rejects the path or any ancestor that is a symbolic link.
+func CheckPathNoReparse(path string) error { return checkNoReparseOther(path) }
+
 func checkNoReparseOther(path string) error {
 	cur := filepath.Clean(path)
 	for {

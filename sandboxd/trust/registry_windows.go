@@ -11,6 +11,11 @@ import (
 
 type platformSrtRegistryReader struct{}
 
+// NewPlatformSrtRegistryReader returns the machine-level registry contract
+// reader (explicit 64-bit view on Windows). Setup/doctor wiring uses it to
+// share the same read semantics as the resolver.
+func NewPlatformSrtRegistryReader() SrtRegistryReader { return platformSrtRegistryReader{} }
+
 // ReadSrtContract reads HKLM\SOFTWARE\pieqi\srt using the explicit 64-bit
 // registry view (KEY_WOW64_64KEY). It only reads; it never writes or creates
 // keys.

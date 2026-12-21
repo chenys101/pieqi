@@ -100,6 +100,10 @@ func (v *ExecVerifier) verifyPlatform(clean string, allowed map[string]struct{})
 	}, nil
 }
 
+// CheckPathNoReparse rejects the path itself and every lexical ancestor if any
+// of them is a reparse point. Errors are sanitized (no path plaintext).
+func CheckPathNoReparse(path string) error { return checkNoReparseWindows(path) }
+
 // checkNoReparseWindows rejects the path itself and every lexical ancestor
 // (including the drive root) if any of them is a reparse point (junction or
 // symlink).

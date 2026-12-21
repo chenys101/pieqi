@@ -258,12 +258,6 @@ func runSandboxDoctorWith(args []string, out, errOut io.Writer, deps sandboxStat
 	return 0
 }
 
-func runSandboxSetup(args []string, out, errOut io.Writer) int {
-	_ = args
-	fmt.Fprintln(errOut, "pieqi sandbox setup is not implemented yet (install/register/repair/uninstall planned for a later batch)")
-	return 2
-}
-
 func sandboxBoolText(b bool) string {
 	if b {
 		return "true"

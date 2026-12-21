@@ -51,6 +51,12 @@ func NewDefaultSrtWinResolver(opts SrtWinResolverOptions) *DefaultSrtWinResolver
 	return trust.NewSrtWinResolver(opts)
 }
 
+// NewPlatformSrtRegistryReader 返回平台机器级 srt 注册表契约读取器
+// （Windows 显式 64 位视图；单测应注入 fake reader）。
+func NewPlatformSrtRegistryReader() SrtRegistryReader {
+	return trust.NewPlatformSrtRegistryReader()
+}
+
 // ResolverErrorCode 返回 resolver/trust/SID 结构化失败原因码（无明文路径/SID）。
 func ResolverErrorCode(err error) string {
 	return trust.ResolverErrorCode(err)
