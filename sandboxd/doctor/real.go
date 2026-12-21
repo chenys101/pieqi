@@ -35,12 +35,33 @@ type CommandRunner interface {
 	Run(ctx context.Context, name string, args []string, stdin string, env []string) (CommandResult, error)
 }
 
+// probeWorkingDir 返回探针命令使用的中性工作目录（仅 Windows）。
+//
+// srt-win exec 启动的沙箱子进程会继承调用方的当前目录；而 pieqi 常驻服务
+// 的工作目录是安装目录（<dataRoot>\bin），沙箱主体对其没有遍历权限。当前
+// 目录不可访问时，所有沙箱子探针都会在真正执行前就失败（实测表现为
+// backend.available token_probe_failed）。探针自身文件全部使用绝对路径，
+// 因此把探针命令固定到沙箱主体始终可读/可执行/可遍历的系统目录。
+func probeWorkingDir() string {
+	if runtime.GOOS != "windows" {
+		return ""
+	}
+	dir := filepath.Join(systemRootDir(), "System32")
+	if info, err := os.Stat(dir); err == nil && info.IsDir() {
+		return dir
+	}
+	return ""
+}
+
 // ExecCommandRunner runs a real local executable via os/exec.
 type ExecCommandRunner struct{}
 
 // Run executes name with args/stdin/env and captures exit code and output.
 func (ExecCommandRunner) Run(ctx context.Context, name string, args []string, stdin string, env []string) (CommandResult, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	if dir := probeWorkingDir(); dir != "" {
+		cmd.Dir = dir
+	}
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
