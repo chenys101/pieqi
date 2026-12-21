@@ -37,10 +37,11 @@ import (
 // portProbeTimeout 是"重启后探活"的单次等待上限。
 //
 // 取值依据：新实例要在 bindRetryTimeout(10s) 内完成 bind，再加上
-// restartReadyTimeout(25s) 的就绪窗口 —— 给它 30s，足够覆盖最坏情况，
+// restartReadyTimeout(60s) 的就绪窗口（sandbox.enabled=true 时含 doctor 探针，
+// 实测启动 ~16-20s）—— 给它 75s，足够覆盖最坏情况，
 // 又不会让一次失败的重启把调用方挂太久。探活失败**不改变结论**：
 // 重启已经受理并触发，探测结果只是"顺带告诉你要不要回头看一眼"。
-const portProbeTimeout = 30 * time.Second
+const portProbeTimeout = 75 * time.Second
 
 // reloadRestart 执行"重启（必要时换版）"，并在返回后触发进程更替。
 //

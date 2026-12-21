@@ -386,9 +386,14 @@ func (s *SelfRestart) waitForListener(addr string, timeout time.Duration) bool {
 // 新实例必须先有机会抢到端口，旧实例才有理由等下去。两者倒挂就是
 // "新实例已放弃、旧实例还在等"的纯浪费（2026-10-13 实测：10s vs 20s 倒挂）。
 //
-// 取 25s > bindRetryTimeout(10s) + 余量：新实例会在 10s 内作出"能不能 bind"的
+// 取 60s > bindRetryTimeout(10s) + 余量：新实例会在 10s 内作出"能不能 bind"的
 // 最终判断，旧实例留足时间看到结论（报到信号，或它退出后自己重新接管）。
-const restartReadyTimeout = 25 * time.Second
+//
+// 2026-12-21 调整：sandbox.enabled=true 时新实例启动要先完成生产装配 + 10 个
+// 真实 doctor 探针（实测整体 ~16s，繁忙时 20s+），25s 窗口会把正常启动误判为
+// 超时并回滚（且回滚时端口可能已被新实例/连接占用而抢不回来）。放宽到 60s，
+// 正常路径仍在 ~20s 内报到。
+const restartReadyTimeout = 60 * time.Second
 
 // SetListener 注入当前正在服务的 listener（main 在 r.RunListener 之前调用）。
 //

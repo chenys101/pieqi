@@ -168,7 +168,11 @@ func RealWindowsProbes(cfg RealProbeConfig) ([]Probe, error) {
 		cfg.HolderPID = os.Getpid()
 	}
 	if cfg.Timeout <= 0 {
-		cfg.Timeout = 20 * time.Second
+		// 真实探针并发执行时会争用 srt-win acl 状态（本机实测：空闲时单轮
+		// 10 探针整体 ~16s，最慢探针 16s；系统繁忙时可达 20s 以上）。原
+		// 20s 上限余量不足，会把正常启动误判为 probe_timeout（fail-closed
+		// 拒绝启动）；默认放宽到 60s，正常路径仍在 ~16s 内返回。
+		cfg.Timeout = 60 * time.Second
 	}
 	root, err := filepath.Abs(strings.TrimSpace(cfg.TempRoot))
 	if err != nil || strings.TrimSpace(cfg.TempRoot) == "" {
