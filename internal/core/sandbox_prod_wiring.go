@@ -678,6 +678,36 @@ func (rt *SandboxRuntime) Close() error {
 	return nil
 }
 
+// ReleaseAuditWriterLockForHandoff 自重启交接前释放审计库独占写者锁，让替代
+// 实例能在本进程等待其报到期间打开审计库（见 sandbox.AuditStore 同名方法）。
+func (rt *SandboxRuntime) ReleaseAuditWriterLockForHandoff() error {
+	if rt == nil {
+		return nil
+	}
+	rt.mu.Lock()
+	audit := rt.audit
+	rt.mu.Unlock()
+	if audit == nil {
+		return nil
+	}
+	return audit.ReleaseWriterLockForHandoff()
+}
+
+// ReacquireAuditWriterLockAfterFailedHandoff 新实例未就绪、本进程回滚继续服务时
+// 重新取得审计库独占写者锁。
+func (rt *SandboxRuntime) ReacquireAuditWriterLockAfterFailedHandoff() error {
+	if rt == nil {
+		return nil
+	}
+	rt.mu.Lock()
+	audit := rt.audit
+	rt.mu.Unlock()
+	if audit == nil {
+		return nil
+	}
+	return audit.ReacquireWriterLockAfterFailedHandoff()
+}
+
 // AuditHealth 返回审计库健康（异步丢弃/写失败计数）。
 func (rt *SandboxRuntime) AuditHealth() sandbox.AuditHealth {
 	if rt == nil || rt.audit == nil {

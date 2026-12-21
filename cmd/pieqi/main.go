@@ -701,6 +701,13 @@ func main() {
 		selfRestart = core.NewSelfRestart(execPath, dataRoot, stageDir, func(msg string, kv ...any) {
 			logger.Info(msg, zap.Any("detail", kv))
 		})
+		// 沙箱启用时的自重启交接：审计库是单写者独占锁，旧实例在等新实例报到
+		// 期间仍持有它，新实例启动装配会以 sandbox_audit_open_failed 立即失败。
+		// 故 spawn 前先让出锁；新实例未就绪、本进程回滚继续服务时再取回。
+		if sandboxRuntime != nil {
+			selfRestart.SetBeforeSpawn(sandboxRuntime.ReleaseAuditWriterLockForHandoff)
+			selfRestart.SetAfterFailedSpawn(sandboxRuntime.ReacquireAuditWriterLockAfterFailedHandoff)
+		}
 		if stageDir == "" {
 			// 算不出来（dataRoot 为空，或 <dataRoot>/bin 不存在/不可用）：
 			// **显式报错**，绝不静默退回 dir(execPath) 那个在"运行位在仓库外"的

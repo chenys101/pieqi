@@ -1073,6 +1073,61 @@ func (s *AuditStore) Close() error {
 	return firstErr
 }
 
+// ReleaseWriterLockForHandoff 临时释放审计库的单写者独占锁文件（自重启交接用）。
+//
+// 为什么需要：自重启时旧实例先 spawn 新实例、再等新实例报到（最长
+// restartReadyTimeout）才退出；而新实例启动装配第一件事就是打开审计库并抢
+// 同一把独占锁。旧实例若不先让出这把锁，新实例会立刻
+// `sandbox_audit_open_failed: already locked by another writer` 退出，重启
+// 永远失败并回滚。DB 连接保持打开（WAL 允许多连接），只释放锁文件；
+// 交接窗口内旧实例不应再写审计（新实例已持有锁）。
+//
+// 幂等：未持锁时 no-op。
+func (s *AuditStore) ReleaseWriterLockForHandoff() error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.lockFile == nil {
+		return nil
+	}
+	f := s.lockFile
+	s.lockFile = nil
+	uerr := unlockAuditFile(f)
+	cerr := f.Close()
+	if uerr != nil {
+		return uerr
+	}
+	return cerr
+}
+
+// ReacquireWriterLockAfterFailedHandoff 在新实例未就绪、旧实例将回滚继续服务时
+// 重新取得审计库独占写者锁。幂等：已持锁或已关闭时 no-op。
+func (s *AuditStore) ReacquireWriterLockAfterFailedHandoff() error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.lockFile != nil {
+		return nil
+	}
+	f, err := os.OpenFile(s.lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return &AuditError{Code: AuditCodeStoreLocked, Detail: "open audit lock", Err: err}
+	}
+	if err := lockAuditFile(f); err != nil {
+		_ = f.Close()
+		if isAuditLockBusy(err) {
+			return fmt.Errorf("%w: %s", ErrAuditStoreLocked, s.lockPath)
+		}
+		return &AuditError{Code: AuditCodeStoreLocked, Detail: "lock audit store", Err: err}
+	}
+	s.lockFile = f
+	return nil
+}
+
 func (s *AuditStore) afterAppendLocked() {
 	s.appendCount++
 	need := s.appendCount%64 == 0

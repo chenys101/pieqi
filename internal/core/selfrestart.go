@@ -73,6 +73,13 @@ type SelfRestart struct {
 	rebindAndServe func() error
 	// readyTimeout 允许测试缩短（0 = 用默认 restartReadyTimeout）。
 	readyTimeout time.Duration
+	// beforeSpawn 在拉起新实例前调用（spawnAndHandoff 里，写完交接单之后）。
+	// 用途：释放新实例启动装配时需要的独占资源（如沙箱审计库的单写者锁）。
+	// 返回错误则放弃本次 spawn 并撤回交接单（旧实例继续服务）。
+	beforeSpawn func() error
+	// afterFailedSpawn 在新实例未报到、本进程将回滚继续服务时调用（恢复
+	// beforeSpawn 释放的资源）。失败只记日志，不阻塞回滚。
+	afterFailedSpawn func() error
 
 	// swapped 记录**本次进程生命周期里是否真的换过二进制**。
 	//
@@ -286,6 +293,14 @@ func (s *SelfRestart) spawnAndHandoff() error {
 
 	// ④ 拉起新进程。必须**脱离**当前进程：新实例要活得比旧实例久，
 	// 不能作为子进程随旧进程退出而被回收（Windows 上尤其明显）。
+	if s.beforeSpawn != nil {
+		if err := s.beforeSpawn(); err != nil {
+			if rmErr := clearRestartJournal(s.dataRoot); rmErr != nil {
+				s.logf("self-restart: before-spawn hook failed AND handoff cleanup failed", "err", rmErr.Error())
+			}
+			return fmt.Errorf("self-restart: before spawn: %w", err)
+		}
+	}
 	if err := s.spawnDetached(); err != nil {
 		// spawn 失败 ⇒ 这次重启不会发生，旧实例继续服务。此时必须把刚写的
 		// 交接单**撤回**：留着它会让下一次普通启动读到一张"声称有重启、
@@ -408,6 +423,13 @@ func (s *SelfRestart) SetListener(ln net.Listener) { s.listener = ln }
 // 也不要留下一个既不服务、也不退出的僵尸进程。
 func (s *SelfRestart) SetRebindFunc(f func() error) { s.rebindAndServe = f }
 
+// SetAfterFailedSpawn 注册"新实例未报到、本进程回滚继续服务"时的恢复钩子。
+func (s *SelfRestart) SetAfterFailedSpawn(f func() error) { s.afterFailedSpawn = f }
+
+// SetBeforeSpawn 注册"拉起新实例前"的钩子（如释放新实例启动所需的独占资源锁）。
+// 钩子返回错误时放弃 spawn 并撤回交接单。
+func (s *SelfRestart) SetBeforeSpawn(f func() error) { s.beforeSpawn = f }
+
 // IsListenerClosed 判断 RunListener 返回的错误是否只是"listener 被我们主动关了"。
 //
 // 为什么要区分：自重启让位时会 Close listener，RunListener 随即返回。
@@ -522,6 +544,13 @@ func (s *SelfRestart) WaitAfterRelease() {
 			s.exitFn(0)
 		}
 		return
+	}
+	// 新实例没起来：恢复 beforeSpawn 释放的资源（如重新取得审计库写者锁），
+	// 让本进程能继续正常服务（而非带着被释放的锁继续跑）。
+	if s.afterFailedSpawn != nil {
+		if err := s.afterFailedSpawn(); err != nil {
+			s.logf("self-restart: failed to restore resources after failed handoff", "err", err.Error())
+		}
 	}
 	// 抢回端口继续服务。
 	if s.rebindAndServe == nil {
