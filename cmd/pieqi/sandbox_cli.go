@@ -22,17 +22,29 @@ func runSandbox(args []string) int {
 
 // runSandboxWith 是 `pieqi sandbox ...` 子命令入口：
 //   - `sandbox paths discover|plan|apply|check|explain`（M2-1 只读/计划）；
-//   - `sandbox g3c diagnose`（M3-7 G3-C opt-in 覆盖率诊断，默认 enabled=false 时零副作用）。
+//   - `sandbox g3c diagnose`（M3-7 G3-C opt-in 覆盖率诊断，默认 enabled=false 时零副作用）；
+//   - `sandbox status` / `sandbox doctor`（契约 v5 P2 只读部署契约诊断，enabled=false 也可运行）；
+//   - `sandbox setup`（安装/注册/修复/卸载，留给后续批次，当前明确返回未实现）。
 func runSandboxWith(args []string, out, errOut io.Writer) int {
-	if len(args) >= 1 && args[0] == "g3c" {
-		return runSandboxG3C(args[1:], out, errOut)
+	const usage = "usage: pieqi sandbox paths discover|plan|apply|check|explain [flags] | pieqi sandbox g3c diagnose [flags] | pieqi sandbox status [--json] | pieqi sandbox doctor [--json] | pieqi sandbox setup"
+	if len(args) >= 1 {
+		switch args[0] {
+		case "g3c":
+			return runSandboxG3C(args[1:], out, errOut)
+		case "status":
+			return runSandboxStatusWith(args[1:], out, errOut, sandboxStatusDepsFactory())
+		case "doctor":
+			return runSandboxDoctorWith(args[1:], out, errOut, sandboxStatusDepsFactory())
+		case "setup":
+			return runSandboxSetup(args[1:], out, errOut)
+		}
 	}
 	if len(args) < 1 || args[0] != "paths" {
-		fmt.Fprintln(errOut, "usage: pieqi sandbox paths discover|plan|apply|check|explain [flags] | pieqi sandbox g3c diagnose [flags]")
+		fmt.Fprintln(errOut, usage)
 		return 2
 	}
 	if len(args) < 2 {
-		fmt.Fprintln(errOut, "usage: pieqi sandbox paths discover|plan|apply|check|explain [flags] | pieqi sandbox g3c diagnose [flags]")
+		fmt.Fprintln(errOut, usage)
 		return 2
 	}
 	action := args[1]

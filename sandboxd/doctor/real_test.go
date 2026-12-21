@@ -252,28 +252,175 @@ func TestRealWindowsProbes_FakeExecAndCleanup(t *testing.T) {
 
 	t.Run("management isolation", func(t *testing.T) {
 		root := t.TempDir()
-		runner := newFakeSrtRunner(func(args []string) (CommandResult, error) {
+		const positiveMarker = "M5_4_MGMT_EXEC_ALIVE"
+		isMgmtCall := func(args []string) bool {
 			joined := strings.Join(args, " ")
-			if strings.Contains(joined, "srt-win.exe status") {
-				return CommandResult{ExitCode: 1}, nil
-			}
-			return CommandResult{ExitCode: 0}, nil
-		})
-		out := findProbe(t, mkProbes(t, root, runner), ProbeManagementIsolation).Run(ctx)
-		if out.Status != StatusPass {
-			t.Fatalf("management isolation = %+v", out)
+			return strings.Contains(joined, "srt-win.exe status")
 		}
-		assertCleanupCalls(t, runner)
-		assertTempRootEmpty(t, root)
+		positiveOK := func() (CommandResult, error) {
+			return CommandResult{ExitCode: 0, Stdout: positiveMarker + "\r\n"}, nil
+		}
 
-		runner2 := newFakeSrtRunner(func(args []string) (CommandResult, error) {
-			return CommandResult{ExitCode: 0}, nil
+		t.Run("recognized denial passes", func(t *testing.T) {
+			runner := newFakeSrtRunner(func(args []string) (CommandResult, error) {
+				if isMgmtCall(args) {
+					return CommandResult{
+						ExitCode: 1,
+						Stderr:   `RegOpenKeyExW(HKLM\SOFTWARE\sandbox-runtime\Ca): WIN32_ERROR(5)`,
+					}, nil
+				}
+				return positiveOK()
+			})
+			out := findProbe(t, mkProbes(t, root, runner), ProbeManagementIsolation).Run(ctx)
+			if out.Status != StatusPass || out.DenialSource != contract.DenialSourceToolBestEffort {
+				t.Fatalf("management isolation = %+v", out)
+			}
+			assertCleanupCalls(t, runner)
+			assertTempRootEmpty(t, root)
 		})
-		out2 := findProbe(t, mkProbes(t, root, runner2), ProbeManagementIsolation).Run(ctx)
-		if out2.Status != StatusFail || out2.ReasonCode != "management_api_reachable" {
-			t.Fatalf("management reachable = %+v", out2)
-		}
-		assertTempRootEmpty(t, root)
+
+		t.Run("os error 5 denial passes", func(t *testing.T) {
+			runner := newFakeSrtRunner(func(args []string) (CommandResult, error) {
+				if isMgmtCall(args) {
+					return CommandResult{
+						ExitCode: 1,
+						Stderr:   "open init-lock file C:\\Users\\x\\.acl-init.lock: 拒绝访问 (os error 5)",
+					}, nil
+				}
+				return positiveOK()
+			})
+			out := findProbe(t, mkProbes(t, root, runner), ProbeManagementIsolation).Run(ctx)
+			if out.Status != StatusPass {
+				t.Fatalf("management isolation os error 5 = %+v", out)
+			}
+			assertCleanupCalls(t, runner)
+			assertTempRootEmpty(t, root)
+		})
+
+		t.Run("management reachable fails", func(t *testing.T) {
+			runner := newFakeSrtRunner(func(args []string) (CommandResult, error) {
+				if isMgmtCall(args) {
+					return CommandResult{ExitCode: 0}, nil
+				}
+				return positiveOK()
+			})
+			out := findProbe(t, mkProbes(t, root, runner), ProbeManagementIsolation).Run(ctx)
+			if out.Status != StatusFail || out.ReasonCode != "management_api_reachable" {
+				t.Fatalf("management reachable = %+v", out)
+			}
+			assertCleanupCalls(t, runner)
+			assertTempRootEmpty(t, root)
+		})
+
+		t.Run("positive control failure is probe_exec_failed not pass", func(t *testing.T) {
+			mgmtCalled := false
+			runner := newFakeSrtRunner(func(args []string) (CommandResult, error) {
+				if isMgmtCall(args) {
+					mgmtCalled = true
+					return CommandResult{ExitCode: 1, Stderr: "WIN32_ERROR(5)"}, nil
+				}
+				return CommandResult{ExitCode: 1}, nil
+			})
+			out := findProbe(t, mkProbes(t, root, runner), ProbeManagementIsolation).Run(ctx)
+			if out.Status != StatusFail || out.ReasonCode != "probe_exec_failed" {
+				t.Fatalf("positive control fail = %+v", out)
+			}
+			if mgmtCalled {
+				t.Fatal("management call executed despite failed positive control")
+			}
+			assertCleanupCalls(t, runner)
+			assertTempRootEmpty(t, root)
+		})
+
+		t.Run("positive control marker missing fails", func(t *testing.T) {
+			runner := newFakeSrtRunner(func(args []string) (CommandResult, error) {
+				if isMgmtCall(args) {
+					return CommandResult{ExitCode: 1, Stderr: "WIN32_ERROR(5)"}, nil
+				}
+				return CommandResult{ExitCode: 0, Stdout: "something-else"}, nil
+			})
+			out := findProbe(t, mkProbes(t, root, runner), ProbeManagementIsolation).Run(ctx)
+			if out.Status != StatusFail || out.ReasonCode != "probe_exec_failed" {
+				t.Fatalf("positive control marker fail = %+v", out)
+			}
+			assertCleanupCalls(t, runner)
+			assertTempRootEmpty(t, root)
+		})
+
+		t.Run("management launch error fails", func(t *testing.T) {
+			runner := newFakeSrtRunner(func(args []string) (CommandResult, error) {
+				if isMgmtCall(args) {
+					return CommandResult{}, errors.New("exec unavailable")
+				}
+				return positiveOK()
+			})
+			out := findProbe(t, mkProbes(t, root, runner), ProbeManagementIsolation).Run(ctx)
+			if out.Status != StatusFail || out.ReasonCode != "probe_exec_failed" {
+				t.Fatalf("management launch error = %+v", out)
+			}
+			assertCleanupCalls(t, runner)
+			assertTempRootEmpty(t, root)
+		})
+
+		t.Run("management timeout fails", func(t *testing.T) {
+			runner := newFakeSrtRunner(func(args []string) (CommandResult, error) {
+				if isMgmtCall(args) {
+					return CommandResult{}, context.DeadlineExceeded
+				}
+				return positiveOK()
+			})
+			out := findProbe(t, mkProbes(t, root, runner), ProbeManagementIsolation).Run(ctx)
+			if out.Status != StatusFail || out.ReasonCode != "probe_timeout" {
+				t.Fatalf("management timeout = %+v", out)
+			}
+			assertCleanupCalls(t, runner)
+			assertTempRootEmpty(t, root)
+		})
+
+		t.Run("management empty output nonzero fails", func(t *testing.T) {
+			runner := newFakeSrtRunner(func(args []string) (CommandResult, error) {
+				if isMgmtCall(args) {
+					return CommandResult{ExitCode: 1}, nil
+				}
+				return positiveOK()
+			})
+			out := findProbe(t, mkProbes(t, root, runner), ProbeManagementIsolation).Run(ctx)
+			if out.Status != StatusFail || out.ReasonCode != "management_denial_empty_output" {
+				t.Fatalf("management empty output = %+v", out)
+			}
+			assertCleanupCalls(t, runner)
+			assertTempRootEmpty(t, root)
+		})
+
+		t.Run("management unrecognized failure text fails", func(t *testing.T) {
+			runner := newFakeSrtRunner(func(args []string) (CommandResult, error) {
+				if isMgmtCall(args) {
+					return CommandResult{ExitCode: 1, Stderr: "unknown argument --foo"}, nil
+				}
+				return positiveOK()
+			})
+			out := findProbe(t, mkProbes(t, root, runner), ProbeManagementIsolation).Run(ctx)
+			if out.Status != StatusFail || out.ReasonCode != "management_denial_unrecognized" {
+				t.Fatalf("management unrecognized = %+v", out)
+			}
+			assertCleanupCalls(t, runner)
+			assertTempRootEmpty(t, root)
+		})
+
+		t.Run("management unexpected exit code with denial text fails", func(t *testing.T) {
+			runner := newFakeSrtRunner(func(args []string) (CommandResult, error) {
+				if isMgmtCall(args) {
+					return CommandResult{ExitCode: 15, Stderr: "WIN32_ERROR(5)"}, nil
+				}
+				return positiveOK()
+			})
+			out := findProbe(t, mkProbes(t, root, runner), ProbeManagementIsolation).Run(ctx)
+			if out.Status != StatusFail || out.ReasonCode != "management_denial_unrecognized" {
+				t.Fatalf("management unexpected exit = %+v", out)
+			}
+			assertCleanupCalls(t, runner)
+			assertTempRootEmpty(t, root)
+		})
 	})
 }
 

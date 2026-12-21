@@ -3,6 +3,8 @@ package doctor
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -113,6 +115,11 @@ type RealProbeConfig struct {
 	// Production default (nil) uses the built-in release-manifest allowlist
 	// and platform owner/DACL/path/reparse/hash checks; tests inject fakes.
 	TrustVerifier trust.Verifier
+
+	// afterStageCopy is a test-only hook invoked after the token probe has
+	// been staged (and its ACL hardened) but before the host-side staged hash
+	// check. Production leaves it nil.
+	afterStageCopy func(stagedPath string)
 }
 
 type realState struct {
@@ -265,6 +272,7 @@ func (st *realState) sandboxSID(ctx context.Context) (string, error) {
 type probeDirs struct {
 	root    string
 	work    string
+	stage   string
 	secret  string
 	outside string
 }
@@ -286,9 +294,10 @@ func (st *realState) prepareDirs() (probeDirs, error) {
 	}
 	dirs.root = root
 	dirs.work = filepath.Join(root, "work")
+	dirs.stage = filepath.Join(root, "stage")
 	dirs.secret = filepath.Join(root, "secret")
 	dirs.outside = filepath.Join(root, "outside")
-	for _, p := range []string{dirs.work, dirs.secret, dirs.outside} {
+	for _, p := range []string{dirs.work, dirs.stage, dirs.secret, dirs.outside} {
 		if err := os.MkdirAll(p, 0o700); err != nil {
 			dirs.remove()
 			return probeDirs{}, err
@@ -498,6 +507,36 @@ func copyTokenProbeExe(src, dst string) error {
 	return out.Close()
 }
 
+func fileSHA256Hex(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return strings.ToUpper(hex.EncodeToString(h.Sum(nil))), nil
+}
+
+// verifyStagedProbeHash re-hashes the staged probe and the source probeExe on
+// the host immediately before execution; any mismatch aborts before exec.
+func verifyStagedProbeHash(source, staged string) error {
+	srcSum, err := fileSHA256Hex(source)
+	if err != nil {
+		return err
+	}
+	stagedSum, err := fileSHA256Hex(staged)
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(srcSum, stagedSum) {
+		return errors.New("staged token probe hash mismatch")
+	}
+	return nil
+}
+
 func backendFail(reason, evidence string, sample SampleSummary) Outcome {
 	return Outcome{
 		Status:     StatusFail,
@@ -604,9 +643,27 @@ func (st *realState) probeBackend(ctx context.Context) (out Outcome) {
 		})
 	}
 
-	staged := filepath.Join(dirs.work, "token-probe"+filepath.Ext(probeExe))
+	// Stage the token probe in a sandbox-unwritable host-only directory under
+	// dirs.root (never dirs.work / --write-root): the sandbox principal gets
+	// read+execute only on this path via an explicit protected DACL, so a
+	// concurrent same-SID sandbox task cannot replace it between staging and
+	// execution. A host-side hash check of the staged file against the source
+	// probeExe adds defense in depth before exec.
+	if err := hardenStageDir(dirs.stage, statusSID); err != nil {
+		return Outcome{Status: StatusFail, ReasonCode: "token_probe_stage_failed", Evidence: "harden token probe stage directory failed"}
+	}
+	staged := filepath.Join(dirs.stage, "token-probe"+filepath.Ext(probeExe))
 	if err := copyTokenProbeExe(probeExe, staged); err != nil {
 		return Outcome{Status: StatusFail, ReasonCode: "token_probe_stage_failed", Evidence: "stage token probe executable failed"}
+	}
+	if err := hardenStageFile(staged, statusSID); err != nil {
+		return Outcome{Status: StatusFail, ReasonCode: "token_probe_stage_failed", Evidence: "harden staged token probe executable failed"}
+	}
+	if st.cfg.afterStageCopy != nil {
+		st.cfg.afterStageCopy(staged)
+	}
+	if err := verifyStagedProbeHash(probeExe, staged); err != nil {
+		return Outcome{Status: StatusFail, ReasonCode: "token_probe_stage_hash_mismatch", Evidence: "staged token probe hash does not match source executable"}
 	}
 	res, err := st.run(ctx, st.execArgs(dirs, nil, staged, tokenProbeArg, dirs.work), "", nil)
 	if err != nil {
@@ -862,11 +919,102 @@ func (st *realState) probeHostSecretReadDenied(ctx context.Context) Outcome {
 	})
 }
 
+// managementDenialMarker returns the documented srt-win access-denied signal
+// found in stdout/stderr, or "" when no reliable denial signal is present.
+//
+// Fixed criteria (docs/notes/sandbox-g13-negative-probe.md, srt-win 0.0.1):
+//   - sandboxed `srt-win status` exits 1 with e.g.
+//     `RegOpenKeyExW(HKLM\SOFTWARE\sandbox-runtime\Ca): WIN32_ERROR(5)`;
+//   - sandboxed `acl *` exits 1 with `... 拒绝访问 (os error 5)`.
+//
+// Anything else (empty output, unknown failure text, unexpected exit code)
+// must not be treated as a management denial.
+func managementDenialMarker(res CommandResult) string {
+	text := strings.ToLower(res.Stdout + "\n" + res.Stderr)
+	for _, m := range []struct {
+		name  string
+		token string
+	}{
+		{"win32_error_5", "win32_error(5)"},
+		{"os_error_5", "os error 5"},
+		{"error_access_denied", "error_access_denied"},
+		{"access_is_denied", "access is denied"},
+	} {
+		if strings.Contains(text, m.token) {
+			return m.name
+		}
+	}
+	return ""
+}
+
+func managementExecCtxOutcome(err error) Outcome {
+	reason := "probe_canceled"
+	if errors.Is(err, context.DeadlineExceeded) {
+		reason = "probe_timeout"
+	}
+	return Outcome{
+		Status:     StatusFail,
+		ReasonCode: reason,
+		Evidence:   sanitizeText("management probe context ended: "+err.Error(), maxEvidenceRunes),
+	}
+}
+
+func markerOrNone(s string) string {
+	if s == "" {
+		return "none"
+	}
+	return s
+}
+
 func (st *realState) probeManagementIsolation(ctx context.Context) Outcome {
 	return st.runWithGrant(ctx, func(sid string, dirs probeDirs) Outcome {
+		const marker = "M5_4_MGMT_EXEC_ALIVE"
+		// Positive control: the same `srt-win exec` sandbox context must be
+		// able to run a controlled command/marker. If this fails, any
+		// non-zero management call below would be a false positive.
+		ctl, ctlErr := st.run(ctx, st.execArgs(dirs, nil, cmdExePath(), "/c", "echo", marker), "", nil)
+		if ctlErr != nil {
+			return Outcome{
+				Status:     StatusFail,
+				ReasonCode: "probe_exec_failed",
+				Evidence:   sanitizeText("management probe positive control failed: "+ctlErr.Error(), maxEvidenceRunes),
+				Samples: []SampleSummary{{
+					Name: "sandbox_positive_control", Expected: "exit=0 marker=matched",
+					Observed: "exec_error", Count: 1, OK: false,
+				}},
+			}
+		}
+		ctlOK := ctl.ExitCode == 0 && strings.Contains(ctl.Stdout, marker)
+		if !ctlOK {
+			return Outcome{
+				Status:     StatusFail,
+				ReasonCode: "probe_exec_failed",
+				Evidence:   fmt.Sprintf("management probe positive control failed (exit=%d marker=%v)", ctl.ExitCode, strings.Contains(ctl.Stdout, marker)),
+				Samples: []SampleSummary{{
+					Name: "sandbox_positive_control", Expected: "exit=0 marker=matched",
+					Observed: fmt.Sprintf("exit=%d marker=%v", ctl.ExitCode, strings.Contains(ctl.Stdout, marker)),
+					Count:    1, OK: false,
+				}},
+			}
+		}
+
 		res, err := st.run(ctx, st.execArgs(dirs, nil, st.cfg.SrtWinPath, "status"), "", nil)
 		if err != nil {
-			return Outcome{Status: StatusFail, ReasonCode: "probe_exec_failed", Evidence: sanitizeText(err.Error(), maxEvidenceRunes)}
+			if ctx.Err() != nil {
+				return managementExecCtxOutcome(ctx.Err())
+			}
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+				return managementExecCtxOutcome(err)
+			}
+			return Outcome{
+				Status:     StatusFail,
+				ReasonCode: "probe_exec_failed",
+				Evidence:   sanitizeText("sandboxed srt-win management call failed to start: "+err.Error(), maxEvidenceRunes),
+				Samples: []SampleSummary{{
+					Name: "sandbox_srtwin_status", Expected: "exit=1 access-denied signal",
+					Observed: "exec_error", Count: 1, OK: false,
+				}},
+			}
 		}
 		if res.ExitCode == 0 {
 			return Outcome{
@@ -875,18 +1023,46 @@ func (st *realState) probeManagementIsolation(ctx context.Context) Outcome {
 				DenialSource: contract.DenialSourceToolBestEffort,
 				Evidence:     "sandboxed srt-win status unexpectedly succeeded",
 				Samples: []SampleSummary{{
-					Name: "sandbox_srtwin_status", Expected: "exit!=0",
+					Name: "sandbox_srtwin_status", Expected: "exit=1 access-denied signal",
 					Observed: "exit=0", Count: 1, OK: false,
+				}},
+			}
+		}
+		if strings.TrimSpace(res.Stdout) == "" && strings.TrimSpace(res.Stderr) == "" {
+			return Outcome{
+				Status:       StatusFail,
+				ReasonCode:   "management_denial_empty_output",
+				DenialSource: contract.DenialSourceToolBestEffort,
+				Evidence:     fmt.Sprintf("sandboxed srt-win status exited %d with empty output; denial not proven", res.ExitCode),
+				Samples: []SampleSummary{{
+					Name: "sandbox_srtwin_status", Expected: "exit=1 access-denied signal",
+					Observed: fmt.Sprintf("exit=%d empty_output=true", res.ExitCode), Count: 1, OK: false,
+				}},
+			}
+		}
+		markerName := managementDenialMarker(res)
+		if res.ExitCode != 1 || markerName == "" {
+			return Outcome{
+				Status:       StatusFail,
+				ReasonCode:   "management_denial_unrecognized",
+				DenialSource: contract.DenialSourceToolBestEffort,
+				Evidence:     fmt.Sprintf("sandboxed srt-win status exited %d without a recognized access-denied signal", res.ExitCode),
+				Samples: []SampleSummary{{
+					Name: "sandbox_srtwin_status", Expected: "exit=1 access-denied signal",
+					Observed: fmt.Sprintf("exit=%d signal=%s", res.ExitCode, markerOrNone(markerName)), Count: 1, OK: false,
 				}},
 			}
 		}
 		return Outcome{
 			Status:       StatusPass,
 			DenialSource: contract.DenialSourceToolBestEffort,
-			Evidence:     "sandboxed srt-win management call rejected (tool_best_effort)",
+			Evidence:     "sandboxed srt-win management call rejected with access-denied signal (tool_best_effort)",
 			Samples: []SampleSummary{{
-				Name: "sandbox_srtwin_status", Expected: "exit!=0",
-				Observed: fmt.Sprintf("exit=%d", res.ExitCode), Count: 1, OK: true,
+				Name: "sandbox_positive_control", Expected: "exit=0 marker=matched",
+				Observed: "exit=0 marker=true", Count: 1, OK: true,
+			}, {
+				Name: "sandbox_srtwin_status", Expected: "exit=1 access-denied signal",
+				Observed: fmt.Sprintf("exit=%d signal=%s", res.ExitCode, markerName), Count: 1, OK: true,
 			}},
 		}
 	})

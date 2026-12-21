@@ -194,14 +194,50 @@ func TestDoctorBackend_TokenAssertionsPass(t *testing.T) {
 				if !strings.Contains(joined, "--holder-pid 4242") || !strings.Contains(joined, "--sandbox-user-sid "+fakeSID) {
 					t.Fatalf("grant args = %v", c.Args)
 				}
+				var payload struct {
+					Read  []string `json:"read"`
+					Write []string `json:"write"`
+				}
+				if err := json.Unmarshal([]byte(c.Stdin), &payload); err != nil {
+					t.Fatalf("grant stdin json: %v (%q)", err, c.Stdin)
+				}
+				if len(payload.Read) != 1 || len(payload.Write) != 1 || payload.Read[0] != payload.Write[0] {
+					t.Fatalf("grant payload = %+v", payload)
+				}
+				if !strings.HasSuffix(strings.ToLower(payload.Write[0]), string(os.PathSeparator)+"work") {
+					t.Fatalf("grant write root = %q want dirs.work", payload.Write[0])
+				}
+				if strings.Contains(strings.ToLower(c.Stdin), "stage") {
+					t.Fatalf("grant stdin must not include stage dir: %s", c.Stdin)
+				}
 			}
 			if c.Args[1] == "forget" {
 				sawForget = true
+				if strings.Contains(strings.ToLower(joined), "stage") {
+					t.Fatalf("forget must only target work root: %v", c.Args)
+				}
 			}
 		}
 		if c.Name == `C:\ProgramData\pqsrt\srt-win.exe` && len(c.Args) >= 1 && c.Args[0] == "exec" {
 			if strings.Contains(joined, tokenProbeArg) && strings.Contains(joined, "--held-by 4242") && strings.Contains(joined, "--write-root ") {
 				sawExec = true
+				work := flagValue(c.Args, "--write-root")
+				staged := ""
+				for i, a := range c.Args {
+					if a == "--" && i+1 < len(c.Args) {
+						staged = c.Args[i+1]
+						break
+					}
+				}
+				if staged == "" {
+					t.Fatalf("exec args missing staged token probe: %v", c.Args)
+				}
+				if strings.HasPrefix(strings.ToLower(staged), strings.ToLower(work)+string(os.PathSeparator)) {
+					t.Fatalf("staged token probe %q must not live under writable work root %q", staged, work)
+				}
+				if !strings.Contains(strings.ToLower(staged), string(os.PathSeparator)+"stage"+string(os.PathSeparator)) {
+					t.Fatalf("staged token probe %q is not under host-only stage dir", staged)
+				}
 			}
 		}
 	}
@@ -209,6 +245,35 @@ func TestDoctorBackend_TokenAssertionsPass(t *testing.T) {
 		t.Fatalf("missing expected calls: status=%v host=%v grant=%v statusAfterGrant=%v exec=%v forget=%v postStatus=%v calls=%+v",
 			sawStatus, sawHostProbe, sawGrant, sawStatusAfterGrant, sawExec, sawForget, sawPostStatus, calls)
 	}
+}
+
+func TestDoctorBackend_TamperedStagedProbeRejectedBeforeExec(t *testing.T) {
+	requireWindowsTest(t)
+	root := t.TempDir()
+	exe := writeFakeTokenProbeExe(t)
+	runner := newTokenProbeFakeRunner(tokenFakeOptions{})
+	tampered := false
+	probes := mkRealProbes(t, RealProbeConfig{
+		TempRoot: root, HolderPID: 4242, Runner: runner, TokenProbeExe: exe,
+		afterStageCopy: func(staged string) {
+			tampered = true
+			_ = os.WriteFile(staged, []byte("tampered-token-probe"), 0o700)
+		},
+	})
+	out := findProbe(t, probes, ProbeBackendAvailable).Run(context.Background())
+	if !tampered {
+		t.Fatal("afterStageCopy hook was not invoked")
+	}
+	if out.Status != StatusFail || out.ReasonCode != "token_probe_stage_hash_mismatch" {
+		t.Fatalf("tampered staged probe outcome = %+v", out)
+	}
+	for _, c := range runner.Calls() {
+		if c.Name == `C:\ProgramData\pqsrt\srt-win.exe` && len(c.Args) > 0 && c.Args[0] == "exec" {
+			t.Fatalf("exec must not run after staged hash mismatch: %v", c.Args)
+		}
+	}
+	assertCleanupCalls(t, runner)
+	assertTempRootEmpty(t, root)
 }
 
 func TestDoctorBackend_TokenAssertionFailures(t *testing.T) {

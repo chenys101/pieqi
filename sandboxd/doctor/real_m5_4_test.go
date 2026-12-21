@@ -705,8 +705,11 @@ func newFullM54FakeRunner() *fakeCmdRunner {
 					}
 					return CommandResult{ExitCode: 0, Stdout: fakeTokenProbeJSON(defaultSandboxTokenFacts())}, nil
 				}
+				if strings.Contains(joined, "M5_4_MGMT_EXEC_ALIVE") {
+					return CommandResult{ExitCode: 0, Stdout: "M5_4_MGMT_EXEC_ALIVE\r\n"}, nil
+				}
 				if strings.Contains(joined, "srt-win.exe status") {
-					return CommandResult{ExitCode: 1}, nil
+					return CommandResult{ExitCode: 1, Stderr: `RegOpenKeyExW(HKLM\SOFTWARE\sandbox-runtime\Ca): WIN32_ERROR(5)`}, nil
 				}
 				if strings.Contains(joined, "127.0.0.1") {
 					return CommandResult{ExitCode: 0, Stdout: "M5_4_LOOPBACK_OK\n"}, nil
