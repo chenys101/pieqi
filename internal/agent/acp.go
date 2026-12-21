@@ -392,7 +392,10 @@ func resolveNodeCLI(entryRel string) (string, bool) {
 			continue
 		}
 		if st, err := os.Stat(abs); err == nil && !st.IsDir() {
-			return abs, true
+			// 解析为真实最终路径：npm 全局前缀可能是指向别处（如 D: 盘）的
+			// junction，沙箱任务（受限令牌）无法遍历 AppData 走 junction 路径，
+			// 见 canonicalNodeCLIPath。
+			return nodeCLIPathCleaner(abs), true
 		}
 	}
 	return "", false
