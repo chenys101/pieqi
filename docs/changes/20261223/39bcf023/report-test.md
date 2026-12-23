@@ -48,7 +48,20 @@
 | AC-4.3/4.4/5.1/5.2 | PASS | API 面：脱敏六键、内网回显、debug 任务 origin、预览自洽 |
 | JS-0 | PASS | 全程 0 pageerror / console error |
 
-## 4. 降级与未验项（如实记录）
+## 4. 部署验证（:3000，2026-12-24 03:40）
+
+- 提交：e53b322(docs) → 96e683a(feat bot) → e0d293a(feat api) → c14d3c5(feat web)，分支 `feature/20261223/39bcf023`。
+- 部署：`cmd //c build\restart.bat` swap-and-restart（explorer 脱离 Job，不连坐）；旧 PID 4388 → 新 PID 28408。
+  bat 的 30s 等待窗因计时解析损坏 + 沙箱启动慢报 WARNING，属误报：端口随后正常监听。
+- 判据全过：首页 `index-UVEwb76d.js` = web/dist 实产；今日日志 0 FATAL；`main.go:777/812` 与源码同句对齐；
+  `GET /api/admin/restart` staged=false（顺手消费了 12-22 残留旧 staged 产物，防下次 API 重启回退）。
+- 只读复量（Playwright chrome，1366×768 / 390×844）：/employees 列表 2 名=2 行、配置态提示词回显、
+  调试预览 3 块、双视口横向溢出 0、0 pageerror。截图 `_shots/emp-3000-1366.png / emp-3000-390.png`。
+- 清理：无监听僵尸实例 PID 12448（21:06 残留）已 Stop-Process，防 swap 窗口抢端口假成功。
+- **未做**：真飞书消息端到端（隔离与单测覆盖命令链路）；main 合并待 sandbox v5 WIP 提交后进行
+  （主工作区 48 个 WIP 脏文件，ff 合并会被本地改动拒绝）。
+
+## 5. 降级与未验项（如实记录）
 
 - IM 文字审批的**真飞书链路**未端到端验（隔离实例 lark enabled=false）；命令解析/审批/权限由单测覆盖，飞书投递路由复用既有 NotifyOrigin（ed5e2024 已验）。
 - 会话层 BindSession 生产接线由 main 装配，单测以 ConversationService 直连覆盖；真 agent 续接（ACP session/load）未在本轮起真 agent 验证。
