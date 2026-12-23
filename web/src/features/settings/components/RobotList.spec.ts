@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick } from 'vue'
 import RobotList from './RobotList.vue'
-import { listBots, updateBot } from '@/services/api/bots'
+import { listBots, updateBot, getBotPrompt } from '@/services/api/bots'
 import { getLarkStatus } from '@/services/api/larkreg'
 import type { BotDto, BotExecConfigDto } from '@/types/api'
 
@@ -13,6 +13,7 @@ vi.mock('@/services/api/bots', () => ({
   listBots: vi.fn(),
   updateBot: vi.fn(),
   deleteBot: vi.fn(),
+  getBotPrompt: vi.fn(),
 }))
 vi.mock('@/services/api/larkreg', () => ({
   getLarkStatus: vi.fn(),
@@ -25,6 +26,7 @@ function exec(over: Partial<BotExecConfigDto> = {}): BotExecConfigDto {
     project_path: '/work/project-a',
     conversation_enabled: true,
     allowed_users: ['ou_alice'],
+    sandbox: false,
     ...over,
   }
 }
@@ -36,8 +38,11 @@ function bot(over: Partial<BotDto> = {}): BotDto {
     name: '飞书 · 管理员',
     role: 'admin',
     sys_prompt: '',
+    has_sys_prompt: false,
+    sys_prompt_len: 0,
     app_id: 'cli_test',
     exec_config: exec(),
+    disabled: false,
     created_at: '2026-12-09T00:00:00Z',
     ...over,
   }
@@ -86,6 +91,7 @@ async function openForm(host: HTMLElement) {
 
 beforeEach(() => {
   vi.mocked(getLarkStatus).mockResolvedValue({ registered: true })
+  vi.mocked(getBotPrompt).mockResolvedValue('')
   vi.mocked(updateBot).mockReset()
 })
 
@@ -137,13 +143,14 @@ describe('RobotList · Bot 执行配置（AC-1.3）', () => {
     expect(updateBot).toHaveBeenCalledTimes(1)
     const [id, patch] = vi.mocked(updateBot).mock.calls[0]
     expect(id).toBe('bot-1')
-    // exec_config 是整体替换：五键必须一起发，漏一个等于把那项清空。
+    // exec_config 是整体替换：六键必须一起发，漏一个等于把那项清空。
     expect(Object.keys(patch.execConfig!).sort()).toEqual([
       'agent',
       'allowed_users',
       'conversation_enabled',
       'model',
       'project_path',
+      'sandbox',
     ])
     expect(patch.execConfig).toEqual({
       agent: 'codex',
@@ -151,6 +158,7 @@ describe('RobotList · Bot 执行配置（AC-1.3）', () => {
       project_path: '/work/project-b',
       conversation_enabled: false,
       allowed_users: ['ou_bob', 'ou_alice'],
+      sandbox: false,
     })
 
     // 回显以服务端返回为准（去重、去空白都在服务端再做一遍）

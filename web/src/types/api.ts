@@ -102,6 +102,10 @@ export interface DecisionDto {
   summary: string
   /** 复合 shell 分段风险；单段/非 shell 不下发 */
   segments?: DecisionSegmentDto[]
+  /** 沙箱 OutOfLease：越界目标路径（仅沙箱越界审批卡下发） */
+  out_of_lease_paths?: string[]
+  /** 沙箱 OutOfLease：批准后将扩权的目录根（空 = 无法扩权） */
+  grant_roots?: string[]
   options: string[]
   created_at: string
 }
@@ -408,6 +412,8 @@ export interface BotExecConfigDto {
   conversation_enabled: boolean
   /** 允许触发的飞书用户身份（open_id 优先，缺失回落 user_id）；空＝除管理员外无人可触发 */
   allowed_users: string[]
+  /** 沙箱模式开关（39bcf023 D2 默认关；true 时 bot 任务进沙箱） */
+  sandbox: boolean
 }
 
 /** 机器人绑定记录（model.Bot）。**不含 app_secret** —— 它在服务端的 per-bot 凭据文件里。 */
@@ -416,11 +422,32 @@ export interface BotDto {
   channel: 'lark' | 'wecom' | 'wechat'
   name: string
   role: BotRoleDto
+  /** @deprecated 39bcf023 起列表/写响应不再下发明文；仅内网回显端点给明文 */
   sys_prompt?: string
+  /** 是否设过员工提示词（脱敏布尔，AC-4.3） */
+  has_sys_prompt: boolean
+  /** 员工提示词 rune 数（脱敏长度，AC-4.3） */
+  sys_prompt_len: number
   app_id?: string
-  /** 执行配置：每台 Bot 恒带五键对象（AC-1.1） */
+  /** 执行配置：每台 Bot 恒带六键对象（AC-1.1 五键 + sandbox） */
   exec_config: BotExecConfigDto
+  /** 停用开关（39bcf023 F4.1；false=启用） */
+  disabled: boolean
   created_at: string
+}
+
+/** 提示词组装块（39bcf023 AC-4.1：注入与预览同源） */
+export interface BotPromptBlockDto {
+  layer: 'L1' | 'L3' | 'CTX'
+  source: string
+  text: string
+  chars: number
+}
+
+/** GET /api/bots/:id/prompt-preview 响应 */
+export interface BotPromptPreviewDto {
+  blocks: BotPromptBlockDto[]
+  total_chars: number
 }
 
 /** GET /api/bots 响应 */

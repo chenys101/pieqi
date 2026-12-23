@@ -51,6 +51,7 @@ const routes: RouteRecordRaw[] = [
   { path: '/tasks/:id', redirect: (to) => `/sessions/${to.params.id}` },
   { path: '/sessions/:id', component: () => import('@/pages/SessionPage.vue') },
   { path: '/agents', component: () => import('@/pages/AgentsPage.vue') },
+  { path: '/employees', component: () => import('@/pages/EmployeesPage.vue') },
   // Collaboration Plane（ADR-0021 P4）：需求列表 / 新建 / 详情；短路径仍是默认。
   { path: '/requirements', component: () => import('@/pages/RequirementsPage.vue') },
   {

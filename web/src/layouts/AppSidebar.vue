@@ -207,6 +207,14 @@ async function doDelete(id: string) {
         >
           需求
         </RouterLink>
+        <RouterLink
+          to="/employees"
+          class="block rounded-lg px-3 py-2 text-sm transition-colors"
+          :class="route.path.startsWith('/employees') ? 'bg-elevated font-medium text-text' : 'text-muted hover:bg-elevated/60 hover:text-text'"
+          data-testid="sidebar-employees"
+        >
+          员工
+        </RouterLink>
       </nav>
       <!-- 落点见 newTaskTarget：在详情页上时带上该任务的项目（桌面/平板没有头部的
            那枚「新建任务」，这枚就是它们唯一的入口，所以上下文必须由它承接）。 -->

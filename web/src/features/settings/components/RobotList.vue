@@ -26,6 +26,7 @@ import {
   listBots,
   updateBot,
   deleteBot,
+  getBotPrompt,
   type BotDto,
   type BotExecConfigDto,
 } from '@/services/api/bots'
@@ -58,6 +59,7 @@ const execAgent = ref('')
 const execModel = ref('')
 const execPath = ref('')
 const execConversation = ref(false)
+const execSandbox = ref(false)
 const execAllowedText = ref('')
 
 const admin = computed(() => bots.value.find((b) => b.role === 'admin') ?? null)
@@ -89,6 +91,7 @@ function fillExec(ec: BotExecConfigDto) {
   execModel.value = ec.model
   execPath.value = ec.project_path
   execConversation.value = ec.conversation_enabled
+  execSandbox.value = ec.sandbox
   execAllowedText.value = (ec.allowed_users ?? []).join('\n')
 }
 
@@ -111,11 +114,19 @@ function parseAllowedUsers(text: string): string[] {
 function startEdit(b: BotDto) {
   editingId.value = b.id
   editName.value = b.name
-  editPrompt.value = b.sys_prompt ?? ''
-  fillExec(b.exec_config)
   editError.value = ''
   savedId.value = ''
   confirmUnbind.value = false
+  // 39bcf023 AC-4.3：列表不再下发明文，编辑态从内网回显端点取（外网会 403 → 提示）。
+  editPrompt.value = ''
+  getBotPrompt(b.id)
+    .then((p) => {
+      if (editingId.value === b.id) editPrompt.value = p
+    })
+    .catch(() => {
+      if (editingId.value === b.id) editError.value = '提示词回显需内网访问；当前网络不可编辑提示词。'
+    })
+  fillExec(b.exec_config)
 }
 
 function cancelEdit() {
@@ -136,7 +147,7 @@ async function saveEdit() {
   editError.value = ''
   savedId.value = ''
   try {
-    // exec_config 是整体替换：五字段一起发，任何一个都不能省（省了＝清空）。
+    // exec_config 是整体替换：六字段一起发，任何一个都不能省（省了＝清空）。
     const next = await updateBot(id, {
       name: editName.value.trim(),
       sysPrompt: editPrompt.value,
@@ -146,6 +157,7 @@ async function saveEdit() {
         project_path: execPath.value.trim(),
         conversation_enabled: execConversation.value,
         allowed_users: parseAllowedUsers(execAllowedText.value),
+        sandbox: execSandbox.value,
       },
     })
     const i = bots.value.findIndex((b) => b.id === id)
@@ -188,6 +200,15 @@ defineExpose({ reload: load })
 
 <template>
   <div class="flex flex-col gap-2 px-[14px] pb-3">
+    <!-- 39bcf023 F4.1：员工管理台主入口（列表/配置/调试三视图） -->
+    <RouterLink
+      to="/employees"
+      class="flex items-center justify-between rounded-lg border border-border bg-surface px-3 py-2 text-[13px] text-text transition-colors hover:bg-elevated"
+      data-testid="settings-employees-entry"
+    >
+      <span>员工管理台<span class="ml-1.5 text-[11.5px] text-text-tertiary">列表 · 配置 · 页面调试</span></span>
+      <span aria-hidden="true">›</span>
+    </RouterLink>
     <div v-if="loading" class="text-xs text-text-tertiary">加载机器人列表…</div>
     <div v-else-if="loadError" class="text-xs text-error">列表加载失败：{{ loadError }}</div>
 
@@ -207,7 +228,7 @@ defineExpose({ reload: load })
           <div class="mt-[3px] text-[11.5px] leading-[1.55] text-text-tertiary">
             <template v-if="admin">
               已绑定{{ admin.app_id ? ` · ${admin.app_id}` : '' }}
-              <template v-if="admin.sys_prompt"> · 已设预设提示词</template>
+              <template v-if="admin.has_sys_prompt"> · 已设预设提示词</template>
             </template>
             <template v-else>尚未绑定 · 创建后自动成为管理员，可发起隧道与调用 API</template>
           </div>
@@ -244,7 +265,7 @@ defineExpose({ reload: load })
             <div class="text-[13px] text-text">{{ b.name }}</div>
             <div class="mt-[3px] text-[11.5px] leading-[1.55] text-text-tertiary">
               成员身份{{ b.app_id ? ` · ${b.app_id}` : '' }}
-              <template v-if="b.sys_prompt"> · 已设预设提示词</template>
+              <template v-if="b.has_sys_prompt"> · 已设预设提示词</template>
             </div>
             <div v-if="external" class="mt-[5px] text-[11.5px] leading-[1.5] text-warning">需在内网访问</div>
           </div>

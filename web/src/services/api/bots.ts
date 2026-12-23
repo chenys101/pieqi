@@ -6,10 +6,10 @@
 // 因此读写失败的原因不同：外网下**读**能成功、**写**会 403。
 
 import { request } from './client'
-import type { BotDto, BotsResponseDto, BotRoleDto, BotExecConfigDto } from '@/types/api'
+import type { BotDto, BotsResponseDto, BotRoleDto, BotExecConfigDto, BotPromptPreviewDto } from '@/types/api'
 
 // 组件按需引用 DTO 类型时统一从本模块取
-export type { BotDto, BotRoleDto, BotExecConfigDto }
+export type { BotDto, BotRoleDto, BotExecConfigDto, BotPromptPreviewDto }
 
 /** GET /api/bots：列表（按创建时间升序）+ 管理员 id */
 export async function listBots(): Promise<BotsResponseDto> {
@@ -61,6 +61,26 @@ export async function updateBot(
 /** DELETE /api/bots/:id：解绑（同时重建运行中的实例） */
 export async function deleteBot(id: string): Promise<void> {
   await request(`/bots/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+/** GET /api/bots/:id/prompt：内网明文回显（39bcf023 AC-4.4；外网 403） */
+export async function getBotPrompt(id: string): Promise<string> {
+  const r = await request<{ sys_prompt: string }>(`/bots/${encodeURIComponent(id)}/prompt`)
+  return r.sys_prompt
+}
+
+/** GET /api/bots/:id/prompt-preview：提示词组装预览（内网；与建任务注入同源） */
+export async function getBotPromptPreview(id: string): Promise<BotPromptPreviewDto> {
+  return request<BotPromptPreviewDto>(`/bots/${encodeURIComponent(id)}/prompt-preview`)
+}
+
+/** POST /api/bots/:id/debug：页面调试真跑（D7；OriginChannel=debug，不进会话统计） */
+export async function debugBot(id: string, message: string): Promise<{ id: string; status: string }> {
+  const r = await request<{ task: { id: string; status: string } }>(`/bots/${encodeURIComponent(id)}/debug`, {
+    method: 'POST',
+    body: { message },
+  })
+  return r.task
 }
 
 /** 渠道标签（渠道是机器人的**属性**，写在名字前半截 —— 不是分组） */
