@@ -143,8 +143,12 @@ func TestBridgeBotCreatesTaskFromExecConfig(t *testing.T) {
 	if task.Source != model.SourceIM {
 		t.Errorf("Source = %q, want %q", task.Source, model.SourceIM)
 	}
-	if task.Prompt != "帮我看看本周数据" {
-		t.Errorf("Prompt = %q", task.Prompt)
+	// 39bcf023 AC-4.1：prompt = 三块前缀 + 用户原文（注入与预览同源）。
+	if !strings.Contains(task.Prompt, "帮我看看本周数据") {
+		t.Errorf("Prompt 缺用户原文: %q", task.Prompt)
+	}
+	if !strings.HasPrefix(task.Prompt, "--- L1 ") {
+		t.Errorf("Prompt 应以 L1 块开头: %q", task.Prompt)
 	}
 	if len(task.Events) != 1 || task.Events[0].Type != model.EventUser {
 		t.Errorf("first event should be the user prompt: %+v", task.Events)

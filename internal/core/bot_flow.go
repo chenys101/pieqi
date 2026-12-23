@@ -33,6 +33,11 @@ type BotFlowConfig struct {
 	StartTask func(ctx context.Context, task *model.Task)
 	// Turn 会话续接入口；nil = 每条消息新会话（TK-06 前的现状）。
 	Turn BotTurnHook
+	// AppendTurn 会话层完整入口（39bcf023 生产接线）：记录 turn + 选 Topic +
+	// 返回续接 session id；Replayed=true 时调用方不得建任务。nil = 回落 Turn。
+	AppendTurn func(AppendTurnInput) (AppendTurnResult, error)
+	// NewTopic /new 命令入口（关闭当前 active Topic）；nil = 命令回「未启用」。
+	NewTopic func(botID, chatID, userID string) error
 	// TraceGate 结论闸门（TK-08）；nil = 不校验（默认 off）。
 	// 只在**任务完成**的回执上生效：受理回执 / 审批通知不是结论，不经过闸门。
 	TraceGate *TraceGate
@@ -47,6 +52,8 @@ type botFlow struct {
 	bots   BotResolver
 	start  func(ctx context.Context, task *model.Task)
 	turn   BotTurnHook
+	appendTurn func(AppendTurnInput) (AppendTurnResult, error)
+	newTopic   func(botID, chatID, userID string) error
 	gate   *TraceGate
 	seen   *botMessageSeen
 }
@@ -63,6 +70,8 @@ func (b *Bridge) EnableBotFlow(cfg BotFlowConfig) {
 		bots:   cfg.Bots,
 		start:  cfg.StartTask,
 		turn:   cfg.Turn,
+		appendTurn: cfg.AppendTurn,
+		newTopic:   cfg.NewTopic,
 		gate:   cfg.TraceGate,
 		seen:   newBotMessageSeen(),
 	}
@@ -185,6 +194,12 @@ func (f *botFlow) handle(msg model.Message, content string) {
 		return
 	}
 
+	// 停用员工不建任务（39bcf023 F4.1 启停）。
+	if bot.Disabled {
+		f.reply(msg, "该员工已停用：请到员工管理台启用后再试。")
+		return
+	}
+
 	cfg := bot.ExecConfig
 	if strings.TrimSpace(cfg.Agent) == "" || strings.TrimSpace(cfg.ProjectPath) == "" {
 		f.reply(msg, botReplyNotConfigured)
@@ -211,11 +226,33 @@ func (f *botFlow) handle(msg model.Message, content string) {
 		return
 	}
 
-	// 会话续接入口（TK-06 接管后才有 non-empty session id）。
+	// 会话续接入口：优先会话层 AppendTurn（记 turn + 选 Topic + 幂等），
+	// 未接线时回落旧 Turn hook（每条消息新会话）。
 	sessionID := ""
-	if f.turn != nil {
+	if f.appendTurn != nil {
+		res, err := f.appendTurn(AppendTurnInput{
+			BotID: bot.ID, ChatID: msg.ChatID, UserID: msg.UserID,
+			MessageID: msg.MessageID, Text: content,
+			ConversationEnabled: bot.ExecConfig.ConversationEnabled,
+		})
+		if err != nil {
+			f.bridge.logger.Warn("bot append turn failed; fallback new session",
+				zap.String("bot", bot.ID), zap.Error(err))
+		} else {
+			if res.Replayed {
+				return // 会话层幂等：同 message_id 不重复建任务
+			}
+			sessionID = res.ResumeSessionID
+		}
+	} else if f.turn != nil {
 		sessionID = f.turn(bot.ID, msg.ChatID, msg.UserID)
 	}
+
+	// 提示词三块注入（L1 全局 + L3 员工 + CTX 发送者），与预览 API 同源（AC-4.1）。
+	blocks := BotPromptBlocks(f.globalSysPrompt(), bot, BotSenderContext{
+		Channel: string(msg.Channel), ChatType: msg.ChatType,
+		SenderID: msg.UserID, At: time.Now(),
+	})
 
 	task := &model.Task{
 		Source:          model.SourceIM,
@@ -225,11 +262,12 @@ func (f *botFlow) handle(msg model.Message, content string) {
 		ProjectPath:     absPath,
 		WorktreePath:    absPath, // 在项目内执行：直接 cwd=ProjectPath，不建 worktree（AC-4.1）
 		ClaudeSessionID: sessionID,
-		Prompt:          content,
+		Prompt:          AssembleBotPrompt(blocks, content),
 		OriginChannel:   string(msg.Channel),
 		OriginChatID:    msg.ChatID,
 		OriginIdentity:  msg.UserID,
 		OriginBotID:     bot.ID,
+		SandboxMode:     SandboxModeForBot(bot),
 		Events: []model.TaskEvent{{
 			Type: model.EventUser, Text: content, Seq: 1, At: time.Now(),
 		}},
@@ -255,8 +293,23 @@ func (f *botFlow) handle(msg model.Message, content string) {
 	f.reply(msg, botReplyAccepted)
 }
 
+// globalSysPrompt 取全局系统提示词（L1 块来源）；pieqi 未接线时为空。
+func (f *botFlow) globalSysPrompt() string {
+	if f.bridge == nil || f.bridge.pieqi == nil || f.bridge.pieqi.runner == nil {
+		return ""
+	}
+	return f.bridge.pieqi.runner.GlobalSysPrompt()
+}
+
+// SandboxModeForBot 按 Bot 沙箱开关写任务快照（D2 默认关；AC-3.1）。
+func SandboxModeForBot(bot model.Bot) model.SandboxMode {
+	if bot.ExecConfig.Sandbox {
+		return model.SandboxModeSandbox
+	}
+	return ""
+}
+
 // authorized 判定发送者是否可用该机器人。
-//
 // 管理员绑定豁免：特权归属于绑定的飞书账号（人），管理员不受 allowed_users 限制；
 // 其余用户必须落在白名单内。空名单 = 无人可用（默认拒绝，intent U-1）。
 func (f *botFlow) authorized(bot model.Bot, userID string) bool {

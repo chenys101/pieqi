@@ -453,6 +453,11 @@ func splitText(text string, maxLen int) []string {
 func (b *Bridge) handlePieqiMessage(msg model.Message, content string) {
 	op, ttl := parseTunnelCommand(content)
 	if op == "" {
+		// 员工命令优先于 botFlow 建任务（39bcf023）：命令不建任务、不烧 token。
+		if cmd, arg := parseBotCommand(content); cmd != "" {
+			b.handleBotCommand(msg, cmd, arg)
+			return
+		}
 		if b.botFlow != nil {
 			b.botFlow.handle(msg, content)
 			return

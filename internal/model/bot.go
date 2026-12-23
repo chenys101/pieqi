@@ -36,6 +36,7 @@ type Bot struct {
 	SysPrompt  string        `json:"sys_prompt"`  // 预设提示词（D2 的落点）
 	AppID      string        `json:"app_id"`      // 渠道侧应用标识（可安全下发）
 	ExecConfig BotExecConfig `json:"exec_config"` // 执行配置（AC-1.1 五键对象，永远下发）
+	Disabled   bool          `json:"disabled"`    // 停用开关（39bcf023 F4.1；零值=启用，存量兼容）
 	CreatedAt  time.Time     `json:"created_at"`  // 列表按此排序
 }
 
@@ -50,6 +51,7 @@ type BotExecConfig struct {
 	ProjectPath         string   `json:"project_path"`         // agent 工作目录（绝对路径；空＝未配置）
 	ConversationEnabled bool     `json:"conversation_enabled"` // 是否按 Conversation 续接多轮
 	AllowedUsers        []string `json:"allowed_users"`        // 允许触发的飞书用户身份（默认拒绝，intent U-1）
+	Sandbox             bool     `json:"sandbox"`              // 沙箱模式开关（D2 默认关；true 时 bot 任务写 SandboxMode）
 }
 
 // MarshalJSON 保证 allowed_users 永远是数组（nil → []）而非 null。

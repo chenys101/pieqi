@@ -197,7 +197,7 @@ func main() {
 
 	bus := core.NewEventBus()
 	// use_worktrees + worktree_base：pieqi 只建议隔离目录，不代替各 agent 策略。
-	// 默认建议 <RepoPath>/.worktrees/<task>；use_worktrees=false 则 cwd=项目根。
+	// 默认仓库外同级 <RepoPath>.worktrees/<task>；use_worktrees=false 则 cwd=项目根。
 	wm := core.NewWorktreeManager(logger, cfg.Pieqi.WorktreeBase)
 	hooks := core.NewHookService(cfg.Pieqi.HookTimeout)
 	skills := core.NewSkillScanner(logger, cfg.Pieqi.SkillsDirs)
@@ -392,12 +392,26 @@ func main() {
 	bridge := core.NewBridge(logger)
 	if cfg.Pieqi.Enabled {
 		bridge.EnablePieqi(store, runner, bus)
+		// 会话层生产接线（39bcf023 TK-02）：conversations/topics/turns 与 Task 同库。
+		convSvc := core.NewConversationService(store.Backend())
 		// 飞书一句话建任务：按 Bot 执行配置建 Task（准入 / 群聊 @ / 幂等见 bot_flow.go）。
 		bridge.EnableBotFlow(core.BotFlowConfig{
 			Bots:      botStore,
 			StartTask: runner.Start,
 			// 结论文本闸门（pieqi.trace_gate，默认 off → nil）。
 			TraceGate: core.NewTraceGate(core.TraceGateMode(cfg.Pieqi.TraceGate)),
+			AppendTurn: convSvc.AppendTurn,
+			NewTopic:   convSvc.NewTopic,
+		})
+		// agent 会话 id 回填/清空 → Topic（续接与死 sid 解除）；debug 任务不进会话层。
+		runner.SetSessionBinder(func(taskID, sessionID string) {
+			t, ok := store.Get(taskID)
+			if !ok || t.OriginBotID == "" || t.OriginChannel == "debug" {
+				return
+			}
+			if err := convSvc.BindSessionByTriple(t.OriginBotID, t.OriginChatID, t.OriginIdentity, sessionID); err != nil {
+				logger.Warn("bind conversation session failed", zap.String("task", taskID), zap.Error(err))
+			}
 		})
 	}
 	runner.SetNotifier(bridge.NotifyOrigin)

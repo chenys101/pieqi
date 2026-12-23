@@ -44,6 +44,7 @@ type BotPatch struct {
 	SysPrompt  *string
 	Role       *model.BotRole
 	ExecConfig *model.BotExecConfig
+	Disabled   *bool
 }
 
 // NewBotStore 打开（或创建）<dir>/index.json。
@@ -243,6 +244,9 @@ func (s *BotStore) Update(id string, patch BotPatch) (model.Bot, error) {
 	}
 	if patch.SysPrompt != nil {
 		next.SysPrompt = *patch.SysPrompt
+	}
+	if patch.Disabled != nil {
+		next.Disabled = *patch.Disabled
 	}
 	if patch.Role != nil {
 		switch *patch.Role {

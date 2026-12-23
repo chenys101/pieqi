@@ -25,6 +25,9 @@ type TopicState string
 const (
 	// TopicActive 仍可追加新轮次；ConversationEnabled=true 时后续消息复用它。
 	TopicActive TopicState = "active"
+	// TopicClosed 已被 /new 命令关闭：不再复用其 session，下一条消息新建 Topic。
+	// 失败不改状态（AC-5.2 口径不变）；closed 只来自用户显式开新话题。
+	TopicClosed TopicState = "closed"
 )
 
 // Topic 会话内的一个主题，是 agent session 的归属容器。

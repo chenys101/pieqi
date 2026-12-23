@@ -189,6 +189,56 @@ func (s *ConversationService) topicFor(conv *model.Conversation, enabled bool, n
 	return topic, nil
 }
 
+// NewTopic 关闭当前 active Topic（/new 命令，39bcf023 AC-2.1）。
+//
+// 无会话 / 无 active Topic 视为成功（幂等）：下一条 AppendTurn 自然新建 Topic。
+// 失败不改其它 Topic 状态；closed 只来自用户显式开新话题。
+func (s *ConversationService) NewTopic(botID, chatID, userID string) error {
+	conv, ok, err := s.repo.GetConversationByTriple(botID, chatID, userID)
+	if err != nil {
+		return fmt.Errorf("new topic: conversation: %w", err)
+	}
+	if !ok {
+		return nil
+	}
+	topic, ok, err := s.repo.GetActiveTopic(conv.ID)
+	if err != nil {
+		return fmt.Errorf("new topic: active topic: %w", err)
+	}
+	if !ok {
+		return nil
+	}
+	topic.State = model.TopicClosed
+	topic.UpdatedAt = s.now().UTC()
+	return s.repo.UpsertTopic(topic)
+}
+
+// BindSessionByTriple 按会话三元组把 agent 会话 id 回填到 active Topic。
+// sessionID 为空 = 清空（会话丢失时解除死 sid，避免每轮重试 resume）。
+// 无会话 / 无 active Topic（debug / 续接关闭）为 no-op。
+func (s *ConversationService) BindSessionByTriple(botID, chatID, userID, sessionID string) error {
+	conv, ok, err := s.repo.GetConversationByTriple(botID, chatID, userID)
+	if err != nil {
+		return fmt.Errorf("bind session by triple: conversation: %w", err)
+	}
+	if !ok {
+		return nil
+	}
+	topic, ok, err := s.repo.GetActiveTopic(conv.ID)
+	if err != nil {
+		return fmt.Errorf("bind session by triple: active topic: %w", err)
+	}
+	if !ok {
+		return nil
+	}
+	if topic.SessionID == sessionID {
+		return nil
+	}
+	topic.SessionID = sessionID
+	topic.UpdatedAt = s.now().UTC()
+	return s.repo.UpsertTopic(topic)
+}
+
 // BindSession 把 agent 建立的会话 id 回填到 Topic。
 //
 // 首轮执行前 Topic 无 session id；agent 建会话后调用本方法，后续 AppendTurn

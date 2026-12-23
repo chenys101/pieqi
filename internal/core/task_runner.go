@@ -146,6 +146,8 @@ type TaskRunner struct {
 	// 生产 main 不接线；隔离测试 harness 用它按任务注入 sandbox 引擎/审计 sink。
 	permWireMu        sync.RWMutex
 	permWireDecorator func(task *model.Task, pw *PermissionWire)
+	// sessionBinder 会话 id 回填/清空通知（39bcf023 会话层生产接线）；nil = no-op。
+	sessionBinder func(taskID, sessionID string)
 
 	// turns 每任务串行 turn 队列（见 turn_queue.go）：并发 Resume/续问排队执行，
 	// 不再同时打进同一会话把正在跑的任务撞成 failed。
@@ -381,7 +383,7 @@ func (tr *TaskRunner) releaseTurnLock(taskID string) {
 	}
 }
 
-// ensureTaskWorktree 若尚无 WorktreePath：use_worktrees 开则 git worktree add（建议 .worktrees）；
+// ensureTaskWorktree 若尚无 WorktreePath：use_worktrees 开则 git worktree add（仓库外同级 .worktrees）；
 // 关则 cwd=项目根（WorktreePath=ProjectPath），不替 agent 定隔离目录。
 // 已登记路径但目录不存在：项目根 → 明确失败；独立 worktree → 重建，禁止静默用死 cwd。
 func (tr *TaskRunner) ensureTaskWorktree(ctx context.Context, task *model.Task, project *model.Project) (*model.Task, error) {
@@ -1368,9 +1370,7 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 			"--output-format", "stream-json",
 			"--verbose",
 		)
-		if tr.sysPrompt != "" {
-			args = append(args, "--append-system-prompt", tr.sysPrompt)
-		}
+		args = append(args, tr.printSysPromptArgs(task)...)
 		return args
 	}
 
@@ -1766,6 +1766,7 @@ func (tr *TaskRunner) ensureACPSession(ctx context.Context, task *model.Task, re
 			}
 			return false
 		})
+		tr.notifySessionBound(task.ID, realSid)
 	}
 	return fellBack, historyOK
 }
@@ -1780,6 +1781,34 @@ func (tr *TaskRunner) clearACPSessionID(taskID string) {
 		t.ACPSessionID = ""
 		return true
 	})
+	tr.notifySessionBound(taskID, "")
+}
+
+// GlobalSysPrompt 暴露全局系统提示词（L1 块来源；bot 提示词预览与注入同源用）。
+func (tr *TaskRunner) GlobalSysPrompt() string { return tr.sysPrompt }
+
+// printSysPromptArgs 全局 sys_prompt 的 print 附加参数。
+// bot 任务（OriginBotID 非空）的 L1 已随三块前缀注入（39bcf023 AC-4.2），不再双份 append。
+func (tr *TaskRunner) printSysPromptArgs(task *model.Task) []string {
+	if tr.sysPrompt == "" || task.OriginBotID != "" {
+		return nil
+	}
+	return []string{"--append-system-prompt", tr.sysPrompt}
+}
+
+// DecisionSettled 报告该决策是否已被批/拒/超时处理过（39bcf023 AC-1.5 幂等复述用）。
+func (tr *TaskRunner) DecisionSettled(taskID, decisionID string) bool {
+	ph := tr.permWire(taskID)
+	return ph != nil && ph.hasSettled(decisionID)
+}
+
+// SetSessionBinder 注入会话层回填回调（main 接 ConversationService.BindSessionByTriple）。
+func (tr *TaskRunner) SetSessionBinder(fn func(taskID, sessionID string)) { tr.sessionBinder = fn }
+
+func (tr *TaskRunner) notifySessionBound(taskID, sessionID string) {
+	if tr.sessionBinder != nil {
+		tr.sessionBinder(taskID, sessionID)
+	}
 }
 
 // refreshResumeID 轮末刷新续问句柄：桥会话（sessionBackedAdapter）在 turn_end 后才带出
@@ -1806,6 +1835,7 @@ func (tr *TaskRunner) refreshResumeID(taskID string) {
 		}
 		return false
 	})
+	tr.notifySessionBound(taskID, id)
 }
 
 // runACPTurn 跑一轮 prompt turn：setRunning → Run(SendPrompt) → 终态转换。
@@ -2067,13 +2097,10 @@ func (tr *TaskRunner) onAgentSessionClosed(taskID, reason string) {
 	// 销毁路径在 preCleanupClose 守护内自行按 0.1 顺序清理，onAgentSessionClosed 不抢先做。
 	t, ok := tr.store.Get(taskID)
 	if (ok && t != nil && t.IsSandbox()) || tr.isSandboxLifecycleTask(taskID) {
-		// 2.4：非销毁的会话关闭（dead adapter/SessionNotFound 重开、强制关会话等）不释放
-		// 同仓单会话锁：锁只在真正销毁路径（Close 确认退出后）释放，资源仍保留供复用。
-		if !tr.inSandboxPreCleanupClose(taskID) && reason == agent.SessionCloseReaper &&
-			t != nil && isTerminalTaskStatus(t.Status) {
-			// ACP 空闲回收（idle_timeout）与沙箱空闲 TTL 对齐：触发销毁。
-			_ = tr.DestroySandboxTask(taskID, SandboxDestroyReasonIdleTTL)
-		}
+		// 2.4 / D1（2026-12-23）：沙箱会话关闭（dead adapter、ACP 空闲回收等）不释放
+		// 同仓单会话锁、不销毁资源——租约/ACL/私有根（含 CLI 会话记录）保留到
+		// sandbox.idle_ttl，期间续问可 session/load 恢复完整上下文。真正销毁由
+		// ReapIdleSandboxTasks（空闲 TTL）或显式删除/取消路径按 0.1 顺序执行。
 		return
 	}
 	// 非 worktree 任务（WorktreePath==ProjectPath，如生产直接跑原目录）不清理，避免误删原项目目录。
