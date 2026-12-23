@@ -124,6 +124,10 @@ _Avoid_: git restore
 人/IM → 单个 `Task`（`RequirementID == ""`）→ Runner / Feedback / 审批。一等公民；长路径对短路径 nil-safe。
 _Avoid_: 强制先建需求
 
+**员工（产品术语，代码名 Bot）**:
+IM 侧的角色化 agent 入口：一名员工 = Bot 记录 + 角色提示词（`SysPrompt`）+ 执行配置 + 工具（MCP，P1）+ 记忆（P1）。产品与 UI 统一称「员工」；代码 / 存储 / API 保留 `Bot` / `/api/bots`，不改名。分层术语：**员工**（产品）→ **Bot**（代码）→ **机器人**（渠道侧应用，如飞书机器人应用，是员工的「门」）→ **Agent / 引擎**（执行引擎 claude / dsh / codebuddy，`/agents` 页）→ **任务**（一次执行）。决策 D6（2026-12-23，见 `docs/notes/bot-product-plan.md`）。
+_Avoid_: 把 Bot 叫「智能体」（与 Agent 引擎层一词两层）, 把代码标识符改名为 employee
+
 **Bot 执行配置（BotExecConfig）**:
 一台机器人上的 `Agent / Model / ProjectPath / ConversationEnabled / AllowedUsers` 五元组，决定飞书消息建出的 Task「在哪、用什么跑、谁能触发」。`Agent` 或 `ProjectPath` 为空 = 未配置，入口拒绝建任务，**绝不**回落服务进程 cwd。
 _Avoid_: bot 设置, 默认目录
