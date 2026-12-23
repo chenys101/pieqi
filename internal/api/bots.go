@@ -6,12 +6,49 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"pieqi/internal/core"
 	"pieqi/internal/model"
 
 	"github.com/gin-gonic/gin"
 )
+
+// botDTO 是 Bot 的**响应专用**脱敏形态（39bcf023 AC-4.3，S3 §4.2 缺口 C4 修法本体）。
+//
+// ⚠️ 不改 model.Bot 的 json tag：它同时是 index.json 落盘格式，加 `json:"-"`
+// 会让已存提示词重启后消失。脱敏只在响应层做。
+type botDTO struct {
+	ID           string              `json:"id"`
+	Channel      model.Channel       `json:"channel"`
+	Name         string              `json:"name"`
+	Role         model.BotRole       `json:"role"`
+	AppID        string              `json:"app_id"`
+	ExecConfig   model.BotExecConfig `json:"exec_config"`
+	Disabled     bool                `json:"disabled"`
+	CreatedAt    time.Time           `json:"created_at"`
+	HasSysPrompt bool                `json:"has_sys_prompt"`
+	SysPromptLen int                 `json:"sys_prompt_len"`
+}
+
+func toBotDTO(b model.Bot) botDTO {
+	return botDTO{
+		ID: b.ID, Channel: b.Channel, Name: b.Name, Role: b.Role, AppID: b.AppID,
+		ExecConfig: b.ExecConfig, Disabled: b.Disabled, CreatedAt: b.CreatedAt,
+		HasSysPrompt: strings.TrimSpace(b.SysPrompt) != "",
+		SysPromptLen: len([]rune(b.SysPrompt)),
+	}
+}
+
+// sysPromptMaxRunes 员工提示词长度上限（S3 定案；AC-4.5）。
+const sysPromptMaxRunes = 2000
+
+func validateSysPrompt(s string) error {
+	if len([]rune(s)) > sysPromptMaxRunes {
+		return fmt.Errorf("sys_prompt 超长：%d 字 > 上限 %d 字", len([]rune(s)), sysPromptMaxRunes)
+	}
+	return nil
+}
 
 // listBots 处理 GET /api/bots —— **读接口，挂 ExternalAuth**（不是 BindOpGate）。
 //
@@ -23,15 +60,20 @@ import (
 // 序列化后每台 Bot 都带 exec_config 五键（空值亦显式给出），无需在此额外拼字段。
 func (s *Server) listBots(c *gin.Context) {
 	if s.bots == nil {
-		c.JSON(http.StatusOK, gin.H{"bots": []model.Bot{}, "admin_bot_id": ""})
+		c.JSON(http.StatusOK, gin.H{"bots": []botDTO{}, "admin_bot_id": ""})
 		return
 	}
 	adminID := ""
 	if b, ok := s.bots.AdminBot(); ok {
 		adminID = b.ID
 	}
+	list := s.bots.List()
+	dtos := make([]botDTO, 0, len(list))
+	for _, b := range list {
+		dtos = append(dtos, toBotDTO(b))
+	}
 	c.JSON(http.StatusOK, gin.H{
-		"bots":         s.bots.List(),
+		"bots":         dtos,
 		"admin_bot_id": adminID,
 	})
 }
@@ -63,6 +105,10 @@ func (s *Server) createBot(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "channel must be lark, wecom or wechat"})
 		return
 	}
+	if err := validateSysPrompt(body.SysPrompt); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 	bot, err := s.bots.Create(model.Bot{
 		Channel:   ch,
 		Name:      body.Name,
@@ -74,7 +120,7 @@ func (s *Server) createBot(c *gin.Context) {
 		return
 	}
 	s.notifyBotChanged()
-	c.JSON(http.StatusOK, gin.H{"bot": bot})
+	c.JSON(http.StatusOK, gin.H{"bot": toBotDTO(bot)})
 }
 
 // updateBot 处理 PATCH /api/bots/:id —— 写接口，挂 BindOpGate（仅内网）。
@@ -93,12 +139,19 @@ func (s *Server) updateBot(c *gin.Context) {
 		SysPrompt  *string              `json:"sys_prompt"`
 		Role       *string              `json:"role"`
 		ExecConfig *model.BotExecConfig `json:"exec_config"`
+		Disabled   *bool                `json:"disabled"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body: " + err.Error()})
 		return
 	}
-	patch := core.BotPatch{Name: body.Name, SysPrompt: body.SysPrompt}
+	patch := core.BotPatch{Name: body.Name, SysPrompt: body.SysPrompt, Disabled: body.Disabled}
+	if body.SysPrompt != nil {
+		if err := validateSysPrompt(*body.SysPrompt); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+	}
 	if body.Role != nil {
 		r := model.BotRole(*body.Role)
 		patch.Role = &r
@@ -123,7 +176,112 @@ func (s *Server) updateBot(c *gin.Context) {
 		c.JSON(status, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"bot": bot})
+	c.JSON(http.StatusOK, gin.H{"bot": toBotDTO(bot)})
+}
+
+// getBotPrompt 处理 GET /api/bots/:id/prompt —— 内网明文回显（BindOpGate；AC-4.4）。
+// 外网列表只给 has/len（botDTO），明文仅本端点。
+func (s *Server) getBotPrompt(c *gin.Context) {
+	if s.bots == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "bot store not configured"})
+		return
+	}
+	b, ok := s.bots.Get(c.Param("id"))
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"error": "bot not found"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"sys_prompt": b.SysPrompt})
+}
+
+// getBotPromptPreview 处理 GET /api/bots/:id/prompt-preview —— 提示词组装预览
+// （内网；AC-4.1/5.2）。块构造与建任务注入同源（core.BotPromptBlocks）。
+func (s *Server) getBotPromptPreview(c *gin.Context) {
+	if s.bots == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "bot store not configured"})
+		return
+	}
+	b, ok := s.bots.Get(c.Param("id"))
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"error": "bot not found"})
+		return
+	}
+	global := ""
+	if s.runner != nil {
+		global = s.runner.GlobalSysPrompt()
+	}
+	blocks := core.BotPromptBlocks(global, b, core.BotSenderContext{
+		Channel: "debug", ChatType: "console",
+		SenderID: "debug-admin", SenderLabel: "管理员", At: time.Now(),
+	})
+	total := 0
+	for _, blk := range blocks {
+		total += blk.Chars
+	}
+	c.JSON(http.StatusOK, gin.H{"blocks": blocks, "total_chars": total})
+}
+
+// postBotDebug 处理 POST /api/bots/:id/debug —— 页面调试台真跑（D7；AC-5.1）。
+//
+// 走真实建任务链路（Source=IM、OriginChannel=debug），**不**进 Conversation/Topic
+// （对话统计天然隔离）；项目锁 / 沙箱 / L3 审批与真实任务同规则。内网 BindOpGate。
+func (s *Server) postBotDebug(c *gin.Context) {
+	if s.bots == nil || s.runner == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "bot store or runner not configured"})
+		return
+	}
+	b, ok := s.bots.Get(c.Param("id"))
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"error": "bot not found"})
+		return
+	}
+	var body struct {
+		Message string `json:"message"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body: " + err.Error()})
+		return
+	}
+	msg := strings.TrimSpace(body.Message)
+	if msg == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "message 不能为空"})
+		return
+	}
+	if strings.TrimSpace(b.ExecConfig.Agent) == "" || strings.TrimSpace(b.ExecConfig.ProjectPath) == "" {
+		c.JSON(http.StatusConflict, gin.H{"error": "员工未配置引擎 / 项目路径，真实入口会拒绝建任务"})
+		return
+	}
+	global := s.runner.GlobalSysPrompt()
+	blocks := core.BotPromptBlocks(global, b, core.BotSenderContext{
+		Channel: "debug", ChatType: "console",
+		SenderID: "debug-admin", SenderLabel: "管理员", At: time.Now(),
+	})
+	task := &model.Task{
+		Source:         model.SourceIM,
+		Agent:          strings.TrimSpace(b.ExecConfig.Agent),
+		Model:          strings.TrimSpace(b.ExecConfig.Model),
+		ProjectID:      core.ProjectIDFromPath(b.ExecConfig.ProjectPath),
+		ProjectPath:    b.ExecConfig.ProjectPath,
+		WorktreePath:   b.ExecConfig.ProjectPath,
+		Prompt:         core.AssembleBotPrompt(blocks, msg),
+		OriginChannel:  "debug",
+		OriginIdentity: "debug-admin",
+		OriginBotID:    b.ID,
+		SandboxMode:    core.SandboxModeForBot(b),
+		Events: []model.TaskEvent{{
+			Type: model.EventUser, Text: msg, Seq: 1, At: time.Now(),
+		}},
+	}
+	created, err := s.store.Create(task)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if s.bus != nil {
+		s.bus.Publish(core.Event{Type: "task_created", TaskID: created.ID, Task: created})
+	}
+	s.runner.Start(c.Request.Context(), created)
+	c.JSON(http.StatusCreated, gin.H{"task": created})
 }
 
 // deleteBot 处理 DELETE /api/bots/:id —— 写接口，挂 BindOpGate（仅内网）。

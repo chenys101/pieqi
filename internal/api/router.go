@@ -391,6 +391,10 @@ func (s *Server) Register(r gin.IRouter) {
 			botsWrite.POST("", s.createBot)
 			botsWrite.PATCH("/:id", s.updateBot)
 			botsWrite.DELETE("/:id", s.deleteBot)
+			// 39bcf023：明文回显 / 提示词预览 / 调试真跑 —— 均仅内网。
+			botsWrite.GET("/:id/prompt", s.getBotPrompt)
+			botsWrite.GET("/:id/prompt-preview", s.getBotPromptPreview)
+			botsWrite.POST("/:id/debug", s.postBotDebug)
 		}
 	}
 
