@@ -92,7 +92,11 @@ func (st *realState) releaseSession(s *sharedGrantSession, out *Outcome) {
 		post, perr := st.statusInfo(cctx)
 		if perr != nil {
 			errs = append(errs, "status_reconcile_error")
-		} else if post.User.PersistentGrants.State != "none" || statusHasRoot(post.User.PersistentGrants.Roots, s.dirs.work) {
+		} else if statusHasRoot(post.User.PersistentGrants.Roots, s.dirs.work) {
+			// 只复核本轮自己的 work 根是否已撤销。不能用
+			// PersistentGrants.State != "none" 判：宿主机上可能本来就存在其他
+			// 持久授权（并行沙箱任务、历史残留），那样每轮 doctor 都会误判
+			// probe_cleanup_failed（2026-12-24 本机 75 条既有授权实测）。
 			errs = append(errs, "status_root_still_present")
 		}
 	}
