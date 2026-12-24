@@ -176,6 +176,13 @@ func (b *Bridge) handleBotApproval(msg model.Message, bot model.Bot, cmd, arg st
 	if summary == "" {
 		summary = cd.ToolName
 	}
+	if cmd == "deny" {
+		// F-2：部分 agent（codebuddy）拒绝审批 = 取消整个 prompt，本轮任务会随之结束；
+		// 先给预期，免得用户以为拒绝了还能继续跑。
+		b.reply(msg, fmt.Sprintf("%s任务 #%s：%s（部分 agent 会因此结束本轮，任务转为已取消；需要继续请重新发消息）",
+			verb, shortID(t.ID), summary))
+		return
+	}
 	b.reply(msg, fmt.Sprintf("%s任务 #%s：%s", verb, shortID(t.ID), summary))
 }
 
