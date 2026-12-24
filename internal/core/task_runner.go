@@ -1241,15 +1241,20 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 		tr.failTaskWithFailureClass(task.ID, err.Error(), model.FailureClassSandboxDenied)
 		return
 	}
-	if err := tr.runSandboxPreStartGate(parentCtx, task); err != nil {
-		tr.destroyOnStartError(task)
-		tr.failTaskWithFailureClass(task.ID, tr.sandboxSafeErrText(task, err.Error()), model.FailureClassSandboxInitFailed)
-		return
-	}
-	if err := tr.sandboxProviderConfiguredGate(task); err != nil {
-		tr.destroyOnStartError(task)
-		tr.failTaskWithFailureClass(task.ID, err.Error(), model.FailureClassSandboxInitFailed)
-		return
+	// ACP 路径会在 runACP 内自行执行 runSandboxPreStartGate/providerConfiguredGate；
+	// 这里跳过避免 EnsureTaskReady/doctor 每轮跑两遍（print 路径仍在此执行）。
+	acpPath := tr.useACP && tr.agentMgr != nil
+	if !acpPath {
+		if err := tr.runSandboxPreStartGate(parentCtx, task); err != nil {
+			tr.destroyOnStartError(task)
+			tr.failTaskWithFailureClass(task.ID, tr.sandboxSafeErrText(task, err.Error()), model.FailureClassSandboxInitFailed)
+			return
+		}
+		if err := tr.sandboxProviderConfiguredGate(task); err != nil {
+			tr.destroyOnStartError(task)
+			tr.failTaskWithFailureClass(task.ID, err.Error(), model.FailureClassSandboxInitFailed)
+			return
+		}
 	}
 	// 项目级执行锁（UC-6）：整轮持有，进入 waiting_input / 终态时由 transition 释放。
 	// 放在最前面（早于 worktree / 并发槽）：bot 任务的 cwd 就是 ProjectPath，
@@ -1264,7 +1269,7 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 	images := tr.takePendingImages(task.ID)
 	// ACP 路径（Task 4.4）：useACP 且已注入 AgentManager 时走 AgentManager 驱动。
 	// 放在 projectSem 之前——ACP 的并发上限由 AgentManager 自己的 sem 管，不能重复 acquire。
-	if tr.useACP && tr.agentMgr != nil {
+	if acpPath {
 		tr.runACP(parentCtx, task, resumePrompt, "", images)
 		return
 	}

@@ -449,6 +449,54 @@ func (s *LeaseApplyService) IsPlanMaterialized(plan LeasePlan) bool {
 	return true
 }
 
+// RestampReadGrants 重新物化当前所有已物化的读/执行路径租约（幂等）。
+// 用途：doctor 探针 cleanupGrant 调 `srt-win acl revoke --holder-pid` 按 holder 清空
+// 会话级 read claim；若探针 holder 与运行时 holder 相同，会抹掉所有任务（含 idle 任务）
+// 的读授权。调用方在每次 doctor 后调用本方法全局恢复，不只当前任务。
+func (s *LeaseApplyService) RestampReadGrants() error {
+	if s == nil || s.Manager == nil {
+		return &ACLError{Code: ACLCodeInvalidRequest, Detail: "lease apply service requires manager and backend"}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.materialized) == 0 {
+		return nil
+	}
+	if s.Backend == nil {
+		return &ACLError{Code: ACLCodeInvalidRequest, Detail: "lease apply service requires manager and backend"}
+	}
+	inspector, canInspect := s.Backend.(ReadGrantInspector)
+	ids := make([]string, 0, len(s.materialized))
+	for id := range s.materialized {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		g := s.materialized[id]
+		if !isPathResource(g.Resource) {
+			continue
+		}
+		switch g.Operation {
+		case OperationRead, OperationExec:
+		default:
+			continue
+		}
+		path := strings.TrimSpace(g.Resource.Value)
+		if path == "" {
+			continue
+		}
+		// 仍存在则保留幂等快路径（不发 ACL 命令）；只有被外部 holder 级 revoke
+		// 抹掉的读授权才重新 GrantRead。
+		if canInspect && inspector.HasReadGrant(g.Principal, path) {
+			continue
+		}
+		if err := s.Backend.GrantRead(g.Principal, path); err != nil {
+			return wrapACLBackendError(ACLOpGrantRead, g, err)
+		}
+	}
+	return nil
+}
+
 // Revoke 撤销租约并同步回收 ACL；返回 applied revision（幂等）。
 func (s *LeaseApplyService) Revoke(leaseID string) (uint64, error) {
 	if s == nil || s.Manager == nil || s.Backend == nil {

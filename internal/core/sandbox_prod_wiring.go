@@ -46,6 +46,7 @@ const (
 	SandboxWiringCodeLeaseMaterialize      = "sandbox_lease_materialize_failed"
 	SandboxWiringCodeRuntimeClosed         = "sandbox_runtime_closed"
 	SandboxWiringCodeCleanupFailed         = "sandbox_cleanup_failed"
+	SandboxWiringCodeReadRestampFailed     = "sandbox_read_restamp_failed"
 	SandboxWiringCodeAuditWriteFailed      = "sandbox_audit_write_failed"
 	SandboxWiringCodeRepoSessionBusy       = sandbox.RepoSessionCodeBusy
 	SandboxWiringCodeRepoSessionCanceled   = "sandbox_repo_session_canceled"
@@ -170,6 +171,9 @@ type SandboxWiringOptions struct {
 	SandboxIdleTTL time.Duration
 	// SandboxCancelSettleTimeout cancel settle wait limit (<=0 uses DefaultSandboxCancelSettleTimeout 5s).
 	SandboxCancelSettleTimeout time.Duration
+	// ExtraCloser 可选：与 runtime 生命周期绑定的额外资源释放（如 doctor 独立 holder 进程）；
+	// runtime.Close() 时调用且幂等。
+	ExtraCloser func() error
 }
 
 // SandboxRuntime 已装配的沙箱运行时（持有 AuditStore/租约/Reaper/provider/doctor）。
@@ -208,6 +212,7 @@ type SandboxRuntime struct {
 	idleReaperMu               sync.Mutex
 	idleReaperStop             chan struct{}
 	idleReaperWG               sync.WaitGroup
+	extraCloser                func() error
 	mu                         sync.Mutex
 	closed                     bool
 }
@@ -591,6 +596,7 @@ func AssembleSandboxRuntime(ctx context.Context, opts SandboxWiringOptions) (*Sa
 		repoSessionTO:              opts.RepoSessionLockTimeout,
 		idleTTL:                    idleTTL,
 		cancelSettleTO:             settleTO,
+		extraCloser:                opts.ExtraCloser,
 	}
 	if opts.Provider != nil {
 		rt.provider = opts.Provider
@@ -685,16 +691,25 @@ func (rt *SandboxRuntime) Close() error {
 	rt.closed = true
 	provider := rt.provider
 	audit := rt.audit
+	extraCloser := rt.extraCloser
 	rt.mu.Unlock()
 	rt.stopIdleReaper()
 	rt.releaseAllRepoSessionLocks()
 	if provider != nil {
 		provider.Close()
 	}
+	var errs []error
 	if audit != nil {
-		return audit.Close()
+		if err := audit.Close(); err != nil {
+			errs = append(errs, err)
+		}
 	}
-	return nil
+	if extraCloser != nil {
+		if err := extraCloser(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // ReleaseAuditWriterLockForHandoff 自重启交接前释放审计库独占写者锁，让替代
@@ -755,7 +770,14 @@ func (rt *SandboxRuntime) DoctorSelfTestProvider() *doctoradapter.DoctorSelfTest
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		return doc.Run(ctx)
+		rep, runErr := doc.Run(ctx)
+		// selftest 同样会触发探针 cleanupGrant（按 holder 清会话读授权），
+		// 运行期 doctor 调用后必须恢复已物化任务的读租约。
+		restampErr := rt.restampReadGrantsAfterDoctor()
+		if runErr != nil {
+			return rep, errors.Join(runErr, restampErr)
+		}
+		return rep, restampErr
 	})
 	return doctoradapter.NewDoctorSelfTestProvider(runner)
 }
@@ -1293,6 +1315,27 @@ func (rt *SandboxRuntime) ensureSharedRoots(task *model.Task) error {
 	return err
 }
 
+// restampReadGrantsAfterDoctor 在 doctor 探针完成后检查并恢复已物化读租约。
+// doctor cleanupGrant 的 `srt-win acl revoke --holder-pid` 按 holder 清空所有会话级
+// read claim（不只当前任务）；这里按 apply 服务已物化表检查全部读租约，仅重授后端
+// 报告已缺失的（保留幂等快路径），保证当前任务与其他 idle 任务的私有根读授权都恢复；
+// 失败 fail-closed。
+func (rt *SandboxRuntime) restampReadGrantsAfterDoctor() error {
+	if rt == nil {
+		return nil
+	}
+	rt.mu.Lock()
+	apply := rt.apply
+	rt.mu.Unlock()
+	if apply == nil {
+		return nil
+	}
+	if err := apply.RestampReadGrants(); err != nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeReadRestampFailed, Detail: "restamp sandbox read grants after doctor failed", Err: redactSandboxPolicyError(err)}
+	}
+	return nil
+}
+
 // EnsureTaskReady 任务运行前重验 doctor（EnsureFreshForStartup）、激活 Attempt 身份并确保
 // LeasePlan 已生成/物化（有 worktree 时立即物化；worktree 尚未创建时由 post-worktree 钩子物化）；
 // 失败 fail-closed（不启动 agent、不弹卡、不写 hook settings、不降级非沙箱）。
@@ -1315,13 +1358,21 @@ func (rt *SandboxRuntime) EnsureTaskReady(ctx context.Context, task *model.Task)
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	rep, err := doc.EnsureFreshForStartup(ctx)
-	if err != nil {
-		return &SandboxWiringError{Code: SandboxWiringCodeDoctorFailed, Detail: "doctor pre-task check failed", Err: err}
-	}
+	// Doctor 探针 cleanupGrant 会执行 `srt-win acl revoke --holder-pid <holder>`，
+	// 按 holder 全量清空会话级读授权（含其他 idle 任务的 OperationRead 租约）。
+	// 无论 doctor 成功与否都在其后全局重授已物化读租约，保证任何 doctor 调用前后
+	// 私有根对 srt-sandbox 保持可读（写租约不受影响，私有根仍不可写）。
+	rep, docErr := doc.EnsureFreshForStartup(ctx)
 	rt.mu.Lock()
 	rt.lastReport = rep
 	rt.mu.Unlock()
+	restampErr := rt.restampReadGrantsAfterDoctor()
+	if docErr != nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeDoctorFailed, Detail: "doctor pre-task check failed", Err: errors.Join(docErr, restampErr)}
+	}
+	if restampErr != nil {
+		return restampErr
+	}
 	if !doctorReportHealthy(rep) {
 		return &SandboxWiringError{Code: SandboxWiringCodeDoctorUnhealthy, Detail: doctorReportFailureDetail(rep)}
 	}

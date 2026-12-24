@@ -153,6 +153,13 @@ type OverlayDenyWriteBackend interface {
 	GrantOverlayDenyWrite(principal, path string) error
 }
 
+// ReadGrantInspector 可选后端扩展：报告某已物化读授权当前是否仍存在（OS/后端状态）。
+// 用于 doctor 探针后按需恢复读授权：只重授被外部 holder 级 revoke 抹掉的读 ACE，
+// 保留已物化任务重复 EnsureTaskReady 的幂等快路径（不无谓重发 ACL 命令）。
+type ReadGrantInspector interface {
+	HasReadGrant(principal, path string) bool
+}
+
 // ACLBackendCall fake 调用记录。
 type ACLBackendCall struct {
 	Op        string `json:"op"`
@@ -329,6 +336,38 @@ func (f *FakeACLBackend) HasEntry(principal, path, access string) bool {
 	defer f.mu.Unlock()
 	_, ok := f.entries[ACLEntry{Principal: principal, Path: path, Access: access}.Key()]
 	return ok
+}
+
+// HasReadGrant 报告某 principal/path 的读授权是否仍存在于当前后端条目中。
+func (f *FakeACLBackend) HasReadGrant(principal, path string) bool {
+	if f == nil {
+		return false
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	want := srtWinPathKey(path)
+	for _, e := range f.entries {
+		if e.Principal == principal && e.Access == ACLAccessRead && srtWinPathKey(e.Path) == want {
+			return true
+		}
+	}
+	return false
+}
+
+// RevokeHolderSessionReads 模拟 srt-win `acl revoke --holder-pid <holder>` 的 holder 级
+// 会话读撤销语义：清除该 holder 下所有 principal 的 read 授权（保留 persistent write/deny）。
+// 仅用于回归测试 doctor 探针 cleanupGrant 与运行时共享 holder 时的根因。
+func (f *FakeACLBackend) RevokeHolderSessionReads() {
+	if f == nil {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for k, e := range f.entries {
+		if e.Access == ACLAccessRead {
+			delete(f.entries, k)
+		}
+	}
 }
 
 // HasPrincipal 报告该 principal（ACL 或 SID）是否仍存在。
@@ -1047,6 +1086,30 @@ func (s *SrtWinACLBackend) RestoreDenies(principal string) error {
 	}
 	delete(s.denyPaths, s.denyHolderPID())
 	return nil
+}
+
+// HasReadGrant 报告追踪中的读授权在磁盘 DACL 上是否仍存在沙箱主体读 ACE
+// （可发现被外部 `acl revoke --holder-pid` 抹掉但本地追踪表尚未感知的情况）。
+func (s *SrtWinACLBackend) HasReadGrant(principal, path string) bool {
+	if s == nil || strings.TrimSpace(s.HolderPID) == "" || strings.TrimSpace(s.SandboxSID) == "" {
+		return false
+	}
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return false
+	}
+	s.grantMu.Lock()
+	tracked := false
+	if st := s.grants[s.HolderPID]; st != nil {
+		if cs := st.read[srtWinPathKey(path)]; cs != nil {
+			_, tracked = cs.principals[srtWinClaimPrincipal(principal, s.HolderPID)]
+		}
+	}
+	s.grantMu.Unlock()
+	if !tracked {
+		return false
+	}
+	return pathHasSandboxReadACE(path, s.SandboxSID)
 }
 
 // ListPrincipals 列出前缀匹配且当前仍有 allow claim 的 principal（来自 adapter 追踪表）。

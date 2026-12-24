@@ -63,6 +63,10 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "fs-helper" {
 		os.Exit(runFsHelper(os.Args[2:]))
 	}
+	// sandbox-holder 子命令：doctor 探针专用独立 holder 进程（与运行时 ACL holder 隔离）
+	if len(os.Args) > 1 && os.Args[1] == "sandbox-holder" {
+		os.Exit(runSandboxHolder(os.Args[2:]))
+	}
 
 	// --- 加载配置 ---
 	cfgPath := "config.yaml"

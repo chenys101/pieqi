@@ -556,7 +556,7 @@ func TestSandboxWiring_RealACLAdapterSequenceAndCleanup(t *testing.T) {
 		t.Fatalf("secret deny must precede allow ACL: lastStamp=%d firstGrant=%d calls=%+v", lastStamp, firstGrant, calls)
 	}
 	rows, rev, err := store.SandboxLeaseRepo().ListSandboxLeases()
-	wantRows := len(wantWrites) * 3 // 每个写根 write/delete/move 三条租约
+	wantRows := len(wantWrites)*3 + 1 // 每个写根 write/delete/move 三条租约 + 私有根 1 条只读租约
 	if err != nil || rev == 0 || len(rows) != wantRows {
 		t.Fatalf("persisted lease rows=%d rev=%d err=%v want %d", len(rows), rev, err, wantRows)
 	}

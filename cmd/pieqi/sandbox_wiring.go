@@ -82,7 +82,10 @@ type sandboxWiringDeps struct {
 	DoctorProbes          []doctor.Probe
 	DoctorProbeBuilder    func(ctx context.Context, opts core.SandboxWiringOptions) ([]doctor.Probe, error)
 	DoctorRealProbeConfig *doctor.RealProbeConfig
-	Now                   func() time.Time
+	// DoctorHolderStarter 测试接缝：启动 doctor 独立 holder 进程，返回 (pid, closer, error)；
+	// nil 时使用 `pieqi sandbox-holder` 真实子进程。
+	DoctorHolderStarter func() (int, func(), error)
+	Now                 func() time.Time
 }
 
 func defaultSandboxTrustVerifier() sandbox.TrustVerifier {
@@ -406,6 +409,38 @@ func resolveSandboxDoctorWiringConfigWith(cfg *config.Config, getenv func(string
 	}, nil
 }
 
+// startSandboxDoctorHolder 启动/获取 doctor 探针的独立 holder 作用域，并强制其 PID
+// 不为运行时 holder（否则 doctor 的 acl revoke --holder-pid 会清掉运行时读租约）。
+// starter 为测试接缝；nil 时启动真实 `pieqi sandbox-holder` 子进程。
+func startSandboxDoctorHolder(holderExe string, runtimeHolderPID int, starter func() (int, func(), error)) (int, func(), error) {
+	var (
+		pid    int
+		closer func()
+		err    error
+	)
+	if starter != nil {
+		pid, closer, err = starter()
+	} else {
+		hp, serr := sandbox.StartHolderProcess(holderExe, "sandbox-holder")
+		if serr != nil {
+			err = serr
+		} else {
+			pid = hp.PID()
+			closer = func() { _ = hp.Close() }
+		}
+	}
+	if err != nil || pid <= 0 || pid == runtimeHolderPID {
+		if closer != nil {
+			closer()
+		}
+		if err == nil {
+			err = errors.New("doctor holder pid is invalid or reuses runtime holder pid (fail-closed)")
+		}
+		return 0, nil, err
+	}
+	return pid, closer, nil
+}
+
 // canonicalSandboxWiringDataRoot 把宿主数据根解析为真实路径（跟随 junction/symlink）。
 //
 // 宿主数据根（默认 ~/.pieqi）可能被用户迁到别的盘并以 junction 挂回（本机即如此），
@@ -640,5 +675,36 @@ func assembleSandboxRuntimeForServerWithDeps(ctx context.Context, cfg *config.Co
 	if deps.DoctorRealProbeConfig != nil {
 		opts.DoctorRealProbeConfig = deps.DoctorRealProbeConfig
 	}
-	return core.AssembleSandboxRuntime(ctx, opts)
+	// doctor 真实探针使用独立 holder 进程：srt-win `acl revoke --holder-pid` 按 holder
+	// 全量释放会话读授权，若与运行时 ACL holder（主进程 pid）相同，每次 doctor 都会
+	// 抹掉所有已物化任务的读租约（私有根 auth/models/settings 不可读）。仅对默认真实
+	// 探针装配启动独立 holder；注入 fake probes/config 的测试不启动子进程。
+	useRealDoctorProbes := deps.DoctorProbes == nil && deps.DoctorProbeBuilder == nil && deps.DoctorRealProbeConfig == nil
+	var holderCloser func()
+	if useRealDoctorProbes {
+		holderExe := strings.TrimSpace(execPath)
+		if holderExe == "" {
+			holderExe = doctorCfg.TokenProbeExe
+		}
+		holderPID, closer, herr := startSandboxDoctorHolder(holderExe, doctorCfg.HolderPID, deps.DoctorHolderStarter)
+		if herr != nil {
+			return nil, &core.SandboxWiringError{Code: core.SandboxWiringCodeDoctorConfigInvalid, Detail: "sandbox doctor holder unavailable (fail-closed)", Err: herr}
+		}
+		holderCloser = closer
+		opts.DoctorHolderPID = holderPID
+		opts.ExtraCloser = func() error {
+			if holderCloser != nil {
+				holderCloser()
+			}
+			return nil
+		}
+	}
+	rt, aerr := core.AssembleSandboxRuntime(ctx, opts)
+	if aerr != nil {
+		if holderCloser != nil {
+			holderCloser()
+		}
+		return nil, aerr
+	}
+	return rt, nil
 }
