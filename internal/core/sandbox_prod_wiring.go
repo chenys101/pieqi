@@ -137,6 +137,9 @@ type SandboxWiringOptions struct {
 	AllowNetworkEgress bool
 	// DoctorListeners 注入监听/隧道配置（敏感端口告警）。
 	DoctorListeners *doctor.PortConfig
+	// DoctorCache 覆盖 doctor 结果缓存（生产默认 <DataRoot>/sandbox/doctor-cache.json，
+	// 使热路径 EnsureFresh(ctx,false) 命中缓存，避免每任务 ~6s 全量探针）。
+	DoctorCache doctor.CacheStore
 	// DoctorAuditSink 覆盖 doctor 审计 sink（默认写 AuditStore）。
 	DoctorAuditSink doctor.AuditSink
 	// Provider 直接注入 fs-helper provider；否则用 ProviderFactory / ProviderBuilder / HelperExe 构造
@@ -428,9 +431,15 @@ func buildSandboxDoctor(ctx context.Context, opts SandboxWiringOptions, auditSin
 			required = filtered
 		}
 	}
+	cache := opts.DoctorCache
+	// 仅生产真实探针路径默认挂文件缓存；注入 fake 探针的测试保持每次 live 重验语义。
+	if cache == nil && opts.DoctorProbes == nil && opts.DoctorProbeBuilder == nil && strings.TrimSpace(opts.DataRoot) != "" {
+		cache = doctor.NewFileCache(filepath.Join(opts.DataRoot, "sandbox", "doctor-cache.json"))
+	}
 	cfg := doctor.Config{
 		Registry:            reg,
 		AuditSink:           auditSink,
+		Cache:               cache,
 		Backend:             string(model.SandboxBackendSrtWin),
 		PolicyVersion:       model.SandboxPolicyVersion,
 		Listeners:           opts.DoctorListeners,
@@ -1391,7 +1400,11 @@ func (rt *SandboxRuntime) EnsureTaskReady(ctx context.Context, task *model.Task)
 	}
 	// 2.3：在建 worktree/物化前先获取同仓单会话锁（第二会话在此排队，超时返回
 	// sandbox_repo_session_busy；失败则在 Activate Attempt / 建 worktree 之前返回）。
+	lockStart := time.Now()
 	newlyLocked, lerr := rt.acquireRepoSessionLock(ctx, task)
+	if rt.logger != nil {
+		rt.logger.Debug("sandbox EnsureTaskReady: repoSessionLock", zap.Duration("elapsed", time.Since(lockStart)))
+	}
 	if lerr != nil {
 		return lerr
 	}
@@ -1402,6 +1415,7 @@ func (rt *SandboxRuntime) EnsureTaskReady(ctx context.Context, task *model.Task)
 			}
 		}()
 	}
+	activateStart := time.Now()
 	id := sandbox.AttemptIdentity{
 		LogicalTaskID: task.EffectiveLogicalTaskID(),
 		TaskID:        task.ID,
@@ -1409,6 +1423,9 @@ func (rt *SandboxRuntime) EnsureTaskReady(ctx context.Context, task *model.Task)
 	}.Normalize()
 	if err := rt.attempts.Activate(id); err != nil {
 		return &SandboxWiringError{Code: SandboxWiringCodeAttemptActivate, Detail: "activate attempt failed", Err: err}
+	}
+	if rt.logger != nil {
+		rt.logger.Debug("sandbox EnsureTaskReady: activate", zap.Duration("elapsed", time.Since(activateStart)))
 	}
 	if provider == nil {
 		return &SandboxWiringError{Code: SandboxWiringCodeProviderUnavailable, Detail: "sandbox filesystem provider is not configured"}
@@ -1424,8 +1441,12 @@ func (rt *SandboxRuntime) EnsureTaskReady(ctx context.Context, task *model.Task)
 		return &SandboxWiringError{Code: code, Detail: "sandbox task layout precheck failed", Err: err}
 	}
 	if strings.TrimSpace(task.WorktreePath) != "" {
+		matStart := time.Now()
 		if err := rt.MaterializeTaskLease(ctx, task); err != nil {
 			return err
+		}
+		if rt.logger != nil {
+			rt.logger.Debug("sandbox EnsureTaskReady: materialize", zap.Duration("elapsed", time.Since(matStart)))
 		}
 	}
 	return nil
