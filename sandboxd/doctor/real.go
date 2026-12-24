@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/chenys101/pieqi/sandboxd/contract"
+	"github.com/chenys101/pieqi/sandboxd/exechide"
 	"github.com/chenys101/pieqi/sandboxd/trust"
 )
 
@@ -59,6 +60,7 @@ type ExecCommandRunner struct{}
 // Run executes name with args/stdin/env and captures exit code and output.
 func (ExecCommandRunner) Run(ctx context.Context, name string, args []string, stdin string, env []string) (CommandResult, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	exechide.Command(cmd)
 	if dir := probeWorkingDir(); dir != "" {
 		cmd.Dir = dir
 	}
@@ -151,11 +153,12 @@ type RealProbeConfig struct {
 }
 
 type realState struct {
-	cfg    RealProbeConfig
-	mu     sync.Mutex
-	runner CommandRunner
-	sid    string
-	verify trust.Verifier
+	cfg     RealProbeConfig
+	mu      sync.Mutex // 仅保护 session 的初始化与引用计数，不串行化探针执行
+	runner  CommandRunner
+	sid     string
+	verify  trust.Verifier
+	session *sharedGrantSession
 }
 
 // RealWindowsProbes returns the real Windows live probe set: the seven srt-win
@@ -433,8 +436,8 @@ func (st *realState) runNamed(ctx context.Context, name string) Outcome {
 	if runtime.GOOS != "windows" {
 		return Outcome{Status: StatusFail, ReasonCode: "unsupported_platform", Evidence: "real srt-win probes require Windows"}
 	}
-	st.mu.Lock()
-	defer st.mu.Unlock()
+	// ACL 写集中在 sharedGrantSession（acquireSession/releaseSession 持 st.mu 串行）；
+	// 探针执行期只有只读 srt-win exec 可并发。
 	switch name {
 	case ProbeBackendAvailable:
 		return st.probeBackend(ctx)
@@ -596,11 +599,16 @@ func backendFail(reason, evidence string, sample SampleSummary) Outcome {
 // grant reconciled with `srt-win status`, write-root capability, and a host
 // negative control (host token differs from the sandbox token).
 func (st *realState) probeBackend(ctx context.Context) (out Outcome) {
-	dirs, err := st.prepareDirs()
+	s, err := st.acquireSession(ctx)
 	if err != nil {
-		return Outcome{Status: StatusFail, ReasonCode: "probe_setup_failed", Evidence: "create temp probe dir failed"}
+		var ie *sessionInitError
+		if errors.As(err, &ie) {
+			return Outcome{Status: StatusFail, ReasonCode: ie.code, Evidence: ie.evidence}
+		}
+		return Outcome{Status: StatusFail, ReasonCode: "backend_unavailable", Evidence: sanitizeText(err.Error(), maxEvidenceRunes)}
 	}
-	defer dirs.remove()
+	defer st.releaseSession(s, &out)
+	dirs := s.dirs
 
 	info, err := st.statusInfo(ctx)
 	if err != nil {
@@ -624,6 +632,11 @@ func (st *realState) probeBackend(ctx context.Context) (out Outcome) {
 	} else if !strings.EqualFold(expectedSID, statusSID) {
 		return backendFail("status_sid_mismatch", "srt-win status sandbox SID does not match configured SID", SampleSummary{
 			Name: "status_sid_reconcile", Expected: "status_sid=configured_sid", Observed: "mismatch", Count: 1, OK: false,
+		})
+	}
+	if !strings.EqualFold(s.sid, statusSID) {
+		return backendFail("status_sid_mismatch", "srt-win status sandbox SID does not match session SID", SampleSummary{
+			Name: "status_sid_reconcile", Expected: "status_sid=session_sid", Observed: "mismatch", Count: 1, OK: false,
 		})
 	}
 	probeExe := strings.TrimSpace(st.cfg.TokenProbeExe)
@@ -656,26 +669,6 @@ func (st *realState) probeBackend(ctx context.Context) (out Outcome) {
 			Name: "host_negative_control", Expected: "host_sid!=sandbox_sid restricted=false", Observed: "matched_or_restricted", Count: 1, OK: false,
 		})
 	}
-
-	if err := st.grantWork(ctx, statusSID, dirs); err != nil {
-		return Outcome{Status: StatusFail, ReasonCode: "acl_grant_failed", Evidence: sanitizeText(err.Error(), maxEvidenceRunes)}
-	}
-	defer func() {
-		cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		errs := st.cleanupGrant(cctx, statusSID, dirs)
-		if len(errs) == 0 {
-			post, perr := st.statusInfo(cctx)
-			if perr != nil {
-				errs = append(errs, "status_reconcile_error")
-			} else if statusHasRoot(post.User.PersistentGrants.Roots, dirs.work) {
-				errs = append(errs, "status_root_still_present")
-			}
-		}
-		if len(errs) > 0 {
-			out = cleanupOutcome(out, errs)
-		}
-	}()
 
 	grantInfo, err := st.statusInfo(ctx)
 	if err != nil {
@@ -779,29 +772,19 @@ func (st *realState) probeBackend(ctx context.Context) (out Outcome) {
 	}
 }
 
-// runWithGrant prepares dirs, grants work for one probe, executes fn, then
-// cleans up the holder grants in a defer regardless of fn outcome.
+// runWithGrant 获取共享授权会话（可能复用同轮其他探针已建立的 grant），
+// 执行 fn，并在最后一个引用释放时统一清理 holder grant 与 status 复核。
 func (st *realState) runWithGrant(ctx context.Context, fn func(sid string, dirs probeDirs) Outcome) (out Outcome) {
-	dirs, err := st.prepareDirs()
+	s, err := st.acquireSession(ctx)
 	if err != nil {
-		return Outcome{Status: StatusFail, ReasonCode: "probe_setup_failed", Evidence: "create temp probe dir failed"}
-	}
-	defer dirs.remove()
-	sid, err := st.sandboxSID(ctx)
-	if err != nil {
+		var ie *sessionInitError
+		if errors.As(err, &ie) {
+			return Outcome{Status: StatusFail, ReasonCode: ie.code, Evidence: ie.evidence}
+		}
 		return Outcome{Status: StatusFail, ReasonCode: "backend_unavailable", Evidence: sanitizeText(err.Error(), maxEvidenceRunes)}
 	}
-	if err := st.grantWork(ctx, sid, dirs); err != nil {
-		return Outcome{Status: StatusFail, ReasonCode: "acl_grant_failed", Evidence: sanitizeText(err.Error(), maxEvidenceRunes)}
-	}
-	defer func() {
-		cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if errs := st.cleanupGrant(cctx, sid, dirs); len(errs) > 0 {
-			out = cleanupOutcome(out, errs)
-		}
-	}()
-	return fn(sid, dirs)
+	defer st.releaseSession(s, &out)
+	return fn(s.sid, s.dirs)
 }
 
 func (st *realState) probeWorkRead(ctx context.Context) Outcome {

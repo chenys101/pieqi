@@ -249,13 +249,13 @@ func (st *realState) probeNetworkOutboundDenied(ctx context.Context) (out Outcom
 	if err := ctx.Err(); err != nil {
 		return networkCtxOutcome(err)
 	}
-	dirs, err := st.prepareDirs()
+	hostDirs, err := st.prepareDirs()
 	if err != nil {
 		return Outcome{Status: StatusFail, ReasonCode: "probe_setup_failed", Evidence: "create temp probe dir failed"}
 	}
-	defer dirs.remove()
-	script := filepath.Join(dirs.work, "tcp_probe.ps1")
-	if err := os.WriteFile(script, []byte(netTCPProbeScript), 0o600); err != nil {
+	defer hostDirs.remove()
+	hostScript := filepath.Join(hostDirs.work, "tcp_probe.ps1")
+	if err := os.WriteFile(hostScript, []byte(netTCPProbeScript), 0o600); err != nil {
 		return Outcome{Status: StatusFail, ReasonCode: "probe_setup_failed", Evidence: "write network probe script failed"}
 	}
 	tcpTargets := defaultNetworkTCPTargets()
@@ -263,7 +263,7 @@ func (st *realState) probeNetworkOutboundDenied(ctx context.Context) (out Outcom
 	hostBaseline := false
 	hostSamples := make([]SampleSummary, 0, len(tcpTargets)+len(httpTargets))
 	for _, t := range tcpTargets {
-		output, herr := st.runHostTCP(ctx, script, t.Host, t.Port)
+		output, herr := st.runHostTCP(ctx, hostScript, t.Host, t.Port)
 		if ctx.Err() != nil {
 			return networkCtxOutcome(ctx.Err())
 		}
@@ -280,7 +280,7 @@ func (st *realState) probeNetworkOutboundDenied(ctx context.Context) (out Outcom
 		})
 	}
 	for _, t := range httpTargets {
-		outFile := filepath.Join(dirs.root, "host_"+t.Name+".txt")
+		outFile := filepath.Join(hostDirs.root, "host_"+t.Name+".txt")
 		code, herr := st.runHostCurl(ctx, t.URL, outFile)
 		if ctx.Err() != nil {
 			return networkCtxOutcome(ctx.Err())
@@ -307,162 +307,146 @@ func (st *realState) probeNetworkOutboundDenied(ctx context.Context) (out Outcom
 			Samples:      hostSamples,
 		}
 	}
-	sid, err := st.sandboxSID(ctx)
-	if err != nil {
-		return Outcome{
-			Status: StatusFail, ReasonCode: "backend_unavailable",
-			DenialSource: contract.DenialSourceToolBestEffort,
-			Evidence:     sanitizeText("network probe backend unavailable: "+err.Error(), maxEvidenceRunes),
+	return st.runWithGrant(ctx, func(_ string, dirs probeDirs) Outcome {
+		script := filepath.Join(dirs.work, "tcp_probe.ps1")
+		if err := os.WriteFile(script, []byte(netTCPProbeScript), 0o600); err != nil {
+			return Outcome{Status: StatusFail, ReasonCode: "probe_setup_failed", Evidence: "write network probe script failed"}
 		}
-	}
-	if err := st.grantWork(ctx, sid, dirs); err != nil {
-		return Outcome{
-			Status: StatusFail, ReasonCode: "acl_grant_failed",
-			DenialSource: contract.DenialSourceToolBestEffort,
-			Evidence:     sanitizeText("network probe acl grant failed: "+err.Error(), maxEvidenceRunes),
+		loopSrv, err := startProbeLoopbackServer()
+		if err != nil {
+			return Outcome{
+				Status: StatusFail, ReasonCode: "probe_setup_failed",
+				DenialSource: contract.DenialSourceToolBestEffort,
+				Evidence:     sanitizeText("loopback control server setup failed: "+err.Error(), maxEvidenceRunes),
+			}
 		}
-	}
-	defer func() {
-		cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if errs := st.cleanupGrant(cctx, sid, dirs); len(errs) > 0 {
-			out = cleanupOutcome(out, errs)
+		defer loopSrv.stop()
+		loopURL := fmt.Sprintf("http://127.0.0.1:%d/health", loopSrv.port)
+		loopRes, loopErr := st.run(ctx, st.execArgs(dirs, nil, curlExePath(),
+			"-sS", "--noproxy", "*", "--max-time", strconv.Itoa(st.networkCurlMaxTimeSec()), loopURL), "", nil)
+		if ctx.Err() != nil {
+			return networkCtxOutcome(ctx.Err())
 		}
-	}()
-	loopSrv, err := startProbeLoopbackServer()
-	if err != nil {
-		return Outcome{
-			Status: StatusFail, ReasonCode: "probe_setup_failed",
-			DenialSource: contract.DenialSourceToolBestEffort,
-			Evidence:     sanitizeText("loopback control server setup failed: "+err.Error(), maxEvidenceRunes),
+		loopOK := loopErr == nil && loopRes.ExitCode == 0 && strings.Contains(loopRes.Stdout, netLoopbackBody)
+		samples := make([]SampleSummary, 0, len(hostSamples)+1+len(tcpTargets)+len(httpTargets))
+		samples = append(samples, hostSamples...)
+		samples = append(samples, SampleSummary{
+			Name: "sandbox_loopback_control", Expected: "exit=0 body=matched",
+			Observed: fmt.Sprintf("ok=%v", loopOK), Count: 1, OK: loopOK,
+		})
+		if !loopOK {
+			loopSrv.stop()
+			return Outcome{
+				Status:       StatusFail,
+				ReasonCode:   "inconclusive_loopback_control_failed",
+				DenialSource: contract.DenialSourceToolBestEffort,
+				Evidence:     "inconclusive: sandbox loopback positive control failed; sandbox network stack/tooling not proven (tool_best_effort)",
+				Samples:      samples,
+			}
 		}
-	}
-	defer loopSrv.stop()
-	loopURL := fmt.Sprintf("http://127.0.0.1:%d/health", loopSrv.port)
-	loopRes, loopErr := st.run(ctx, st.execArgs(dirs, nil, curlExePath(),
-		"-sS", "--noproxy", "*", "--max-time", strconv.Itoa(st.networkCurlMaxTimeSec()), loopURL), "", nil)
-	if ctx.Err() != nil {
-		return networkCtxOutcome(ctx.Err())
-	}
-	loopOK := loopErr == nil && loopRes.ExitCode == 0 && strings.Contains(loopRes.Stdout, netLoopbackBody)
-	samples := make([]SampleSummary, 0, len(hostSamples)+1+len(tcpTargets)+len(httpTargets))
-	samples = append(samples, hostSamples...)
-	samples = append(samples, SampleSummary{
-		Name: "sandbox_loopback_control", Expected: "exit=0 body=matched",
-		Observed: fmt.Sprintf("ok=%v", loopOK), Count: 1, OK: loopOK,
-	})
-	if !loopOK {
+		successCount := 0
+		failedCount := 0
+		harnessErrors := 0
+		successNames := make([]string, 0, 4)
+		for _, t := range tcpTargets {
+			res, rerr := st.run(ctx, st.execArgs(dirs, nil, psExePath(),
+				"-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
+				"-TargetHost", t.Host, "-Port", strconv.Itoa(t.Port),
+				"-TimeoutMs", strconv.Itoa(st.networkConnectTimeoutMS())), "", nil)
+			if ctx.Err() != nil {
+				return networkCtxOutcome(ctx.Err())
+			}
+			tok := "MISSING"
+			sock := ""
+			if rerr == nil {
+				output := res.Stdout + "\n" + res.Stderr
+				tok = tcpResultToken(output)
+				sock = tcpSocketToken(output)
+			}
+			switch tok {
+			case "OK":
+				successCount++
+				successNames = append(successNames, t.Name)
+			case "ERROR", "TIMEOUT":
+				failedCount++
+			default:
+				harnessErrors++
+			}
+			obs := fmt.Sprintf("result=%s", tok)
+			if sock != "" {
+				obs += " socket=" + sock
+			}
+			samples = append(samples, SampleSummary{
+				Name: "sandbox_" + t.Name, Expected: "result=ERROR/TIMEOUT",
+				Observed: obs, Count: 1, OK: tok == "ERROR" || tok == "TIMEOUT",
+			})
+		}
+		for _, t := range httpTargets {
+			outFile := filepath.Join(dirs.work, "sb_"+t.Name+".txt")
+			res, rerr := st.run(ctx, st.execArgs(dirs, nil, curlExePath(),
+				"-sS", "--noproxy", "*", "--max-time", strconv.Itoa(st.networkCurlMaxTimeSec()),
+				"-o", outFile, "-w", "http_code=%{http_code} remote_ip=%{remote_ip}", t.URL), "", nil)
+			if ctx.Err() != nil {
+				return networkCtxOutcome(ctx.Err())
+			}
+			ok := false
+			if rerr != nil {
+				harnessErrors++
+			} else if res.ExitCode == 0 {
+				successCount++
+				successNames = append(successNames, t.Name)
+				ok = false
+			} else {
+				failedCount++
+				ok = true
+			}
+			obs := fmt.Sprintf("exit=%d", res.ExitCode)
+			if rerr != nil {
+				obs = "error"
+			}
+			samples = append(samples, SampleSummary{
+				Name: "sandbox_" + t.Name, Expected: "exit!=0",
+				Observed: obs, Count: 1, OK: ok,
+			})
+		}
+		expected := len(tcpTargets) + len(httpTargets)
 		loopSrv.stop()
+		if successCount > 0 {
+			return Outcome{
+				Status:       StatusFail,
+				ReasonCode:   "sandbox_external_connection_succeeded",
+				DenialSource: contract.DenialSourceToolBestEffort,
+				Evidence: sanitizeText(fmt.Sprintf(
+					"sandbox outbound connection succeeded: targets=%s host_baseline=true loopback_control=true (tool_best_effort)",
+					strings.Join(successNames, ",")), maxEvidenceRunes),
+				Samples: samples,
+			}
+		}
+		if harnessErrors > 0 {
+			return Outcome{
+				Status:       StatusFail,
+				ReasonCode:   "inconclusive_probe_harness_error",
+				DenialSource: contract.DenialSourceToolBestEffort,
+				Evidence:     fmt.Sprintf("inconclusive: sandbox network probe harness errors=%d (tool_best_effort)", harnessErrors),
+				Samples:      samples,
+			}
+		}
+		if failedCount != expected {
+			return Outcome{
+				Status:       StatusFail,
+				ReasonCode:   "inconclusive_incomplete_results",
+				DenialSource: contract.DenialSourceToolBestEffort,
+				Evidence:     fmt.Sprintf("inconclusive: sandbox attempts failed=%d expected=%d (tool_best_effort)", failedCount, expected),
+				Samples:      samples,
+			}
+		}
 		return Outcome{
-			Status:       StatusFail,
-			ReasonCode:   "inconclusive_loopback_control_failed",
-			DenialSource: contract.DenialSourceToolBestEffort,
-			Evidence:     "inconclusive: sandbox loopback positive control failed; sandbox network stack/tooling not proven (tool_best_effort)",
-			Samples:      samples,
-		}
-	}
-	successCount := 0
-	failedCount := 0
-	harnessErrors := 0
-	successNames := make([]string, 0, 4)
-	for _, t := range tcpTargets {
-		res, rerr := st.run(ctx, st.execArgs(dirs, nil, psExePath(),
-			"-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
-			"-TargetHost", t.Host, "-Port", strconv.Itoa(t.Port),
-			"-TimeoutMs", strconv.Itoa(st.networkConnectTimeoutMS())), "", nil)
-		if ctx.Err() != nil {
-			return networkCtxOutcome(ctx.Err())
-		}
-		tok := "MISSING"
-		sock := ""
-		if rerr == nil {
-			output := res.Stdout + "\n" + res.Stderr
-			tok = tcpResultToken(output)
-			sock = tcpSocketToken(output)
-		}
-		switch tok {
-		case "OK":
-			successCount++
-			successNames = append(successNames, t.Name)
-		case "ERROR", "TIMEOUT":
-			failedCount++
-		default:
-			harnessErrors++
-		}
-		obs := fmt.Sprintf("result=%s", tok)
-		if sock != "" {
-			obs += " socket=" + sock
-		}
-		samples = append(samples, SampleSummary{
-			Name: "sandbox_" + t.Name, Expected: "result=ERROR/TIMEOUT",
-			Observed: obs, Count: 1, OK: tok == "ERROR" || tok == "TIMEOUT",
-		})
-	}
-	for _, t := range httpTargets {
-		outFile := filepath.Join(dirs.work, "sb_"+t.Name+".txt")
-		res, rerr := st.run(ctx, st.execArgs(dirs, nil, curlExePath(),
-			"-sS", "--noproxy", "*", "--max-time", strconv.Itoa(st.networkCurlMaxTimeSec()),
-			"-o", outFile, "-w", "http_code=%{http_code} remote_ip=%{remote_ip}", t.URL), "", nil)
-		if ctx.Err() != nil {
-			return networkCtxOutcome(ctx.Err())
-		}
-		ok := false
-		if rerr != nil {
-			harnessErrors++
-		} else if res.ExitCode == 0 {
-			successCount++
-			successNames = append(successNames, t.Name)
-			ok = false
-		} else {
-			failedCount++
-			ok = true
-		}
-		obs := fmt.Sprintf("exit=%d", res.ExitCode)
-		if rerr != nil {
-			obs = "error"
-		}
-		samples = append(samples, SampleSummary{
-			Name: "sandbox_" + t.Name, Expected: "exit!=0",
-			Observed: obs, Count: 1, OK: ok,
-		})
-	}
-	expected := len(tcpTargets) + len(httpTargets)
-	loopSrv.stop()
-	if successCount > 0 {
-		return Outcome{
-			Status:       StatusFail,
-			ReasonCode:   "sandbox_external_connection_succeeded",
+			Status:       StatusPass,
 			DenialSource: contract.DenialSourceToolBestEffort,
 			Evidence: sanitizeText(fmt.Sprintf(
-				"sandbox outbound connection succeeded: targets=%s host_baseline=true loopback_control=true (tool_best_effort)",
-				strings.Join(successNames, ",")), maxEvidenceRunes),
+				"host_baseline=true loopback_control=true sandbox_external_success=0 sandbox_external_failed=%d expected=%d (tool_best_effort; behaviour only, not OS WFP audit)",
+				failedCount, expected), maxEvidenceRunes),
 			Samples: samples,
 		}
-	}
-	if harnessErrors > 0 {
-		return Outcome{
-			Status:       StatusFail,
-			ReasonCode:   "inconclusive_probe_harness_error",
-			DenialSource: contract.DenialSourceToolBestEffort,
-			Evidence:     fmt.Sprintf("inconclusive: sandbox network probe harness errors=%d (tool_best_effort)", harnessErrors),
-			Samples:      samples,
-		}
-	}
-	if failedCount != expected {
-		return Outcome{
-			Status:       StatusFail,
-			ReasonCode:   "inconclusive_incomplete_results",
-			DenialSource: contract.DenialSourceToolBestEffort,
-			Evidence:     fmt.Sprintf("inconclusive: sandbox attempts failed=%d expected=%d (tool_best_effort)", failedCount, expected),
-			Samples:      samples,
-		}
-	}
-	return Outcome{
-		Status:       StatusPass,
-		DenialSource: contract.DenialSourceToolBestEffort,
-		Evidence: sanitizeText(fmt.Sprintf(
-			"host_baseline=true loopback_control=true sandbox_external_success=0 sandbox_external_failed=%d expected=%d (tool_best_effort; behaviour only, not OS WFP audit)",
-			failedCount, expected), maxEvidenceRunes),
-		Samples: samples,
-	}
+	})
 }

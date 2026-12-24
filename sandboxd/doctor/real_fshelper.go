@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/chenys101/pieqi/sandboxd/exechide"
 )
 
 // M5-4 real reachability probe: fshelper.reachable.
@@ -172,6 +174,7 @@ func fsHelperPassOutcome(detail string) Outcome {
 
 func (st *realState) runFSHelperHandshake(ctx context.Context, exe string, args []string) Outcome {
 	cmd := exec.CommandContext(ctx, exe, args...)
+	exechide.Command(cmd)
 	cmd.Env = fsHelperProbeEnvironment()
 	cmd.Stderr = io.Discard
 	stdin, err := cmd.StdinPipe()

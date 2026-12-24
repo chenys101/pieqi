@@ -5,6 +5,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/chenys101/pieqi/sandboxd/exechide"
 )
 
 // DiscoverStatusSID runs `srt-win status` only after the executable passes the
@@ -24,7 +26,9 @@ func DiscoverStatusSID(srtWinPath string, timeout time.Duration) (string, error)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, exe, "status").Output()
+	cmd := exec.CommandContext(ctx, exe, "status")
+	exechide.Command(cmd)
+	out, err := cmd.Output()
 	if err != nil {
 		return "", &SIDError{Code: CodeSIDDiscoveryFailed, Reason: "srt-win status failed"}
 	}

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+
+	"pieqi/internal/exechide"
 )
 
 // TraceGate 结论闸门（UC-4 / AC-4.2～4.4）。
@@ -180,6 +182,7 @@ func ExecVerifyTrace(ctx context.Context, projectPath, traceBlock string) (bool,
 		return false, fmt.Errorf("%w: %v", ErrTraceVerifyUnavailable, err)
 	}
 	cmd := exec.CommandContext(ctx, "datahub", "verify-trace", "--stdin")
+	exechide.Command(cmd)
 	if projectPath != "" {
 		cmd.Dir = projectPath
 	}
