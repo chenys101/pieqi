@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -250,5 +251,26 @@ func OutcomePushText(task *model.Task) string {
 	} else if task.Status == model.TaskFailed {
 		status = "失败"
 	}
-	return fmt.Sprintf("📋 任务 %s\n状态：%s\n描述：%s", task.ID, status, task.Prompt)
+	return fmt.Sprintf("📋 任务 %s\n状态：%s\n描述：%s", task.ID, status, pushDescription(task))
+}
+
+// pushDescription 取用户可读的任务描述（39bcf023 smoke 发现）：
+// bot 任务的 Prompt 是三块注入前缀拼装后的文本，直接下发会把 L1/L3/CTX 内部
+// 提示词块泄漏到 IM 聊天；优先取首条用户事件原文，并截断防长消息。
+func pushDescription(task *model.Task) string {
+	desc := ""
+	for _, ev := range task.Events {
+		if ev.Type == model.EventUser && strings.TrimSpace(ev.Text) != "" {
+			desc = ev.Text
+			break
+		}
+	}
+	if desc == "" {
+		desc = task.Prompt
+	}
+	desc = strings.TrimSpace(desc)
+	if r := []rune(desc); len(r) > 120 {
+		desc = string(r[:120]) + "…"
+	}
+	return desc
 }

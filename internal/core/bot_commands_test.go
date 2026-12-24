@@ -352,3 +352,24 @@ func TestPrintSysPromptBotSkip(t *testing.T) {
 		t.Errorf("empty sysPrompt args = %v", got)
 	}
 }
+// --- 39bcf023 smoke 发现：终态推送描述不得泄漏注入前缀 ---
+
+func TestOutcomePushTextNoPrefixLeak(t *testing.T) {
+	tk := &model.Task{
+		ID: "abc12345", Status: model.TaskCompleted,
+		Prompt: "--- L1 全局 · config.yaml ---\n秘密全局规则\n\n--- L3 员工提示词 · 小派 ---\n人设\n\n--- CTX 发送者上下文 · 自动注入 ---\n渠道：飞书\n\n--- 用户消息 ---\n运行 systeminfo 并总结",
+		Events: []model.TaskEvent{{Type: model.EventUser, Text: "运行 systeminfo 并总结"}},
+	}
+	got := OutcomePushText(tk)
+	if !strings.Contains(got, "描述：运行 systeminfo 并总结") {
+		t.Errorf("描述应为用户原文: %q", got)
+	}
+	if strings.Contains(got, "L1") || strings.Contains(got, "秘密全局规则") || strings.Contains(got, "CTX") {
+		t.Errorf("推送泄漏注入前缀: %q", got)
+	}
+	// 无事件回落 Prompt，且截断 120 字。
+	long := &model.Task{ID: "x", Status: model.TaskFailed, Prompt: strings.Repeat("字", 300)}
+	if got := OutcomePushText(long); strings.Contains(got, strings.Repeat("字", 121)) || !strings.Contains(got, "…") {
+		t.Errorf("长描述未截断: %d", len([]rune(got)))
+	}
+}
