@@ -134,6 +134,28 @@ func TestRealWindowsProbes_AssemblyContainsTenProbes(t *testing.T) {
 	}
 }
 
+// AllowNetworkEgress=true（运维显式放开沙箱出站网络）时，断言"外连必须被拒绝"
+// 的 network.outbound_denied 探针不再注册；其余 9 个探针与顺序保持不变。
+func TestRealWindowsProbes_AllowNetworkEgressOmitsNetworkProbe(t *testing.T) {
+	probes := mkRealProbes(t, RealProbeConfig{AllowNetworkEgress: true})
+	if len(probes) != 9 {
+		t.Fatalf("probes = %d, want 9", len(probes))
+	}
+	want := []string{
+		ProbeBackendAvailable, ProbeACLWorkReadAllowed, ProbeACLSecretReadDenied,
+		ProbeACLOutsideWriteDenied, ProbeFSHelperReachable, ProbeControlPlaneReachable,
+		ProbeHostSecretReadDenied, ProbeManagementIsolation, ProbeEnvNoHostCredentials,
+	}
+	for i, name := range want {
+		if probes[i].Spec().Name != name {
+			t.Fatalf("probe[%d]=%s want %s", i, probes[i].Spec().Name, name)
+		}
+		if probes[i].Spec().Name == ProbeNetworkOutboundDenied {
+			t.Fatalf("network.outbound_denied must not be registered when AllowNetworkEgress=true")
+		}
+	}
+}
+
 func TestFSHelperReachable_InjectedAndFailClosed(t *testing.T) {
 	requireWindowsTest(t)
 	ctx := context.Background()

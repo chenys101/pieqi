@@ -220,19 +220,21 @@ type settledPerm struct {
 
 // permPending 一个待审批请求的本地状态。
 type permPending struct {
-	reqID      string
-	req        agent.PermissionRequest  // 原始/已分类请求快照（M1-4 decision 事件发射用）
-	toolTitle  string                   // 工具名（展示卡标题），排队提升时复用
-	toolKind   string                   // ACP ToolKind，排队提升时复用（决定 risk，见 RiskOfKind）
-	recipes    []string                 // 从 RawInput 抽出的 shell 配方（可空）
-	outOfLease bool                     // 该请求判定为 OutOfLease（决定 approve_session 是否记 scoped session）
-	attempt    int                      // 卡片生成时的任务 Attempt（scoped session 绑定用）
-	segments   []model.DecisionSegment  // 复合命令分段风险（len<2 时为空）
-	summary    string                   // 决策摘要（buildPermSummary 结果），排队提升时复用
-	options    []agent.PermissionOption // 记录的 ACP 选项，供 Resolve 映射 approve/deny
-	timer      *time.Timer              // 超时定时器；到期调 adapter.Deny
-	remind     *time.Timer              // 超时前提醒定时器（IM）；与 timer 同生共灭
-	done       bool                     // 已被 Resolve 或超时处理（先到先得，另一方放弃）
+	reqID           string
+	req             agent.PermissionRequest  // 原始/已分类请求快照（M1-4 decision 事件发射用）
+	toolTitle       string                   // 工具名（展示卡标题），排队提升时复用
+	toolKind        string                   // ACP ToolKind，排队提升时复用（决定 risk，见 RiskOfKind）
+	recipes         []string                 // 从 RawInput 抽出的 shell 配方（可空）
+	outOfLease      bool                     // 该请求判定为 OutOfLease（决定 approve_session 是否记 scoped session）
+	outOfLeasePaths []string                 // OutOfLease 越界目标路径（卡片展示；空 = 非越界/无）
+	grantRoots      []string                 // OutOfLease 批准后将扩权的目录根（卡片展示）
+	attempt         int                      // 卡片生成时的任务 Attempt（scoped session 绑定用）
+	segments        []model.DecisionSegment  // 复合命令分段风险（len<2 时为空）
+	summary         string                   // 决策摘要（buildPermSummary 结果），排队提升时复用
+	options         []agent.PermissionOption // 记录的 ACP 选项，供 Resolve 映射 approve/deny
+	timer           *time.Timer              // 超时定时器；到期调 adapter.Deny
+	remind          *time.Timer              // 超时前提醒定时器（IM）；与 timer 同生共灭
+	done            bool                     // 已被 Resolve 或超时处理（先到先得，另一方放弃）
 	// shownAt 是本请求**真正展示给用户**的时刻（show() 里赋值）。
 	//
 	// 为什么需要它（而不是复用 setWaitingApproval 的时间）：排队中的请求不会被立刻展示，
@@ -440,6 +442,29 @@ func (pw *PermissionWire) SetSandbox(sb sandbox.Sandbox) {
 	pw.mu.Unlock()
 }
 
+// sandboxEngineActive 报告当前注入的沙箱 backend 是否为真实沙箱引擎
+// （NoSandbox / nil 视为未启用：审批行为与无沙箱完全一致）。
+func sandboxEngineActive(sb sandbox.Sandbox) bool {
+	if sb == nil {
+		return false
+	}
+	_, isNo := sb.(sandbox.NoSandbox)
+	return !isNo
+}
+
+// sandboxBackend 返回当前沙箱 backend（持锁读取）。
+func (pw *PermissionWire) sandboxBackend() sandbox.Sandbox {
+	pw.mu.Lock()
+	defer pw.mu.Unlock()
+	return pw.sandboxEngine
+}
+
+// outOfLeaseExplainer 可选能力：沙箱 backend 能给出 OutOfLease 的越界路径与将扩权目录
+// （审批卡展示用）。LeaseSandbox 实现；NoSandbox/测试 fake 可不实现。
+type outOfLeaseExplainer interface {
+	ExplainOutOfLease(task *model.Task, req agent.PermissionRequest) sandbox.OutOfLeaseDetail
+}
+
 // SetLegacyPermissionChain 回退到旧分类链（仅作回退开关；ForbiddenPolicy 仍恒执行）。
 func (pw *PermissionWire) SetLegacyPermissionChain(legacy bool) {
 	pw.mu.Lock()
@@ -522,8 +547,15 @@ func (pw *PermissionWire) onPermissionRequest(req agent.PermissionRequest) {
 			}
 		}
 	}
+	// 沙箱越界明细（越界路径 + 将扩权目录）：卡片展示与 Grant 落 ACE 同源。
+	var oolDetail sandbox.OutOfLeaseDetail
+	if verdict == sandbox.OutOfLease {
+		if ex, ok := sb.(outOfLeaseExplainer); ok && currentTask != nil {
+			oolDetail = ex.ExplainOutOfLease(currentTask, req)
+		}
+	}
 	// M1-4：evaluation 与 decision 分离；forbidden 也先产 evaluation 再产 policy_deny decision。
-	if err := pw.emitEvaluationForReq(req, verdict, reason); err != nil {
+	if err := pw.emitEvaluationForReq(req, verdict, reason, oolDetail); err != nil {
 		pw.failClosedAudit(req, err)
 		return
 	}
@@ -546,11 +578,20 @@ func (pw *PermissionWire) onPermissionRequest(req agent.PermissionRequest) {
 			forceManual = true
 		}
 	}
+	// 沙箱模式「租约内直接跑」（产品口径 2026-12-22）：沙箱引擎生效且任务为沙箱任务、
+	// 判定 InLease 时，不论读写 / 是否 unclassified 一律自动放行（decision=auto，
+	// reason=sandbox_in_lease），不再走 L0/L1 名单门槛；越界 OutOfLease 仍强制人工卡，
+	// Forbidden 已在上面直接拒。
+	sandboxInLease := verdict == sandbox.InLease && sandboxEngineActive(sb) &&
+		currentTask != nil && currentTask.IsSandbox()
+	if sandboxInLease {
+		forceManual = false
+	}
 	// 免审名单命中（如 edit/delete/move 等文件改动类）：直接自动放行——
 	// 不置 waiting_input、不弹卡、不推 IM、不启动超时，任务全程不中断。
 	// Unclassified / OutOfLease 强制人工（OutOfLease 仅在显式 scoped session 命中时免卡）。
 	if !forceManual {
-		handled, autoReason, auditErr := pw.tryAutoApprove(req, scopedCovered)
+		handled, autoReason, auditErr := pw.tryAutoApprove(req, scopedCovered, sandboxInLease)
 		if auditErr != nil {
 			pw.failClosedAudit(req, auditErr)
 			return
@@ -577,16 +618,18 @@ func (pw *PermissionWire) onPermissionRequest(req agent.PermissionRequest) {
 		attempt = currentTask.EffectiveAttempt()
 	}
 	entry := &permPending{
-		reqID:      req.ReqID,
-		req:        req,
-		toolTitle:  req.ToolTitle,
-		toolKind:   req.ToolKind,
-		recipes:    recipesFromPermission(req),
-		outOfLease: verdict == sandbox.OutOfLease,
-		attempt:    attempt,
-		segments:   decisionSegmentsFromPermission(req),
-		summary:    buildPermSummary(req),
-		options:    req.Options,
+		reqID:           req.ReqID,
+		req:             req,
+		toolTitle:       req.ToolTitle,
+		toolKind:        req.ToolKind,
+		recipes:         recipesFromPermission(req),
+		outOfLease:      verdict == sandbox.OutOfLease,
+		outOfLeasePaths: append([]string(nil), oolDetail.Paths...),
+		grantRoots:      append([]string(nil), oolDetail.GrantRoots...),
+		attempt:         attempt,
+		segments:        decisionSegmentsFromPermission(req),
+		summary:         buildPermSummary(req),
+		options:         req.Options,
 	}
 	pw.pending[req.ReqID] = entry
 
@@ -600,7 +643,7 @@ func (pw *PermissionWire) onPermissionRequest(req agent.PermissionRequest) {
 	pw.displayed = req.ReqID
 	pw.mu.Unlock()
 
-	if !pw.show(req.ReqID, entry.toolTitle, entry.toolKind, entry.summary, entry.segments) {
+	if !pw.show(req.ReqID, entry.toolTitle, entry.toolKind, entry.summary, entry.segments, entry.outOfLeasePaths, entry.grantRoots) {
 		// task 不存在或已终态：清掉 pending 并 Deny，避免 agent 永久阻塞。
 		pw.mu.Lock()
 		delete(pw.pending, req.ReqID)
@@ -640,9 +683,10 @@ func (pw *PermissionWire) rejectForbidden(req agent.PermissionRequest, reason st
 //   - 请求只有 reject 选项（无 allow 选项可放行）；
 //   - adapter.Approve 失败（如请求已被另一路径解决）——回退走人工审批，由 30min 超时兜底，
 //     不会永久卡死。
-func (pw *PermissionWire) tryAutoApprove(req agent.PermissionRequest, scopedCovered bool) (bool, string, error) {
+func (pw *PermissionWire) tryAutoApprove(req agent.PermissionRequest, scopedCovered, sandboxInLease bool) (bool, string, error) {
 	// M1-2：Unclassified 默认人工，任何免审路径（kind/配方/可信/本机探活）都不得自动放行。
-	if req.Unclassified {
+	// 例外：沙箱租约内（sandboxInLease）按产品口径直接放行（写由 ACL/受限令牌兜底）。
+	if req.Unclassified && !sandboxInLease {
 		return false, "", nil
 	}
 	byKind, byTurnKind := pw.autoApproves(req.ToolKind)
@@ -650,7 +694,7 @@ func (pw *PermissionWire) tryAutoApprove(req agent.PermissionRequest, scopedCove
 	byTurnRecipe := !byKind && !byRecipe && pw.turnRecipesCover(req)
 	byLocal := !byKind && !byRecipe && !byTurnRecipe && pw.localExecuteCovers(req)
 	byScoped := scopedCovered && !byKind && !byRecipe && !byTurnRecipe && !byLocal
-	if !byKind && !byRecipe && !byTurnRecipe && !byLocal && !byScoped {
+	if !sandboxInLease && !byKind && !byRecipe && !byTurnRecipe && !byLocal && !byScoped {
 		return false, "", nil
 	}
 	optionID, ok := pickAllowOption(req.Options)
@@ -661,7 +705,9 @@ func (pw *PermissionWire) tryAutoApprove(req agent.PermissionRequest, scopedCove
 		return false, "", nil
 	}
 	reason := "auto_approve"
-	if byScoped {
+	if sandboxInLease {
+		reason = "sandbox_in_lease"
+	} else if byScoped {
 		reason = "scoped_session"
 	}
 	// M2-12a：放行前先同步写审计；写失败 fail-closed 直接拒绝，不调 adapter.Approve。
@@ -679,7 +725,12 @@ func (pw *PermissionWire) tryAutoApprove(req agent.PermissionRequest, scopedCove
 		return false, "", nil
 	}
 	recipes := recipesFromPermission(req)
-	if byScoped {
+	if sandboxInLease {
+		pw.logger.Debug("sandbox in-lease auto-approved (no card)",
+			zap.String("task", pw.taskID), zap.String("req", req.ReqID),
+			zap.String("tool", req.ToolTitle), zap.String("tool_kind", req.ToolKind),
+			zap.String("option", optionID))
+	} else if byScoped {
 		pw.logger.Info("scoped session auto-pass applied",
 			zap.String("task", pw.taskID), zap.String("req", req.ReqID),
 			zap.String("tool_kind", req.ToolKind), zap.String("option", optionID))
@@ -1083,8 +1134,8 @@ func commandFromPermRawInput(raw json.RawMessage) string {
 
 // show 把 reqID 展示为当前决策：置 waiting_input(approval) + Publish + IM 通知 + 启动超时定时器。
 // 返回是否成功应用（task 不存在或已终态时为 false，调用方负责 Deny 并清理展示状态）。
-func (pw *PermissionWire) show(reqID, toolTitle, toolKind, summary string, segments []model.DecisionSegment) bool {
-	updated, applied := pw.setWaitingApproval(reqID, toolTitle, toolKind, summary, segments)
+func (pw *PermissionWire) show(reqID, toolTitle, toolKind, summary string, segments []model.DecisionSegment, oolPaths, grantRoots []string) bool {
+	updated, applied := pw.setWaitingApproval(reqID, toolTitle, toolKind, summary, segments, oolPaths, grantRoots)
 	if !applied {
 		return false
 	}
@@ -1152,7 +1203,7 @@ func decisionIDOf(t *model.Task) string {
 
 // setWaitingApproval 把 task 置 waiting_input(approval) 并建 CurrentDecision。
 // 返回更新后的 task 副本与是否应用（task 不存在或已终态时 applied=false）。
-func (pw *PermissionWire) setWaitingApproval(reqID, toolTitle, toolKind, summary string, segments []model.DecisionSegment) (*model.Task, bool) {
+func (pw *PermissionWire) setWaitingApproval(reqID, toolTitle, toolKind, summary string, segments []model.DecisionSegment, oolPaths, grantRoots []string) (*model.Task, bool) {
 	applied := false
 	updated, err := pw.store.Update(pw.taskID, func(t *model.Task) bool {
 		// 终态任务不再暂停（与 TaskRunner.transition 语义一致）。
@@ -1170,9 +1221,11 @@ func (pw *PermissionWire) setWaitingApproval(reqID, toolTitle, toolKind, summary
 			// 风险分级在这里落定：**和自动放行判据共用同一张表**（riskLevelKinds）。
 			// 两者必须是同一个真相 —— 若卡片按一张表显示"L3 破坏性"、
 			// 而放行逻辑按另一张表认为它可以自动通过，用户看到的强度就是谎言。
-			Risk:     RiskOfKind(toolKind),
-			Summary:  summary,
-			Segments: append([]model.DecisionSegment(nil), segments...),
+			Risk:            RiskOfKind(toolKind),
+			Summary:         summary,
+			Segments:        append([]model.DecisionSegment(nil), segments...),
+			OutOfLeasePaths: append([]string(nil), oolPaths...),
+			GrantRoots:      append([]string(nil), grantRoots...),
 			// approve_session / approve_turn 只在这里出现 = 只有 ACP 路径支持"同类免审"。
 			// hook 路径（claude PreToolUse）的 Resolve 不认这些值，前端按这份列表决定
 			// 按钮 —— 用 Options 当能力声明，而不是让前端去猜"这是哪条路径"。
@@ -1362,6 +1415,32 @@ func (pw *PermissionWire) resolveLocked(decisionID, choice string) (resolveResul
 				fmt.Errorf("no allow option to approve for decision %q", decisionID)
 		}
 		// M2-12a：放行前同步写审计；写失败 fail-closed（拒绝，不调 adapter.Approve）。
+		// 沙箱 OutOfLease 获批 = 扩租约（本任务有效）：先经 sandbox.Grant 把目标路径
+		// 写进租约并物化 ACL（Apply 服务同步落 ACL），扩租约失败则不放行（fail-closed）。
+		if entry.outOfLease {
+			var grantTask *model.Task
+			if pw.store != nil {
+				if t, ok := pw.store.Get(pw.taskID); ok {
+					grantTask = t
+				}
+			}
+			if grantTask != nil && grantTask.EffectiveAttempt() == entry.attempt {
+				if sb := pw.sandboxBackend(); sb != nil {
+					if gerr := sb.Grant(grantTask, reqSnap, sandbox.Scope{}); gerr != nil {
+						pw.logger.Warn("sandbox out-of-lease grant failed (deny, fail-closed)",
+							zap.String("task", pw.taskID), zap.String("req", reqSnap.ReqID), zap.Error(gerr))
+						if auditErr := pw.auditDecisionForReq(reqSnap, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "sandbox_grant_failed"); auditErr != nil {
+							pw.logAuditFailure(reqSnap, auditErr)
+						}
+						_ = pw.callAdapterDeny(decisionID)
+						pw.rememberSettled(decisionID, entry.toolTitle, entry.toolKind, recipes, PermResolveDenied, false)
+						pw.emitDecisionForReq(reqSnap, model.PermissionDecisionManualDeny, model.DenialSourcePolicy, "sandbox_grant_failed")
+						return resolveResult{reqID: decisionID, status: PermResolveDenied},
+							fmt.Errorf("sandbox lease grant failed: %w", gerr)
+					}
+				}
+			}
+		}
 		if auditErr := pw.auditDecisionForReq(reqSnap, model.PermissionDecisionManualAllow, model.DenialSourcePolicy, "human approved"); auditErr != nil {
 			pw.logAuditFailure(reqSnap, auditErr)
 			_ = pw.callAdapterDeny(decisionID)
@@ -1654,13 +1733,16 @@ func (pw *PermissionWire) advance(reqID string) (*model.Task, bool) {
 	pw.displayed = next
 	toolTitle, toolKind, summary := "", "", ""
 	var segments []model.DecisionSegment
+	var oolPaths, grantRoots []string
 	if e, ok := pw.pending[next]; ok {
 		toolTitle, toolKind, summary = e.toolTitle, e.toolKind, e.summary
 		segments = e.segments
+		oolPaths = e.outOfLeasePaths
+		grantRoots = e.grantRoots
 	}
 	pw.mu.Unlock()
 
-	if pw.show(next, toolTitle, toolKind, summary, segments) {
+	if pw.show(next, toolTitle, toolKind, summary, segments, oolPaths, grantRoots) {
 		t, _ := pw.store.Get(pw.taskID)
 		return t, true
 	}
@@ -1863,6 +1945,12 @@ func (pw *PermissionWire) notifyApproval(t *model.Task) {
 		risk = RiskL2 // 与 RiskOfKind / 前端 riskOf 同一条判据：缺省即 L2
 	}
 	text := fmt.Sprintf("⚠️ 任务 #%s · %s %s\n%s\n\n回复 /approve 或 /deny，或打开 PWA", id, risk, RiskLabel(risk), summary)
+	// 沙箱越界：把批准后实际会扩权的目录带进 IM 文本（与卡片同源，避免"批了也不知道扩了哪"）。
+	if roots := t.CurrentDecision.GrantRoots; len(roots) > 0 {
+		text += "\n将扩权目录：" + strings.Join(roots, ", ")
+	} else if paths := t.CurrentDecision.OutOfLeasePaths; len(paths) > 0 {
+		text += "\n越界路径（无法扩权）：" + strings.Join(paths, ", ")
+	}
 	pw.notify(t, text)
 }
 

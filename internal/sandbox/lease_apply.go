@@ -287,6 +287,9 @@ func (s *LeaseApplyService) GrantWithSecrets(g LeaseGrant, specs ...DenySpec) (u
 		}
 	}
 	prevRev := s.Manager.CurrentRevision()
+	// 方案一：扩租约时借用会话 token 里已有的 capability SID（同任务既有写根的 SID），
+	// 批准后给新目标目录加一条该 SID 的 ACE，运行中的沙箱进程无需重启 ACP 即可写入。
+	borrowedSID := s.borrowedCapabilitySIDLocked(normalized)
 	rev, err := s.Manager.Grant(normalized)
 	if err != nil {
 		rollbackSecrets()
@@ -323,10 +326,99 @@ func (s *LeaseApplyService) GrantWithSecrets(g LeaseGrant, specs ...DenySpec) (u
 		s.markFailedLocked()
 		return 0, err
 	}
+	if borrowedSID != "" {
+		if _, already := s.materialized[normalized.LeaseID]; !already {
+			if err := AddCapabilityWriteACE(normalized.Resource.Value, borrowedSID); err != nil {
+				// 借用 ACE 失败：回滚本次租约与 ACL（fail-closed，避免"批了也写不进去"）。
+				_ = revokeGrantACL(s.Backend, normalized)
+				_, _ = s.Manager.Revoke(normalized.LeaseID)
+				rollbackSecrets()
+				s.markFailedLocked()
+				return 0, &ACLError{Code: ACLCodeApplyFailed, Detail: "add borrowed capability ACE failed", Err: err}
+			}
+		}
+	}
 	s.materialized[normalized.LeaseID] = normalized
 	s.applied = rev
 	s.failClosed = false
 	return rev, nil
+}
+
+// borrowedCapabilitySIDLocked 取「当前会话 token 里已有」的 capability SID：
+// 同任务/同 Attempt 既有 path 写租约根 ACL 中的 srt-win capability SID（S-1-0-…）。
+// 仅用于运行期扩租约（GrantWithSecrets）；首次物化（MaterializePlanWithSecrets）不经过这里。
+func (s *LeaseApplyService) borrowedCapabilitySIDLocked(g LeaseGrant) string {
+	if s == nil || s.Manager == nil || !isPathResource(g.Resource) {
+		return ""
+	}
+	switch g.Operation {
+	case OperationWrite, OperationDelete, OperationMove:
+	default:
+		return ""
+	}
+	for _, other := range s.Manager.Plan().Grants {
+		if other.LeaseID == g.LeaseID {
+			continue
+		}
+		if strings.TrimSpace(other.TaskID) != strings.TrimSpace(g.TaskID) {
+			continue
+		}
+		if normalizedAttempt(other.Attempt) != normalizedAttempt(g.Attempt) {
+			continue
+		}
+		if !isPathResource(other.Resource) || other.Operation != OperationWrite {
+			continue
+		}
+		if sids, err := CapabilitySIDsInDACL(other.Resource.Value); err == nil && len(sids) > 0 {
+			return sids[0]
+		}
+	}
+	return ""
+}
+
+// collectPathCapabilitySIDs 收集一批租约根 ACL 里的能力 SID（撤销前调用：forget 会删掉
+// 根自身的能力 SID ACE）。
+func collectPathCapabilitySIDs(grants []LeaseGrant) map[string]struct{} {
+	out := map[string]struct{}{}
+	for _, g := range grants {
+		if !isPathResource(g.Resource) {
+			continue
+		}
+		sids, err := CapabilitySIDsInDACL(g.Resource.Value)
+		if err != nil {
+			continue
+		}
+		for _, sid := range sids {
+			out[sid] = struct{}{}
+		}
+	}
+	return out
+}
+
+// removeCapabilitySIDsFromRoots 从 roots 移除 sidSet 中的能力 SID ACE（幂等；用于清理
+// 扩租约时借用的 capability SID ACE——srt-win 的 acl forget 只管它自己的 SID）。
+func removeCapabilitySIDsFromRoots(grants []LeaseGrant, sidSet map[string]struct{}) {
+	if len(sidSet) == 0 {
+		return
+	}
+	seenRoot := map[string]struct{}{}
+	for _, g := range grants {
+		if !isPathResource(g.Resource) {
+			continue
+		}
+		root := strings.TrimSpace(g.Resource.Value)
+		if root == "" {
+			continue
+		}
+		key := strings.ToLower(root)
+		if _, dup := seenRoot[key]; dup {
+			continue
+		}
+		seenRoot[key] = struct{}{}
+		for sid := range sidSet {
+			_ = RemoveCapabilityWriteACE(root, sid)
+		}
+	}
 }
 
 // IsPlanMaterialized reports whether plan is already fully materialized in this apply
@@ -377,6 +469,9 @@ func (s *LeaseApplyService) Revoke(leaseID string) (uint64, error) {
 			}
 		}
 	}
+	// 扩租约借用 ACE 清理：撤销前收集（含 target 与同任务其他写根的）能力 SID；
+	// forget 会先删掉根自身的能力 SID ACE，所以必须在 revoke 前读。
+	borrowedSIDs := collectPathCapabilitySIDs(s.Manager.Plan().Grants)
 	rev, err := s.Manager.Revoke(leaseID)
 	if err != nil {
 		s.markFailedLocked()
@@ -387,6 +482,8 @@ func (s *LeaseApplyService) Revoke(leaseID string) (uint64, error) {
 			s.markFailedLocked()
 			return 0, err
 		}
+		// 清理扩租约时借用（同任务其他写根）的 capability SID ACE（srt-win forget 只管自己的 SID）。
+		removeCapabilitySIDsFromRoots([]LeaseGrant{target}, borrowedSIDs)
 		delete(s.materialized, leaseID)
 		if s.Secrets != nil && !s.holderHasLeaseLocked(target.TaskID, target.Attempt, leaseID) {
 			if _, serr := s.Secrets.ReleaseTask(target.TaskID, target.Attempt); serr != nil {
@@ -438,6 +535,14 @@ func (s *LeaseApplyService) RevokeTask(taskID string, attempt int) (uint64, erro
 		}
 		candidates[id] = g
 	}
+	// 扩租约借用 ACE 清理：撤销前收集全部候选根的能力 SID（forget 会删掉根自己的）。
+	borrowedSIDs := collectPathCapabilitySIDs(func() []LeaseGrant {
+		out := make([]LeaseGrant, 0, len(candidates))
+		for _, g := range candidates {
+			out = append(out, g)
+		}
+		return out
+	}())
 	rev, err := s.Manager.RevokeTask(taskID, attempt)
 	if err != nil {
 		s.markFailedLocked()
@@ -458,6 +563,13 @@ func (s *LeaseApplyService) RevokeTask(taskID string, attempt int) (uint64, erro
 	if !allOK {
 		s.markFailedLocked()
 		return 0, firstErr
+	}
+	{
+		list := make([]LeaseGrant, 0, len(candidates))
+		for _, g := range candidates {
+			list = append(list, g)
+		}
+		removeCapabilitySIDsFromRoots(list, borrowedSIDs)
 	}
 	// M4-2：按 (TaskID, Attempt) 回收后清除该 Attempt principal 的残余 ACL/SID 登记（幂等）。
 	principals := map[string]struct{}{}

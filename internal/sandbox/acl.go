@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
@@ -141,6 +142,14 @@ type ACLBackend interface {
 	RestoreDenies(principal string) error
 	ListPrincipals(prefix string) ([]string, error)
 	RevokePrincipal(principal string) error
+}
+
+// OverlayDenyWriteBackend 可选后端扩展：布局 overlay 的 deny-write-only 目标走此入口。
+// 目录跳过递归硬链接/reparse 预检（位于任务写根内、非宿主秘密；大目录如 .worktrees
+// 扫描会阻塞且合法 node_modules junction 会 fail-closed）；文件目标仍做硬链接预检。
+// 未实现本接口的后端回退 ACLBackend.GrantDenyWrite（行为不变）。
+type OverlayDenyWriteBackend interface {
+	GrantOverlayDenyWrite(principal, path string) error
 }
 
 // ACLBackendCall fake 调用记录。
@@ -426,6 +435,9 @@ type SrtWinACLBackend struct {
 type srtWinDenies struct {
 	read  map[string]struct{}
 	write map[string]struct{}
+	// overlay 布局 overlay deny-write-only 目录路径：stamp/revoke 预检跳过递归
+	// 硬链接/reparse 扫描（非宿主秘密；大目录会阻塞且可能含合法 junction）。
+	overlay map[string]struct{}
 }
 
 type srtWinClaim struct {
@@ -799,7 +811,11 @@ func (s *SrtWinACLBackend) stampDeny(ctx context.Context, op, kind string, paths
 	}
 	// M2-11 硬链接缺口修复：真实 srt-win 对多硬链接文件整批拒绝 acl stamp；
 	// 在调用命令前做同样的 fail-closed 检查，避免产生部分 deny 状态/无谓命令调用。
+	// 布局 overlay deny-write 目录（非宿主秘密）跳过递归子树预检（见 srtWinDenies.overlay）。
 	for _, p := range pathList {
+		if s.isOverlayDenyDir(p) {
+			continue
+		}
 		if err := preflightSecretHardLinks(p); err != nil {
 			return err
 		}
@@ -889,6 +905,55 @@ func (s *SrtWinACLBackend) GrantDenyWrite(principal, path string) error {
 	return nil
 }
 
+// isOverlayDenyDir 报告 path 是否为已登记的布局 overlay deny-write 目录。
+// 调用方必须持有 s.denyMu（或未初始化追踪表时可安全返回 false）。
+func (s *SrtWinACLBackend) isOverlayDenyDir(path string) bool {
+	d := s.denyPaths[s.denyHolderPID()]
+	if d == nil || d.overlay == nil {
+		return false
+	}
+	if _, ok := d.overlay[path]; !ok {
+		return false
+	}
+	st, err := os.Stat(path)
+	return err == nil && st.IsDir()
+}
+
+// GrantOverlayDenyWrite 授予布局 overlay deny-write-only 目标（见 OverlayDenyWriteBackend）。
+// 目录跳过递归硬链接/reparse 预检（大工作区目录会阻塞、合法 junction 会误伤）；
+// 文件型 overlay 目标（如 .git/config）仍走单文件硬链接预检（fail-closed）。
+func (s *SrtWinACLBackend) GrantOverlayDenyWrite(principal, path string) error {
+	_ = principal
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return &ACLError{Code: ACLCodeInvalidRequest, Op: ACLOpGrantDenyWrite, Detail: "path required"}
+	}
+	s.denyMu.Lock()
+	defer s.denyMu.Unlock()
+	if st, err := os.Stat(path); err != nil || !st.IsDir() {
+		// 非目录（或 stat 失败）：保持原有 fail-closed 预检语义。
+		if err == nil {
+			if perr := preflightSecretHardLinks(path); perr != nil {
+				return perr
+			}
+		}
+	}
+	d := s.denyTracked(s.denyHolderPID())
+	if st, err := os.Stat(path); err == nil && st.IsDir() {
+		if d.overlay == nil {
+			d.overlay = make(map[string]struct{})
+		}
+		d.overlay[path] = struct{}{}
+	}
+	if _, readHeld := d.read[path]; !readHeld {
+		if err := s.stampDeny(context.Background(), ACLOpGrantDenyWrite, "denyWrite", []string{path}); err != nil {
+			return err
+		}
+	}
+	d.write[path] = struct{}{}
+	return nil
+}
+
 // revokeDenyPath 撤销单个路径的 deny 声明。srt-win acl restore 只能按 holder 整体释放，
 // 因此适配器按本地追踪集合做 restore -> 重新 stamp 剩余路径；失败返回错误（调用方 fail-closed）。
 func (s *SrtWinACLBackend) revokeDenyPath(kind, op, path string) error {
@@ -921,7 +986,11 @@ func (s *SrtWinACLBackend) revokeDenyPath(kind, op, path string) error {
 	sort.Strings(remainingRead)
 	sort.Strings(remainingWrite)
 	// 剩余路径重新 stamp 前先预检硬链接安全；失败则不改动 backend/追踪集合（fail-closed）。
+	// 布局 overlay 目录跳过递归预检（同 stampDeny）。
 	for _, p := range append(append([]string(nil), remainingRead...), remainingWrite...) {
+		if s.isOverlayDenyDir(p) {
+			continue
+		}
 		if err := preflightSecretHardLinks(p); err != nil {
 			set[path] = struct{}{}
 			return err
@@ -948,6 +1017,9 @@ func (s *SrtWinACLBackend) revokeDenyPath(kind, op, path string) error {
 		if err := s.stampDeny(context.Background(), op, "denyWrite", writeOnly); err != nil {
 			return err
 		}
+	}
+	if kind == "denyWrite" && d.overlay != nil {
+		delete(d.overlay, path)
 	}
 	return nil
 }

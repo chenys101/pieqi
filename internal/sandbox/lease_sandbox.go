@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"fmt"
+	"strings"
 
 	"pieqi/internal/agent"
 	"pieqi/internal/model"
@@ -45,10 +46,7 @@ func (m *MemoryLeaseManager) checkLeaseLocked(req LeaseCheckRequest) LeaseCheckR
 		if req.Principal != "" && g.Principal != req.Principal {
 			continue
 		}
-		if req.Resource.Kind != "" && g.Resource.Kind != req.Resource.Kind {
-			continue
-		}
-		if g.Resource.Value != req.Resource.Value {
+		if !resourceMatches(g.Resource, req) {
 			continue
 		}
 		if g.Operation != req.Operation {
@@ -161,19 +159,51 @@ func ResourceFromRequest(req agent.PermissionRequest) Resource {
 	return Resource{Kind: kind, Value: val}
 }
 
-// LeaseSandbox 租约驱动的 Sandbox.Check 占位实现（M1-5）。
+// LeaseSandbox 租约驱动的 Sandbox.Check 实现。
 //
 // Enabled=false 或 Manager=nil（默认/无沙箱）恒 InLease：编排层对有无沙箱无感知。
-// Enabled=true 时按 revision/身份/资源/操作/TTL/MaxUses 判定：命中放行 InLease，
-// 否则 OutOfLease（强制人工卡，不直接 Forbidden）。
+// Enabled=true 且任务为沙箱任务时按「是否越权」判定（产品口径 2026-12-22）：
+//   - 读类 / shell（含未分类）/ 租约写根内的文件写删移 → InLease（直接放行，不弹卡）；
+//   - 租约写根之外的写删移 / shell 写意图路径越界 → OutOfLease（强制人工卡）；
+//   - 其余资源按精确租约匹配（命中 InLease，否则 OutOfLease）。
+//
+// 非沙箱任务（task.IsSandbox()==false）恒 InLease：保持非沙箱分级审批完全不变。
 type LeaseSandbox struct {
 	Manager LeaseManager
 	Enabled bool
+	// Applier 可选：OutOfLease 获批后扩租约的物化入口（生产为 *LeaseApplyService，
+	// 会同步落 ACL）。nil 时退回 Manager.Grant（仅记录租约、不落 ACL）。
+	Applier LeaseGrantApplier
+}
+
+// LeaseGrantApplier 扩租约的物化接口（*LeaseApplyService 满足）。
+type LeaseGrantApplier interface {
+	Grant(g LeaseGrant) (uint64, error)
 }
 
 // NewLeaseSandbox 构造启用的租约判定 backend。
 func NewLeaseSandbox(m LeaseManager) *LeaseSandbox {
 	return &LeaseSandbox{Manager: m, Enabled: true}
+}
+
+func (s *LeaseSandbox) leaseRequest(task *model.Task, resource Resource, op Operation) LeaseCheckRequest {
+	attempt := task.EffectiveAttempt()
+	return LeaseCheckRequest{
+		TaskID:        task.ID,
+		LogicalTaskID: task.EffectiveLogicalTaskID(),
+		Attempt:       attempt,
+		Principal:     fmt.Sprintf("attempt:%s:%d", task.ID, attempt),
+		Resource:      resource,
+		Operation:     op,
+		Consume:       true,
+	}
+}
+
+// pathCovered 判断路径是否落在本任务活跃写根租约内（按 op 精确匹配操作 + 路径包含）。
+func (s *LeaseSandbox) pathCovered(task *model.Task, path string, op Operation) bool {
+	req := s.leaseRequest(task, Resource{Kind: "path", Value: path}, op)
+	req.PathPrefix = true
+	return s.Manager.CheckLease(req).Allowed
 }
 
 func (s *LeaseSandbox) Check(task *model.Task, req agent.PermissionRequest) Verdict {
@@ -183,16 +213,44 @@ func (s *LeaseSandbox) Check(task *model.Task, req agent.PermissionRequest) Verd
 	if task == nil {
 		return OutOfLease
 	}
-	attempt := task.EffectiveAttempt()
-	res := s.Manager.CheckLease(LeaseCheckRequest{
-		TaskID:        task.ID,
-		LogicalTaskID: task.EffectiveLogicalTaskID(),
-		Attempt:       attempt,
-		Principal:     fmt.Sprintf("attempt:%s:%d", task.ID, attempt),
-		Resource:      ResourceFromRequest(req),
-		Operation:     OperationFromCanonicalOp(req.CanonicalOp),
-		Consume:       true,
-	})
+	if !task.IsSandbox() {
+		// 非沙箱任务不参与租约判定：审批行为与非沙箱模式逐字节一致。
+		return InLease
+	}
+	op := strings.TrimSpace(req.CanonicalOp)
+	// 1) 只读类一律 in-lease（沙箱不限制读）。
+	if isReadOnlyCanonicalOp(op) || strings.EqualFold(strings.TrimSpace(req.ToolKind), "read") {
+		return InLease
+	}
+	// 2) shell（含未分类）：写意图路径预判；未越界 → in-lease（写由 ACL 兜底）。
+	if isShellLikeOp(op) || req.Unclassified {
+		roots := taskLeaseRoots(s.Manager, task)
+		if len(shellOutsideWritePaths(task, req, roots)) > 0 {
+			return OutOfLease
+		}
+		return InLease
+	}
+	// 3) 文件写/删/移：路径包含匹配（目标必须在对应操作的写根租约子树内）。
+	if isFileWriteCanonicalOp(op) {
+		operation := OperationFromCanonicalOp(op)
+		paths := make([]string, 0, len(req.Resources))
+		for _, raw := range req.Resources {
+			if p := resolveTaskPath(task, raw); p != "" {
+				paths = append(paths, p)
+			}
+		}
+		if len(paths) == 0 {
+			return OutOfLease
+		}
+		for _, p := range paths {
+			if !s.pathCovered(task, p, operation) {
+				return OutOfLease
+			}
+		}
+		return InLease
+	}
+	// 4) 其余（fetch / MCP / tool call 等）：保持精确租约匹配。
+	res := s.Manager.CheckLease(s.leaseRequest(task, ResourceFromRequest(req), OperationFromCanonicalOp(op)))
 	if res.Allowed {
 		return InLease
 	}
@@ -203,19 +261,69 @@ func (s *LeaseSandbox) Grant(task *model.Task, req agent.PermissionRequest, scop
 	if s == nil || !s.Enabled || s.Manager == nil || task == nil {
 		return nil
 	}
+	if !task.IsSandbox() {
+		return nil
+	}
 	attempt := task.EffectiveAttempt()
-	_, err := s.Manager.Grant(LeaseGrant{
+	base := LeaseGrant{
 		TaskID:        task.ID,
 		LogicalTaskID: task.EffectiveLogicalTaskID(),
 		Attempt:       attempt,
 		Principal:     fmt.Sprintf("attempt:%s:%d", task.ID, attempt),
-		Resource:      ResourceFromRequest(req),
-		Operation:     OperationFromCanonicalOp(req.CanonicalOp),
 		TTL:           scope.TTL,
 		MaxUses:       scope.MaxUses,
 		PolicyVersion: PolicyVersion,
-	})
-	return err
+	}
+	op := strings.TrimSpace(req.CanonicalOp)
+	var grants []LeaseGrant
+	switch {
+	case isShellLikeOp(op) || req.Unclassified:
+		// 扩租约只针对「越界的写意图路径」：授其最近既有目录根的写权限。
+		roots := taskLeaseRoots(s.Manager, task)
+		for _, p := range shellOutsideWritePaths(task, req, roots) {
+			root := existingGrantRoot(p)
+			if root == "" {
+				return fmt.Errorf("sandbox: no grantable root for out-of-lease path")
+			}
+			g := base
+			g.Resource = Resource{Kind: "path", Value: root}
+			g.Operation = OperationWrite
+			grants = append(grants, g)
+		}
+	case isFileWriteCanonicalOp(op):
+		operation := OperationFromCanonicalOp(op)
+		for _, raw := range req.Resources {
+			p := resolveTaskPath(task, raw)
+			if p == "" {
+				continue
+			}
+			root := existingGrantRoot(p)
+			if root == "" {
+				return fmt.Errorf("sandbox: no grantable root for out-of-lease path")
+			}
+			g := base
+			g.Resource = Resource{Kind: "path", Value: root}
+			g.Operation = operation
+			grants = append(grants, g)
+		}
+	default:
+		g := base
+		g.Resource = ResourceFromRequest(req)
+		g.Operation = OperationFromCanonicalOp(op)
+		grants = append(grants, g)
+	}
+	for _, g := range grants {
+		if s.Applier != nil {
+			if _, err := s.Applier.Grant(g); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, err := s.Manager.Grant(g); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // LeaseCheck 是 Sandbox.Check 的租约判定占位入口：无沙箱/nil 恒 InLease。

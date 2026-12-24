@@ -30,9 +30,9 @@ Pieqi 计划引入 OS 级沙箱（当前候选 `sandbox-runtime` / SRT，Windows
 
 | # | 事实 | 证据 |
 |---|---|---|
-| F1 | 任务 worktree 在**仓内** `<Repo>/.worktrees/<taskID>`，由 `git worktree add -b` 创建 | `docs/notes/worktree-in-project-sandbox.md:21`；`internal/core/worktree.go:103` |
+| F1 | 任务 worktree 在**仓库外同级** `<Repo>.worktrees/<taskID>`（旧版在仓内 `<Repo>/.worktrees/<taskID>`，仅兼容旧数据），由 `git worktree add -b` 创建 | `docs/notes/worktree-in-project-sandbox.md`；`internal/core/worktree.go` `DefaultWorktreeDir` |
 | F2 | 链接 worktree 的 `.git` 是**文件**，gitdir 指回 `<Repo>/.git/worktrees/<id>`；`objects` / `refs` / `config` / `hooks` 全在**共享 common dir** | Git 语义 |
-| F3 | 规划会话的 cwd 是**需求 worktree** `<Repo>/.worktrees/<slug>`，与任务 worktree **平级同层**（不是仓根） | `internal/core/worktree.go:121`；`internal/core/requirement_docs.go:45-53` |
+| F3 | 规划会话的 cwd 是**需求 worktree** `<Repo>.worktrees/<slug>`（旧版仓内），与任务 worktree **平级同层**（不是仓根） | `internal/core/worktree.go` `RequirementWorktreePath`；`internal/core/requirement_docs.go` |
 | F4 | Pieqi **自己**在非沙箱进程里跑 git（`status --porcelain` 等），`runGit` 无任何 `-c` 硬化 | `internal/core/repo_preflight.go`；`internal/core/worktree.go:248` |
 | F5 | 三条传输生命周期不同：ACP 每任务一进程；print 每轮一进程；sdk-bridge **单进程服务全部任务** | `internal/agent/acp.go:519`；`internal/agent/print.go:532`；`internal/agent/claude/proc.go`（Proc 注释） |
 | F6 | 三处 spawn 都套 `CREATE_NO_WINDOW`，env 全量继承 `os.Environ()` | `internal/exechide/hide_windows.go:30-31`；`acp.go:531`；`proc.go:111` |
@@ -215,7 +215,7 @@ SRT 是**降低误操作与提示注入写扩散的防护层**；不承诺抵御
 
 | # | 路径 | 用途 | 授予时机 |
 |---|---|---|---|
-| W1 | `<Repo>/.worktrees/<taskID>` | 工作区 | **建空目录时**授，随后 checkout 的文件继承 |
+| W1 | `<Repo>.worktrees/<taskID>` | 工作区 | **建空目录时**授，随后 checkout 的文件继承 |
 | W2 | `<Repo>/.git/worktrees/<taskID>` | gitdir（index / HEAD / COMMIT_EDITMSG） | `worktree add` 之后 |
 | W3 | `<Repo>/.git/refs/heads/task`（父目录，R5/R16） | 分支命名空间（ref 间不隔离，宿主校验前缀） | 同上 |
 | W4 | `<Repo>/.git/logs/refs/heads/task`（父目录，R5/R16） | reflog | 同上 |
@@ -376,7 +376,7 @@ connect EACCES 127.0.0.1:60880
 #### 粒度：需求级默认，**任务创建时快照**
 
 - 需求设一个默认模式；**每个任务在创建时快照该值**，此后不随需求变更而改变。
-- **允许中途切换**：worktree（`.worktrees/<taskID>`）、分支（`task/<taskID>`）、授权范围
+- **允许中途切换**：worktree（`<Repo>.worktrees/<taskID>`）、分支（`task/<taskID>`）、授权范围
   都是**任务级**且在创建时确定，切换只影响之后新建的任务，**已存在的任务无需迁移**。
 - **代价不是迁移，而是混合模式**：同一需求下会同时存在沙箱任务与非沙箱任务，于是——
   - 语义上"这个需求是否隔离"不再是一个布尔值，需求详情必须逐任务标注模式；

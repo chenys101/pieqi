@@ -9,6 +9,7 @@ import { ApprovalDiffCard } from '@/features/feedback'
 // 一起拖进会话页的 chunk —— 这里只需要摘要块。
 import ApprovalSummary from '@/features/approval/components/ApprovalSummary.vue'
 import ApprovalSegments from '@/features/approval/components/ApprovalSegments.vue'
+import ApprovalOutOfLease from '@/features/approval/components/ApprovalOutOfLease.vue'
 import { anchorDecisionEntry, logDecisionRendered } from '../decisionReveal'
 import type { ApprovalRequest } from '@/types/approval'
 import { APPROVAL_SANDBOX_HINT } from '@/features/sandbox/messages'
@@ -51,6 +52,7 @@ watch(() => props.decision.id, reveal)
       <div class="text-sm font-medium text-warning">⚠ 需决策：{{ decision.tool }}</div>
       <ApprovalSummary :text="decision.summary" />
       <ApprovalSegments :segments="decision.segments" />
+      <ApprovalOutOfLease :paths="decision.outOfLeasePaths" :grant-roots="decision.grantRoots" />
 
       <!-- 沙箱边界提示：只加一行；选项 / 风险分级 / L3 确认交互一律不动 -->
       <p

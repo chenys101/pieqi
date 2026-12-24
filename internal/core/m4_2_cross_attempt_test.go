@@ -113,8 +113,12 @@ func TestM42_ScopedSessionBoundToLogicalTaskIDAndAttempt(t *testing.T) {
 	bus := NewEventBus()
 	store := newTestTaskStoreDir(t, testTempDir(t))
 	defer func() { _ = store.Close() }()
+	// 沙箱 OutOfLease 获批会扩租约（需要既有可授权目录）：用真实临时目录做项目根/外部目录。
+	projDir := t.TempDir()
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "m42.go")
 	tt, err := store.Create(&model.Task{
-		ProjectID: "p", Prompt: "scoped-m42", Status: model.TaskRunning,
+		ProjectID: "p", ProjectPath: projDir, Prompt: "scoped-m42", Status: model.TaskRunning,
 		Agent: "claude", LogicalTaskID: "lt-scoped-m42", Attempt: 1,
 		SandboxMode: model.SandboxModeSandbox,
 	})
@@ -133,13 +137,13 @@ func TestM42_ScopedSessionBoundToLogicalTaskIDAndAttempt(t *testing.T) {
 	}
 
 	// Attempt1 人工 approve_session 记住 scoped session。
-	fa.emitPerm(editReq("m42-req-1", "D:/work/m42.go"))
+	fa.emitPerm(editReq("m42-req-1", outsideFile))
 	waitForStatus(t, store, tt.ID, model.TaskWaitingInput, time.Second)
 	if err := pw.Resolve("m42-req-1", "approve_session"); err != nil {
 		t.Fatalf("resolve approve_session: %v", err)
 	}
 	// 同 Attempt1 同 scope 自动放行。
-	fa.emitPerm(editReq("m42-req-2", "D:/work/m42.go"))
+	fa.emitPerm(editReq("m42-req-2", outsideFile))
 	if fa.approveCount() != 2 {
 		t.Fatalf("same attempt scope should auto-pass: approveCount=%d want 2", fa.approveCount())
 	}
@@ -151,7 +155,7 @@ func TestM42_ScopedSessionBoundToLogicalTaskIDAndAttempt(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	fa.emitPerm(editReq("m42-req-3", "D:/work/m42.go"))
+	fa.emitPerm(editReq("m42-req-3", outsideFile))
 	task, _ := store.Get(tt.ID)
 	if task.CurrentDecision == nil || task.CurrentDecision.ID != "m42-req-3" {
 		t.Fatalf("scoped session crossed logical task id: %+v", task.CurrentDecision)
@@ -168,7 +172,7 @@ func TestM42_ScopedSessionBoundToLogicalTaskIDAndAttempt(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	fa.emitPerm(editReq("m42-req-4", "D:/work/m42.go"))
+	fa.emitPerm(editReq("m42-req-4", outsideFile))
 	task, _ = store.Get(tt.ID)
 	if task.CurrentDecision == nil || task.CurrentDecision.ID != "m42-req-4" {
 		t.Fatalf("scoped session crossed attempt: %+v", task.CurrentDecision)
@@ -178,7 +182,7 @@ func TestM42_ScopedSessionBoundToLogicalTaskIDAndAttempt(t *testing.T) {
 	}
 	// ClearScopedSessions 显式清空（终态/失效边界）。
 	pw.ClearScopedSessions()
-	fa.emitPerm(editReq("m42-req-5", "D:/work/m42.go"))
+	fa.emitPerm(editReq("m42-req-5", outsideFile))
 	task, _ = store.Get(tt.ID)
 	if task.CurrentDecision == nil || task.CurrentDecision.ID != "m42-req-5" {
 		t.Fatalf("cleared scoped session still auto-passed: %+v", task.CurrentDecision)

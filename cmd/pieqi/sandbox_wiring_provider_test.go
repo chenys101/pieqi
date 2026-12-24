@@ -495,6 +495,14 @@ func TestSandboxWiring_RealACLAdapterSequenceAndCleanup(t *testing.T) {
 	}
 	calls := runner.Calls()
 	firstStamp, lastStamp, firstGrant := -1, -1, -1
+	// 3.2 方案 B：写根 = worktree + 私有根内状态目录（home/.codebuddy/projects、tmp）。
+	privateRoot := sandbox.TaskPrivateRoot(dataRoot, task.ID, task.EffectiveAttempt())
+	wantWrites := []string{
+		work,
+		filepath.Join(privateRoot, "home", ".codebuddy", "projects"),
+		filepath.Join(privateRoot, "tmp"),
+	}
+	grantedWrites := map[string]bool{}
 	for i, c := range calls {
 		joined := c.joined()
 		if strings.Contains(joined, "--path") {
@@ -528,9 +536,8 @@ func TestSandboxWiring_RealACLAdapterSequenceAndCleanup(t *testing.T) {
 			if err := json.Unmarshal([]byte(c.stdin), &payload); err != nil {
 				t.Fatalf("grant stdin invalid json: %v (%s)", err, c.stdin)
 			}
-			writes := payload["write"]
-			if len(writes) == 0 || !strings.EqualFold(filepath.Clean(writes[0]), filepath.Clean(work)) {
-				t.Fatalf("grant write paths=%v want %s", writes, work)
+			for _, w := range payload["write"] {
+				grantedWrites[strings.ToLower(filepath.Clean(w))] = true
 			}
 			if firstGrant < 0 {
 				firstGrant = i
@@ -540,12 +547,18 @@ func TestSandboxWiring_RealACLAdapterSequenceAndCleanup(t *testing.T) {
 	if firstStamp < 0 || lastStamp < 0 || firstGrant < 0 {
 		t.Fatalf("missing stamp/grant calls: calls=%+v", calls)
 	}
+	for _, want := range wantWrites {
+		if !grantedWrites[strings.ToLower(filepath.Clean(want))] {
+			t.Fatalf("grant write roots=%v missing %s", grantedWrites, want)
+		}
+	}
 	if lastStamp >= firstGrant {
 		t.Fatalf("secret deny must precede allow ACL: lastStamp=%d firstGrant=%d calls=%+v", lastStamp, firstGrant, calls)
 	}
 	rows, rev, err := store.SandboxLeaseRepo().ListSandboxLeases()
-	if err != nil || rev == 0 || len(rows) != 3 {
-		t.Fatalf("persisted lease rows=%d rev=%d err=%v", len(rows), rev, err)
+	wantRows := len(wantWrites) * 3 // 每个写根 write/delete/move 三条租约
+	if err != nil || rev == 0 || len(rows) != wantRows {
+		t.Fatalf("persisted lease rows=%d rev=%d err=%v want %d", len(rows), rev, err, wantRows)
 	}
 	for _, r := range rows {
 		if r.TaskID != task.ID || r.Attempt != 1 || r.State != string(sandbox.LeaseActive) {

@@ -41,6 +41,11 @@ type SandboxConfig struct {
 	// (nil) uses the built-in release-manifest allowlist and platform path/
 	// reparse/hash/owner+DACL checks; tests inject fakes.
 	TrustVerifier trust.Verifier
+	// AllowNetworkEgress 表示运维已显式放开沙箱出站网络（sandbox.allow_network_egress，
+	// 配合 `srt-win wfp uninstall` 移除 WFP 出站过滤）。此时 srt-win 的已安装网络
+	// fence 模式为 closed（无过滤器），exec 不能再带 --allow-loopback，否则 srt-win
+	// 以 wfp_loopback_mismatch（exit 19）拒绝启动。默认 false = 带 --allow-loopback。
+	AllowNetworkEgress bool
 
 	// Test seams (unexported).
 	spawnProcess func(ctx context.Context, path string, args []string, dir string, env []string) (agentProcess, error)
@@ -73,10 +78,17 @@ func buildExecArgs(cfg SandboxConfig, spec transport.Spec, pipeName string) ([]s
 	args := []string{
 		"exec",
 		"--quiet",
-		"--allow-loopback",
+	}
+	if !cfg.AllowNetworkEgress {
+		// 仅当 srt-win 以 --allow-loopback 安装（网络 fence 生效）时才声明该模式；
+		// 出站网络放开后 fence 被移除，srt-win 认为已安装模式为 closed，带此参数
+		// 会被以 wfp_loopback_mismatch（exit 19）拒绝。
+		args = append(args, "--allow-loopback")
+	}
+	args = append(args,
 		"--write-restricted-token",
 		"--held-by", strconv.FormatUint(uint64(holder), 10),
-	}
+	)
 	for _, p := range cfg.WriteRoots {
 		if p != "" {
 			args = append(args, "--write-root", p)

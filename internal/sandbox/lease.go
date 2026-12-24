@@ -95,6 +95,22 @@ type LeaseCheckRequest struct {
 	Now           time.Time
 	// Consume 为 true 时本次放行计入 MaxUses（到期后下次拒绝）。
 	Consume bool
+	// PathPrefix 为 true 且双方资源均为 path 类时，租约资源按"写根目录"做包含匹配
+	// （请求路径落在租约根目录子树内即命中）；默认 false 保持精确相等匹配。
+	// 用于审批链 InLease/OutOfLease 判定：租约资源是根目录（如 D:\repo），
+	// 而 fs.write 等请求资源是具体文件路径（D:\repo\a.txt）。
+	PathPrefix bool
+}
+
+// resourceMatches 判断一条租约资源是否覆盖本次请求资源。
+func resourceMatches(g Resource, req LeaseCheckRequest) bool {
+	if req.Resource.Kind != "" && g.Kind != req.Resource.Kind {
+		return false
+	}
+	if req.PathPrefix && isPathResource(g) && isPathResource(req.Resource) {
+		return pathWithin(req.Resource.Value, g.Value)
+	}
+	return g.Value == req.Resource.Value
 }
 
 // LeaseCheckResult 一次租约校验结果。

@@ -448,6 +448,7 @@ func TestAttemptIdentity_EventsAuditLeaseBound(t *testing.T) {
 	ts := newTestTaskStore(t)
 	src, err := ts.Create(&model.Task{
 		ProjectID: "p", ProjectPath: t.TempDir(), Prompt: "bind", Status: model.TaskFailed,
+		SandboxMode: model.SandboxModeSandbox,
 	})
 	if err != nil {
 		t.Fatal(err)

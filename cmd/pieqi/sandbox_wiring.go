@@ -110,6 +110,18 @@ func sandboxWiringGetenv(deps sandboxWiringDeps, key string) string {
 	return os.Getenv(key)
 }
 
+// sandboxIdleTTLEffective 返回沙箱空闲资源保留期：sandbox.idle_ttl>0 优先，
+// 否则回退 pieqi.acp.idle_timeout（旧行为；<=0 时由 core 使用默认 15m）。
+func sandboxIdleTTLEffective(cfg *config.Config) time.Duration {
+	if cfg == nil {
+		return 0
+	}
+	if cfg.Sandbox.IdleTTL > 0 {
+		return cfg.Sandbox.IdleTTL
+	}
+	return cfg.Pieqi.ACP.IdleTimeout
+}
+
 func parseSandboxHolderPID(raw string) (int, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -590,6 +602,7 @@ func assembleSandboxRuntimeForServerWithDeps(ctx context.Context, cfg *config.Co
 		DoctorSandboxSID:           doctorCfg.SandboxSID,
 		DoctorHolderPID:            doctorCfg.HolderPID,
 		DoctorProbeTimeout:         doctorCfg.ProbeTimeout,
+		AllowNetworkEgress:         cfg.Sandbox.AllowNetworkEgress,
 		HelperExe:                  helperExe,
 		HelperArgs:                 helperArgs,
 		HostEnv:                    os.Environ(),
@@ -603,8 +616,9 @@ func assembleSandboxRuntimeForServerWithDeps(ctx context.Context, cfg *config.Co
 		TransportUserSID:    userSID,
 		TransportSandboxSID: doctorCfg.SandboxSID,
 		TransportHolderPID:  uint32(doctorCfg.HolderPID),
-		// 2.4：默认与 ACP idle reaper（pieqi.acp.idle_timeout 默认 15m）对齐。
-		SandboxIdleTTL: cfg.Pieqi.ACP.IdleTimeout,
+		// D1：沙箱空闲资源保留期独立于 ACP 进程空闲回收（pieqi.acp.idle_timeout）；
+		// sandbox.idle_ttl<=0 时回退旧行为（与 ACP idle reaper 对齐）。
+		SandboxIdleTTL: sandboxIdleTTLEffective(cfg),
 	}
 	if v := strings.TrimSpace(sandboxWiringGetenv(deps, "PIEQI_SANDBOX_CANCEL_SETTLE_TIMEOUT")); v != "" {
 		if d, perr := time.ParseDuration(v); perr == nil && d > 0 {

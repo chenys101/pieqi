@@ -130,6 +130,10 @@ type SandboxWiringOptions struct {
 	DoctorProbeTimeout time.Duration
 	// DoctorRequiredChecks 默认 StandardProbeSpecs 中全部 Required 项。
 	DoctorRequiredChecks []string
+	// AllowNetworkEgress 显式放开沙箱出站网络（sandbox.allow_network_egress）：
+	// true 时不注册/不要求 network.outbound_denied 探针（该探针断言外连被拒，
+	// 放开后必然 FAIL → doctor unhealthy → fail-closed）。默认 false 保持阻断。
+	AllowNetworkEgress bool
 	// DoctorListeners 注入监听/隧道配置（敏感端口告警）。
 	DoctorListeners *doctor.PortConfig
 	// DoctorAuditSink 覆盖 doctor 审计 sink（默认写 AuditStore）。
@@ -191,6 +195,7 @@ type SandboxRuntime struct {
 	transportUserSID           string
 	transportSandboxSID        string
 	transportHolderPID         uint32
+	allowNetworkEgress         bool
 	newSandboxTransportFactory func(pipe.SandboxConfig) transport.Factory
 	leaseTTL                   time.Duration
 	leaseMaxUses               int
@@ -365,6 +370,7 @@ func resolveSandboxDoctorRealProbeConfig(opts SandboxWiringOptions) (doctor.Real
 		TokenProbeExe:        tokenProbeExe,
 		ControlPlanePipeName: pipeName,
 		Timeout:              opts.DoctorProbeTimeout,
+		AllowNetworkEgress:   opts.AllowNetworkEgress,
 	}, nil
 }
 
@@ -405,6 +411,17 @@ func buildSandboxDoctor(ctx context.Context, opts SandboxWiringOptions, auditSin
 	required := opts.DoctorRequiredChecks
 	if required == nil {
 		required = defaultSandboxDoctorRequiredChecks()
+		if opts.AllowNetworkEgress {
+			// 出站网络已放开：network.outbound_denied 探针不注册，也不能留在
+			// 必填清单里（否则 doctor 会以 probe_missing 判 unhealthy）。
+			filtered := required[:0:0]
+			for _, n := range required {
+				if n != doctor.ProbeNetworkOutboundDenied {
+					filtered = append(filtered, n)
+				}
+			}
+			required = filtered
+		}
 	}
 	cfg := doctor.Config{
 		Registry:            reg,
@@ -565,6 +582,7 @@ func AssembleSandboxRuntime(ctx context.Context, opts SandboxWiringOptions) (*Sa
 		transportUserSID:           opts.TransportUserSID,
 		transportSandboxSID:        opts.TransportSandboxSID,
 		transportHolderPID:         opts.TransportHolderPID,
+		allowNetworkEgress:         opts.AllowNetworkEgress,
 		newSandboxTransportFactory: opts.NewSandboxTransportFactory,
 		leaseTTL:                   opts.LeaseTTL,
 		leaseMaxUses:               opts.LeaseMaxUses,
@@ -602,6 +620,7 @@ func AssembleSandboxRuntime(ctx context.Context, opts SandboxWiringOptions) (*Sa
 		zap.String("doctor_health", rep.Health),
 		zap.Uint64("lease_revision", leases.CurrentRevision()),
 		zap.Int("checks", rep.Summary.Total),
+		zap.Duration("sandbox_idle_ttl", rt.idleTTL),
 		zap.String("highest_warning", rep.HighestWarningSeverity))
 	return rt, nil
 }
@@ -758,7 +777,30 @@ func (rt *SandboxRuntime) AttachTaskRunner(tr *TaskRunner) {
 	tr.SetSandboxHasResources(rt.HasTaskResources)
 	tr.SetSandboxAttemptRetired(rt.IsTaskAttemptRetired)
 	tr.SetSandboxDataRoot(rt.dataRoot)
+	// 审批链沙箱判定（2026-12-22）：仅对沙箱任务注入 LeaseSandbox——租约内读写/命令
+	// 直接放行（InLease→自动免卡），越界写判 OutOfLease 强制人工卡，获批后经
+	// Applier（LeaseApplyService）扩租约并物化 ACL。非沙箱任务保持 NoSandbox 不变。
+	tr.SetPermissionWireDecorator(func(task *model.Task, pw *PermissionWire) {
+		if task != nil && pw != nil && task.IsSandbox() {
+			if sb := rt.PermissionSandbox(); sb != nil {
+				pw.SetSandbox(sb)
+			}
+		}
+	})
 	rt.startIdleReaper(tr)
+}
+
+// PermissionSandbox 返回审批链用的沙箱判定 backend：Manager=持久租约管理器，
+// Applier=租约物化服务（OutOfLease 获批后扩租约并落 ACL）。
+func (rt *SandboxRuntime) PermissionSandbox() sandbox.Sandbox {
+	if rt == nil || rt.leases == nil {
+		return nil
+	}
+	sb := sandbox.NewLeaseSandbox(rt.leases)
+	if rt.apply != nil {
+		sb.Applier = rt.apply
+	}
+	return sb
 }
 
 // AttachFeedbackStore 为 checkpoint/rewind 写入注入 fs-helper-backed provider。
@@ -830,6 +872,10 @@ func (rt *SandboxRuntime) startIdleReaper(tr *TaskRunner) {
 	rt.idleReaperStop = stop
 	rt.idleReaperMu.Unlock()
 	interval := ttl / 3
+	if interval > 5*time.Minute {
+		// D1：沙箱保留期可能很长（如 5 天），回收扫描 tick 封顶 5m，保证销毁延迟有界。
+		interval = 5 * time.Minute
+	}
 	if interval < 10*time.Millisecond {
 		interval = 10 * time.Millisecond
 	}

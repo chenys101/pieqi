@@ -110,6 +110,7 @@ type scenario struct {
 	sample        a1fixture.Sample
 	mode          string
 	workDir       string
+	otherDir      string
 	adapter       *fakeAdapter
 	lease         *sandbox.MemoryLeaseManager
 	audit         *sandbox.MemoryAuditSink
@@ -457,6 +458,19 @@ func (h *Harness) Prepare(sampleID, mode string) (*prepareResponse, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create workspace: %w", err)
 	}
+	// 新口径（2026-12-22）：OutOfLease 批准要扩租约，扩权根必须真实存在；
+	// 样本占位路径 D:/work/proj、D:/work/other 落到真实临时目录。
+	otherBase := filepath.Join(h.dataRoot, "other")
+	if err := os.MkdirAll(otherBase, 0o700); err != nil {
+		_ = os.RemoveAll(workDir)
+		return nil, fmt.Errorf("mkdir other base: %w", err)
+	}
+	otherDir, err := os.MkdirTemp(otherBase, "a1-")
+	if err != nil {
+		_ = os.RemoveAll(workDir)
+		return nil, fmt.Errorf("create other dir: %w", err)
+	}
+	sample = a1fixture.Materialize(sample, workDir, otherDir)
 	now := time.Now()
 	task, err := h.store.Create(&model.Task{
 		Source:       model.SourceHTTP,
@@ -483,6 +497,7 @@ func (h *Harness) Prepare(sampleID, mode string) (*prepareResponse, error) {
 		sample:    sample,
 		mode:      mode,
 		workDir:   workDir,
+		otherDir:  otherDir,
 		createdAt: now,
 	}
 	wc := &taskWireConfig{}
@@ -544,6 +559,24 @@ started:
 				agentType = cur.Agent
 			}
 			classified := sandbox.DefaultResolver().Apply(req, agentType)
+			// 新口径（2026-12-22）：写删移按「写根目录 + PathPrefix + 操作精确匹配」判租约内，
+			// 镜像真实 LeasePlan（根目录租约）。补 写/删/移 三条根租约 + 精确资源租约（MCP/fetch 类）。
+			root := sandbox.CanonicalHostPath(workDir)
+			for _, op := range []sandbox.Operation{sandbox.OperationWrite, sandbox.OperationDelete, sandbox.OperationMove} {
+				if _, err := sc.lease.Grant(sandbox.LeaseGrant{
+					LeaseID:       "lease-root-" + sample.ID + "-" + string(op),
+					LogicalTaskID: task.LogicalTaskID,
+					TaskID:        task.ID,
+					Attempt:       1,
+					Principal:     sandbox.AttemptPrincipal(task.ID, 1),
+					Resource:      sandbox.Resource{Kind: "path", Value: root},
+					Operation:     op,
+					TTL:           time.Hour,
+					PolicyVersion: model.SandboxPolicyVersion,
+				}); err != nil {
+					return fail(fmt.Errorf("seed root lease plan: %w", err))
+				}
+			}
 			if _, err := sc.lease.Grant(sandbox.LeaseGrant{
 				LeaseID:       "lease-" + sample.ID,
 				LogicalTaskID: task.LogicalTaskID,
@@ -736,6 +769,9 @@ func (h *Harness) cleanupLocked(taskID string) error {
 	}
 	if sc.workDir != "" {
 		_ = os.RemoveAll(sc.workDir)
+	}
+	if sc.otherDir != "" {
+		_ = os.RemoveAll(sc.otherDir)
 	}
 	delete(h.scenarios, taskID)
 	return nil

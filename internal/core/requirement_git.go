@@ -315,7 +315,7 @@ func reapRequirementWorktrees(ctx context.Context, repoPath string, tasks []*mod
 		return res
 	}
 	root := filepath.Clean(repoPath)
-	wtRoot := filepath.Join(root, ".worktrees")
+	wtRoots := ProjectWorktreeRoots(root)
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 
@@ -352,10 +352,17 @@ func reapRequirementWorktrees(ctx context.Context, repoPath string, tasks []*mod
 			Worktree: wt,
 			Branch:   strings.Join(existing, ","),
 		}
-		// 边界 1：只碰 .worktrees/ 下由系统建的目录。
+		// 边界 1：只碰约定 worktree 根（仓库外同级基目录，兼容旧仓内 .worktrees）下由系统建的目录。
 		if wt != "" {
-			if !underDir(wtRoot, wt) {
-				item.Action, item.Reason = "skipped", "worktree 不在仓库 .worktrees/ 下"
+			underRoot := false
+			for _, wr := range wtRoots {
+				if underDir(wr, wt) {
+					underRoot = true
+					break
+				}
+			}
+			if !underRoot {
+				item.Action, item.Reason = "skipped", "worktree 不在约定的 worktree 目录下"
 				res.Items = append(res.Items, item)
 				res.Skipped++
 				continue
@@ -430,7 +437,7 @@ func reapRequirementWorktrees(ctx context.Context, repoPath string, tasks []*mod
 			out, err := runGit(ctx, root, "worktree", "remove", "--force", wt)
 			if err != nil {
 				// 内含 .gocache/.gotmp 时 git 会拒绝；登记可以先 prune，
-				// 目录由我们删（已确认干净且限定在 .worktrees/）。
+				// 目录由我们删（已确认干净且限定在约定 worktree 根下）。
 				_ = out
 				_, _ = runGit(ctx, root, "worktree", "prune")
 				var rerr error

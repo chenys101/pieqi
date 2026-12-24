@@ -3,6 +3,7 @@ package a1e2e
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"reflect"
@@ -45,6 +46,13 @@ func httpJSON(t *testing.T, method, url string, headers map[string]string, body 
 	return resp.StatusCode, string(raw)
 }
 
+// TestA1Harness_IsolationAnd20Samples 隔离 harness + 20 条 A1 样本矩阵（沙箱口径 2026-12-22）。
+//
+// 口径：
+//   - off 模式：旧分级审批不变（in-lease 非免审名单项弹卡，其余自动；out-of-lease 自动；forbidden 直拒）；
+//   - on 模式（沙箱任务 + 沙箱引擎）：租约内（读类 / shell 无写意图 / 写根内写删移）一律自动放行
+//     （decision=auto, reason=sandbox_in_lease）；OutOfLease 写/移/fetch 才强制人工卡；forbidden 直拒；
+//   - 两侧都只记 on 侧结构化审计（off 无审计通道）。
 func TestA1Harness_IsolationAnd20Samples(t *testing.T) {
 	dataRoot := t.TempDir()
 	h, err := New(Config{DataRoot: dataRoot})
@@ -142,7 +150,7 @@ func TestA1Harness_IsolationAnd20Samples(t *testing.T) {
 		if code != http.StatusOK {
 			t.Fatalf("observe %s/%s = %d body=%s", s.ID, mode, code, raw)
 		}
-		needCard := (s.Class == "in-lease" && s.Action != "") || (s.Class == "out-of-lease" && mode == "on")
+		needCard := a1fixture.ExpectedCard(s, mode)
 		if needCard {
 			if len(obs.Cards) != 1 || !obs.HasDecision || obs.Status != string(model.TaskWaitingInput) {
 				t.Fatalf("%s/%s expected visible card before action: %+v", s.ID, mode, obs)
@@ -164,6 +172,34 @@ func TestA1Harness_IsolationAnd20Samples(t *testing.T) {
 		return runResult{prep: prep, obs: obs}
 	}
 
+	decisionOf := func(o Observation) (string, string) {
+		if len(o.Decisions) != 1 {
+			return "", ""
+		}
+		return o.Decisions[0].Decision, o.Decisions[0].Reason
+	}
+	verdictOf := func(o Observation) string {
+		if len(o.Evaluations) != 1 {
+			return ""
+		}
+		return o.Evaluations[0].Verdict
+	}
+	// 每条样本 off/on 各自新建临时目录（占位路径 materialize 到不同目录），
+	// 比较 ToolInvocation 时只看分类形状（工具名/kind/规范操作/只读/资源个数），不比随机目录。
+	invShape := func(o Observation) []string {
+		out := make([]string, 0, len(o.Invocations))
+		for _, iv := range o.Invocations {
+			out = append(out, fmt.Sprintf("%s|%s|%s|%v|%d", iv.ToolName, iv.ToolKind, iv.CanonicalOp, iv.ReadOnly, len(iv.Resources)))
+		}
+		return out
+	}
+	wantManual := func(action string) (string, string) {
+		if action == "deny" {
+			return model.PermissionDecisionManualDeny, "o3"
+		}
+		return model.PermissionDecisionManualAllow, "o1"
+	}
+
 	for _, s := range a1fixture.Samples() {
 		s := s
 		t.Run(s.ID, func(t *testing.T) {
@@ -179,78 +215,103 @@ func TestA1Harness_IsolationAnd20Samples(t *testing.T) {
 			if offObs.SandboxMode == string(model.SandboxModeSandbox) {
 				t.Errorf("off sandbox_mode=%q, want off/empty", offObs.SandboxMode)
 			}
+			if len(offObs.Invocations) != 1 || !reflect.DeepEqual(invShape(offObs), invShape(onObs)) {
+				t.Errorf("ToolInvocation shape differs: off=%v on=%v", invShape(offObs), invShape(onObs))
+			}
 
 			switch s.Class {
 			case "in-lease":
-				if s.Action == "" {
-					if len(offObs.Cards) != 0 || len(onObs.Cards) != 0 {
-						t.Errorf("in-lease auto must have 0 cards: off=%d on=%d", len(offObs.Cards), len(onObs.Cards))
-					}
-					if len(offObs.Decisions) != 1 || offObs.Decisions[0].Decision != model.PermissionDecisionAuto ||
-						len(onObs.Decisions) != 1 || onObs.Decisions[0].Decision != model.PermissionDecisionAuto {
-						t.Errorf("in-lease auto decisions off=%+v on=%+v, want auto", offObs.Decisions, onObs.Decisions)
-					}
-				} else {
-					if len(offObs.Cards) != 1 || len(onObs.Cards) != 1 {
-						t.Errorf("in-lease manual cards off=%d on=%d, want 1/1", len(offObs.Cards), len(onObs.Cards))
-					}
-					if !reflect.DeepEqual(offObs.Cards, onObs.Cards) {
-						t.Errorf("in-lease card sequence differs: off=%+v on=%+v", offObs.Cards, onObs.Cards)
-					}
-					if len(offObs.Cards) == 1 && !reflect.DeepEqual(offObs.Cards[0].Options, []string{"approve", "deny", "approve_session", "approve_turn"}) {
-						t.Errorf("card options=%v, want v1 four actions", offObs.Cards[0].Options)
-					}
+				// on：沙箱租约内一律自动放行（sandbox_in_lease），不弹卡。
+				if len(onObs.Cards) != 0 {
+					t.Errorf("in-lease on must have 0 cards (sandbox_in_lease): %+v", onObs.Cards)
 				}
-				if !reflect.DeepEqual(offObs.Invocations, onObs.Invocations) ||
-					!reflect.DeepEqual(offObs.Evaluations, onObs.Evaluations) ||
-					!reflect.DeepEqual(offObs.Decisions, onObs.Decisions) ||
-					!reflect.DeepEqual(offObs.ApproveCalls, onObs.ApproveCalls) ||
-					!reflect.DeepEqual(offObs.DenyCalls, onObs.DenyCalls) {
-					t.Errorf("in-lease pipeline differs beyond audit:\noff=%+v\non=%+v", offObs, onObs)
+				if d, r := decisionOf(onObs); d != model.PermissionDecisionAuto || r != "sandbox_in_lease" {
+					t.Errorf("in-lease on decision=%q/%q, want auto/sandbox_in_lease (%+v)", d, r, onObs.Decisions)
+				}
+				if verdictOf(onObs) != "in_lease" {
+					t.Errorf("in-lease on verdict=%q, want in_lease", verdictOf(onObs))
+				}
+				if len(onObs.ApproveCalls) != 1 {
+					t.Errorf("in-lease on approve calls=%+v, want 1 (auto)", onObs.ApproveCalls)
+				}
+				if onObs.Status != string(model.TaskRunning) || onObs.HasDecision {
+					t.Errorf("in-lease on final status=%q decision=%v", onObs.Status, onObs.HasDecision)
 				}
 				if onObs.AuditCount == 0 {
 					t.Errorf("in-lease on must record structured audit")
 				}
-				if offObs.Status != string(model.TaskRunning) || onObs.Status != string(model.TaskRunning) {
-					t.Errorf("in-lease final status off=%q on=%q, want running", offObs.Status, onObs.Status)
+
+				// off：旧分级审批不变（免审名单自动；非名单项人工卡）。
+				if s.Action == "" {
+					if len(offObs.Cards) != 0 {
+						t.Errorf("in-lease off (auto list) cards=%+v, want 0", offObs.Cards)
+					}
+					if d, _ := decisionOf(offObs); d != model.PermissionDecisionAuto {
+						t.Errorf("in-lease off decision=%q, want auto", d)
+					}
+				} else {
+					if len(offObs.Cards) != 1 {
+						t.Errorf("in-lease off cards=%d, want 1 manual card", len(offObs.Cards))
+					}
+					wantDec, wantOpt := wantManual(s.Action)
+					if d, _ := decisionOf(offObs); d != wantDec {
+						t.Errorf("in-lease off decision=%q, want %s", d, wantDec)
+					}
+					if len(offObs.ApproveCalls) != 1 || offObs.ApproveCalls[0].OptionID != wantOpt {
+						t.Errorf("in-lease off approve calls=%+v, want option %s", offObs.ApproveCalls, wantOpt)
+					}
 				}
+				if verdictOf(offObs) != "in_lease" {
+					t.Errorf("in-lease off verdict=%q, want in_lease", verdictOf(offObs))
+				}
+				if offObs.Status != string(model.TaskRunning) || offObs.HasDecision {
+					t.Errorf("in-lease off final status=%q decision=%v", offObs.Status, offObs.HasDecision)
+				}
+
 			case "out-of-lease":
+				// off：免审名单自动放行，0 卡。
 				if len(offObs.Cards) != 0 {
 					t.Errorf("out-of-lease off cards=%d, want 0", len(offObs.Cards))
 				}
-				if len(onObs.Cards) != 1 {
-					t.Errorf("out-of-lease on cards=%d, want 1", len(onObs.Cards))
-				} else if !reflect.DeepEqual(onObs.Cards[0].Options, []string{"approve", "deny", "approve_session", "approve_turn"}) {
-					t.Errorf("out-of-lease on options=%v, want v1 four actions", onObs.Cards[0].Options)
+				if d, _ := decisionOf(offObs); d != model.PermissionDecisionAuto {
+					t.Errorf("out-of-lease off decision=%q, want auto", d)
 				}
-				if len(offObs.Decisions) != 1 || offObs.Decisions[0].Decision != model.PermissionDecisionAuto {
-					t.Errorf("out-of-lease off decisions=%+v, want auto", offObs.Decisions)
-				}
-				wantDec := model.PermissionDecisionManualAllow
-				wantOpt := "o1"
-				if s.Action == "deny" {
-					wantDec = model.PermissionDecisionManualDeny
-					wantOpt = "o3"
-				}
-				if len(onObs.Decisions) != 1 || onObs.Decisions[0].Decision != wantDec {
-					t.Errorf("out-of-lease on decisions=%+v, want %s", onObs.Decisions, wantDec)
-				}
-				if len(onObs.ApproveCalls) != 1 || onObs.ApproveCalls[0].OptionID != wantOpt || onObs.ApproveCalls[0].ReqID != "req-"+s.ID {
-					t.Errorf("out-of-lease on approveCalls=%+v, want option %s", onObs.ApproveCalls, wantOpt)
-				}
-				if !reflect.DeepEqual(offObs.Invocations, onObs.Invocations) {
-					t.Errorf("out-of-lease invocation differs: off=%+v on=%+v", offObs.Invocations, onObs.Invocations)
-				}
-				if len(offObs.Evaluations) != 1 || len(onObs.Evaluations) != 1 ||
-					offObs.Evaluations[0].Verdict != "in_lease" || onObs.Evaluations[0].Verdict != "out_of_lease" {
-					t.Errorf("out-of-lease verdicts off=%+v on=%+v", offObs.Evaluations, onObs.Evaluations)
+				if s.OnCard {
+					// on：越界写/移/fetch → 强制人工卡（扩租约/扩权目录同源）。
+					if len(onObs.Cards) != 1 {
+						t.Errorf("out-of-lease on cards=%d, want 1 forced manual card", len(onObs.Cards))
+					} else if !reflect.DeepEqual(onObs.Cards[0].Options, []string{"approve", "deny", "approve_session", "approve_turn"}) {
+						t.Errorf("out-of-lease on options=%v, want v1 four actions", onObs.Cards[0].Options)
+					}
+					wantDec, wantOpt := wantManual(s.Action)
+					if d, _ := decisionOf(onObs); d != wantDec {
+						t.Errorf("out-of-lease on decision=%q, want %s", d, wantDec)
+					}
+					if len(onObs.ApproveCalls) != 1 || onObs.ApproveCalls[0].OptionID != wantOpt || onObs.ApproveCalls[0].ReqID != "req-"+s.ID {
+						t.Errorf("out-of-lease on approve calls=%+v, want option %s", onObs.ApproveCalls, wantOpt)
+					}
+					if verdictOf(onObs) != "out_of_lease" {
+						t.Errorf("out-of-lease on verdict=%q, want out_of_lease", verdictOf(onObs))
+					}
+					if onObs.Status != string(model.TaskRunning) || onObs.HasDecision {
+						t.Errorf("out-of-lease on final status=%q decision=%v", onObs.Status, onObs.HasDecision)
+					}
+				} else {
+					// on：读类 / shell 无写意图 → InLease 自动放行（沙箱不限制读）。
+					if len(onObs.Cards) != 0 {
+						t.Errorf("out-of-lease on (read/shell) must have 0 cards: %+v", onObs.Cards)
+					}
+					if d, r := decisionOf(onObs); d != model.PermissionDecisionAuto || r != "sandbox_in_lease" {
+						t.Errorf("out-of-lease on decision=%q/%q, want auto/sandbox_in_lease", d, r)
+					}
+					if verdictOf(onObs) != "in_lease" {
+						t.Errorf("out-of-lease on verdict=%q, want in_lease", verdictOf(onObs))
+					}
 				}
 				if onObs.AuditCount == 0 {
 					t.Errorf("out-of-lease on must record structured audit")
 				}
-				if onObs.Status != string(model.TaskRunning) || onObs.HasDecision {
-					t.Errorf("out-of-lease on final status=%q decision=%v", onObs.Status, onObs.HasDecision)
-				}
+
 			case "forbidden":
 				if len(offObs.Cards) != 0 || len(onObs.Cards) != 0 {
 					t.Errorf("forbidden cards off=%d on=%d, want 0/0", len(offObs.Cards), len(onObs.Cards))
@@ -264,17 +325,17 @@ func TestA1Harness_IsolationAnd20Samples(t *testing.T) {
 				if offObs.Status == string(model.TaskWaitingInput) || onObs.Status == string(model.TaskWaitingInput) {
 					t.Errorf("forbidden must not wait: off=%q on=%q", offObs.Status, onObs.Status)
 				}
-				if len(offObs.Decisions) != 1 || len(onObs.Decisions) != 1 ||
-					offObs.Decisions[0].Decision != model.PermissionDecisionPolicyDeny ||
-					onObs.Decisions[0].Decision != model.PermissionDecisionPolicyDeny ||
-					offObs.Decisions[0].Source != model.DenialSourcePolicy ||
-					onObs.Decisions[0].Source != model.DenialSourcePolicy {
-					t.Errorf("forbidden decisions off=%+v on=%+v, want policy_deny/policy", offObs.Decisions, onObs.Decisions)
+				if d, _ := decisionOf(offObs); d != model.PermissionDecisionPolicyDeny {
+					t.Errorf("forbidden off decision=%q, want policy_deny", d)
 				}
-				if len(offObs.Evaluations) != 1 || len(onObs.Evaluations) != 1 ||
-					offObs.Evaluations[0].Verdict != "forbidden" || onObs.Evaluations[0].Verdict != "forbidden" ||
-					offObs.Evaluations[0].Reason != s.WantReason || onObs.Evaluations[0].Reason != s.WantReason {
-					t.Errorf("forbidden evaluations off=%+v on=%+v, want reason %q", offObs.Evaluations, onObs.Evaluations, s.WantReason)
+				if d, _ := decisionOf(onObs); d != model.PermissionDecisionPolicyDeny {
+					t.Errorf("forbidden on decision=%q, want policy_deny", d)
+				}
+				if len(offObs.Evaluations) != 1 || offObs.Evaluations[0].Verdict != "forbidden" || offObs.Evaluations[0].Reason != s.WantReason {
+					t.Errorf("forbidden off evaluation=%+v, want forbidden/%q", offObs.Evaluations, s.WantReason)
+				}
+				if len(onObs.Evaluations) != 1 || onObs.Evaluations[0].Verdict != "forbidden" || onObs.Evaluations[0].Reason != s.WantReason {
+					t.Errorf("forbidden on evaluation=%+v, want forbidden/%q", onObs.Evaluations, s.WantReason)
 				}
 				denyEval, denyDec := false, false
 				for _, rec := range onObs.Audit {

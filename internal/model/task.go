@@ -85,9 +85,13 @@ type Decision struct {
 	Summary  string    `json:"summary"`             // 路径 A: 工具摘要；路径 B: 问题文本
 	// Segments 复合 shell 命令的逐段风险（仅路径 A；len<2 时不下发）。
 	// 整卡 Risk 仍是最严段；本字段只帮人定位「哪一段在拖后腿」，不参与放行。
-	Segments  []DecisionSegment `json:"segments,omitempty"`
-	Options   []string          `json:"options"` // approval: ["approve","deny"]；choice: 候选项
-	CreatedAt time.Time         `json:"created_at"`
+	Segments []DecisionSegment `json:"segments,omitempty"`
+	// OutOfLeasePaths / GrantRoots 沙箱 OutOfLease 审批卡：越界目标路径与批准后实际
+	// 扩权的既有目录根（仅沙箱越界请求填充；GrantRoots 为空 = 无法扩权，批准也不会生效）。
+	OutOfLeasePaths []string  `json:"out_of_lease_paths,omitempty"`
+	GrantRoots      []string  `json:"grant_roots,omitempty"`
+	Options         []string  `json:"options"` // approval: ["approve","deny"]；choice: 候选项
+	CreatedAt       time.Time `json:"created_at"`
 }
 
 // DecisionSegment 审批卡上的单段命令风险。
@@ -202,6 +206,9 @@ type PermissionEvaluationPayload struct {
 	Reason        string       `json:"reason,omitempty"`
 	ReadOnly      bool         `json:"read_only,omitempty"`
 	DenialSource  DenialSource `json:"denial_source,omitempty"`
+	// OutOfLeasePaths / GrantRoots 仅 out_of_lease 时填充：越界目标路径与将扩权的目录根。
+	OutOfLeasePaths []string `json:"out_of_lease_paths,omitempty"`
+	GrantRoots      []string `json:"grant_roots,omitempty"`
 }
 
 // PermissionDecisionPayload 是 EventPermissionDecision 的 Input 结构化载荷。

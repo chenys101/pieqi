@@ -500,7 +500,7 @@ func TestSandboxLifecycle_ExplicitDeleteDestroysResourcesWorktreeAndPrivateRoot(
 	}
 }
 
-func TestSandboxLifecycle_ACPSessionReaperClosesThenDestroys(t *testing.T) {
+func TestSandboxLifecycle_ACPSessionReaperKeepsResourcesUntilIdleTTL(t *testing.T) {
 	requireGit(t)
 	store, dataRoot := newWiringTestStore(t)
 	t.Setenv("PIEQI_HOME", dataRoot)
@@ -531,17 +531,33 @@ func TestSandboxLifecycle_ACPSessionReaperClosesThenDestroys(t *testing.T) {
 	if fake.Adapter(task.ID) == nil {
 		t.Fatal("adapter missing before reaper close")
 	}
-	// ACP idle reaper 触发终态空闲任务销毁（终态资源释放顺序同 0.1）。
+	// D1：ACP idle reaper 只关闭进程，不销毁沙箱资源（租约/ACL/私有根保留到 sandbox.idle_ttl），
+	// 期间续问可 session/load 恢复上下文。
 	_ = fake.CloseWithReason(task.ID, agent.SessionCloseReaper)
-	waitFor(t, 2*time.Second, "reaper destroy", func() bool {
+	time.Sleep(80 * time.Millisecond)
+	if ph := runner.SandboxLifecyclePhase(task.ID); ph != string(sandboxPhaseIdle) {
+		t.Fatalf("phase after ACP reaper close=%q want idle (resources retained until sandbox idle TTL)", ph)
+	}
+	if len(rt.leases.Plan().Grants) == 0 || !backend.HasPrincipal(sandbox.AttemptPrincipal(task.ID, 1)) ||
+		!rt.secrets.HasHolder(sandbox.SecretHolder(task.ID, 1)) {
+		t.Fatalf("ACP reaper close must not destroy sandbox resources: plan=%+v entries=%+v", rt.leases.Plan(), backend.Entries())
+	}
+	if holder, err := sandbox.RepoSessionActive(dataRoot, work); err != nil || holder == nil {
+		t.Fatalf("ACP reaper close must keep repo session lock for resume: holder=%+v err=%v", holder, err)
+	}
+	// 沙箱空闲 TTL 到期后才按 0.1 顺序销毁并清理。
+	if n := runner.ReapIdleSandboxTasks(time.Now().Add(rt.idleTTL + time.Minute)); n != 1 {
+		t.Fatalf("idle TTL reaped=%d want 1", n)
+	}
+	waitFor(t, 2*time.Second, "idle ttl destroy", func() bool {
 		return runner.SandboxLifecyclePhase(task.ID) == string(sandboxPhaseDestroyed)
 	})
 	if len(rt.leases.Plan().Grants) != 0 || backend.HasPrincipal(sandbox.AttemptPrincipal(task.ID, 1)) ||
 		rt.secrets.HasHolder(sandbox.SecretHolder(task.ID, 1)) {
-		t.Fatalf("reaper destroy cleanup incomplete: plan=%+v entries=%+v", rt.leases.Plan(), backend.Entries())
+		t.Fatalf("idle TTL destroy cleanup incomplete: plan=%+v entries=%+v", rt.leases.Plan(), backend.Entries())
 	}
 	if holder, err := sandbox.RepoSessionActive(dataRoot, work); err != nil || holder != nil {
-		t.Fatalf("reaper destroy leaked lock: holder=%+v err=%v", holder, err)
+		t.Fatalf("idle TTL destroy leaked lock: holder=%+v err=%v", holder, err)
 	}
 }
 

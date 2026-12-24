@@ -52,6 +52,7 @@ func (rt *SandboxRuntime) sandboxTransportConfig(task *model.Task) (pipe.Sandbox
 	userSID := strings.TrimSpace(rt.transportUserSID)
 	sandboxSID := strings.TrimSpace(rt.transportSandboxSID)
 	holderPID := rt.transportHolderPID
+	allowNetworkEgress := rt.allowNetworkEgress
 	policy := rt.secretDenyPolicy
 	rt.mu.Unlock()
 	if closed {
@@ -142,12 +143,13 @@ func (rt *SandboxRuntime) sandboxTransportConfig(task *model.Task) (pipe.Sandbox
 		}
 	}
 	return pipe.SandboxConfig{
-		SrtWinPath: srtWin,
-		HolderPID:  holderPID,
-		WriteRoots: roots,
-		DenyWrites: denyWrites,
-		DenyReads:  denyReads,
-		UserSID:    userSID,
-		SandboxSID: sandboxSID,
+		SrtWinPath:         srtWin,
+		HolderPID:          holderPID,
+		WriteRoots:         roots,
+		DenyWrites:         denyWrites,
+		DenyReads:          denyReads,
+		UserSID:            userSID,
+		SandboxSID:         sandboxSID,
+		AllowNetworkEgress: allowNetworkEgress,
 	}, nil
 }

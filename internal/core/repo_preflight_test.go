@@ -111,12 +111,14 @@ func TestRepoPreflight_WorktreesIgnoredNoWarn(t *testing.T) {
 	}
 }
 
-// TestRepoPreflight_WorktreesNotIgnoredIsWarn .worktrees/ 没被忽略要单独报一条。
+// TestRepoPreflight_WorktreesNotIgnoredIsWarn 仓内旧 .worktrees/ 残留且没被忽略要单独报一条。
 //
-// 这条现在是**我们自己造的**风险：规划会话会在 <repo>/.worktrees/ 下开需求分支的
-// worktree，不忽略的话整个 worktree 树都会以未跟踪身份出现在主工作区的 git status 里。
+// 新默认落点已改到仓库外同级 <repo>.worktrees；仓内目录只在旧数据残留时出现。
 func TestRepoPreflight_WorktreesNotIgnoredIsWarn(t *testing.T) {
 	dir := gitInitRepo(t, true)
+	if err := os.MkdirAll(filepath.Join(dir, ".worktrees", "widget"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	pf := RunRepoPreflight(dir)
 	var got *model.RepoCheck
 	for i := range pf.Checks {
@@ -135,6 +137,33 @@ func TestRepoPreflight_WorktreesNotIgnoredIsWarn(t *testing.T) {
 	}
 	if !pf.Ready {
 		t.Fatalf("warn 不该判不就绪：%+v", pf.Checks)
+	}
+}
+
+// TestRepoPreflight_OldWorktreesDirIgnoredStillWarn 旧 .worktrees 目录即使已忽略也应提示清理/迁移。
+func TestRepoPreflight_OldWorktreesDirIgnoredStillWarn(t *testing.T) {
+	dir := gitInitRepo(t, true)
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte(".worktrees/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".worktrees", "widget"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pf := RunRepoPreflight(dir)
+	var got *model.RepoCheck
+	for i := range pf.Checks {
+		if pf.Checks[i].Key == "worktrees_ignored" {
+			got = &pf.Checks[i]
+		}
+	}
+	if got == nil || got.OK || got.Level != "warn" {
+		t.Fatalf("旧目录存在时应提示迁移：%+v", got)
+	}
+	if !strings.Contains(got.Detail, "仓库外") || !strings.Contains(got.Detail, "清理") {
+		t.Fatalf("detail 要说明新落点与清理建议：%s", got.Detail)
+	}
+	if probs := strings.Join(pf.Problems(), "；"); !strings.Contains(probs, ".worktrees/") {
+		t.Fatalf("问题列表应包含旧目录提示：%s", probs)
 	}
 }
 

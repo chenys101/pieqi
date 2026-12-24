@@ -31,16 +31,17 @@ func TestEnsureTaskWorktree_DisabledUsesProjectRoot(t *testing.T) {
 	}
 }
 
-func TestEnsureTaskWorktree_SuggestDotWorktrees(t *testing.T) {
+func TestWorktreePathFor_DefaultOutsideRepo(t *testing.T) {
 	if _, err := filepath.Abs("."); err != nil {
 		t.Fatal(err)
 	}
-	// 路径计算不落盘；Create 才调 git —— 这里只测 WorktreePathFor
+	// 路径计算不落盘；Create 才调 git —— 这里只测 WorktreePathFor。
+	// 默认落点为仓库外同级 <repo>.worktrees/<taskID>。
 	p, err := WorktreePathFor("", &model.Project{ID: "p", RepoPath: `D:\code\go\demo`}, "task-1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := filepath.Join(`D:\code\go\demo`, ".worktrees", "task-1")
+	want := filepath.Join(`D:\code\go\demo.worktrees`, "task-1")
 	if p != want {
 		t.Fatalf("got %q want %q", p, want)
 	}

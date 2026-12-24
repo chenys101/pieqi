@@ -7,6 +7,7 @@ import Button from '@/components/ui/Button.vue'
 import { ApprovalDiffCard } from '@/features/feedback'
 import ApprovalSummary from './ApprovalSummary.vue'
 import ApprovalSegments from './ApprovalSegments.vue'
+import ApprovalOutOfLease from './ApprovalOutOfLease.vue'
 import { useApprovalStore } from '@/stores/approval'
 import { useNotificationStore } from '@/stores/notification'
 import { useTaskStore } from '@/stores/task'
@@ -145,6 +146,7 @@ async function act(kind: ButtonChoice) {
       <ApprovalSummary :text="approval.summary" />
     </div>
     <ApprovalSegments :segments="approval.segments" />
+    <ApprovalOutOfLease :paths="approval.outOfLeasePaths" :grant-roots="approval.grantRoots" />
 
     <p
       v-if="sandboxHint"

@@ -508,3 +508,66 @@ func TestSrtWinACLBackend_HardLinkPreflightFailClosed(t *testing.T) {
 		t.Fatalf("revoke preflight failure must keep tracking for retry/cleanup: keptA=%v keptB=%v", keptA, keptB)
 	}
 }
+
+// TestSecretPolicy_OverlayDenyWriteDirSkipsHardlinkTreeScan：布局 overlay 的
+// deny-write-only 目录（如 .worktrees）不递归扫描硬链接/reparse 子树——工作树内
+// 合法的 node_modules junction 不应让整个沙箱任务 fail-closed，也不应因大目录
+// 扫描而阻塞；同目录作为秘密 deny-read 时仍 fail-closed。
+func TestSecretPolicy_OverlayDenyWriteDirSkipsHardlinkTreeScan(t *testing.T) {
+	repo := t.TempDir()
+	worktrees := filepath.Join(repo, ".worktrees")
+	wtWeb := filepath.Join(worktrees, "wt1", "web")
+	if err := os.MkdirAll(wtWeb, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	makeDirJunctionOrSkip(t, filepath.Join(wtWeb, "node_modules"), filepath.Join(repo, "web", "node_modules"))
+
+	overlay := &SecretPolicy{Specs: []DenySpec{{Path: worktrees, DenyWrite: true, Reason: overlayDenyReason}}}
+	resolved, err := overlay.ResolveTargets()
+	if err != nil {
+		t.Fatalf("overlay deny-write dir must skip subtree hardlink scan: %v", err)
+	}
+	if len(resolved) == 0 {
+		t.Fatal("overlay deny-write dir resolved to no targets")
+	}
+
+	secret := &SecretPolicy{Specs: []DenySpec{{Path: worktrees, DenyRead: true, DenyWrite: true, Reason: "host_private"}}}
+	if _, err := secret.ResolveTargets(); err == nil || !strings.Contains(err.Error(), ReasonHardLinkInspectFailed) {
+		t.Fatalf("secret deny-read dir with junction err=%v want %s", err, ReasonHardLinkInspectFailed)
+	}
+}
+
+// TestSrtWinACLBackend_OverlayDirSkipsRecursivePreflight：布局 overlay 目录走
+// GrantOverlayDenyWrite 时跳过递归硬链接/reparse 预检（含合法 junction 的大目录
+// 不阻塞、不误伤）；普通 GrantDenyWrite 对同级目录仍 fail-closed；撤销同样不预检。
+func TestSrtWinACLBackend_OverlayDirSkipsRecursivePreflight(t *testing.T) {
+	base := t.TempDir()
+	ovDir := filepath.Join(base, ".worktrees")
+	wtWeb := filepath.Join(ovDir, "wt1", "web")
+	if err := os.MkdirAll(wtWeb, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	makeDirJunctionOrSkip(t, filepath.Join(wtWeb, "node_modules"), filepath.Join(base, "web", "node_modules"))
+
+	runner := &denyRecordingRunner{}
+	ad := NewSrtWinACLBackend("srt-win.exe", "111", "S-1-test", runner)
+	ad.DenyHolderPID = "222"
+	if err := ad.GrantDenyWrite("attempt:t1:1", ovDir); err == nil || ReasonCode(err) != ReasonHardLinkInspectFailed {
+		t.Fatalf("plain GrantDenyWrite on dir with junction err=%v code=%q want %s", err, ReasonCode(err), ReasonHardLinkInspectFailed)
+	}
+	if len(runner.calls) != 0 {
+		t.Fatalf("failed preflight invoked srt-win: %+v", runner.calls)
+	}
+	if err := ad.GrantOverlayDenyWrite("attempt:t1:1", ovDir); err != nil {
+		t.Fatalf("GrantOverlayDenyWrite: %v", err)
+	}
+	if len(runner.calls) != 1 || runner.calls[0].args[1] != "stamp" {
+		t.Fatalf("overlay grant calls=%+v want one stamp", runner.calls)
+	}
+	if err := ad.RevokeDenyWrite("attempt:t1:1", ovDir); err != nil {
+		t.Fatalf("RevokeDenyWrite overlay dir: %v", err)
+	}
+	if len(runner.calls) != 2 || runner.calls[1].args[1] != "restore" {
+		t.Fatalf("overlay revoke calls=%+v want restore", runner.calls)
+	}
+}

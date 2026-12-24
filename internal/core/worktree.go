@@ -13,9 +13,45 @@ import (
 	"go.uber.org/zap"
 )
 
-// 仓内建议落点（docs/notes/worktree-in-project-sandbox.md）：
-// pieqi 只建议路径，不代替 Cursor/dsh 等宿主的 worktree 策略；须在项目树内以免拖出沙箱。
-const projectWorktreeRel = ".worktrees"
+// legacyProjectWorktreeRel 旧约定：仓内 <repo>/.worktrees。仍用于清理/兼容旧目录，
+// 新默认落点已改为仓库外同级（见 DefaultWorktreeDir）。
+const legacyProjectWorktreeRel = ".worktrees"
+
+// DefaultWorktreeDir 返回项目默认的 worktree 基目录：仓库外同级
+// <repo父目录>/<repo名>.worktrees。
+//
+// 为什么不再放仓内（<repo>/.worktrees）：project_root 布局的沙箱 overlay 把
+// <repo>/.worktrees 列为 deny-write，srt-win 对其做 ACL 继承处理会随 worktree
+// 数量/文件数线性变慢（可达数十秒甚至超时），且 worktree 内的 junction 会触发
+// 硬链接 fail-closed。放到仓库外同级后，仓内不再堆积运行时产物。
+func DefaultWorktreeDir(repoPath string) string {
+	repo := strings.TrimSpace(repoPath)
+	if repo == "" {
+		return ""
+	}
+	clean := filepath.Clean(repo)
+	base := filepath.Base(clean)
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(clean), base+".worktrees")
+}
+
+// ProjectWorktreeRoot 返回给定仓库允许的 worktree 根目录集合（用于清理边界校验）：
+// 新默认的仓库外同级目录，以及旧仓内 <repo>/.worktrees（兼容历史 worktree）。
+func ProjectWorktreeRoots(repoPath string) []string {
+	repo := strings.TrimSpace(repoPath)
+	if repo == "" {
+		return nil
+	}
+	clean := filepath.Clean(repo)
+	out := make([]string, 0, 2)
+	if d := DefaultWorktreeDir(clean); d != "" {
+		out = append(out, d)
+	}
+	out = append(out, filepath.Join(clean, legacyProjectWorktreeRel))
+	return out
+}
 
 // 任务 worktree 分支：task/<taskID>（中性前缀，不带产品名）。
 // legacyTaskWorktreeBranchPrefix 仅 Cleanup 兼容旧分支。
@@ -35,15 +71,15 @@ func TaskWorktreeBranch(taskID string) string {
 // git worktree 操作碰 .git/worktrees/ 不并发安全，单个 sync.Mutex 串行所有 Create。
 type WorktreeManager struct {
 	logger *zap.Logger
-	// worktreeBase 非空时作覆盖根（高级/测试）；空 = 建议 <RepoPath>/.worktrees/<taskID>。
+	// worktreeBase 非空时作覆盖根（高级/测试）；空 = 默认仓库外同级 <repo>.worktrees/<taskID>。
 	worktreeBase string
 
 	mu sync.Mutex
 }
 
 // NewWorktreeManager 创建管理器。
-// worktreeBase 为空：建议落到 RepoPath/.worktrees（对齐宿主沙箱，非 pieqi 品牌目录）。
-// 非空：filepath.Join(base, projectID?, taskID) —— 仓外路径可能破坏宿主沙箱，调用方自负。
+// worktreeBase 为空：默认落到仓库外同级 <repo父目录>/<repo名>.worktrees/<taskID>。
+// 非空：filepath.Join(base, projectID?, taskID)。
 func NewWorktreeManager(logger *zap.Logger, worktreeBase string) *WorktreeManager {
 	return &WorktreeManager{
 		logger:       logger,
@@ -69,9 +105,13 @@ func WorktreePathFor(worktreeBase string, project *model.Project, taskID string)
 	}
 	repo := strings.TrimSpace(project.RepoPath)
 	if repo == "" {
-		return "", fmt.Errorf("project repo path required for in-tree worktree")
+		return "", fmt.Errorf("project repo path required for worktree path")
 	}
-	return filepath.Join(repo, filepath.FromSlash(projectWorktreeRel), taskID), nil
+	baseDir := DefaultWorktreeDir(repo)
+	if baseDir == "" {
+		return "", fmt.Errorf("cannot derive worktree dir from repo path %q", repo)
+	}
+	return filepath.Join(baseDir, taskID), nil
 }
 
 // Create 在 project 的 repo 下建一个 worktree + 新分支 task/<taskID>。
@@ -114,9 +154,9 @@ func (wm *WorktreeManager) Create(ctx context.Context, project *model.Project, t
 	return worktreePath, nil
 }
 
-// RequirementWorktreePath 需求分支 worktree 的约定路径：<repo>/.worktrees/<分支短名>。
+// RequirementWorktreePath 需求分支 worktree 的约定路径：<repo同级>.worktrees/<分支短名>。
 //
-// 与任务 worktree 共用 .worktrees/（宿主沙箱内、且已在 .gitignore 白名单外），
+// 与任务 worktree 共用仓库外同级基目录（DefaultWorktreeDir），
 // 但目录名取分支短名而非 taskID —— 这条 worktree 的生命周期跟着**需求**走，
 // 规划与后续票都要能按需求找到它。
 func RequirementWorktreePath(projectPath, branch string) string {
@@ -124,7 +164,11 @@ func RequirementWorktreePath(projectPath, branch string) string {
 	if repo == "" {
 		return ""
 	}
-	return filepath.Join(repo, filepath.FromSlash(projectWorktreeRel), planDocsSlug(branch))
+	baseDir := DefaultWorktreeDir(repo)
+	if baseDir == "" {
+		return ""
+	}
+	return filepath.Join(baseDir, planDocsSlug(branch))
 }
 
 // EnsureRequirementWorktree 在需求分支上开/复用一个 worktree，返回绝对路径。

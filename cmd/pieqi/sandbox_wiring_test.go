@@ -184,17 +184,19 @@ func TestAssembleSandboxRuntimeForServer_BuildsSecretPolicyFromConfig(t *testing
 
 func TestAssembleSandboxRuntimeForServer_LifecycleTimingsFromConfigAndEnv(t *testing.T) {
 	cases := []struct {
-		name       string
-		envVal     string
-		idleCfg    time.Duration
-		wantIdle   time.Duration
-		wantSettle time.Duration
+		name           string
+		envVal         string
+		idleCfg        time.Duration
+		sandboxIdleCfg time.Duration
+		wantIdle       time.Duration
+		wantSettle     time.Duration
 	}{
-		{"default-settle", "", 7 * time.Minute, 7 * time.Minute, core.DefaultSandboxCancelSettleTimeout},
-		{"env-valid-settle", "250ms", 7 * time.Minute, 7 * time.Minute, 250 * time.Millisecond},
-		{"env-zero-falls-back", "0s", 7 * time.Minute, 7 * time.Minute, core.DefaultSandboxCancelSettleTimeout},
-		{"env-invalid-falls-back", "not-a-duration", 7 * time.Minute, 7 * time.Minute, core.DefaultSandboxCancelSettleTimeout},
-		{"cfg-zero-idle-uses-default", "", 0, core.DefaultSandboxIdleTTL, core.DefaultSandboxCancelSettleTimeout},
+		{"default-settle", "", 7 * time.Minute, 0, 7 * time.Minute, core.DefaultSandboxCancelSettleTimeout},
+		{"env-valid-settle", "250ms", 7 * time.Minute, 0, 7 * time.Minute, 250 * time.Millisecond},
+		{"env-zero-falls-back", "0s", 7 * time.Minute, 0, 7 * time.Minute, core.DefaultSandboxCancelSettleTimeout},
+		{"env-invalid-falls-back", "not-a-duration", 7 * time.Minute, 0, 7 * time.Minute, core.DefaultSandboxCancelSettleTimeout},
+		{"cfg-zero-idle-uses-default", "", 0, 0, core.DefaultSandboxIdleTTL, core.DefaultSandboxCancelSettleTimeout},
+		{"sandbox-idle-ttl-wins-over-acp", "", 7 * time.Minute, 120 * time.Hour, 120 * time.Hour, core.DefaultSandboxCancelSettleTimeout},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -208,6 +210,7 @@ func TestAssembleSandboxRuntimeForServer_LifecycleTimingsFromConfigAndEnv(t *tes
 			}
 			cfg := cmdWiringConfig(secretDir)
 			cfg.Pieqi.ACP.IdleTimeout = tc.idleCfg
+			cfg.Sandbox.IdleTTL = tc.sandboxIdleCfg
 			env := map[string]string{
 				sandboxEnvUserSID:                     cmdDoctorTestSID,
 				sandboxEnvSrtWinPath:                  srtWin,

@@ -132,6 +132,13 @@ type RealProbeConfig struct {
 	NetworkConnectTimeoutMS int
 	NetworkCurlMaxTimeSec   int
 
+	// AllowNetworkEgress 表示运维已显式放开沙箱出站网络（配合提权执行
+	// `srt-win wfp uninstall` 移除 WFP 出站过滤）。为 true 时 RealWindowsProbes
+	// 不注册 network.outbound_denied 探针：该探针断言"沙箱外连必须被拒绝"，
+	// 网络放开后必然 FAIL，会让 doctor 判 unhealthy（启动/任务前置门 fail-closed）。
+	// 默认 false = 保持阻断，探针照常注册。
+	AllowNetworkEgress bool
+
 	// TrustVerifier verifies the srt-win executable before every execution.
 	// Production default (nil) uses the built-in release-manifest allowlist
 	// and platform owner/DACL/path/reparse/hash checks; tests inject fakes.
@@ -154,9 +161,10 @@ type realState struct {
 // RealWindowsProbes returns the real Windows live probe set: the seven srt-win
 // probes plus fshelper.reachable (configured executable/process handshake),
 // controlplane.reachable (configured local pipe dial) and
-// network.outbound_denied (host baseline + sandbox attempt, tool_best_effort).
-// It does not perform any I/O until a probe runs. Unconfigured reachability
-// probes fail closed (never fake a pass).
+// network.outbound_denied (host baseline + sandbox attempt, tool_best_effort;
+// omitted when cfg.AllowNetworkEgress is set because egress is then open by
+// operator decision). It does not perform any I/O until a probe runs.
+// Unconfigured reachability probes fail closed (never fake a pass).
 func RealWindowsProbes(cfg RealProbeConfig) ([]Probe, error) {
 	if cfg.Runner == nil {
 		cfg.Runner = ExecCommandRunner{}
@@ -195,9 +203,13 @@ func RealWindowsProbes(cfg RealProbeConfig) ([]Probe, error) {
 		ProbeControlPlaneReachable,
 		ProbeHostSecretReadDenied,
 		ProbeManagementIsolation,
-		ProbeNetworkOutboundDenied,
-		ProbeEnvNoHostCredentials,
 	}
+	if !cfg.AllowNetworkEgress {
+		// 网络阻断探针断言"沙箱外连必须被拒绝"；运维显式放开出站网络时
+		// 不注册它，否则必然 FAIL 并让 doctor 判 unhealthy。
+		names = append(names, ProbeNetworkOutboundDenied)
+	}
+	names = append(names, ProbeEnvNoHostCredentials)
 	specMap := map[string]ProbeSpec{}
 	for _, s := range StandardProbeSpecs() {
 		specMap[s.Name] = s
@@ -399,11 +411,18 @@ func cmdExePath() string {
 }
 
 func (st *realState) execArgs(dirs probeDirs, extra []string, target ...string) []string {
-	args := []string{
-		"exec", "--quiet", "--allow-loopback", "--write-restricted-token",
+	args := []string{"exec", "--quiet"}
+	if !st.cfg.AllowNetworkEgress {
+		// 网络 fence 存在（srt-win install --allow-loopback）时才声明 loopback 模式；
+		// 放开出站网络（srt-win wfp uninstall）后已安装模式为 closed，带 --allow-loopback
+		// 会被 srt-win 以 wfp_loopback_mismatch（exit 19）拒绝。
+		args = append(args, "--allow-loopback")
+	}
+	args = append(args,
+		"--write-restricted-token",
 		"--held-by", strconv.Itoa(st.cfg.HolderPID),
 		"--write-root", dirs.work,
-	}
+	)
 	args = append(args, extra...)
 	args = append(args, "--")
 	args = append(args, target...)

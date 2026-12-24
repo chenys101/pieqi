@@ -710,10 +710,7 @@ func (m *PersistentLeaseManager) CheckLease(req LeaseCheckRequest) LeaseCheckRes
 		if req.Principal != "" && g.Principal != req.Principal {
 			continue
 		}
-		if req.Resource.Kind != "" && g.Resource.Kind != req.Resource.Kind {
-			continue
-		}
-		if g.Resource.Value != req.Resource.Value {
+		if !resourceMatches(g.Resource, req) {
 			continue
 		}
 		if g.Operation != req.Operation {

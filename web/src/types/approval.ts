@@ -82,6 +82,10 @@ export interface ApprovalRequest {
   summary: string
   /** 复合命令分段；缺省/单段 = 不展示分段条 */
   segments?: ApprovalSegment[]
+  /** 沙箱 OutOfLease：越界目标路径（仅沙箱越界审批卡有值） */
+  outOfLeasePaths?: string[]
+  /** 沙箱 OutOfLease：批准后将扩权的目录根（空 = 无法扩权，批准也不会生效） */
+  grantRoots?: string[]
   options: string[]
   createdAt: string
 }

@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -53,20 +55,30 @@ func RunRepoPreflight(projectPath string) *model.RepoPreflight {
 		p.Branch = strings.TrimSpace(br)
 	}
 
-	// 3. .worktrees/ 有没有被忽略。
+	// 3. 仓内旧 worktree 目录（历史落点）残留检查。
 	//
-	//    规划会话与任务 worktree 落在 <项目>/.worktrees/。没忽略时整棵树以未跟踪
-	//    身份进 git status，后果：SnapshotDiffStat 算成代码产出、Merge 脏检查挡住合并、
-	//    下面「未跟踪文件」把 worktree 数成「代码没提交」。
-	//    只判定不代改（勿写对方 .git/info/exclude）；交给第 1 章「仓库就绪度」。
+	//    新默认落点是仓库外同级 <repo>.worktrees（见 core.DefaultWorktreeDir），
+	//    pieqi 不再往 <repo>/.worktrees 写新 worktree。但旧版本遗留的目录若还在：
+	//    会被 project_root 沙箱 overlay 反复 ACL stamp（大目录极慢），未忽略时还会
+	//    以未跟踪身份进 git status。这里只提示，不代删、不代改 .git/info/exclude。
 	//
 	//    不再查 `.pieqi/`：文档 / 验收 / Preview 都已迁出，产品不再约定往那里写。
-	if _, err := gitOut(projectPath, "check-ignore", "-q", worktreeIgnoreProbe); err == nil {
-		add(model.RepoCheck{Key: "worktrees_ignored", Label: "worktree 目录 .worktrees/", Level: "warn", OK: true})
+	legacyWTDir := filepath.Join(projectPath, legacyProjectWorktreeRel)
+	if st, err := os.Stat(legacyWTDir); err == nil && st.IsDir() {
+		ignored := false
+		if _, ierr := gitOut(projectPath, "check-ignore", "-q", worktreeIgnoreProbe); ierr == nil {
+			ignored = true
+		}
+		detail := "仓库内仍有旧 worktree 目录 .worktrees/（新 worktree 已改到仓库外同级 <repo>.worktrees）；" +
+			"建议清理旧 worktree 后删除该目录，避免 project_root 沙箱 ACL 反复处理大目录"
+		if !ignored {
+			detail = ".worktrees/ 没被 git 忽略：旧 worktree 会进 git status，累计改动会算成代码、" +
+				"合并前的脏检查也会被它们挡住；且新 worktree 已改到仓库外同级 <repo>.worktrees，" +
+				"建议清理旧目录（或临时把它加进 .git/info/exclude）"
+		}
+		add(model.RepoCheck{Key: "worktrees_ignored", Label: "旧 worktree 目录 .worktrees/", Level: "warn", Detail: detail})
 	} else {
-		add(model.RepoCheck{Key: "worktrees_ignored", Label: "worktree 目录 .worktrees/", Level: "warn",
-			Detail: ".worktrees/ 没被 git 忽略：pieqi 的运行时产物会进 git status —— 累计改动会算成代码、" +
-				"合并前的脏检查也会被它们挡住（本地修复：把它加进 .git/info/exclude）"})
+		add(model.RepoCheck{Key: "worktrees_ignored", Label: "旧 worktree 目录 .worktrees/", Level: "warn", OK: true})
 	}
 
 	// 4. 未跟踪文件：最典型的「代码从没提交过」。这是 warn 不是 blocker ——

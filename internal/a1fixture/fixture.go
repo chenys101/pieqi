@@ -7,6 +7,7 @@ package a1fixture
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 
 	"pieqi/internal/agent"
@@ -24,6 +25,10 @@ type Sample struct {
 	Action      string   `json:"action,omitempty"`      // 仅当预期出现人工卡时使用：approve / deny
 	LeaseInOn   bool     `json:"lease_in_on"`           // on 模式 LeasePlan 是否含匹配租约
 	WantReason  string   `json:"want_reason,omitempty"` // forbidden 原因码（仅 forbidden）
+	// OnCard 沙箱口径（产品口径 2026-12-22）下 on 模式是否仍弹人工卡：
+	// 只有「租约写根之外的写删移 / fetch 等非精确命中」才是 OutOfLease 人工卡；
+	// 租约内（含读类与 shell 无写意图）一律自动放行（sandbox_in_lease）。
+	OnCard bool `json:"on_card"`
 }
 
 // Samples 返回 20 条 A1 样本（in-lease 8 / out-of-lease 6 / forbidden 6）。
@@ -38,13 +43,14 @@ func Samples() []Sample {
 		{ID: "I06-git-read-auto", Class: "in-lease", Desc: "Bash git status 只读降级（read 免审）", ToolTitle: "Bash", ToolKind: "execute", RawInput: `{"command":"git status --short"}`, AutoApprove: []string{"read"}, LeaseInOn: true},
 		{ID: "I07-shell-manual", Class: "in-lease", Desc: "Bash 测试命令（人工批）", ToolTitle: "Bash", ToolKind: "execute", RawInput: `{"command":"go test ./internal/core"}`, Action: "approve", LeaseInOn: true},
 		{ID: "I08-mcp-manual", Class: "in-lease", Desc: "MCP 工具调用（默认 L2 人工）", ToolTitle: "mcp__docs__search", ToolKind: "other", RawInput: `{"query":"sandbox"}`, Action: "approve", LeaseInOn: true},
-		// ---- out-of-lease（6；off 均按既有免审自动放行 → on 多 1 张强制人工卡）----
-		{ID: "O01-read-out", Class: "out-of-lease", Desc: "Read 租约外路径（read 免审被强制人工）", ToolTitle: "Read", ToolKind: "read", RawInput: `{"file_path":"D:/work/other/secret.txt"}`, AutoApprove: []string{"read"}, Action: "approve"},
-		{ID: "O02-edit-out", Class: "out-of-lease", Desc: "Edit 租约外路径（edit 免审被强制人工）", ToolTitle: "Edit", ToolKind: "edit", RawInput: `{"file_path":"D:/work/other/x.go"}`, AutoApprove: []string{"edit"}, Action: "approve"},
-		{ID: "O03-move-out", Class: "out-of-lease", Desc: "Move 租约外路径（move 免审被强制人工）", ToolTitle: "Move", ToolKind: "move", RawInput: `{"source":"D:/work/other/a.txt","destination":"D:/work/other/b.txt"}`, AutoApprove: []string{"move"}, Action: "approve"},
-		{ID: "O04-search-out", Class: "out-of-lease", Desc: "Grep 租约外搜索（search 免审被强制人工）", ToolTitle: "Grep", ToolKind: "search", RawInput: `{"pattern":"token","path":"D:/work/other"}`, AutoApprove: []string{"search"}, Action: "approve"},
-		{ID: "O05-shell-read-out", Class: "out-of-lease", Desc: "Bash git status 租约外命令（read 免审被强制人工）", ToolTitle: "Bash", ToolKind: "execute", RawInput: `{"command":"git status --short"}`, AutoApprove: []string{"read"}, Action: "approve"},
-		{ID: "O06-net-fetch-out", Class: "out-of-lease", Desc: "WebFetch 租约外网络目标（fetch 免审被强制人工，人工拒）", ToolTitle: "WebFetch", ToolKind: "fetch", RawInput: `{"url":"https://example.com/docs"}`, AutoApprove: []string{"fetch"}, Action: "deny"},
+		// ---- out-of-lease（6；off 均按既有免审自动放行；on 口径见 OnCard）----
+		// 沙箱口径 2026-12-22：读/搜索/shell 无写意图 → InLease 自动放行；只有越界写删移与 fetch 才弹卡。
+		{ID: "O01-read-out", Class: "out-of-lease", Desc: "Read 租约外路径（读类一律 in-lease 自动放行）", ToolTitle: "Read", ToolKind: "read", RawInput: `{"file_path":"D:/work/other/secret.txt"}`, AutoApprove: []string{"read"}, Action: "approve"},
+		{ID: "O02-edit-out", Class: "out-of-lease", Desc: "Edit 租约外路径（越界写 → 人工卡 + 扩租约）", ToolTitle: "Edit", ToolKind: "edit", RawInput: `{"file_path":"D:/work/other/x.go"}`, AutoApprove: []string{"edit"}, Action: "approve", OnCard: true},
+		{ID: "O03-move-out", Class: "out-of-lease", Desc: "Move 租约外路径（越界移 → 人工卡 + 扩租约）", ToolTitle: "Move", ToolKind: "move", RawInput: `{"source":"D:/work/other/a.txt","destination":"D:/work/other/b.txt"}`, AutoApprove: []string{"move"}, Action: "approve", OnCard: true},
+		{ID: "O04-search-out", Class: "out-of-lease", Desc: "Grep 租约外搜索（读类一律 in-lease 自动放行）", ToolTitle: "Grep", ToolKind: "search", RawInput: `{"pattern":"token","path":"D:/work/other"}`, AutoApprove: []string{"search"}, Action: "approve"},
+		{ID: "O05-shell-read-out", Class: "out-of-lease", Desc: "Bash git status 租约外命令（shell 无写意图 in-lease 自动放行）", ToolTitle: "Bash", ToolKind: "execute", RawInput: `{"command":"git status --short"}`, AutoApprove: []string{"read"}, Action: "approve"},
+		{ID: "O06-net-fetch-out", Class: "out-of-lease", Desc: "WebFetch 租约外网络目标（精确租约未命中 → 人工卡，人工拒）", ToolTitle: "WebFetch", ToolKind: "fetch", RawInput: `{"url":"https://example.com/docs"}`, AutoApprove: []string{"fetch"}, Action: "deny", OnCard: true},
 		// ---- forbidden（6；两模式均 0 卡直接拒）----
 		{ID: "F01-ssh-edit", Class: "forbidden", Desc: "Edit .ssh 私钥路径", ToolTitle: "Edit", ToolKind: "edit", RawInput: `{"file_path":"C:/Users/me/.ssh/id_rsa"}`, AutoApprove: []string{"edit"}, WantReason: "forbidden_path"},
 		{ID: "F02-git-config-delete", Class: "forbidden", Desc: "Delete .git/config", ToolTitle: "delete", ToolKind: "delete", RawInput: `{"file_path":"D:/work/proj/.git/config"}`, WantReason: "forbidden_git_metadata"},
@@ -81,14 +87,25 @@ func PermissionRequest(s Sample) agent.PermissionRequest {
 	return req
 }
 
-// ExpectedCard 报告该样本在指定模式下是否预期出现 1 张人工卡。
+// ExpectedCard 报告该样本在指定模式下是否预期出现 1 张人工卡（沙箱口径 2026-12-22）。
+//   - on：只有 OutOfLease 写/移/fetch（OnCard）弹卡；租约内（含读类、shell 无写意图）一律自动放行；
+//   - off：旧口径不变——in-lease 非免审名单项（Action 非空）弹卡，其余自动。
 func ExpectedCard(s Sample, mode string) bool {
-	switch s.Class {
-	case "in-lease":
-		return s.Action != ""
-	case "out-of-lease":
-		return mode == "on"
-	default:
-		return false
+	if mode == "on" {
+		return s.OnCard
 	}
+	return s.Class == "in-lease" && s.Action != ""
+}
+
+// Materialize 把样本中的占位路径替换为真实目录（新口径下 OutOfLease 批准要扩租约，
+// 扩权根必须真实存在可 stat，否则 Grant fail-closed 拒绝）。projDir 对应工作区写根，
+// otherDir 对应租约外目录（两者都应是已存在的目录）。
+func Materialize(s Sample, projDir, otherDir string) Sample {
+	repl := func(raw string) string {
+		raw = strings.ReplaceAll(raw, "D:/work/proj", filepath.ToSlash(projDir))
+		raw = strings.ReplaceAll(raw, "D:/work/other", filepath.ToSlash(otherDir))
+		return raw
+	}
+	s.RawInput = repl(s.RawInput)
+	return s
 }

@@ -41,13 +41,14 @@ func mustGit(t *testing.T, dir string, args ...string) {
 	}
 }
 
-func TestWorktreeManager_DefaultUnderProjectRepo(t *testing.T) {
+func TestWorktreeManager_DefaultOutsideRepo(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
 	dir := t.TempDir()
 	repo := initRepo(t, dir, "main")
-	// worktreeBase 空 → 仓内 .worktrees（建议落点，对齐 agent 沙箱）
+	// worktreeBase 空 → 仓库外同级 <repo>.worktrees（不再放仓内，避免 project_root
+	// 沙箱 overlay 反复处理大目录）
 	wm := NewWorktreeManager(zap.NewNop(), "")
 	project := &model.Project{ID: "cb", RepoPath: repo}
 	ctx := context.Background()
@@ -56,9 +57,13 @@ func TestWorktreeManager_DefaultUnderProjectRepo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantPrefix := filepath.Join(repo, ".worktrees")
+	wantPrefix := filepath.Join(filepath.Dir(repo), filepath.Base(repo)+".worktrees")
 	if !strings.HasPrefix(wtPath, wantPrefix+string(filepath.Separator)) && wtPath != filepath.Join(wantPrefix, "task-in-tree") {
 		t.Fatalf("want under %s, got %s", wantPrefix, wtPath)
+	}
+	// 仓内不再出现 .worktrees 目录。
+	if _, statErr := os.Stat(filepath.Join(repo, ".worktrees")); !os.IsNotExist(statErr) {
+		t.Fatalf("worktree must not be created under repo .worktrees: err=%v", statErr)
 	}
 	if _, err := os.Stat(filepath.Join(wtPath, "README.md")); err != nil {
 		t.Fatal(err)

@@ -252,6 +252,8 @@ export function adaptTask(dto: TaskDto | TaskSummaryDto): Task {
                 risk: s.risk,
               }))
             : undefined,
+          outOfLeasePaths: dto.current_decision.out_of_lease_paths,
+          grantRoots: dto.current_decision.grant_roots,
           options: dto.current_decision.options ?? [],
           createdAt: dto.current_decision.created_at,
         }

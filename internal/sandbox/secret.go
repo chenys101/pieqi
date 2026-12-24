@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -118,11 +119,26 @@ func (p *SecretPolicy) ResolveTargets() ([]ResolvedDenyTarget, error) {
 			// M2-11 硬链接缺口修复：登记/规划阶段 fail-closed。
 			// 多硬链接文件（srt-win acl stamp 整批拒绝）、目录子树内含硬链接、
 			// 无法确认/枚举失败/平台不支持一律返回结构化 *HardLinkError，不物化 deny。
-			scan, serr := scanSecretPathHardLinks(canonical)
-			if serr != nil {
-				return nil, serr
+			//
+			// 例外（2026-12-23）：布局 overlay 的 deny-write-only 目录（.git/hooks、
+			// .git/worktrees、旧仓内 .worktrees 等）位于任务自己的写根内，不是宿主秘密；
+			// 不做递归子树扫描——大目录（.worktrees 可达数万文件）会让每次沙箱任务
+			// 阻塞数分钟，且工作树内合法的 node_modules junction 会触发 reparse
+			// fail-closed。文件型 overlay 目标（.git/config、packed-refs 等）仍做
+			// 单文件硬链接检查；目录的写入保护由 srt-win deny-write ACE 承担。
+			skipDirScan := false
+			if spec.Reason == overlayDenyReason && !spec.DenyRead {
+				if st, sterr := os.Stat(canonical); sterr == nil && st.IsDir() {
+					skipDirScan = true
+				}
 			}
-			hardLinks = scan.LinkCount
+			if !skipDirScan {
+				scan, serr := scanSecretPathHardLinks(canonical)
+				if serr != nil {
+					return nil, serr
+				}
+				hardLinks = scan.LinkCount
+			}
 		}
 		paths := []string{givenAbs}
 		if !sameResolvedPath(givenAbs, canonical) {
@@ -362,6 +378,17 @@ type denyApplyPlanItem struct {
 
 // AddHolder 为 holder 登记显式拒绝；backend 仅在该路径/模式的引用计数 0→1 时物化。
 // 失败回滚本次已做的 backend 调用并保持状态不变（fail-closed）。
+// grantDenyWrite 按 target reason 选择后端入口：布局 overlay（deny-write-only）走
+// 可选 OverlayDenyWriteBackend（目录跳过递归硬链接/reparse 预检）；其余保持原语义。
+func (m *SecretDenyManager) grantDenyWrite(principal, path, reason string) error {
+	if reason == overlayDenyReason {
+		if ob, ok := m.Backend.(OverlayDenyWriteBackend); ok {
+			return ob.GrantOverlayDenyWrite(principal, path)
+		}
+	}
+	return m.Backend.GrantDenyWrite(principal, path)
+}
+
 func (m *SecretDenyManager) AddHolder(holder string, specs ...DenySpec) (uint64, error) {
 	if m == nil || m.Backend == nil {
 		return 0, &ACLError{Code: ACLCodeInvalidRequest, Detail: "secret deny manager requires acl backend"}
@@ -475,7 +502,7 @@ func (m *SecretDenyManager) AddHolder(holder string, specs ...DenySpec) (uint64,
 			applied = append(applied, appliedBackendOp{path: plan.path, read: true})
 		}
 		if plan.grantWrite {
-			if err := m.Backend.GrantDenyWrite(principal, plan.path); err != nil {
+			if err := m.grantDenyWrite(principal, plan.path, plan.reason); err != nil {
 				rollback()
 				return 0, &ACLError{Code: ACLCodeApplyFailed, Op: ACLOpGrantDenyWrite, Principal: principal, Path: plan.path, Detail: "deny-write apply failed (fail-closed)", Err: err}
 			}
@@ -595,8 +622,9 @@ func (m *SecretDenyManager) SyncHolder(holder string, specs ...DenySpec) (uint64
 	sort.Slice(plans, func(i, j int) bool { return plans[i].key < plans[j].key })
 	principal := m.backendPrincipal()
 	type revokedOp struct {
-		path string
-		read bool
+		path   string
+		read   bool
+		reason string
 	}
 	var revoked []revokedOp
 	rollback := func() {
@@ -605,7 +633,7 @@ func (m *SecretDenyManager) SyncHolder(holder string, specs ...DenySpec) (uint64
 			if op.read {
 				_ = m.Backend.GrantDenyRead(principal, op.path)
 			} else {
-				_ = m.Backend.GrantDenyWrite(principal, op.path)
+				_ = m.grantDenyWrite(principal, op.path, op.reason)
 			}
 		}
 	}
@@ -615,14 +643,14 @@ func (m *SecretDenyManager) SyncHolder(holder string, specs ...DenySpec) (uint64
 				rollback()
 				return 0, &ACLError{Code: ACLCodeApplyFailed, Op: ACLOpRevokeDeny, Principal: principal, Path: plan.target.path, Detail: "deny-read revoke failed (fail-closed)", Err: err}
 			}
-			revoked = append(revoked, revokedOp{path: plan.target.path, read: true})
+			revoked = append(revoked, revokedOp{path: plan.target.path, read: true, reason: plan.target.reason})
 		}
 		if plan.revokeWrite {
 			if err := m.Backend.RevokeDenyWrite(principal, plan.target.path); err != nil {
 				rollback()
 				return 0, &ACLError{Code: ACLCodeApplyFailed, Op: ACLOpRevokeDenyWrite, Principal: principal, Path: plan.target.path, Detail: "deny-write revoke failed (fail-closed)", Err: err}
 			}
-			revoked = append(revoked, revokedOp{path: plan.target.path, read: false})
+			revoked = append(revoked, revokedOp{path: plan.target.path, read: false, reason: plan.target.reason})
 		}
 	}
 	m.revision++
@@ -684,8 +712,9 @@ func (m *SecretDenyManager) RemoveHolder(holder string) (uint64, error) {
 	sort.Slice(plans, func(i, j int) bool { return plans[i].key < plans[j].key })
 	principal := m.backendPrincipal()
 	type revokedOp struct {
-		path string
-		read bool
+		path   string
+		read   bool
+		reason string
 	}
 	var revoked []revokedOp
 	rollback := func() {
@@ -694,7 +723,7 @@ func (m *SecretDenyManager) RemoveHolder(holder string) (uint64, error) {
 			if op.read {
 				_ = m.Backend.GrantDenyRead(principal, op.path)
 			} else {
-				_ = m.Backend.GrantDenyWrite(principal, op.path)
+				_ = m.grantDenyWrite(principal, op.path, op.reason)
 			}
 		}
 	}
@@ -704,14 +733,14 @@ func (m *SecretDenyManager) RemoveHolder(holder string) (uint64, error) {
 				rollback()
 				return 0, &ACLError{Code: ACLCodeApplyFailed, Op: ACLOpRevokeDeny, Principal: principal, Path: plan.target.path, Detail: "deny-read revoke failed (fail-closed)", Err: err}
 			}
-			revoked = append(revoked, revokedOp{path: plan.target.path, read: true})
+			revoked = append(revoked, revokedOp{path: plan.target.path, read: true, reason: plan.target.reason})
 		}
 		if plan.revokeWrite {
 			if err := m.Backend.RevokeDenyWrite(principal, plan.target.path); err != nil {
 				rollback()
 				return 0, &ACLError{Code: ACLCodeApplyFailed, Op: ACLOpRevokeDenyWrite, Principal: principal, Path: plan.target.path, Detail: "deny-write revoke failed (fail-closed)", Err: err}
 			}
-			revoked = append(revoked, revokedOp{path: plan.target.path, read: false})
+			revoked = append(revoked, revokedOp{path: plan.target.path, read: false, reason: plan.target.reason})
 		}
 	}
 	m.revision++

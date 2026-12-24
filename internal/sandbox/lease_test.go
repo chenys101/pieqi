@@ -199,7 +199,7 @@ func TestLease_NoSandboxAlwaysInLease(t *testing.T) {
 func TestLeaseSandbox_ChecksRevisionAndResource(t *testing.T) {
 	m := NewMemoryLeaseManager(nil)
 	sb := NewLeaseSandbox(m)
-	task := &model.Task{ID: "t1", LogicalTaskID: "lt1", Attempt: 1}
+	task := &model.Task{ID: "t1", LogicalTaskID: "lt1", Attempt: 1, SandboxMode: model.SandboxModeSandbox}
 	req := agent.PermissionRequest{
 		ToolTitle: "Edit", ToolKind: "edit",
 		CanonicalOp: OpFSWrite,

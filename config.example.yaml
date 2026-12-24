@@ -55,7 +55,7 @@ pieqi:
   #
   # worktree（编排建议，不代替 Cursor/dsh 各自策略）：
   #   use_worktrees: false → cwd=项目根，不建 git worktree（隔离交给宿主）
-  #   use_worktrees: true  + worktree_base 空 → 建议 <RepoPath>/.worktrees/<taskID>（仓内）
+  #   use_worktrees: true  + worktree_base 空 → 默认仓库外同级 <RepoPath>.worktrees/<taskID>
   #   worktree_base 非空 → 覆盖根（仓外可能破坏宿主沙箱，勿轻易改）
   use_worktrees: true
   worktree_base: ""
@@ -151,6 +151,15 @@ agents:
 #   PIEQI_SANDBOX_DENY_HOLDER_PID 可选，缺省复用 HolderPID（独立长存活 holder 服务仍待接线）。
 sandbox:
   enabled: false
+  # D1：沙箱空闲资源保留期（默认 120h=5 天）。终态后租约/ACL/私有根（含 CLI 会话
+  # 记录）保留该时长，期间可继续下一轮（session/load 恢复上下文）；ACP 进程仍按
+  # pieqi.acp.idle_timeout 单独回收。<=0 回退旧行为（与 acp.idle_timeout 对齐）。
+  idle_ttl: 120h
+  # 放开沙箱出站网络（默认 false = 保持 srt-win WFP 出站阻断）：
+  # true 时启动 doctor 不再注册/要求 network.outbound_denied 探针（该探针断言
+  # 沙箱外连被拒，放开后必然 FAIL → doctor unhealthy → 启动/任务前置门 fail-closed）；
+  # 需同时由管理员执行 `srt-win.exe wfp uninstall` 移除 WFP 出站过滤。
+  allow_network_egress: false
   # M5-6 真实 doctor 探针 controlplane.reachable 要 dial 的本地命名管道名
   # （\\.\pipe\...；通常由 sandboxd daemon / M5-3 安装器生成并经
   # PIEQI_SANDBOX_CONTROL_PIPE_NAME 注入）。默认空 = enabled=true 启动装配

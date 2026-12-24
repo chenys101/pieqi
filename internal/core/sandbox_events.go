@@ -239,7 +239,7 @@ func (pw *PermissionWire) emitInvocationForReq(req agent.PermissionRequest) erro
 	return nil
 }
 
-func (pw *PermissionWire) emitEvaluationForReq(req agent.PermissionRequest, verdict sandbox.Verdict, reason string) error {
+func (pw *PermissionWire) emitEvaluationForReq(req agent.PermissionRequest, verdict sandbox.Verdict, reason string, ool sandbox.OutOfLeaseDetail) error {
 	if err := pw.auditEvaluationForReq(req, verdict, reason); err != nil {
 		return err
 	}
@@ -248,18 +248,20 @@ func (pw *PermissionWire) emitEvaluationForReq(req agent.PermissionRequest, verd
 		ToolName:  req.ToolTitle,
 		ToolUseID: req.ToolCallID,
 		Input: eventPayload(model.PermissionEvaluationPayload{
-			ReqID:         req.ReqID,
-			ToolUseID:     req.ToolCallID,
-			ToolName:      req.ToolTitle,
-			ToolKind:      req.ToolKind,
-			CanonicalOp:   req.CanonicalOp,
-			Resources:     append([]string(nil), req.Resources...),
-			ParserVersion: req.ParserVersion,
-			Unclassified:  req.Unclassified,
-			Verdict:       verdict.String(),
-			Reason:        reason,
-			ReadOnly:      isReadOnlyToolKind(req.ToolKind),
-			DenialSource:  model.DenialSourcePolicy,
+			ReqID:           req.ReqID,
+			ToolUseID:       req.ToolCallID,
+			ToolName:        req.ToolTitle,
+			ToolKind:        req.ToolKind,
+			CanonicalOp:     req.CanonicalOp,
+			Resources:       append([]string(nil), req.Resources...),
+			ParserVersion:   req.ParserVersion,
+			Unclassified:    req.Unclassified,
+			Verdict:         verdict.String(),
+			Reason:          reason,
+			ReadOnly:        isReadOnlyToolKind(req.ToolKind),
+			DenialSource:    model.DenialSourcePolicy,
+			OutOfLeasePaths: append([]string(nil), ool.Paths...),
+			GrantRoots:      append([]string(nil), ool.GrantRoots...),
 		}),
 	})
 	return nil

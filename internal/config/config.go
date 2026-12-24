@@ -65,8 +65,8 @@ type Config struct {
 
 // ServerConfig HTTP 服务配置
 type ServerConfig struct {
-	Port int `mapstructure:"port"`
-	Mode       string `mapstructure:"mode"`
+	Port int    `mapstructure:"port"`
+	Mode string `mapstructure:"mode"`
 }
 
 // ReconcileConfig 周期补拉（R3 调度自愈）参数。
@@ -88,9 +88,20 @@ type ReconcileConfig struct {
 // g3c_audit 是 G3-C（Advanced Audit + SACL + 4656 Failure）opt-in 诊断开关，默认关闭。
 // 注：listen_addr 属 server 段，不在此重复定义。
 type SandboxConfig struct {
-	Enabled   bool                  `mapstructure:"enabled"`
-	OnFailure string                `mapstructure:"on_failure"` // 已移除/忽略（仅用于加载期告警）
-	G3CAudit  SandboxG3CAuditConfig `mapstructure:"g3c_audit"`
+	Enabled   bool   `mapstructure:"enabled"`
+	OnFailure string `mapstructure:"on_failure"` // 已移除/忽略（仅用于加载期告警）
+	// IdleTTL 沙箱空闲资源保留期（D1，2026-12-23）：任务终态后租约/ACL/私有根
+	// （含 CLI 会话记录）保留多久再销毁，使终态沙箱会话在该窗口内可继续下一轮
+	// （session/load 恢复完整上下文）。与 pieqi.acp.idle_timeout 解耦：ACP 进程仍按
+	// idle_timeout 回收，但不再销毁沙箱资源。<=0 时回退 pieqi.acp.idle_timeout（旧行为）。
+	IdleTTL time.Duration `mapstructure:"idle_ttl"`
+	// AllowNetworkEgress 显式放开沙箱出站网络限制（产品决策 2026-12-22）：
+	// true 时启动 doctor 不再注册/要求 network.outbound_denied 探针（该探针断言
+	// "沙箱外连必须被 WFP 拒绝"，放开后必然 FAIL 并让 doctor 判 unhealthy →
+	// 启动/任务前置门 fail-closed）；需同时提权执行 `srt-win wfp uninstall`
+	// 移除 WFP 出站过滤。默认 false = 保持阻断（探针照常注册）。
+	AllowNetworkEgress bool                  `mapstructure:"allow_network_egress"`
+	G3CAudit           SandboxG3CAuditConfig `mapstructure:"g3c_audit"`
 	// Paths / Overrides 路径发现规格（M2-1）；为空时使用 internal/sandbox 默认探测清单。
 	Paths     map[string]SandboxPathSpec `mapstructure:"paths"`
 	Overrides map[string]string          `mapstructure:"overrides"`
@@ -222,7 +233,7 @@ type APIConfig struct {
 type PieqiConfig struct {
 	Enabled                 bool          `mapstructure:"enabled"`
 	UseWorktrees            bool          `mapstructure:"use_worktrees"`   // false=cwd 用项目根、不建 git worktree；默认 true
-	WorktreeBase            string        `mapstructure:"worktree_base"`   // 空=建议 <repo>/.worktrees；非空=覆盖根
+	WorktreeBase            string        `mapstructure:"worktree_base"`   // 空=仓库外同级 <repo>.worktrees；非空=覆盖根
 	SkillsDirs              []string      `mapstructure:"skills_dirs"`     // 空 = 默认 ~/.claude/skills
 	PermissionMode          string        `mapstructure:"permission_mode"` // 默认 "bypassPermissions"，hook 真正拦截
 	CleanupWorktrees        bool          `mapstructure:"cleanup_worktrees"`
@@ -608,7 +619,7 @@ func Load(configPath string) (*Config, error) {
 	v.SetDefault("pieqi.hook_timeout", "2h")
 	v.SetDefault("pieqi.hook_tools", []string{"Bash", "Write", "Edit", "NotebookEdit"})
 	v.SetDefault("pieqi.max_concurrent_per_project", 4)
-	v.SetDefault("pieqi.worktree_base", "") // 空 = 建议 <RepoPath>/.worktrees（WorktreeManager）
+	v.SetDefault("pieqi.worktree_base", "") // 空 = 仓库外同级 <RepoPath>.worktrees（WorktreeManager）
 	v.SetDefault("pieqi.bots_dir", filepath.Join(DefaultDataRoot(), "bots"))
 	v.SetDefault("pieqi.trace_gate", "off") // 默认不校验：没有 verify-trace 的项目照常回答
 	v.SetDefault("pieqi.acp.use_acp", false)
@@ -650,6 +661,8 @@ func Load(configPath string) (*Config, error) {
 	// M1-6 沙箱配置骨架：默认关闭；on_failure 不提供（加载期告警忽略）。
 	v.SetDefault("sandbox.enabled", false)
 	v.SetDefault("sandbox.on_failure", "")
+	// D1：沙箱空闲资源保留期默认 5 天（与 ACP 进程空闲回收 15m 解耦）。
+	v.SetDefault("sandbox.idle_ttl", "120h")
 	v.SetDefault("sandbox.g3c_audit.enabled", false)
 	v.SetDefault("sandbox.control_plane_pipe", "")
 
