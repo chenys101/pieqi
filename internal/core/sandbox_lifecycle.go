@@ -241,19 +241,29 @@ func (tr *TaskRunner) onSandboxTerminal(task *model.Task, target model.TaskStatu
 	}
 	st := tr.sandboxLifecycleFor(task)
 	tr.sandboxLifecycleMu.Lock()
-	defer tr.sandboxLifecycleMu.Unlock()
 	st.snapshot = cloneTaskSnapshot(task)
 	st.hasSnap = true
 	st.attempt = task.EffectiveAttempt()
 	st.last = time.Now()
 	if st.phase == sandboxPhaseDestroyed {
 		// 销毁后（如环境失效触发销毁再 failTask）不得回退成 idle 可复用状态。
+		tr.sandboxLifecycleMu.Unlock()
 		return
 	}
 	if target == model.TaskCancelled && st.phase == sandboxPhaseCancelling {
+		// 取消路径由 cancelSandboxTask 在 settle/确认退出后自行置 idle 并释放锁。
+		tr.sandboxLifecycleMu.Unlock()
 		return
 	}
+	tr.sandboxLifecycleMu.Unlock()
+	// 终态即释放同仓单会话锁：idle 保留的会话/租约/私有根供续问复用，但不再阻塞同仓
+	// 新任务在 idle_ttl（默认 120h）内启动；续问时 EnsureTaskReady 会重新取锁。
+	// 先释放锁再置 idle，保证观察到 idle 的调用方不会看到尚未释放的锁。
+	tr.releaseSandboxRepoSessionLock(task.ID)
+	tr.sandboxLifecycleMu.Lock()
 	st.phase = sandboxPhaseIdle
+	st.last = time.Now()
+	tr.sandboxLifecycleMu.Unlock()
 }
 
 func waitSandboxSettle(ch <-chan struct{}, timeout time.Duration) bool {
@@ -339,11 +349,19 @@ func (tr *TaskRunner) cancelSandboxTask(task *model.Task) error {
 	}
 
 	tr.sandboxLifecycleMu.Lock()
-	if st.phase != sandboxPhaseDestroyed {
-		st.phase = sandboxPhaseIdle
-		st.last = time.Now()
-	}
+	destroyed := st.phase == sandboxPhaseDestroyed
 	tr.sandboxLifecycleMu.Unlock()
+	if !destroyed {
+		// settle/确认退出后终态即释放同仓锁（资源仍保留供续问复用；续问会重新取锁）。
+		// 先释放锁再置 idle，保证观察到 idle 的调用方不会看到尚未释放的锁。
+		tr.releaseSandboxRepoSessionLock(task.ID)
+		tr.sandboxLifecycleMu.Lock()
+		if st.phase != sandboxPhaseDestroyed {
+			st.phase = sandboxPhaseIdle
+			st.last = time.Now()
+		}
+		tr.sandboxLifecycleMu.Unlock()
+	}
 	return nil
 }
 

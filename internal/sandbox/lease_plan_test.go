@@ -390,3 +390,153 @@ func TestPersistentLeaseManager_GrantPlanPersistReloadAndDigest(t *testing.T) {
 		t.Fatalf("state advanced after persist failure: rev=%d plan=%+v", pm2.CurrentRevision(), pm2.Plan())
 	}
 }
+
+func TestPlanLeaseForTask_ReadRootsGenerateReadOnlyLeaseAndDedup(t *testing.T) {
+	base := t.TempDir()
+	work := filepath.Join(base, "work")
+	privateRoot := filepath.Join(base, "private")
+	for _, d := range []string{work, privateRoot} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	task := planTestTask("t-read", 1, work)
+	policy := LeasePlanPolicy{
+		SecretDenies: func(*model.Task) ([]DenySpec, error) { return nil, nil },
+		// 重复读根 + 与写根相同的路径：读根去重，且同路径已在写根时不生成 read 租约。
+		ReadRoots: func(*model.Task) ([]string, error) {
+			return []string{privateRoot, privateRoot, filepath.Join(headOfPath(privateRoot), "private"), work}, nil
+		},
+	}
+	plan, _, err := PlanLeaseForTask(task, policy)
+	if err != nil {
+		t.Fatalf("PlanLeaseForTask: %v", err)
+	}
+	var writeRoots, readRoots []string
+	for _, g := range plan.Grants {
+		switch g.Operation {
+		case OperationRead:
+			readRoots = append(readRoots, g.Resource.Value)
+			wantID := "lease:" + task.ID + ":1:read:" + CanonicalHostPath(privateRoot)
+			if g.LeaseID != wantID {
+				t.Fatalf("read lease id=%q want %q", g.LeaseID, wantID)
+			}
+			if g.Principal != AttemptPrincipal(task.ID, 1) || g.LogicalTaskID != "lt-t-read" || g.Attempt != 1 {
+				t.Fatalf("read grant binding wrong: %+v", g)
+			}
+		case OperationWrite, OperationDelete, OperationMove:
+			writeRoots = append(writeRoots, g.Resource.Value)
+		default:
+			t.Fatalf("unexpected operation %q", g.Operation)
+		}
+	}
+	if len(writeRoots) != 3 {
+		t.Fatalf("write grants=%v want only worktree x3 (read root must not enter write grants)", writeRoots)
+	}
+	for _, r := range writeRoots {
+		if r != work {
+			t.Fatalf("read root leaked into write grant: %q", r)
+		}
+	}
+	if len(readRoots) != 1 || readRoots[0] != CanonicalHostPath(privateRoot) {
+		t.Fatalf("read grants=%v want one canonical private root", readRoots)
+	}
+
+	badErr := LeasePlanPolicy{
+		SecretDenies: func(*model.Task) ([]DenySpec, error) { return nil, nil },
+		ReadRoots:    func(*model.Task) ([]string, error) { return nil, errors.New("read roots unavailable") },
+	}
+	if _, _, err := PlanLeaseForTask(task, badErr); LeasePlanErrorCode(err) != LeasePlanCodeScopeInvalid {
+		t.Fatalf("read roots error err=%v code=%q want %s", err, LeasePlanErrorCode(err), LeasePlanCodeScopeInvalid)
+	}
+	emptyRead := LeasePlanPolicy{
+		SecretDenies: func(*model.Task) ([]DenySpec, error) { return nil, nil },
+		ReadRoots:    func(*model.Task) ([]string, error) { return []string{"  "}, nil },
+	}
+	if _, _, err := PlanLeaseForTask(task, emptyRead); LeasePlanErrorCode(err) != LeasePlanCodeScopeMissing {
+		t.Fatalf("empty read root err=%v code=%q want %s", err, LeasePlanErrorCode(err), LeasePlanCodeScopeMissing)
+	}
+	fileRoot := filepath.Join(base, "not-a-dir")
+	if err := os.WriteFile(fileRoot, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fileRead := LeasePlanPolicy{
+		SecretDenies: func(*model.Task) ([]DenySpec, error) { return nil, nil },
+		ReadRoots:    func(*model.Task) ([]string, error) { return []string{fileRoot}, nil },
+	}
+	if _, _, err := PlanLeaseForTask(task, fileRead); LeasePlanErrorCode(err) != LeasePlanCodeScopeInvalid {
+		t.Fatalf("file read root err=%v code=%q want %s", err, LeasePlanErrorCode(err), LeasePlanCodeScopeInvalid)
+	}
+}
+
+func headOfPath(p string) string { return filepath.Dir(p) }
+
+func TestLeaseApply_ReadRootGrantReadAndRevokeRead(t *testing.T) {
+	base := t.TempDir()
+	work := filepath.Join(base, "work")
+	privateRoot := filepath.Join(base, "private")
+	for _, d := range []string{work, privateRoot} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	task := planTestTask("t-read-apply", 1, work)
+	plan, _, err := PlanLeaseForTask(task, LeasePlanPolicy{
+		SecretDenies: func(*model.Task) ([]DenySpec, error) { return nil, nil },
+		ReadRoots:    func(*model.Task) ([]string, error) { return []string{privateRoot}, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := NewAttemptRegistry()
+	if err := reg.Activate(NewAttemptIdentity(task.EffectiveLogicalTaskID(), task.ID, 1)); err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewMemoryLeaseManagerWithAttempts(nil, reg)
+	backend := NewFakeACLBackend()
+	svc := NewLeaseApplyService(mgr, backend)
+	svc.Attempts = reg
+
+	if _, err := svc.MaterializePlanWithSecrets(plan, nil); err != nil {
+		t.Fatalf("materialize: %v", err)
+	}
+	canonPrivate := CanonicalHostPath(privateRoot)
+	canonWork := CanonicalHostPath(work)
+	grantReadForPrivate, grantWriteForPrivate, grantWriteForWork := false, false, false
+	for _, c := range backend.Calls() {
+		if c.Op == ACLOpGrantRead && strings.EqualFold(filepath.Clean(c.Path), filepath.Clean(canonPrivate)) {
+			grantReadForPrivate = true
+		}
+		if (c.Op == ACLOpGrantWrite || c.Op == ACLOpGrantRead) && strings.EqualFold(filepath.Clean(c.Path), filepath.Clean(canonPrivate)) && c.Op == ACLOpGrantWrite {
+			grantWriteForPrivate = true
+		}
+		if c.Op == ACLOpGrantWrite && strings.EqualFold(filepath.Clean(c.Path), filepath.Clean(canonWork)) {
+			grantWriteForWork = true
+		}
+	}
+	if !grantReadForPrivate {
+		t.Fatalf("read root missing GrantRead: calls=%+v", backend.Calls())
+	}
+	if grantWriteForPrivate {
+		t.Fatalf("read root must not get GrantWrite: calls=%+v", backend.Calls())
+	}
+	if !grantWriteForWork {
+		t.Fatalf("write root missing GrantWrite: calls=%+v", backend.Calls())
+	}
+
+	if _, err := svc.RevokeTask(task.ID, 1); err != nil {
+		t.Fatalf("RevokeTask: %v", err)
+	}
+	revokeReadForPrivate := false
+	for _, c := range backend.Calls() {
+		if c.Op == ACLOpRevokeRead && strings.EqualFold(filepath.Clean(c.Path), filepath.Clean(canonPrivate)) {
+			revokeReadForPrivate = true
+		}
+	}
+	if !revokeReadForPrivate {
+		t.Fatalf("read root missing RevokeRead: calls=%+v", backend.Calls())
+	}
+	if len(backend.Entries()) != 0 {
+		t.Fatalf("ACL entries left after revoke: %+v", backend.Entries())
+	}
+}

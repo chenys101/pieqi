@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"pieqi/internal/exechide"
 	"pieqi/internal/model"
 )
 
@@ -190,6 +191,7 @@ func (GitRefLister) ListTaskRefs(ctx context.Context, repoPath string) (RefSnaps
 		"-C", repoPath,
 		"for-each-ref", "--format=%(refname)%00%(objectname)", "refs/heads/task/",
 	)
+	exechide.Command(cmd)
 	cmd.Env = append(cmd.Environ(), "GIT_OPTIONAL_LOCKS=0")
 	out, err := cmd.CombinedOutput()
 	if err != nil {

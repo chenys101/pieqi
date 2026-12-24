@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"pieqi/internal/exechide"
 	"runtime"
 	"strings"
 	"time"
@@ -99,7 +100,9 @@ func (p ExecProber) timeout() time.Duration {
 func (p ExecProber) run(ctx context.Context, name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, p.timeout())
 	defer cancel()
-	out, err := exec.CommandContext(ctx, name, args...).Output()
+	cmd := exec.CommandContext(ctx, name, args...)
+	exechide.Command(cmd)
+	out, err := cmd.Output()
 	if err != nil {
 		return "", err
 	}

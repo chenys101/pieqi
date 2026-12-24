@@ -249,8 +249,20 @@ func TestSandboxLeaseWriteRoots_OptionBStateDirsManagedAndTransport(t *testing.T
 	if err != nil {
 		t.Fatalf("PlanForTask: %v", err)
 	}
-	if len(plan.Grants) != 3*len(wantRoots) {
-		t.Fatalf("plan grants=%d want %d (roots=%v)", len(plan.Grants), 3*len(wantRoots), wantRoots)
+	if len(plan.Grants) != 3*len(wantRoots)+1 {
+		t.Fatalf("plan grants=%d want %d (roots=%v + private read)", len(plan.Grants), 3*len(wantRoots)+1, wantRoots)
+	}
+	readGrants := 0
+	for _, g := range plan.Grants {
+		if g.Operation == sandbox.OperationRead {
+			readGrants++
+			if !sameTestPath(g.Resource.Value, sandbox.TaskPrivateRoot(dataRoot, task.ID, task.EffectiveAttempt())) {
+				t.Fatalf("read grant path=%q want private root", g.Resource.Value)
+			}
+		}
+	}
+	if readGrants != 1 {
+		t.Fatalf("read grants=%d want 1: %+v", readGrants, plan.Grants)
 	}
 	for _, want := range wantRoots {
 		found := false

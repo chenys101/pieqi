@@ -75,8 +75,8 @@ func assertNoSharedRootClaimedOrGranted(t *testing.T, plan sandbox.LeasePlan, ro
 			}
 		}
 	}
-	if len(roots) != len(wantRoots) {
-		t.Fatalf("attempt claims=%v want only work root(s) %v", roots, wantRoots)
+	if len(roots) != len(wantRoots)+1 {
+		t.Fatalf("attempt claims=%v want work root(s) %v + private read root", roots, wantRoots)
 	}
 	for _, want := range wantRoots {
 		found := false
@@ -88,6 +88,28 @@ func assertNoSharedRootClaimedOrGranted(t *testing.T, plan sandbox.LeasePlan, ro
 		}
 		if !found {
 			t.Fatalf("attempt claims=%v missing work root %q", roots, want)
+		}
+	}
+	for _, r := range roots {
+		isWork := false
+		for _, want := range wantRoots {
+			if resolvedTestPath(r) == resolvedTestPath(want) {
+				isWork = true
+				break
+			}
+		}
+		if isWork {
+			continue
+		}
+		foundRead := len(plan.Grants) == 0 // post-cleanup: claims retained, plan already revoked
+		for _, g := range plan.Grants {
+			if g.Operation == sandbox.OperationRead && resolvedTestPath(g.Resource.Value) == resolvedTestPath(r) {
+				foundRead = true
+				break
+			}
+		}
+		if !foundRead {
+			t.Fatalf("attempt claim %q is neither work root nor an explicit read grant: %v", r, roots)
 		}
 	}
 }
@@ -153,7 +175,7 @@ func TestSandboxAutoLease_RealGitRepoOverlaySharedRootsAndCleanup(t *testing.T) 
 	}
 
 	plan, err := rt.PlanForTask(task)
-	if err != nil || len(plan.Grants) != 3 {
+	if err != nil || len(plan.Grants) != 4 {
 		t.Fatalf("PlanForTask plan=%+v err=%v", plan, err)
 	}
 	shared, err := sandbox.SharedRootsForRepo(repo)
@@ -301,19 +323,28 @@ func TestSandboxAutoLease_WorktreeLayoutOverlaySharedRootsAndCleanup(t *testing.
 	}
 
 	plan, err := rt.PlanForTask(task)
-	if err != nil || len(plan.Grants) != 6 {
+	if err != nil || len(plan.Grants) != 7 {
 		t.Fatalf("PlanForTask plan=%+v err=%v", plan, err)
 	}
 	rootOps := map[string]int{}
+	readGrant := false
+	privRoot := sandbox.TaskPrivateRoot(dataRoot, task.ID, task.EffectiveAttempt())
 	for _, g := range plan.Grants {
+		if g.Operation == sandbox.OperationRead {
+			if !sameTestPath(g.Resource.Value, privRoot) {
+				t.Fatalf("worktree layout read grant path=%q want private root %q", g.Resource.Value, privRoot)
+			}
+			readGrant = true
+			continue
+		}
 		key := resolvedTestPath(g.Resource.Value)
 		if key != resolvedTestPath(wt) && key != resolvedTestPath(gitDir) {
 			t.Fatalf("worktree layout grant path=%q want %q or %q", g.Resource.Value, wt, gitDir)
 		}
 		rootOps[key]++
 	}
-	if rootOps[resolvedTestPath(wt)] != 3 || rootOps[resolvedTestPath(gitDir)] != 3 {
-		t.Fatalf("worktree layout grant roots=%v want wt+gitdir x3 each", rootOps)
+	if rootOps[resolvedTestPath(wt)] != 3 || rootOps[resolvedTestPath(gitDir)] != 3 || !readGrant {
+		t.Fatalf("worktree layout grant roots=%v read=%v want wt+gitdir x3 each + private read", rootOps, readGrant)
 	}
 	shared, err := sandbox.SharedRootsForRepo(repo)
 	if err != nil || len(shared) != 3 {

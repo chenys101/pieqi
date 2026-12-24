@@ -334,6 +334,12 @@ func TestFsHelperProcess_EnvIsolationRoundTripAndCleanup(t *testing.T) {
 	if c.PID() <= 0 {
 		t.Fatalf("helper pid=%d, want >0", c.PID())
 	}
+	if runtime.GOOS == "windows" {
+		if c.cmd == nil || c.cmd.SysProcAttr == nil || !c.cmd.SysProcAttr.HideWindow ||
+			c.cmd.SysProcAttr.CreationFlags&0x08000000 == 0 {
+			t.Fatalf("fs-helper cmd must set HideWindow + CREATE_NO_WINDOW: %+v", c.cmd)
+		}
+	}
 
 	work := filepath.Join(base, "work")
 	if err := os.MkdirAll(work, 0o755); err != nil {

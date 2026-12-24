@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"pieqi/internal/exechide"
 	"strings"
 )
 
@@ -313,6 +314,7 @@ func ValidateWorktreeGitDir(ctx context.Context, worktreeDir, repoDir, worktreeI
 		"-c", "core.fsmonitor=false",
 		"-c", "core.hooksPath=",
 		"rev-parse", "--absolute-git-dir")
+	exechide.Command(cmd)
 	out, cmdErr := cmd.Output()
 	if cmdErr != nil {
 		detail := ""

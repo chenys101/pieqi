@@ -182,7 +182,7 @@ func TestSandboxSecretPolicy_AutoLeaseMaterializeWithConfiguredPolicy(t *testing
 	if err != nil {
 		t.Fatalf("PlanForTask: %v", err)
 	}
-	if plan.Revision == 0 || len(plan.Grants) != 3 {
+	if plan.Revision == 0 || len(plan.Grants) != 4 {
 		t.Fatalf("auto lease plan=%+v grants=%d", plan, len(plan.Grants))
 	}
 	calls := backend.Calls()
@@ -213,7 +213,7 @@ func TestSandboxSecretPolicy_AutoLeaseMaterializeWithConfiguredPolicy(t *testing
 		t.Fatalf("snapshot missing explicit/baseline secret paths: %+v", snap)
 	}
 	rows, savedRev, err := store.SandboxLeaseRepo().ListSandboxLeases()
-	if err != nil || savedRev != plan.Revision || len(rows) != 3 {
+	if err != nil || savedRev != plan.Revision || len(rows) != 4 {
 		t.Fatalf("persisted rows=%d rev=%d err=%v planRev=%d", len(rows), savedRev, err, plan.Revision)
 	}
 }

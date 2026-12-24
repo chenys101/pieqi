@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"pieqi/internal/exechide"
 	"sort"
 	"strings"
 	"sync"
@@ -393,6 +394,7 @@ type execACLCommandRunner struct{}
 
 func (execACLCommandRunner) Run(ctx context.Context, name string, args []string, stdin string, env []string) (string, string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	exechide.Command(cmd)
 	cmd.Stdin = strings.NewReader(stdin)
 	if len(env) > 0 {
 		cmd.Env = append(cmd.Environ(), env...)

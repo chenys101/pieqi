@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"pieqi/internal/exechide"
 	"sort"
 	"strings"
 )
@@ -111,6 +112,7 @@ func runHygieneGit(ctx context.Context, dir string, args ...string) (string, err
 	// 所有自身 git 调用都加硬化 -c（避免触发恶意 hooks/fsmonitor），但保留三层 config 可读。
 	full := append([]string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath="}, args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
+	exechide.Command(cmd)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
 	out, err := cmd.CombinedOutput()

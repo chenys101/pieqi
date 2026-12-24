@@ -18,6 +18,9 @@ import (
 //   - 只对沙箱任务生成（非沙箱 no-op 由调用方处理；本函数对非沙箱返回结构化错误）；
 //   - 写入范围默认是 task.WorktreePath（可经 LeasePlanPolicy.WriteRoots 显式覆盖），
 //     每个根生成 write/delete/move 三条租约；拒绝空范围/重复范围；
+//   - 只读根经 LeasePlanPolicy.ReadRoots 显式给出（如本 Attempt 私有根：auth/models/settings
+//     只读副本），每个根生成一条 read 租约；同一路径同时出现在写根时不重复生成 read，
+//     不进入任何写 grant；
 //   - 秘密 deny 策略是显式输入（SecretDenies 回调不可为 nil，缺策略 fail-closed）；
 //     生成阶段先跑 SecretPolicy.ResolveTargets（含硬链接 fail-closed 预检），
 //     错误原样传播（保留 secret_hardlink_detected / invalid_path 等原因码）；
@@ -79,6 +82,9 @@ func LeasePlanErrorCode(err error) string {
 type LeasePlanPolicy struct {
 	// WriteRoots 可选：返回任务写入根；nil 时默认 task.WorktreePath。
 	WriteRoots func(task *model.Task) ([]string, error)
+	// ReadRoots 可选：返回任务显式只读根（如本 Attempt 私有根）。nil 时不生成读租约；
+	// 读根只生成 OperationRead 租约，绝不进入写操作 grant。
+	ReadRoots func(task *model.Task) ([]string, error)
 	// SecretDenies 必填：返回显式 deny-read/deny-write 规格；nil = 缺策略 fail-closed。
 	SecretDenies func(task *model.Task) ([]DenySpec, error)
 	// ResolveOptions 秘密 deny 路径解析上下文（可选）。
@@ -91,25 +97,25 @@ type LeasePlanPolicy struct {
 	PolicyVersion string
 }
 
-func normalizeLeasePlanRoot(raw string) (string, error) {
+func normalizeLeasePlanRoot(raw, kind string) (string, error) {
 	p := strings.TrimSpace(raw)
 	if p == "" {
-		return "", &LeasePlanError{Code: LeasePlanCodeScopeMissing, Detail: "write scope path is empty"}
+		return "", &LeasePlanError{Code: LeasePlanCodeScopeMissing, Detail: kind + " scope path is empty"}
 	}
 	if abs, err := filepath.Abs(p); err == nil {
 		p = abs
 	}
 	p = filepath.Clean(p)
-	// 宿主声明写根规范化到真实路径：写根可能整体位于 junction 之下（如默认工作区
+	// 宿主声明写根/读根规范化到真实路径：根可能整体位于 junction 之下（如默认工作区
 	// ~/.pieqi/workspace）；租约/ACL/srt-win 必须拿到真实路径（junction 路径会让
 	// acl forget 的 JSON 输出与请求路径不一致）。
 	p = CanonicalHostPath(p)
 	if st, err := os.Stat(p); err == nil {
 		if !st.IsDir() {
-			return "", &LeasePlanError{Code: LeasePlanCodeScopeInvalid, Detail: fmt.Sprintf("write scope %q is not a directory", p)}
+			return "", &LeasePlanError{Code: LeasePlanCodeScopeInvalid, Detail: fmt.Sprintf("%s scope %q is not a directory", kind, p)}
 		}
 	} else if !os.IsNotExist(err) {
-		return "", &LeasePlanError{Code: LeasePlanCodeScopeInvalid, Detail: fmt.Sprintf("stat write scope %q failed", p), Err: err}
+		return "", &LeasePlanError{Code: LeasePlanCodeScopeInvalid, Detail: fmt.Sprintf("stat %s scope %q failed", kind, p), Err: err}
 	}
 	return p, nil
 }
@@ -163,7 +169,7 @@ func PlanLeaseForTask(task *model.Task, policy LeasePlanPolicy) (LeasePlan, []De
 	roots := make([]string, 0, len(rawRoots))
 	seenRoots := make(map[string]struct{}, len(rawRoots))
 	for _, raw := range rawRoots {
-		root, err := normalizeLeasePlanRoot(raw)
+		root, err := normalizeLeasePlanRoot(raw, "write")
 		if err != nil {
 			return LeasePlan{}, nil, err
 		}
@@ -207,7 +213,7 @@ func PlanLeaseForTask(task *model.Task, policy LeasePlanPolicy) (LeasePlan, []De
 		if gerr != nil {
 			return LeasePlan{}, nil, &LeasePlanError{Code: LeasePlanCodeScopeInvalid, Detail: "resolve worktree gitdir failed", Err: gerr}
 		}
-		root, nerr := normalizeLeasePlanRoot(gitDir)
+		root, nerr := normalizeLeasePlanRoot(gitDir, "write")
 		if nerr != nil {
 			return LeasePlan{}, nil, nerr
 		}
@@ -215,6 +221,30 @@ func PlanLeaseForTask(task *model.Task, policy LeasePlanPolicy) (LeasePlan, []De
 		if _, dup := seenRoots[key]; !dup {
 			seenRoots[key] = struct{}{}
 			roots = append(roots, root)
+		}
+	}
+	var readRoots []string
+	if policy.ReadRoots != nil {
+		rawReadRoots, rerr := policy.ReadRoots(task)
+		if rerr != nil {
+			return LeasePlan{}, nil, &LeasePlanError{Code: LeasePlanCodeScopeInvalid, Detail: "resolve read roots failed", Err: rerr}
+		}
+		seenRead := make(map[string]struct{}, len(rawReadRoots))
+		for _, raw := range rawReadRoots {
+			root, err := normalizeLeasePlanRoot(raw, "read")
+			if err != nil {
+				return LeasePlan{}, nil, err
+			}
+			key := leasePlanPathKey(root)
+			// 读根与写根去重：同一路径已在写根中（write/delete/move 已授权）时不再生成 read 租约。
+			if _, dup := seenRoots[key]; dup {
+				continue
+			}
+			if _, dup := seenRead[key]; dup {
+				continue
+			}
+			seenRead[key] = struct{}{}
+			readRoots = append(readRoots, root)
 		}
 	}
 	applyOverlay := layout == LayoutWorktree
@@ -263,6 +293,20 @@ func PlanLeaseForTask(task *model.Task, policy LeasePlanPolicy) (LeasePlan, []De
 				PolicyVersion: policyVersion,
 			})
 		}
+	}
+	for _, root := range readRoots {
+		plan.Grants = append(plan.Grants, LeaseGrant{
+			LeaseID:       fmt.Sprintf("lease:%s:%d:%s:%s", taskID, attempt, string(OperationRead), root),
+			LogicalTaskID: logicalID,
+			TaskID:        taskID,
+			Attempt:       attempt,
+			Principal:     principal,
+			Resource:      Resource{Kind: "path", Value: root},
+			Operation:     OperationRead,
+			TTL:           policy.TTL,
+			MaxUses:       policy.MaxUses,
+			PolicyVersion: policyVersion,
+		})
 	}
 	return plan, specs, nil
 }

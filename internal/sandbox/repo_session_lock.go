@@ -18,12 +18,14 @@ import (
 )
 
 // Task 2.3: same-repo single-session lock keyed by canonical git-common-dir.
-// The lock is held from before sandbox lease materialization until the agent
-// session process is confirmed exited (or task cleanup completes). A second
-// sandbox session for the same repository waits up to the configured timeout
-// and then fails closed with sandbox_repo_session_busy carrying the holder
-// task id. Host git writes also check the same lock and fail closed with
-// sandbox_repo_session_active while a session is active.
+// The lock is held from before sandbox lease materialization through the active
+// turn, and is released when the task reaches a terminal state (idle retained
+// resources may still exist for resume) or when cleanup/destroy confirms the
+// agent session process exited. A second sandbox session for the same repository
+// waits up to the configured timeout and then fails closed with
+// sandbox_repo_session_busy carrying the holder task id. Host git writes also
+// check the same lock and fail closed with sandbox_repo_session_active while a
+// session turn is active.
 
 const (
 	// RepoSessionCodeBusy another sandbox session holds the same repository lock.

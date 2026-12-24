@@ -86,7 +86,7 @@ func TestSandboxAutoLease_MaterializeOrderPersistenceAndDigest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PlanForTask: %v", err)
 	}
-	if plan.Revision == 0 || len(plan.Grants) != 3 {
+	if plan.Revision == 0 || len(plan.Grants) != 4 {
 		t.Fatalf("auto lease plan=%+v", plan)
 	}
 	// 物化顺序：secret deny 必须在任何 allow grant_write 之前。
@@ -111,21 +111,34 @@ func TestSandboxAutoLease_MaterializeOrderPersistenceAndDigest(t *testing.T) {
 	}
 	// sandbox_leases 持久化：revision 对齐、行绑定 task/attempt/principal/path。
 	rows, savedRev, err := store.SandboxLeaseRepo().ListSandboxLeases()
-	if err != nil || savedRev != plan.Revision || len(rows) != 3 {
+	if err != nil || savedRev != plan.Revision || len(rows) != 4 {
 		t.Fatalf("persisted rows=%d rev=%d err=%v (plan rev=%d)", len(rows), savedRev, err, plan.Revision)
 	}
+	writeRows, readRows := 0, 0
+	privateRoot := sandbox.TaskPrivateRoot(dataRoot, task.ID, 1)
 	for _, r := range rows {
 		if r.TaskID != task.ID || r.Attempt != 1 || r.Principal != sandbox.AttemptPrincipal(task.ID, 1) ||
-			r.State != string(sandbox.LeaseActive) || r.Resource != "path:"+work {
+			r.State != string(sandbox.LeaseActive) {
 			t.Fatalf("persisted row wrong: %+v", r)
 		}
+		switch {
+		case r.Resource == "path:"+work:
+			writeRows++
+		case strings.Contains(strings.ToLower(r.Resource), strings.ToLower(task.ID)) && strings.Contains(strings.ToLower(r.Resource), "attempt-1"):
+			readRows++
+		default:
+			t.Fatalf("persisted row has unexpected resource: %+v", r)
+		}
+	}
+	if writeRows != 3 || readRows != 1 {
+		t.Fatalf("persisted rows write=%d read=%d want 3/1 (%+v private=%s)", writeRows, readRows, rows, privateRoot)
 	}
 	// ContractPlan / PlanDigest 与 M5-1/M5-2b 握手口径一致。
 	cplan, err := rt.leases.ContractPlan()
 	if err != nil {
 		t.Fatalf("ContractPlan: %v", err)
 	}
-	if cplan.Revision != plan.Revision || len(cplan.Grants) != 3 {
+	if cplan.Revision != plan.Revision || len(cplan.Grants) != 4 {
 		t.Fatalf("contract plan=%+v", cplan)
 	}
 	if werr := contract.ValidateLeasePlan(cplan); werr != nil {
@@ -165,7 +178,7 @@ func TestSandboxAutoLease_MaterializeOrderPersistenceAndDigest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen lease manager: %v", err)
 	}
-	if reopened.CurrentRevision() != plan.Revision || len(reopened.Plan().Grants) != 3 {
+	if reopened.CurrentRevision() != plan.Revision || len(reopened.Plan().Grants) != 4 {
 		t.Fatalf("reopened rev=%d plan=%+v", reopened.CurrentRevision(), reopened.Plan())
 	}
 	reopenedPlan, err := reopened.ContractPlan()
@@ -367,7 +380,7 @@ func TestSandboxAutoLease_TerminalStatesRetainUntilDestroy(t *testing.T) {
 			if err := rt.EnsureTaskReady(context.Background(), task); err != nil {
 				t.Fatalf("EnsureTaskReady: %v", err)
 			}
-			if len(rt.leases.Plan().Grants) != 3 || !backend.HasPrincipal(sandbox.AttemptPrincipal(task.ID, 1)) {
+			if len(rt.leases.Plan().Grants) != 4 || !backend.HasPrincipal(sandbox.AttemptPrincipal(task.ID, 1)) {
 				t.Fatalf("precondition materialize missing: plan=%+v entries=%+v", rt.leases.Plan(), backend.Entries())
 			}
 			tc.run(runner, task.ID)
@@ -376,7 +389,7 @@ func TestSandboxAutoLease_TerminalStatesRetainUntilDestroy(t *testing.T) {
 				t.Fatalf("task status=%v want terminal", got)
 			}
 			// 2.4：终态只回 idle，保留 lease/ACL/secret/attempt 供续问复用。
-			if len(rt.leases.Plan().Grants) != 3 {
+			if len(rt.leases.Plan().Grants) != 4 {
 				t.Fatalf("terminal %s revoked lease without destroy: %+v", tc.name, rt.leases.Plan())
 			}
 			if !backend.HasPrincipal(sandbox.AttemptPrincipal(task.ID, 1)) ||
@@ -443,7 +456,7 @@ func TestSandboxAutoLease_AttemptNextNewLeaseRejectsOld(t *testing.T) {
 	oldLeaseID := plan1.Grants[0].LeaseID
 	// 2.4：失败终态只回 idle 保留资源；显式销毁/接替（API Attempt+1 路径）才回收。
 	runner.failTask(src.ID, "boom")
-	if len(rt.leases.Plan().Grants) != 3 {
+	if len(rt.leases.Plan().Grants) != 4 {
 		t.Fatalf("failed terminal must retain lease until destroy: %+v", rt.leases.Plan())
 	}
 	if err := runner.DestroySandboxTask(src.ID, SandboxDestroyReasonDelete); err != nil {
@@ -480,15 +493,29 @@ func TestSandboxAutoLease_AttemptNextNewLeaseRejectsOld(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PlanForTask a2: %v", err)
 	}
-	if plan2.Revision <= rev1 || len(plan2.Grants) != 3 {
+	if plan2.Revision <= rev1 || len(plan2.Grants) != 4 {
 		t.Fatalf("new attempt plan=%+v rev1=%d", plan2, rev1)
 	}
+	nextPrivate := sandbox.TaskPrivateRoot(dataRoot, next.ID, 2)
+	nextReads := 0
 	for _, g := range plan2.Grants {
 		if g.TaskID != next.ID || g.Attempt != 2 || g.LogicalTaskID != "lt-auto" ||
-			g.Principal != sandbox.AttemptPrincipal(next.ID, 2) || !sameTestPath(g.Resource.Value, work2) ||
-			g.LeaseID == oldLeaseID {
+			g.Principal != sandbox.AttemptPrincipal(next.ID, 2) || g.LeaseID == oldLeaseID {
 			t.Fatalf("new attempt grant wrong: %+v", g)
 		}
+		if g.Operation == sandbox.OperationRead {
+			if !sameTestPath(g.Resource.Value, nextPrivate) {
+				t.Fatalf("new attempt read grant root=%q want %q", g.Resource.Value, nextPrivate)
+			}
+			nextReads++
+			continue
+		}
+		if !sameTestPath(g.Resource.Value, work2) {
+			t.Fatalf("new attempt write grant wrong: %+v", g)
+		}
+	}
+	if nextReads != 1 {
+		t.Fatalf("new attempt read grants=%d want 1: %+v", nextReads, plan2.Grants)
 	}
 	if st, ok := rt.leases.LeaseStatusOf(oldLeaseID); !ok || st.State != sandbox.LeaseRevoked {
 		t.Fatalf("old lease not revoked: %+v ok=%v", st, ok)
@@ -562,7 +589,7 @@ func TestSandboxAutoLease_RunACPMaterializesBeforeAgentAndRetainsUntilDestroy(t 
 		t.Fatalf("agent opened without sandbox fs after materialization: %+v", call)
 	}
 	plan, err := rt.PlanForTask(task)
-	if err != nil || len(plan.Grants) != 3 {
+	if err != nil || len(plan.Grants) != 4 {
 		t.Fatalf("plan after runACP start=%+v err=%v", plan, err)
 	}
 	if !backend.HasPrincipal(sandbox.AttemptPrincipal(task.ID, 1)) || !rt.secrets.HasHolder(sandbox.SecretHolder(task.ID, 1)) {
@@ -588,7 +615,7 @@ func TestSandboxAutoLease_RunACPMaterializesBeforeAgentAndRetainsUntilDestroy(t 
 		t.Fatalf("Cancel: %v", err)
 	}
 	waitRunACPDone(t, store, task.ID)
-	if len(rt.leases.Plan().Grants) != 3 || !backend.HasPrincipal(sandbox.AttemptPrincipal(task.ID, 1)) ||
+	if len(rt.leases.Plan().Grants) != 4 || !backend.HasPrincipal(sandbox.AttemptPrincipal(task.ID, 1)) ||
 		!rt.secrets.HasHolder(sandbox.SecretHolder(task.ID, 1)) {
 		t.Fatalf("runACP cancel must retain sandbox resources: plan=%+v entries=%+v secrets=%+v",
 			rt.leases.Plan(), backend.Entries(), rt.secrets.Snapshot())
@@ -674,7 +701,7 @@ func TestSandboxAutoLease_NonSandboxUnchangedAndRestartReconcile(t *testing.T) {
 	}
 	defer rt2.Close()
 	plan1, err := rt2.PlanForTask(task1)
-	if err != nil || len(plan1.Grants) != 3 {
+	if err != nil || len(plan1.Grants) != 4 {
 		t.Fatalf("active task lease harmed after reconcile: plan=%+v err=%v", plan1, err)
 	}
 	if !backend2.HasPrincipal(sandbox.AttemptPrincipal(task1.ID, 1)) {
@@ -699,8 +726,8 @@ func TestSandboxAutoLease_NonSandboxUnchangedAndRestartReconcile(t *testing.T) {
 			orphanRows++
 		}
 	}
-	if orphanRows != 3 {
-		t.Fatalf("orphan lease rows=%d want 3 (rows=%+v)", orphanRows, rows)
+	if orphanRows != 4 {
+		t.Fatalf("orphan lease rows=%d want 4 (rows=%+v)", orphanRows, rows)
 	}
 	if _, err := os.Stat(root2); !os.IsNotExist(err) {
 		t.Fatalf("orphan attempt private root not cleaned on startup reconcile: %v", err)

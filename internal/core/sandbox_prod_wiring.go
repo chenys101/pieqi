@@ -850,6 +850,16 @@ func (rt *SandboxRuntime) HasTaskResources(task *model.Task) bool {
 	if rt.secrets != nil && rt.secrets.HasHolder(sandbox.SecretHolder(task.ID, task.EffectiveAttempt())) {
 		return true
 	}
+	// acquireRepoSessionLock 可能早于 lease 物化建立（如 worktree 创建失败/agent open
+	// 前失败）：锁也是保留资源，必须让启动失败路径进入销毁以释放它。
+	rt.repoSessionMu.Lock()
+	for _, hold := range rt.repoSessionHeld {
+		if hold != nil && hold.taskID == task.ID {
+			rt.repoSessionMu.Unlock()
+			return true
+		}
+	}
+	rt.repoSessionMu.Unlock()
 	return false
 }
 
@@ -966,6 +976,25 @@ func (rt *SandboxRuntime) leasePlanPolicy(specs []sandbox.DenySpec) sandbox.Leas
 	fetched := append([]sandbox.DenySpec(nil), specs...)
 	return sandbox.LeasePlanPolicy{
 		WriteRoots: rt.leaseWriteRoots,
+		// 显式只读租约：srt-sandbox 与宿主是不同安全主体，私有根内的只读副本
+		// （auth/models/settings）必须由本 Attempt 的 read ACE 保证可读，不能依赖
+		// dataRoot 父目录继承的偶然 ACL（C: 用户目录无继承读 ACE 直接失败；宽继承
+		// 又会导致跨任务可读）。物化前预建私有根，使 srt-win acl grant read 的继承
+		// ACE 能覆盖随后 BuildTaskEnv 拷贝出的文件。
+		ReadRoots: func(task *model.Task) ([]string, error) {
+			if task == nil || !task.IsSandbox() {
+				return nil, nil
+			}
+			root := sandbox.TaskPrivateRoot(rt.dataRoot, task.ID, task.EffectiveAttempt())
+			if abs, err := filepath.Abs(root); err == nil {
+				root = abs
+			}
+			root = filepath.Clean(root)
+			if err := os.MkdirAll(root, 0o700); err != nil {
+				return nil, fmt.Errorf("prepare sandbox private root: %w", err)
+			}
+			return []string{root}, nil
+		},
 		Layout: func(task *model.Task) (sandbox.LayoutKind, error) {
 			return sandboxTaskLayout(task, false)
 		},
@@ -1057,8 +1086,9 @@ func (rt *SandboxRuntime) releaseRepoSessionLock(task *model.Task) {
 }
 
 // ReleaseTaskRepoSessionLock releases all held same-repo locks belonging to
-// taskID. Called after the agent session process exit is confirmed so terminal
-// cleanup (e.g. host git worktree remove) sees no active sandbox session.
+// taskID. Called on terminal state (idle retains resources for resume without
+// blocking same-repo tasks) and after agent session process exit is confirmed so
+// terminal cleanup (e.g. host git worktree remove) sees no active sandbox session.
 func (rt *SandboxRuntime) ReleaseTaskRepoSessionLock(taskID string) {
 	if rt == nil || strings.TrimSpace(taskID) == "" {
 		return

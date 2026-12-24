@@ -1343,6 +1343,7 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 	// M2-2：沙箱模式用零继承白名单 env；非沙箱返回 nil（保持 os.Environ 原行为）。
 	sandboxEnv, sandboxEnvErr := tr.buildSandboxTaskEnv(task)
 	if sandboxEnvErr != nil {
+		tr.destroyOnStartError(task)
 		tr.failTaskWithFailureClass(task.ID, "sandbox env: "+sandboxEnvErr.Error(), model.FailureClassSandboxDenied)
 		return
 	}
@@ -1640,6 +1641,7 @@ func (tr *TaskRunner) ensureACPSession(ctx context.Context, task *model.Task, re
 	if err := checkSandboxGitHygiene(ctx, task); err != nil {
 		tr.appendEvent(task.ID, model.TaskEvent{Type: model.EventStatus,
 			Text: "沙箱 Git 卫生检查拒绝：" + err.Error()})
+		tr.destroyOnStartError(task)
 		tr.forceFailTask(task.ID, "sandbox git hygiene: "+err.Error())
 		return false, false
 	}
@@ -1648,6 +1650,7 @@ func (tr *TaskRunner) ensureACPSession(ctx context.Context, task *model.Task, re
 	if sandboxEnvErr != nil {
 		tr.appendEvent(task.ID, model.TaskEvent{Type: model.EventStatus,
 			Text: "沙箱环境初始化失败：" + sandboxEnvErr.Error()})
+		tr.destroyOnStartError(task)
 		tr.forceFailTask(task.ID, "sandbox env: "+sandboxEnvErr.Error())
 		return false, false
 	}
@@ -1705,6 +1708,8 @@ func (tr *TaskRunner) ensureACPSession(ctx context.Context, task *model.Task, re
 				}
 				tr.appendEvent(task.ID, model.TaskEvent{Type: model.EventStatus,
 					Text: "续问失败：" + err.Error()})
+				// 无活会话可续：启动失败必须销毁并释放同仓锁/租约/私有根（不残留 120h）。
+				tr.destroyOnStartError(task)
 				tr.forceFailTask(task.ID, "agent open: "+err.Error())
 				return fellBack, false
 			}
@@ -1715,9 +1720,13 @@ func (tr *TaskRunner) ensureACPSession(ctx context.Context, task *model.Task, re
 				Text: "续问失败：" + err.Error()})
 			// 续问时 task 处终态（completed/failed/cancelled），failTask 经 transition 终态守卫为 no-op；
 			// 用 forceFailTask 强制置 failed，确保状态/Error/通知落库，明确 surface 不静默失败。
+			// 无活会话可续：启动失败必须销毁并释放同仓锁/租约/私有根（不残留 120h）。
+			tr.destroyOnStartError(task)
 			tr.forceFailTask(task.ID, "agent open: "+err.Error())
 			return fellBack, false
 		} else {
+			// 启动失败且无活会话可续：必须销毁保留资源并释放同仓锁，避免 idle 残留阻塞同仓新任务。
+			tr.destroyOnStartError(task)
 			tr.failTask(task.ID, "agent open: "+err.Error())
 			return fellBack, false
 		}

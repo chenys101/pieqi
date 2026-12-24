@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"pieqi/internal/exechide"
 	"strings"
 	"sync"
 	"time"
@@ -102,6 +103,9 @@ func StartFsHelperProcess(ctx context.Context, exe string, args []string, opts F
 		ctx = context.Background()
 	}
 	cmd := exec.CommandContext(ctx, exe, args...)
+	// 先打无窗口标记（HideWindow+CREATE_NO_WINDOW），再挂受限令牌；applyFsHelperToken
+	// 只写 SysProcAttr.Token/AdditionalInheritedHandles，不覆盖这两个字段。
+	exechide.Command(cmd)
 	cmd.Env = FsHelperEnv(opts.HostEnv)
 	if opts.Stderr != nil {
 		cmd.Stderr = opts.Stderr

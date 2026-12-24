@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"pieqi/internal/agent"
 	"pieqi/internal/model"
 	"pieqi/internal/sandbox"
 
@@ -241,42 +242,41 @@ func TestSandboxRepoSessionLock_MaterializeBusyHostGitAndRelease(t *testing.T) {
 		t.Fatalf("busy second task got ACL principal: %+v", backend.Entries())
 	}
 
-	// 2.4：终态只回 idle，同仓锁与资源保留；第二会话仍 busy/宿主 git 写仍被拦。
+	// 终态即释放同仓锁（资源/会话仍保留供续问），不再让 idle holder 阻塞同仓新任务。
 	runner.failTask(task1.ID, "boom")
 	got1, _ := store.Get(task1.ID)
 	if got1 == nil || got1.Status != model.TaskFailed {
 		t.Fatalf("task1 status=%v want failed", got1)
 	}
-	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder == nil || holder.TaskID != task1.ID {
-		t.Fatalf("lock must stay held for idle sandbox task: holder=%+v err=%v", holder, err)
+	if len(rt.leases.Plan().Grants) != 7 {
+		t.Fatalf("terminal must retain lease/private-root resources without destroy: %+v", rt.leases.Plan())
 	}
-	if _, err := runGit(ctx, repo, "branch", "probe-active"); sandbox.RepoSessionErrorCode(err) != sandbox.RepoSessionCodeHostGitBlocked {
-		t.Fatalf("host git write must remain blocked while idle task retains lock: %v", err)
+	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder != nil {
+		t.Fatalf("terminal idle task must release repo session lock: holder=%+v err=%v", holder, err)
+	}
+	if _, err := runGit(ctx, repo, "branch", "probe-active"); err != nil {
+		t.Fatalf("host git write should be allowed after terminal lock release: %v", err)
+	}
+	if !localBranchRefExists(ctx, repo, "probe-active") {
+		t.Fatal("host git write after terminal release did not create branch")
+	}
+	if err := rt.EnsureTaskReady(ctx, task2); err != nil {
+		t.Fatalf("EnsureTaskReady task2 after task1 terminal: %v", err)
+	}
+	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder == nil || holder.TaskID != task2.ID {
+		t.Fatalf("task2 should hold lock: holder=%+v err=%v", holder, err)
+	}
+	if err := rt.CleanupTask(task2); err != nil {
+		t.Fatalf("cleanup task2: %v", err)
+	}
+	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder != nil {
+		t.Fatalf("lock not released after task2 cleanup: holder=%+v err=%v", holder, err)
 	}
 	if err := runner.DestroySandboxTask(task1.ID, SandboxDestroyReasonDelete); err != nil {
 		t.Fatalf("Destroy task1: %v", err)
 	}
 	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder != nil {
 		t.Fatalf("lock not released after destroy: holder=%+v err=%v", holder, err)
-	}
-	// 锁释放后宿主 git 写恢复，第二会话可成功物化。
-	if _, err := runGit(ctx, repo, "branch", "probe-active"); err != nil {
-		t.Fatalf("host git write still blocked after release: %v", err)
-	}
-	if !localBranchRefExists(ctx, repo, "probe-active") {
-		t.Fatal("host git write after release did not create branch")
-	}
-	if err := rt.EnsureTaskReady(ctx, task2); err != nil {
-		t.Fatalf("EnsureTaskReady task2 after task1 destroy: %v", err)
-	}
-	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder == nil || holder.TaskID != task2.ID {
-		t.Fatalf("task2 should hold lock: holder=%+v err=%v", holder, err)
-	}
-	if err := runner.DestroySandboxTask(task2.ID, SandboxDestroyReasonDelete); err != nil {
-		t.Fatalf("Destroy task2: %v", err)
-	}
-	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder != nil {
-		t.Fatalf("lock not released after task2 destroy: holder=%+v err=%v", holder, err)
 	}
 }
 
@@ -326,7 +326,7 @@ func TestSandboxRepoSessionLock_NewWorktreeSecondSessionBusyAndOwnerProvisioning
 		t.Fatalf("MaterializeTaskLease after worktree creation: %v", err)
 	}
 	plan, err := rt.PlanForTask(updatedA)
-	if err != nil || len(plan.Grants) != 6 {
+	if err != nil || len(plan.Grants) != 7 {
 		t.Fatalf("plan after worktree provisioning: %+v err=%v", plan, err)
 	}
 	gitDirA, gerr := sandbox.ResolveWorktreeGitDir(updatedA.WorktreePath)
@@ -334,11 +334,20 @@ func TestSandboxRepoSessionLock_NewWorktreeSecondSessionBusyAndOwnerProvisioning
 		t.Fatalf("ResolveWorktreeGitDir: %v", gerr)
 	}
 	gotRoots := map[string]int{}
+	readGrants := 0
+	privRoot := sandbox.TaskPrivateRoot(dataRoot, updatedA.ID, updatedA.EffectiveAttempt())
 	for _, g := range plan.Grants {
+		if g.Operation == sandbox.OperationRead {
+			if !sameTestPath(g.Resource.Value, privRoot) {
+				t.Fatalf("worktree plan read root=%q want %q", g.Resource.Value, privRoot)
+			}
+			readGrants++
+			continue
+		}
 		gotRoots[resolvedTestPath(g.Resource.Value)]++
 	}
-	if gotRoots[resolvedTestPath(updatedA.WorktreePath)] != 3 || gotRoots[resolvedTestPath(gitDirA)] != 3 {
-		t.Fatalf("worktree plan roots=%v want worktree+gitdir x3", gotRoots)
+	if gotRoots[resolvedTestPath(updatedA.WorktreePath)] != 3 || gotRoots[resolvedTestPath(gitDirA)] != 3 || readGrants != 1 {
+		t.Fatalf("worktree plan roots=%v reads=%d want worktree+gitdir x3 + private read", gotRoots, readGrants)
 	}
 
 	// Second task needing a new worktree queues and fails with structured busy
@@ -517,9 +526,9 @@ func TestSandboxRepoSessionLock_CloseOrderReleasesBeforeWorktreeCleanup(t *testi
 	if err := runner.Cancel(task.ID); err != nil {
 		t.Fatalf("Cancel: %v", err)
 	}
-	// 2.4：取消只取消当前轮并保留会话/锁/worktree/资源；不关闭会话、不销毁。
-	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder == nil || holder.TaskID != task.ID {
-		t.Fatalf("lock must stay held after cancel (idle retained): holder=%+v err=%v", holder, err)
+	// 2.4 + 修复：取消只取消当前轮并保留会话/worktree/资源；终态 idle 释放同仓锁。
+	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder != nil {
+		t.Fatalf("cancel terminal must release repo lock: holder=%+v err=%v", holder, err)
 	}
 	if _, err := os.Stat(wt); err != nil {
 		t.Fatalf("worktree must be retained on cancel: %v", err)
@@ -528,7 +537,7 @@ func TestSandboxRepoSessionLock_CloseOrderReleasesBeforeWorktreeCleanup(t *testi
 		t.Fatalf("cancel closed adapter before destroy: %v", rec.list())
 	}
 	plan := rt.leases.Plan()
-	if len(plan.Grants) != 6 {
+	if len(plan.Grants) != 7 {
 		t.Fatalf("cancel revoked lease before destroy: %+v", plan)
 	}
 	hasGitDir := false
@@ -632,5 +641,178 @@ func TestSandboxRepoSessionLock_CoreContextErrorsNotBusy(t *testing.T) {
 	}
 	if err := rt.CleanupTask(task1); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSandboxRepoSessionLock_AgentOpenFailureReleasesResources(t *testing.T) {
+	requireGit(t)
+	store, dataRoot := newWiringTestStore(t)
+	t.Setenv("PIEQI_HOME", dataRoot)
+	repo := initRepo(t, t.TempDir(), "main")
+	_, spec := newAutoLeaseSecretDir(t)
+	backend := sandbox.NewFakeACLBackend()
+	opts := autoLeaseWiringOpts(store, dataRoot, backend, autoLeaseTestPolicy(spec))
+	opts.RepoSessionLockTimeout = 120 * time.Millisecond
+	rt, err := AssembleSandboxRuntime(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	fake := newFakeAgentRunner(fakeScript{}, false)
+	fake.setOpenErr(errors.New("Authentication required"))
+	runner := newLifecycleACPRunner(t, store, rt, fake)
+
+	task1, err := store.Create(&model.Task{
+		ProjectID: "p-open-fail", ProjectPath: repo, WorktreePath: repo,
+		Prompt: "p1", Agent: agent.AgentClaude, SandboxMode: model.SandboxModeSandbox,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root1 := sandbox.TaskPrivateRoot(dataRoot, task1.ID, 1)
+	if err := os.MkdirAll(root1, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runner.Start(context.Background(), task1)
+	waitFor(t, 3*time.Second, "agent open failure terminal", func() bool {
+		cur, ok := store.Get(task1.ID)
+		return ok && cur != nil && cur.Status == model.TaskFailed
+	})
+	if got, _ := store.Get(task1.ID); got == nil || !strings.Contains(got.Error, "agent open") {
+		t.Fatalf("task1 error=%+v want agent open failure", got)
+	}
+	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder != nil {
+		t.Fatalf("agent open failure leaked repo session lock: holder=%+v err=%v", holder, err)
+	}
+	if len(rt.leases.Plan().Grants) != 0 || backend.HasPrincipal(sandbox.AttemptPrincipal(task1.ID, 1)) ||
+		rt.secrets.HasHolder(sandbox.SecretHolder(task1.ID, 1)) {
+		t.Fatalf("agent open failure leaked lease/ACL/secret: plan=%+v entries=%+v secrets=%+v",
+			rt.leases.Plan(), backend.Entries(), rt.secrets.Snapshot())
+	}
+	if _, err := os.Stat(root1); !os.IsNotExist(err) {
+		t.Fatalf("agent open failure leaked private root %s: %v", root1, err)
+	}
+	if ph := runner.SandboxLifecyclePhase(task1.ID); ph != string(sandboxPhaseDestroyed) {
+		t.Fatalf("agent open failure phase=%q want destroyed", ph)
+	}
+
+	// 同仓第二任务现在可以成功创建/物化（不被失败任务残留锁阻塞）。
+	task2, err := store.Create(&model.Task{
+		ProjectID: "p-open-fail", ProjectPath: repo, WorktreePath: repo,
+		Prompt: "p2", Agent: agent.AgentClaude, SandboxMode: model.SandboxModeSandbox,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.EnsureTaskReady(context.Background(), task2); err != nil {
+		t.Fatalf("same-repo task2 after agent open failure: %v", err)
+	}
+	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder == nil || holder.TaskID != task2.ID {
+		t.Fatalf("task2 should hold repo lock: holder=%+v err=%v", holder, err)
+	}
+	plan2, err := rt.PlanForTask(task2)
+	if err != nil || len(plan2.Grants) != 4 {
+		t.Fatalf("task2 plan=%+v err=%v", plan2, err)
+	}
+	if err := rt.CleanupTask(task2); err != nil {
+		t.Fatalf("cleanup task2: %v", err)
+	}
+}
+
+func TestSandboxRepoSessionLock_TerminalReleasesLockResumeReusesSession(t *testing.T) {
+	requireGit(t)
+	store, dataRoot := newWiringTestStore(t)
+	t.Setenv("PIEQI_HOME", dataRoot)
+	repo := initRepo(t, t.TempDir(), "main")
+	wt1 := filepath.Join(repo, ".worktrees", "reuse-wt1")
+	mustGit(t, repo, "worktree", "add", "-b", "task/reuse-wt1", wt1, "main")
+	wt2 := filepath.Join(repo, ".worktrees", "reuse-wt2")
+	mustGit(t, repo, "worktree", "add", "-b", "task/reuse-wt2", wt2, "main")
+	_, spec := newAutoLeaseSecretDir(t)
+	backend := sandbox.NewFakeACLBackend()
+	rt, err := AssembleSandboxRuntime(context.Background(), autoLeaseWiringOpts(store, dataRoot, backend, autoLeaseTestPolicy(spec)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	fake := newFakeAgentRunner(fakeScript{deltaText: "ok"}, false)
+	runner := newLifecycleACPRunner(t, store, rt, fake)
+
+	task1, err := store.Create(&model.Task{
+		ProjectID: "p-terminal-reuse", ProjectPath: repo, WorktreePath: wt1,
+		Prompt: "first", Agent: agent.AgentClaude, SandboxMode: model.SandboxModeSandbox,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.Start(context.Background(), task1)
+	waitFor(t, 3*time.Second, "task1 completed idle", func() bool {
+		cur, ok := store.Get(task1.ID)
+		return ok && cur != nil && cur.Status == model.TaskCompleted &&
+			runner.SandboxLifecyclePhase(task1.ID) == string(sandboxPhaseIdle)
+	})
+	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder != nil {
+		t.Fatalf("completed terminal must release repo lock: holder=%+v err=%v", holder, err)
+	}
+	if fake.openCount() != 1 || fake.Adapter(task1.ID) == nil {
+		t.Fatalf("terminal must retain idle ACP session: opens=%d adapter=%v", fake.openCount(), fake.Adapter(task1.ID))
+	}
+	adapter := fake.Adapter(task1.ID)
+	sessID := fake.SessionID(task1.ID)
+
+	// 同仓新任务不被 120h idle holder 阻塞。
+	task2, err := store.Create(&model.Task{
+		ProjectID: "p-terminal-reuse", ProjectPath: repo, WorktreePath: wt2,
+		Prompt: "second", Agent: agent.AgentClaude, SandboxMode: model.SandboxModeSandbox,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.EnsureTaskReady(context.Background(), task2); err != nil {
+		t.Fatalf("same-repo task2 must not be blocked by terminal idle task1: %v", err)
+	}
+	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder == nil || holder.TaskID != task2.ID {
+		t.Fatalf("task2 should hold repo lock: holder=%+v err=%v", holder, err)
+	}
+	if err := rt.CleanupTask(task2); err != nil {
+		t.Fatalf("cleanup task2: %v", err)
+	}
+	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder != nil {
+		t.Fatalf("task2 cleanup leaked lock: holder=%+v err=%v", holder, err)
+	}
+
+	// 续问路径不回归：重新取锁并复用既有会话/租约/ACL，不重新 Open/授权。
+	callsBefore := len(backend.Calls())
+	if err := runner.Resume(task1.ID, "follow up", ""); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	waitFor(t, 3*time.Second, "task1 resumed completed idle", func() bool {
+		cur, ok := store.Get(task1.ID)
+		return ok && cur != nil && cur.Status == model.TaskCompleted && fake.runCount() >= 2
+	})
+	waitFor(t, 2*time.Second, "resumed terminal releases repo lock", func() bool {
+		h, herr := sandbox.RepoSessionActive(dataRoot, repo)
+		return herr == nil && h == nil
+	})
+	if fake.openCount() != 1 {
+		t.Fatalf("resume reopened agent session: opens=%d want 1", fake.openCount())
+	}
+	if fake.SessionID(task1.ID) != sessID {
+		t.Fatalf("resume changed session id: got %q want %q", fake.SessionID(task1.ID), sessID)
+	}
+	if a := fake.Adapter(task1.ID); a == nil || a != adapter {
+		t.Fatalf("resume replaced/closed retained adapter: got=%p want=%p", a, adapter)
+	}
+	if ops := backendCallOpsSince(backend, callsBefore); len(ops) != 0 {
+		t.Fatalf("resume re-issued ACL/secret backend calls: %v", ops)
+	}
+	if len(rt.leases.Plan().Grants) != 7 {
+		t.Fatalf("resume dropped retained lease grants: %+v", rt.leases.Plan())
+	}
+	if err := runner.DestroySandboxTask(task1.ID, SandboxDestroyReasonDelete); err != nil {
+		t.Fatalf("destroy task1: %v", err)
+	}
+	if len(rt.leases.Plan().Grants) != 0 || fake.Adapter(task1.ID) != nil {
+		t.Fatalf("destroy incomplete: plan=%+v adapter=%v", rt.leases.Plan(), fake.Adapter(task1.ID))
 	}
 }

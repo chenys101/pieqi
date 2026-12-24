@@ -15,6 +15,7 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"pieqi/internal/exechide"
 )
 
 // winG3CProbe 是 G3CHostProbe 的 Windows 只读实现：
@@ -234,7 +235,7 @@ func runG3CIcacls(args ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	exechide.Command(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("icacls failed: %w (%s)", err, strings.TrimSpace(string(out)))

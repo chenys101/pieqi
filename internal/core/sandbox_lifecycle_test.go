@@ -74,7 +74,7 @@ func TestSandboxLifecycle_TerminalRetainsAndACPResumeReusesWithoutRegrant(t *tes
 	}
 	sessID := fake.SessionID(task.ID)
 	planBefore, err := rt.PlanForTask(task)
-	if err != nil || len(planBefore.Grants) != 3 {
+	if err != nil || len(planBefore.Grants) != 4 {
 		t.Fatalf("plan after terminal=%+v err=%v", planBefore, err)
 	}
 	revBefore := planBefore.Revision
@@ -130,7 +130,7 @@ func TestSandboxLifecycle_TerminalRetainsAndACPResumeReusesWithoutRegrant(t *tes
 		t.Fatalf("secrets changed on resume: got=%d want=%d", got, secretsBefore)
 	}
 	planAfter, err := rt.PlanForTask(task)
-	if err != nil || planAfter.Revision != revBefore || len(planAfter.Grants) != 3 {
+	if err != nil || planAfter.Revision != revBefore || len(planAfter.Grants) != 4 {
 		t.Fatalf("resume regenerated lease plan: before rev=%d after=%+v err=%v", revBefore, planAfter, err)
 	}
 	if fake.Adapter(task.ID) == nil {
@@ -180,7 +180,7 @@ func TestSandboxLifecycle_CancelThenResumeReusesSandbox(t *testing.T) {
 		t.Fatal("first turn prompt did not start")
 	}
 	plan1, err := rt.PlanForTask(task)
-	if err != nil || len(plan1.Grants) != 3 {
+	if err != nil || len(plan1.Grants) != 4 {
 		t.Fatalf("plan before cancel=%+v err=%v", plan1, err)
 	}
 	callsBefore := len(backend.Calls())
@@ -196,7 +196,7 @@ func TestSandboxLifecycle_CancelThenResumeReusesSandbox(t *testing.T) {
 	if fake.Adapter(task.ID) == nil {
 		t.Fatal("cancel closed sandbox session (must retain idle for reuse)")
 	}
-	if len(rt.leases.Plan().Grants) != 3 || !backend.HasPrincipal(sandbox.AttemptPrincipal(task.ID, 1)) {
+	if len(rt.leases.Plan().Grants) != 4 || !backend.HasPrincipal(sandbox.AttemptPrincipal(task.ID, 1)) {
 		t.Fatalf("cancel dropped sandbox resources: plan=%+v entries=%+v", rt.leases.Plan(), backend.Entries())
 	}
 
@@ -310,7 +310,7 @@ func TestSandboxLifecycle_IdleTTLDestroyAndRebuildNextAttempt(t *testing.T) {
 	if n := runner.ReapIdleSandboxTasks(time.Now().Add(30 * time.Minute)); n != 0 {
 		t.Fatalf("reaped %d before idle TTL", n)
 	}
-	if len(rt.leases.Plan().Grants) != 3 {
+	if len(rt.leases.Plan().Grants) != 4 {
 		t.Fatalf("pre-TTL lease revoked: %+v", rt.leases.Plan())
 	}
 	// 超过 TTL：销毁会话/资源/锁/attempt（清理顺序走 0.1）。
@@ -355,12 +355,22 @@ func TestSandboxLifecycle_IdleTTLDestroyAndRebuildNextAttempt(t *testing.T) {
 		t.Fatalf("EnsureTaskReady rebuilt attempt: %v", err)
 	}
 	plan, err := rt.PlanForTask(next)
-	if err != nil || len(plan.Grants) != 3 {
+	if err != nil || len(plan.Grants) != 4 {
 		t.Fatalf("rebuilt plan=%+v err=%v", plan, err)
 	}
+	nextPrivate := sandbox.TaskPrivateRoot(dataRoot, next.ID, 2)
 	for _, g := range plan.Grants {
-		if g.TaskID != next.ID || g.Attempt != 2 || !sameTestPath(g.Resource.Value, work2) {
+		if g.TaskID != next.ID || g.Attempt != 2 {
 			t.Fatalf("rebuilt grant wrong: %+v", g)
+		}
+		if g.Operation == sandbox.OperationRead {
+			if !sameTestPath(g.Resource.Value, nextPrivate) {
+				t.Fatalf("rebuilt read grant wrong: %+v", g)
+			}
+			continue
+		}
+		if !sameTestPath(g.Resource.Value, work2) {
+			t.Fatalf("rebuilt write grant wrong: %+v", g)
 		}
 	}
 	if !backend.HasPrincipal(sandbox.AttemptPrincipal(next.ID, 2)) ||
@@ -396,7 +406,7 @@ func TestSandboxLifecycle_EnvProviderInvalidDestroyOnResume(t *testing.T) {
 		t.Fatalf("EnsureTaskReady: %v", err)
 	}
 	runner.failTask(task.ID, "initial fail")
-	if len(rt.leases.Plan().Grants) != 3 || !backend.HasPrincipal(sandbox.AttemptPrincipal(task.ID, 1)) {
+	if len(rt.leases.Plan().Grants) != 4 || !backend.HasPrincipal(sandbox.AttemptPrincipal(task.ID, 1)) {
 		t.Fatalf("precondition failed/idle retained resources missing")
 	}
 	// 环境失效：provider 不可用，后续启动门失败 -> 销毁保留资源（fail-closed，不泄漏 grant/锁）。
@@ -542,8 +552,8 @@ func TestSandboxLifecycle_ACPSessionReaperKeepsResourcesUntilIdleTTL(t *testing.
 		!rt.secrets.HasHolder(sandbox.SecretHolder(task.ID, 1)) {
 		t.Fatalf("ACP reaper close must not destroy sandbox resources: plan=%+v entries=%+v", rt.leases.Plan(), backend.Entries())
 	}
-	if holder, err := sandbox.RepoSessionActive(dataRoot, work); err != nil || holder == nil {
-		t.Fatalf("ACP reaper close must keep repo session lock for resume: holder=%+v err=%v", holder, err)
+	if holder, err := sandbox.RepoSessionActive(dataRoot, work); err != nil || holder != nil {
+		t.Fatalf("terminal already released repo session lock (reaper close must not re-acquire): holder=%+v err=%v", holder, err)
 	}
 	// 沙箱空闲 TTL 到期后才按 0.1 顺序销毁并清理。
 	if n := runner.ReapIdleSandboxTasks(time.Now().Add(rt.idleTTL + time.Minute)); n != 1 {
@@ -620,14 +630,14 @@ func TestSandboxLifecycle_CancelTimeoutKeepsLockAndResources(t *testing.T) {
 	if ph := runner.SandboxLifecyclePhase(task.ID); ph != string(sandboxPhaseIdle) {
 		t.Fatalf("phase=%q want idle after timeout", ph)
 	}
-	if len(rt.leases.Plan().Grants) != 3 || !backend.HasPrincipal(sandbox.AttemptPrincipal(task.ID, 1)) {
+	if len(rt.leases.Plan().Grants) != 4 || !backend.HasPrincipal(sandbox.AttemptPrincipal(task.ID, 1)) {
 		t.Fatalf("cancel timeout dropped resources: plan=%+v entries=%+v", rt.leases.Plan(), backend.Entries())
 	}
-	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder == nil || holder.TaskID != task.ID {
-		t.Fatalf("cancel timeout released repo lock: holder=%+v err=%v", holder, err)
+	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder != nil {
+		t.Fatalf("cancel terminal must release repo lock (idle resources retained): holder=%+v err=%v", holder, err)
 	}
-	if _, err := runGit(context.Background(), repo, "branch", "after-cancel-timeout"); sandbox.RepoSessionErrorCode(err) != sandbox.RepoSessionCodeHostGitBlocked {
-		t.Fatalf("host git write not blocked after cancel timeout: err=%v", err)
+	if _, err := runGit(context.Background(), repo, "branch", "after-cancel-timeout"); err != nil {
+		t.Fatalf("host git write should be allowed after terminal lock release: %v", err)
 	}
 	// 强制关闭后 Resume（重开新会话）仍必须持有同仓锁且不重新 Grant/Deny。
 	calls := len(backend.Calls())
@@ -640,11 +650,11 @@ func TestSandboxLifecycle_CancelTimeoutKeepsLockAndResources(t *testing.T) {
 			fake.openCount() >= 2 && fake.Adapter(task.ID) != nil &&
 			runner.SandboxLifecyclePhase(task.ID) == string(sandboxPhaseIdle)
 	})
-	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder == nil || holder.TaskID != task.ID {
-		t.Fatalf("reopen after cancel-timeout close dropped repo lock: holder=%+v err=%v", holder, err)
+	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder != nil {
+		t.Fatalf("reopen completed terminal must release repo lock again: holder=%+v err=%v", holder, err)
 	}
-	if _, err := runGit(context.Background(), repo, "branch", "after-cancel-reopen"); sandbox.RepoSessionErrorCode(err) != sandbox.RepoSessionCodeHostGitBlocked {
-		t.Fatalf("host git write not blocked after cancel-timeout reopen: err=%v", err)
+	if _, err := runGit(context.Background(), repo, "branch", "after-cancel-reopen"); err != nil {
+		t.Fatalf("host git write should be allowed after terminal lock release: %v", err)
 	}
 	if ops := backendCallOpsSince(backend, calls); len(ops) != 0 {
 		t.Fatalf("reopen after cancel-timeout close re-issued backend calls: %v", ops)
@@ -709,16 +719,16 @@ func TestSandboxLifecycle_DeadAdapterReopenKeepsLock(t *testing.T) {
 	if fake.openCount() != 2 {
 		t.Fatalf("dead adapter reopen opens=%d want 2", fake.openCount())
 	}
-	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder == nil || holder.TaskID != task.ID {
-		t.Fatalf("reopen dropped repo lock: holder=%+v err=%v", holder, err)
+	if holder, err := sandbox.RepoSessionActive(dataRoot, repo); err != nil || holder != nil {
+		t.Fatalf("reopen completed terminal must release repo lock: holder=%+v err=%v", holder, err)
 	}
-	if _, err := runGit(context.Background(), repo, "branch", "after-dead-reopen"); sandbox.RepoSessionErrorCode(err) != sandbox.RepoSessionCodeHostGitBlocked {
-		t.Fatalf("host git write not blocked after dead-adapter reopen: err=%v", err)
+	if _, err := runGit(context.Background(), repo, "branch", "after-dead-reopen"); err != nil {
+		t.Fatalf("host git write should be allowed after terminal lock release: %v", err)
 	}
 	if ops := backendCallOpsSince(backend, callsBefore); len(ops) != 0 {
 		t.Fatalf("reopen re-issued ACL/secret backend calls: %v", ops)
 	}
-	if len(rt.leases.Plan().Grants) != 3 {
+	if len(rt.leases.Plan().Grants) != 4 {
 		t.Fatalf("reopen dropped lease plan: %+v", rt.leases.Plan())
 	}
 	if err := runner.DestroySandboxTask(task.ID, SandboxDestroyReasonDelete); err != nil {
@@ -856,7 +866,7 @@ func TestSandboxLifecycle_TTLDestroyedCompletedTaskFailClosedAndNewTaskRebuild(t
 		t.Fatalf("EnsureTaskReady: %v", err)
 	}
 	runner.completeTask(task.ID, "done")
-	if len(rt.leases.Plan().Grants) != 3 {
+	if len(rt.leases.Plan().Grants) != 4 {
 		t.Fatalf("completed terminal must retain resources before TTL: %+v", rt.leases.Plan())
 	}
 	if n := runner.ReapIdleSandboxTasks(time.Now().Add(2 * time.Hour)); n != 1 {
@@ -887,7 +897,7 @@ func TestSandboxLifecycle_TTLDestroyedCompletedTaskFailClosedAndNewTaskRebuild(t
 	if err := rt.EnsureTaskReady(context.Background(), fresh); err != nil {
 		t.Fatalf("fresh sandbox task after TTL destroy: %v", err)
 	}
-	if plan, err := rt.PlanForTask(fresh); err != nil || len(plan.Grants) != 3 {
+	if plan, err := rt.PlanForTask(fresh); err != nil || len(plan.Grants) != 4 {
 		t.Fatalf("fresh rebuild plan=%+v err=%v", plan, err)
 	}
 	if err := runner.DestroySandboxTask(fresh.ID, SandboxDestroyReasonDelete); err != nil {

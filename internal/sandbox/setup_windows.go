@@ -14,6 +14,7 @@ import (
 
 	"github.com/chenys101/pieqi/sandboxd/trust"
 	"golang.org/x/sys/windows"
+	"pieqi/internal/exechide"
 )
 
 const (
@@ -603,7 +604,9 @@ func DefaultPlatformExeStatusQuerier() func(string) (SrtWinStatus, error) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		out, err := exec.CommandContext(ctx, exe, "--version").Output()
+		cmd := exec.CommandContext(ctx, exe, "--version")
+		exechide.Command(cmd)
+		out, err := cmd.Output()
 		if err != nil {
 			return SrtWinStatus{}, err
 		}

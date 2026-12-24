@@ -217,7 +217,7 @@ func TestSandboxWiring_RealACLAdapterAndHelperSequence(t *testing.T) {
 		t.Fatalf("deny must precede allow: stamp=%d/%d grant=%d calls=%+v", firstStamp, lastStamp, firstGrant, calls)
 	}
 	rows, rev, err := store.SandboxLeaseRepo().ListSandboxLeases()
-	if err != nil || rev == 0 || len(rows) != 3 {
+	if err != nil || rev == 0 || len(rows) != 4 {
 		t.Fatalf("persisted lease rows=%d rev=%d err=%v", len(rows), rev, err)
 	}
 	if !rt.secrets.HasHolder(sandbox.SecretHolder(task.ID, 1)) {
