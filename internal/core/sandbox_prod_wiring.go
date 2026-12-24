@@ -215,6 +215,10 @@ type SandboxRuntime struct {
 	idleReaperMu               sync.Mutex
 	idleReaperStop             chan struct{}
 	idleReaperWG               sync.WaitGroup
+	doctorRefreshMu            sync.Mutex
+	doctorRefreshStop          chan struct{}
+	doctorRefreshWG            sync.WaitGroup
+	doctorRefreshInterval      time.Duration
 	extraCloser                func() error
 	mu                         sync.Mutex
 	closed                     bool
@@ -702,6 +706,7 @@ func (rt *SandboxRuntime) Close() error {
 	audit := rt.audit
 	extraCloser := rt.extraCloser
 	rt.mu.Unlock()
+	rt.stopDoctorCacheRefresher()
 	rt.stopIdleReaper()
 	rt.releaseAllRepoSessionLocks()
 	if provider != nil {
@@ -819,6 +824,7 @@ func (rt *SandboxRuntime) AttachTaskRunner(tr *TaskRunner) {
 		}
 	})
 	rt.startIdleReaper(tr)
+	rt.startDoctorCacheRefresher()
 }
 
 // PermissionSandbox 返回审批链用的沙箱判定 backend：Manager=持久租约管理器，
@@ -948,6 +954,91 @@ func (rt *SandboxRuntime) stopIdleReaper() {
 		close(stop)
 	}
 	rt.idleReaperWG.Wait()
+}
+
+// startDoctorCacheRefresher 后台续期 doctor 结果缓存，避免热路径在 TTL 到期时
+// 撞上 ~6s 全量探针。刷新失败只令缓存失效（下一个任务 live 重验、fail-closed），
+// 不在此处拒绝任务，符合「过期不拒绝，但要避免过期」的口径。
+// 周期取 doctor.DefaultCacheTTL(5m) 的一半并封顶 2m，留足余量。
+func (rt *SandboxRuntime) startDoctorCacheRefresher() {
+	if rt == nil || rt.doctor == nil {
+		return
+	}
+	rt.doctorRefreshMu.Lock()
+	if rt.doctorRefreshStop != nil {
+		rt.doctorRefreshMu.Unlock()
+		return
+	}
+	interval := rt.doctorRefreshInterval
+	if interval <= 0 {
+		interval = 2 * time.Minute
+	}
+	stop := make(chan struct{})
+	rt.doctorRefreshStop = stop
+	rt.doctorRefreshWG.Add(1)
+	rt.doctorRefreshMu.Unlock()
+	go func() {
+		defer rt.doctorRefreshWG.Done()
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-t.C:
+				rt.refreshDoctorCache()
+			}
+		}
+	}()
+}
+
+func (rt *SandboxRuntime) refreshDoctorCache() {
+	if rt == nil || rt.doctor == nil {
+		return
+	}
+	rt.mu.Lock()
+	closed := rt.closed
+	rt.mu.Unlock()
+	if closed {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	rep, docErr := rt.doctor.EnsureFresh(ctx, true)
+	// doctor 探针 cleanupGrant 会执行 `srt-win acl revoke --holder-pid`，
+	// 按 holder 全量清空会话级读授权；与 EnsureTaskReady 同口径，刷新后必须重授。
+	restampErr := rt.restampReadGrantsAfterDoctor()
+	rt.mu.Lock()
+	rt.lastReport = rep
+	rt.mu.Unlock()
+	if docErr != nil || restampErr != nil || !doctorReportHealthy(rep) {
+		if rt.logger != nil {
+			rt.logger.Warn("doctor background cache refresh did not pass",
+				zap.Error(errors.Join(docErr, restampErr)),
+				zap.String("health", string(rep.Health)),
+				zap.String("cache_status", rep.CacheStatus))
+		}
+		return
+	}
+	if rt.logger != nil {
+		rt.logger.Debug("doctor background cache refreshed",
+			zap.String("health", string(rep.Health)),
+			zap.String("cache_status", rep.CacheStatus))
+	}
+}
+
+func (rt *SandboxRuntime) stopDoctorCacheRefresher() {
+	if rt == nil {
+		return
+	}
+	rt.doctorRefreshMu.Lock()
+	stop := rt.doctorRefreshStop
+	rt.doctorRefreshStop = nil
+	rt.doctorRefreshMu.Unlock()
+	if stop != nil {
+		close(stop)
+	}
+	rt.doctorRefreshWG.Wait()
 }
 
 // PlanForTask 返回任务当前 Attempt 的活跃 LeasePlan（按任务/Attempt/LogicalTaskID 过滤）。
