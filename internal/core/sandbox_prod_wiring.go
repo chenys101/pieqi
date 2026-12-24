@@ -1358,15 +1358,28 @@ func (rt *SandboxRuntime) EnsureTaskReady(ctx context.Context, task *model.Task)
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// 热路径用带 TTL 缓存的 EnsureFresh(ctx,false)：schema/fingerprint/版本/TTL/时钟回拨
+	// 全量失效或任一失败都会实时重验并清缓存（fail-closed）；启动期仍由
+	// EnsureFreshForStartup(force=true) 做一次全量探针。每任务强制 10 探针约 6s，
+	// 超过沙箱启动 ≤1s 的硬指标，故热路径不再 force。
 	// Doctor 探针 cleanupGrant 会执行 `srt-win acl revoke --holder-pid <holder>`，
 	// 按 holder 全量清空会话级读授权（含其他 idle 任务的 OperationRead 租约）。
-	// 无论 doctor 成功与否都在其后全局重授已物化读租约，保证任何 doctor 调用前后
-	// 私有根对 srt-sandbox 保持可读（写租约不受影响，私有根仍不可写）。
-	rep, docErr := doc.EnsureFreshForStartup(ctx)
+	// 无论 doctor 是否真的 live 执行，都在其后幂等重授已物化读租约（缓存命中时
+	// RestampReadGrants 走内存 + DACL 检查快路径，不发 ACL 命令）。
+	docStart := time.Now()
+	rep, docErr := doc.EnsureFresh(ctx, false)
+	docElapsed := time.Since(docStart)
 	rt.mu.Lock()
 	rt.lastReport = rep
 	rt.mu.Unlock()
+	restampStart := time.Now()
 	restampErr := rt.restampReadGrantsAfterDoctor()
+	restampElapsed := time.Since(restampStart)
+	if rt.logger != nil {
+		rt.logger.Debug("sandbox EnsureTaskReady: doctor",
+			zap.Duration("doctor", docElapsed), zap.Duration("restamp", restampElapsed),
+			zap.String("cache_status", rep.CacheStatus), zap.String("health", rep.Health))
+	}
 	if docErr != nil {
 		return &SandboxWiringError{Code: SandboxWiringCodeDoctorFailed, Detail: "doctor pre-task check failed", Err: errors.Join(docErr, restampErr)}
 	}

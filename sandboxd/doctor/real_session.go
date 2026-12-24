@@ -92,7 +92,10 @@ func (st *realState) releaseSession(s *sharedGrantSession, out *Outcome) {
 		post, perr := st.statusInfo(cctx)
 		if perr != nil {
 			errs = append(errs, "status_reconcile_error")
-		} else if post.User.PersistentGrants.State != "none" || statusHasRoot(post.User.PersistentGrants.Roots, s.dirs.work) {
+		} else if statusHasRoot(post.User.PersistentGrants.Roots, s.dirs.work) {
+			// 只复核本轮探针自己的 work 根已撤销。persistent_grants.state 是全局聚合量：
+			// SharedRootLedger 的共享根与任务根按设计长期存在，不能把正常业务状态误判成
+			// probe_cleanup_failed（否则跑过任务后每次重启都会 fail-closed FATAL）。
 			errs = append(errs, "status_root_still_present")
 		}
 	}

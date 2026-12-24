@@ -1493,6 +1493,15 @@ func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resume
 	}
 	tr.logger.Debug("runACP: enter", zap.String("task", task.ID), zap.String("agent", task.Agent),
 		zap.String("worktree", task.WorktreePath), zap.Bool("use_acp", tr.useACP), zap.Bool("has_mgr", tr.agentMgr != nil))
+	// 沙箱启动 ≤1s 硬指标的阶段计时（DEBUG；纯观测，不改控制流）。
+	sandboxStart := time.Now()
+	phaseStart := sandboxStart
+	markSandboxPhase := func(name string) {
+		now := time.Now()
+		tr.logger.Debug("runACP: sandbox phase", zap.String("task", task.ID), zap.String("phase", name),
+			zap.Duration("elapsed", now.Sub(phaseStart)), zap.Duration("total", now.Sub(sandboxStart)))
+		phaseStart = now
+	}
 	if err := tr.sandboxMixedModeGate(task); err != nil {
 		tr.destroyOnStartError(task)
 		tr.failTaskWithFailureClass(task.ID, err.Error(), model.FailureClassSandboxDenied)
@@ -1503,6 +1512,7 @@ func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resume
 		tr.failTaskWithFailureClass(task.ID, tr.sandboxSafeErrText(task, err.Error()), model.FailureClassSandboxInitFailed)
 		return
 	}
+	markSandboxPhase("preStartGate")
 	if err := tr.sandboxProviderConfiguredGate(task); err != nil {
 		tr.destroyOnStartError(task)
 		tr.failTaskWithFailureClass(task.ID, err.Error(), model.FailureClassSandboxInitFailed)
@@ -1510,6 +1520,7 @@ func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resume
 	}
 	project := tr.projectForTask(task)
 	task = tr.ensureRequirementContext(task)
+	markSandboxPhase("providerConfiguredGate")
 	// M3-6：新建 worktree 之前先对项目仓库做卫生检查（避免 host git worktree add 在
 	// 拒绝前触发 repo 本地 filter.*）；已有 worktree 时由下方进入前检查覆盖。
 	if err := checkSandboxGitHygienePreWorktree(parentCtx, task); err != nil {
@@ -1517,6 +1528,7 @@ func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resume
 		tr.failTaskWithFailureClass(task.ID, "sandbox git hygiene: "+err.Error(), model.FailureClassSandboxDenied)
 		return
 	}
+	markSandboxPhase("gitHygienePreWorktree")
 	{
 		updated, err := tr.ensureTaskWorktree(parentCtx, task, project)
 		if err != nil {
@@ -1526,16 +1538,19 @@ func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resume
 		}
 		task = updated
 	}
+	markSandboxPhase("ensureTaskWorktree")
 
 	// Feedback P0：Agent 动工前捕获 baseline（幂等；失败不影响主流程）
 	tr.logger.Debug("runACP: before captureBaseline", zap.String("task", task.ID))
 	tr.captureBaseline(task.ID)
+	markSandboxPhase("captureBaseline")
 	// M2-6a：沙箱任务进入前检查 Git 卫生（三层 config + .gitattributes）；非沙箱 no-op。
 	if err := checkSandboxGitHygiene(parentCtx, task); err != nil {
 		tr.destroyOnStartError(task)
 		tr.failTaskWithFailureClass(task.ID, "sandbox git hygiene: "+err.Error(), model.FailureClassSandboxDenied)
 		return
 	}
+	markSandboxPhase("gitHygiene")
 	// M5-6 auto-lease：worktree 就绪后先按 secret deny → allow ACL/lease 顺序物化 LeasePlan，
 	// 再解析/启动 fs-helper provider（sandboxInitGate）与 agent；失败 fail-closed。
 	if err := tr.runSandboxLeaseMaterialize(parentCtx, task); err != nil {
@@ -1543,11 +1558,13 @@ func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resume
 		tr.failTaskWithFailureClass(task.ID, tr.sandboxSafeErrText(task, err.Error()), model.FailureClassSandboxInitFailed)
 		return
 	}
+	markSandboxPhase("leaseMaterialize")
 	if err := tr.sandboxInitGate(task); err != nil {
 		tr.destroyOnStartError(task)
 		tr.failTaskWithFailureClass(task.ID, tr.sandboxSafeErrText(task, err.Error()), model.FailureClassSandboxInitFailed)
 		return
 	}
+	markSandboxPhase("sandboxInitGate")
 	// M2-6b：沙箱每 Attempt 记录 refs/heads/task/** 快照（best_effort 检测守卫）。
 	if task.IsSandbox() {
 		if _, err := StartW2Attempt(parentCtx, task.WorktreePath, task, tr.auditSinkRef()); err != nil {
@@ -1556,6 +1573,7 @@ func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resume
 			return
 		}
 	}
+	markSandboxPhase("w2AttemptSnapshot")
 	tr.logger.Debug("runACP: after captureBaseline", zap.String("task", task.ID))
 	tr.logger.Debug("runACP: store.Get done", zap.String("task", task.ID))
 
