@@ -648,7 +648,9 @@ func TestSandboxWiring_RootReclaimOnDestroyAndAttemptSuccessorRejection(t *testi
 		t.Fatalf("A lease not revoked: %+v ok=%v", st, ok)
 	}
 
-	// Attempt+1 继任（同 LogicalTaskID）用旧根仍拒绝：启动前租约物化即 fail-closed。
+	// 共享项目根（project_root 布局）：Attempt+1 继任（同 LogicalTaskID）与不同
+	// LogicalTaskID 的单任务一样共用同一项目根——各自新身份/新租约，不继承旧 Attempt
+	// 的租约与 ACL；旧根独占拒绝仍由非共享（worktree）根覆盖（见 m4_2 系列测试）。
 	successor, err := store.Create(&model.Task{
 		ProjectID: "p-A2", ProjectPath: work, WorktreePath: work,
 		Prompt: "A2", Agent: agent.AgentClaude, Status: model.TaskRunning,
@@ -657,9 +659,12 @@ func TestSandboxWiring_RootReclaimOnDestroyAndAttemptSuccessorRejection(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = rt.EnsureTaskReady(context.Background(), successor)
-	if err == nil || !strings.Contains(err.Error(), sandbox.ReasonCrossAttemptRoot) {
-		t.Fatalf("Attempt+1 successor must not take over old root: err=%v", err)
+	if err := rt.EnsureTaskReady(context.Background(), successor); err != nil {
+		t.Fatalf("Attempt+1 successor on shared project root should materialize: %v", err)
+	}
+	// 后继销毁释放同仓会话锁（successor 仍处 running 会占锁），再验证新任务可接管。
+	if err := runner.DestroySandboxTask(successor.ID, SandboxDestroyReasonDelete); err != nil {
+		t.Fatalf("destroy successor: %v", err)
 	}
 
 	// 新 LogicalTaskID 的同 repo 同布局任务可成功接管。

@@ -72,6 +72,8 @@ type SandboxLeaseRow struct {
 	CreatedAt       string
 	UpdatedAt       string
 	ExpiresAt       string
+	// Shared 标记共享项目根租约（project_root 布局多任务共用同一项目根）。
+	Shared bool
 }
 
 // SandboxLeaseRepo 沙箱租约表持久化（pieqi.db 内 sandbox_leases 表；由 internal/sandbox

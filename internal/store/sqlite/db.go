@@ -180,7 +180,8 @@ CREATE TABLE IF NOT EXISTS sandbox_leases (
   contract_version  TEXT NOT NULL,
   created_at        TEXT NOT NULL,
   updated_at        TEXT NOT NULL,
-  expires_at        TEXT
+  expires_at        TEXT,
+  shared            INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_sandbox_leases_task ON sandbox_leases(task_id, attempt);
 CREATE INDEX IF NOT EXISTS idx_sandbox_leases_logical ON sandbox_leases(logical_task_id, attempt);
@@ -189,7 +190,48 @@ CREATE INDEX IF NOT EXISTS idx_sandbox_leases_state ON sandbox_leases(state);
 	if _, err := s.db.Exec(schema); err != nil {
 		return fmt.Errorf("schema: %w", err)
 	}
+	// 增量迁移：旧库的 sandbox_leases 没有 shared 列（共享项目根标记）。
+	// CREATE TABLE IF NOT EXISTS 不会补列，这里按 table_info 探测后 ALTER。
+	if err := s.ensureColumn("sandbox_leases", "shared", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return fmt.Errorf("schema migrate sandbox_leases.shared: %w", err)
+	}
 	return nil
+}
+
+// ensureColumn 幂等给已有表补列（SQLite 无 ADD COLUMN IF NOT EXISTS）。
+func (s *DB) ensureColumn(table, column, ddl string) error {
+	rows, err := s.db.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return err
+	}
+	found := false
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if name == column {
+			found = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	// 单连接（MaxOpenConns(1)）：必须先关结果集再 Exec，否则自锁。
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if found {
+		return nil
+	}
+	_, err = s.db.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, column, ddl))
+	return err
 }
 
 var _ store.Store = (*DB)(nil)

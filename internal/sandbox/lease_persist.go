@@ -138,6 +138,7 @@ func leaseEntryFromRow(row store.SandboxLeaseRow) (*leaseEntry, error) {
 		TTL:           time.Duration(row.TTLSeconds) * time.Second,
 		MaxUses:       row.MaxUses,
 		PolicyVersion: strings.TrimSpace(row.PolicyVersion),
+		Shared:        row.Shared,
 	}
 	if g.PolicyVersion == "" {
 		g.PolicyVersion = model.SandboxPolicyVersion
@@ -302,6 +303,7 @@ func (m *PersistentLeaseManager) rowsLocked() []store.SandboxLeaseRow {
 			CreatedAt:       formatLeaseTime(e.createdAt),
 			UpdatedAt:       formatLeaseTime(e.updatedAt),
 			ExpiresAt:       formatLeaseTime(e.expiresAt),
+			Shared:          e.grant.Shared,
 		})
 	}
 	for _, id := range m.order {
@@ -414,7 +416,7 @@ func (m *PersistentLeaseManager) Grant(g LeaseGrant) (uint64, error) {
 			return m.revision, err
 		}
 		if isPathResource(g.Resource) {
-			if _, err := m.attempts.ClaimRoot(id, g.Resource.Value, claimRootResolveOptions(g.Resource.Value)); err != nil {
+			if _, err := claimGrantRoot(m.attempts, id, g, claimRootResolveOptions(g.Resource.Value)); err != nil {
 				return m.revision, err
 			}
 		}
@@ -490,7 +492,7 @@ func (m *PersistentLeaseManager) GrantPlan(grants []LeaseGrant) (uint64, error) 
 				return m.revision, err
 			}
 			if isPathResource(g.Resource) {
-				if _, err := m.attempts.ClaimRoot(id, g.Resource.Value, claimRootResolveOptions(g.Resource.Value)); err != nil {
+				if _, err := claimGrantRoot(m.attempts, id, g, claimRootResolveOptions(g.Resource.Value)); err != nil {
 					return m.revision, err
 				}
 			}

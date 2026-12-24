@@ -342,7 +342,7 @@ func prepareWriteContext(req ValidateWriteRequest) (*writeContext, *FsRejection)
 			return nil, newFsRejection(FsCodeOutOfLease, req, "attempt identity rejected: "+err.Error(), err)
 		}
 		if isPathResource(grant.Resource) {
-			if _, err := req.attempts.ClaimRoot(id, grant.Resource.Value, opts); err != nil {
+			if _, err := claimGrantRoot(req.attempts, id, grant, opts); err != nil {
 				return nil, newFsRejection(FsCodeOutOfLease, req, "attempt root rejected: "+err.Error(), err)
 			}
 		}
