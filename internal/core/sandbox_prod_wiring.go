@@ -1249,9 +1249,13 @@ func (rt *SandboxRuntime) MaterializeTaskLease(ctx context.Context, task *model.
 			}
 		}()
 	}
+	matStart := time.Now()
 	specs, err := resolveTaskDenySpecs(task, policy)
 	if err != nil {
 		return err
+	}
+	if rt.logger != nil {
+		rt.logger.Debug("sandbox MaterializeTaskLease: resolveDenySpecs", zap.Duration("elapsed", time.Since(matStart)), zap.Int("specs", len(specs)))
 	}
 	attempt := task.EffectiveAttempt()
 	holder := sandbox.SecretHolder(task.ID, attempt)
@@ -1271,17 +1275,26 @@ func (rt *SandboxRuntime) MaterializeTaskLease(ctx context.Context, task *model.
 			}
 		}
 		if !fastPath {
+			step := time.Now()
 			if _, aerr := apply.ApplyPlanWithSecrets(existing, secretsMap); aerr != nil {
 				return &SandboxWiringError{Code: SandboxWiringCodeLeaseMaterialize, Detail: "materialize existing sandbox lease plan failed", Err: redactSandboxPolicyError(aerr)}
 			}
+			if rt.logger != nil {
+				rt.logger.Debug("sandbox MaterializeTaskLease: applyExisting", zap.Duration("elapsed", time.Since(step)))
+			}
 		}
+		step := time.Now()
 		if err := rt.ensureSharedRoots(task); err != nil {
 			return &SandboxWiringError{Code: SandboxWiringCodeLeaseMaterialize, Detail: "ensure sandbox shared roots failed", Err: err}
+		}
+		if rt.logger != nil {
+			rt.logger.Debug("sandbox MaterializeTaskLease: ensureSharedRoots", zap.Duration("elapsed", time.Since(step)))
 		}
 		return nil
 	} else if SandboxWiringErrorCode(perr) != SandboxWiringCodeLeaseMissing {
 		return perr
 	}
+	step := time.Now()
 	plan, _, gerr := sandbox.PlanLeaseForTask(task, rt.leasePlanPolicy(specs))
 	if gerr != nil {
 		return wrapLeasePlanError(gerr)
@@ -1289,8 +1302,15 @@ func (rt *SandboxRuntime) MaterializeTaskLease(ctx context.Context, task *model.
 	if _, merr := apply.MaterializePlanWithSecrets(plan, secretsMap); merr != nil {
 		return &SandboxWiringError{Code: SandboxWiringCodeLeaseMaterialize, Detail: "materialize sandbox lease plan failed", Err: redactSandboxPolicyError(merr)}
 	}
+	if rt.logger != nil {
+		rt.logger.Debug("sandbox MaterializeTaskLease: planAndMaterialize", zap.Duration("elapsed", time.Since(step)))
+	}
+	step = time.Now()
 	if err := rt.ensureSharedRoots(task); err != nil {
 		return &SandboxWiringError{Code: SandboxWiringCodeLeaseMaterialize, Detail: "ensure sandbox shared roots failed", Err: err}
+	}
+	if rt.logger != nil {
+		rt.logger.Debug("sandbox MaterializeTaskLease: ensureSharedRoots", zap.Duration("elapsed", time.Since(step)))
 	}
 	return nil
 }
