@@ -102,6 +102,7 @@ type TaskRunner struct {
 	sandboxHasResources        func(*model.Task) bool
 	sandboxAttemptRetired      func(*model.Task) bool
 	sandboxDataRoot            string
+	sandboxHostEnv             []string
 
 	// requirements 协作平面回流钩子（Fix→重验→Resolve）；nil = 短路径 / 未接线。
 	requirements *RequirementStore
@@ -1633,11 +1634,11 @@ func (tr *TaskRunner) buildSandboxTaskEnv(task *model.Task) ([]string, error) {
 	}
 	attempt := task.EffectiveAttempt()
 	te, err := sandbox.BuildTaskEnv(sandbox.TaskEnvOptions{
-		TaskID:                  task.ID,
-		Attempt:                 attempt,
-		WorkDir:                 task.WorktreePath,
-		DataRoot:                dataRoot,                           // M2-9g：私有根只由宿主按 DataRoot+TaskID+Attempt 派生
-		CopyHostCodeBuddyConfig: task.Agent == agent.AgentCodebuddy, // 1.4：仅 CodeBuddy 任务拷贝 auth/models/settings
+		TaskID:                 task.ID,
+		Attempt:                attempt,
+		WorkDir:                task.WorktreePath,
+		DataRoot:               dataRoot,                           // M2-9g：私有根只由宿主按 DataRoot+TaskID+Attempt 派生
+		UseHostCodeBuddyConfig: task.Agent == agent.AgentCodebuddy, // CodeBuddy 沙箱直读宿主三文件并写宿主 projects/<slug>（不复制）
 	})
 	if err != nil {
 		return nil, err

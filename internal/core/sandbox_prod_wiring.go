@@ -673,6 +673,7 @@ func (rt *SandboxRuntime) buildDefaultProvider() (*SandboxFSProvider, error) {
 			}
 			out := sandbox.AuthorizedReparseAncestors(task.WorktreePath)
 			out = append(out, sandbox.AuthorizedReparseAncestors(task.ProjectPath)...)
+			out = append(out, rt.codeBuddyAuthorizedReparsePaths(task)...)
 			return out
 		},
 		Forbidden: func(task *model.Task) *sandbox.ForbiddenSet {
@@ -685,7 +686,11 @@ func (rt *SandboxRuntime) buildDefaultProvider() (*SandboxFSProvider, error) {
 			if task == nil {
 				return nil
 			}
-			return []string{sandbox.TaskPrivateRoot(rt.dataRoot, task.ID, task.EffectiveAttempt())}
+			roots, err := rt.taskReadRoots(task, false)
+			if err != nil {
+				return nil
+			}
+			return roots
 		},
 		SecretDenies: rt.secrets,
 	}), nil
@@ -813,6 +818,7 @@ func (rt *SandboxRuntime) AttachTaskRunner(tr *TaskRunner) {
 	tr.SetSandboxHasResources(rt.HasTaskResources)
 	tr.SetSandboxAttemptRetired(rt.IsTaskAttemptRetired)
 	tr.SetSandboxDataRoot(rt.dataRoot)
+	tr.sandboxHostEnv = append([]string(nil), rt.hostEnv...)
 	// 审批链沙箱判定（2026-12-22）：仅对沙箱任务注入 LeaseSandbox——租约内读写/命令
 	// 直接放行（InLease→自动免卡），越界写判 OutOfLease 强制人工卡，获批后经
 	// Applier（LeaseApplyService）扩租约并物化 ACL。非沙箱任务保持 NoSandbox 不变。
@@ -1107,15 +1113,17 @@ func (rt *SandboxRuntime) leasePlanPolicy(specs []sandbox.DenySpec) sandbox.Leas
 			if task == nil || !task.IsSandbox() {
 				return nil, nil
 			}
-			root := sandbox.TaskPrivateRoot(rt.dataRoot, task.ID, task.EffectiveAttempt())
-			if abs, err := filepath.Abs(root); err == nil {
-				root = abs
-			}
-			root = filepath.Clean(root)
-			if err := os.MkdirAll(root, 0o700); err != nil {
+			roots, err := rt.taskReadRoots(task, true)
+			if err != nil {
 				return nil, fmt.Errorf("prepare sandbox private root: %w", err)
 			}
-			return []string{root}, nil
+			return roots, nil
+		},
+		SharedPaths: func(task *model.Task) ([]string, error) {
+			if task == nil || !task.IsSandbox() {
+				return nil, nil
+			}
+			return rt.codeBuddySharedPaths(task)
 		},
 		Layout: func(task *model.Task) (sandbox.LayoutKind, error) {
 			return sandboxTaskLayout(task, false)
@@ -1248,13 +1256,19 @@ func (rt *SandboxRuntime) releaseAllRepoSessionLocks() {
 
 // resolveTaskDenySpecs 组合显式 secret deny 策略与布局 deny overlay（确保占位存在），
 // 供 LeasePlan 物化与沙箱 ACP 传输的 --deny-write/--deny-read 参数共用同一份规格。
-func resolveTaskDenySpecs(task *model.Task, policy func(*model.Task) ([]sandbox.DenySpec, error)) ([]sandbox.DenySpec, error) {
+func (rt *SandboxRuntime) resolveTaskDenySpecs(task *model.Task) ([]sandbox.DenySpec, error) {
+	policy := rt.secretDenyPolicy
 	if policy == nil {
 		return nil, &SandboxWiringError{Code: SandboxWiringCodeSecretPolicyMissing, Detail: "sandbox explicit secret deny policy is not configured"}
 	}
 	specs, err := policy(task)
 	if err != nil {
 		return nil, &SandboxWiringError{Code: SandboxWiringCodeSecretPolicyFailed, Detail: "resolve sandbox secret deny policy failed", Err: redactSandboxPolicyError(err)}
+	}
+	if cbSpecs, cbErr := rt.codeBuddyDenySpecs(task); cbErr != nil {
+		return nil, &SandboxWiringError{Code: SandboxWiringCodeLeasePlanFailed, Detail: "resolve codebuddy host deny policy failed", Err: cbErr}
+	} else if len(cbSpecs) > 0 {
+		specs = append(specs, cbSpecs...)
 	}
 	layout, err := sandboxTaskLayout(task, false)
 	if err != nil {
@@ -1341,7 +1355,7 @@ func (rt *SandboxRuntime) MaterializeTaskLease(ctx context.Context, task *model.
 		}()
 	}
 	matStart := time.Now()
-	specs, err := resolveTaskDenySpecs(task, policy)
+	specs, err := rt.resolveTaskDenySpecs(task)
 	if err != nil {
 		return err
 	}

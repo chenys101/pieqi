@@ -18,8 +18,8 @@ import (
 //   - 只对沙箱任务生成（非沙箱 no-op 由调用方处理；本函数对非沙箱返回结构化错误）；
 //   - 写入范围默认是 task.WorktreePath（可经 LeasePlanPolicy.WriteRoots 显式覆盖），
 //     每个根生成 write/delete/move 三条租约；拒绝空范围/重复范围；
-//   - 只读根经 LeasePlanPolicy.ReadRoots 显式给出（如本 Attempt 私有根：auth/models/settings
-//     只读副本），每个根生成一条 read 租约；同一路径同时出现在写根时不重复生成 read，
+//   - 只读根经 LeasePlanPolicy.ReadRoots 显式给出（如本 Attempt 私有根、CodeBuddy 宿主
+//     auth/models.json/settings.json 三文件），每个根生成一条 read 租约；同一路径同时出现在写根时不重复生成 read，
 //     不进入任何写 grant；
 //   - 秘密 deny 策略是显式输入（SecretDenies 回调不可为 nil，缺策略 fail-closed）；
 //     生成阶段先跑 SecretPolicy.ResolveTargets（含硬链接 fail-closed 预检），
@@ -82,9 +82,12 @@ func LeasePlanErrorCode(err error) string {
 type LeasePlanPolicy struct {
 	// WriteRoots 可选：返回任务写入根；nil 时默认 task.WorktreePath。
 	WriteRoots func(task *model.Task) ([]string, error)
-	// ReadRoots 可选：返回任务显式只读根（如本 Attempt 私有根）。nil 时不生成读租约；
-	// 读根只生成 OperationRead 租约，绝不进入写操作 grant。
+	// ReadRoots 可选：返回任务显式只读根（如本 Attempt 私有根、CodeBuddy 宿主三文件）。
+	// nil 时不生成读租约；读根只生成 OperationRead 租约，绝不进入写操作 grant。
 	ReadRoots func(task *model.Task) ([]string, error)
+	// SharedPaths 可选：返回允许多个 Attempt/任务共同持有的宿主共享根（如 CodeBuddy 宿主
+	// 三文件与当前项目 projects/<slug>）；这些根的写/读 grant 标记 Shared=true。
+	SharedPaths func(task *model.Task) ([]string, error)
 	// SecretDenies 必填：返回显式 deny-read/deny-write 规格；nil = 缺策略 fail-closed。
 	SecretDenies func(task *model.Task) ([]DenySpec, error)
 	// ResolveOptions 秘密 deny 路径解析上下文（可选）。
@@ -97,7 +100,7 @@ type LeasePlanPolicy struct {
 	PolicyVersion string
 }
 
-func normalizeLeasePlanRoot(raw, kind string) (string, error) {
+func normalizeLeasePlanRoot(raw, kind string, allowFile bool) (string, error) {
 	p := strings.TrimSpace(raw)
 	if p == "" {
 		return "", &LeasePlanError{Code: LeasePlanCodeScopeMissing, Detail: kind + " scope path is empty"}
@@ -111,7 +114,7 @@ func normalizeLeasePlanRoot(raw, kind string) (string, error) {
 	// acl forget 的 JSON 输出与请求路径不一致）。
 	p = CanonicalHostPath(p)
 	if st, err := os.Stat(p); err == nil {
-		if !st.IsDir() {
+		if !st.IsDir() && !(allowFile && st.Mode().IsRegular()) {
 			return "", &LeasePlanError{Code: LeasePlanCodeScopeInvalid, Detail: fmt.Sprintf("%s scope %q is not a directory", kind, p)}
 		}
 	} else if !os.IsNotExist(err) {
@@ -169,7 +172,7 @@ func PlanLeaseForTask(task *model.Task, policy LeasePlanPolicy) (LeasePlan, []De
 	roots := make([]string, 0, len(rawRoots))
 	seenRoots := make(map[string]struct{}, len(rawRoots))
 	for _, raw := range rawRoots {
-		root, err := normalizeLeasePlanRoot(raw, "write")
+		root, err := normalizeLeasePlanRoot(raw, "write", false)
 		if err != nil {
 			return LeasePlan{}, nil, err
 		}
@@ -213,7 +216,7 @@ func PlanLeaseForTask(task *model.Task, policy LeasePlanPolicy) (LeasePlan, []De
 		if gerr != nil {
 			return LeasePlan{}, nil, &LeasePlanError{Code: LeasePlanCodeScopeInvalid, Detail: "resolve worktree gitdir failed", Err: gerr}
 		}
-		root, nerr := normalizeLeasePlanRoot(gitDir, "write")
+		root, nerr := normalizeLeasePlanRoot(gitDir, "write", false)
 		if nerr != nil {
 			return LeasePlan{}, nil, nerr
 		}
@@ -231,7 +234,7 @@ func PlanLeaseForTask(task *model.Task, policy LeasePlanPolicy) (LeasePlan, []De
 		}
 		seenRead := make(map[string]struct{}, len(rawReadRoots))
 		for _, raw := range rawReadRoots {
-			root, err := normalizeLeasePlanRoot(raw, "read")
+			root, err := normalizeLeasePlanRoot(raw, "read", true)
 			if err != nil {
 				return LeasePlan{}, nil, err
 			}
@@ -275,26 +278,41 @@ func PlanLeaseForTask(task *model.Task, policy LeasePlanPolicy) (LeasePlan, []De
 	if policyVersion == "" {
 		policyVersion = model.SandboxPolicyVersion
 	}
-	// 共享项目根（project_root 布局）：任务直接在工作区根里跑，多条单任务/多条 IM 消息
-	// 会指向同一个项目根；把它标为 Shared，允许不同 Attempt 共同持有（worktree 布局的
-	// 独占根不标，跨 Attempt 仍拒绝）。
-	sharedRootKey := ""
+	// 共享根：project_root 布局的任务根（多条单任务/多条 IM 消息共用） + 显式
+	// SharedPaths（CodeBuddy 宿主三文件与当前项目 projects/<slug>，跨任务/Attempt 共用）。
+	sharedKeys := map[string]struct{}{}
 	if layout == LayoutProjectRoot {
 		sharedRoot := strings.TrimSpace(task.ProjectPath)
 		if sharedRoot == "" {
 			sharedRoot = strings.TrimSpace(task.WorktreePath)
 		}
 		if sharedRoot != "" {
-			if nr, nerr := normalizeLeasePlanRoot(sharedRoot, "write"); nerr == nil {
-				sharedRootKey = leasePlanPathKey(nr)
+			if nr, nerr := normalizeLeasePlanRoot(sharedRoot, "write", false); nerr == nil {
+				sharedKeys[leasePlanPathKey(nr)] = struct{}{}
 			}
+		}
+	}
+	if policy.SharedPaths != nil {
+		rawShared, serr := policy.SharedPaths(task)
+		if serr != nil {
+			return LeasePlan{}, nil, &LeasePlanError{Code: LeasePlanCodeScopeInvalid, Detail: "resolve shared paths failed", Err: serr}
+		}
+		for _, raw := range rawShared {
+			if strings.TrimSpace(raw) == "" {
+				continue
+			}
+			nr, nerr := normalizeLeasePlanRoot(raw, "shared", true)
+			if nerr != nil {
+				return LeasePlan{}, nil, nerr
+			}
+			sharedKeys[leasePlanPathKey(nr)] = struct{}{}
 		}
 	}
 	principal := AttemptPrincipal(taskID, attempt)
 	ops := []Operation{OperationWrite, OperationDelete, OperationMove}
 	plan := LeasePlan{Revision: 1}
 	for _, root := range roots {
-		shared := sharedRootKey != "" && leasePlanPathKey(root) == sharedRootKey
+		_, shared := sharedKeys[leasePlanPathKey(root)]
 		for _, op := range ops {
 			plan.Grants = append(plan.Grants, LeaseGrant{
 				LeaseID:       fmt.Sprintf("lease:%s:%d:%s:%s", taskID, attempt, string(op), root),
@@ -312,6 +330,7 @@ func PlanLeaseForTask(task *model.Task, policy LeasePlanPolicy) (LeasePlan, []De
 		}
 	}
 	for _, root := range readRoots {
+		_, shared := sharedKeys[leasePlanPathKey(root)]
 		plan.Grants = append(plan.Grants, LeaseGrant{
 			LeaseID:       fmt.Sprintf("lease:%s:%d:%s:%s", taskID, attempt, string(OperationRead), root),
 			LogicalTaskID: logicalID,
@@ -323,6 +342,7 @@ func PlanLeaseForTask(task *model.Task, policy LeasePlanPolicy) (LeasePlan, []De
 			TTL:           policy.TTL,
 			MaxUses:       policy.MaxUses,
 			PolicyVersion: policyVersion,
+			Shared:        shared,
 		})
 	}
 	return plan, specs, nil

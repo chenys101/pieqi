@@ -231,7 +231,7 @@ func TestBuildTaskEnv_HostDerivedPrivateRootRejectsInjection(t *testing.T) {
 	}
 }
 
-func TestBuildTaskEnv_CopiesCodeBuddyAuthAndConfigPrivately(t *testing.T) {
+func TestBuildTaskEnv_UsesHostCodeBuddyConfigWithoutCopy(t *testing.T) {
 	base := t.TempDir()
 	hostLocal := filepath.Join(base, "host-local")
 	hostProfile := filepath.Join(base, "host-profile")
@@ -239,12 +239,12 @@ func TestBuildTaskEnv_CopiesCodeBuddyAuthAndConfigPrivately(t *testing.T) {
 	if err := os.MkdirAll(work, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	authRel := filepath.Join("CodeBuddyExtension", "Data", "Public", "auth", "Tencent-Cloud.coding-copilot.info")
+	authRel := filepath.Join("CodeBuddyExtension", "Data", "Public", "auth", codeBuddyAuthFileName)
 	hostAuth := filepath.Join(hostLocal, authRel)
 	if err := os.MkdirAll(filepath.Dir(hostAuth), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	const authSecret = "AUTH_COPY_SECRET_VALUE_123"
+	const authSecret = "AUTH_HOST_SECRET_VALUE_123"
 	if err := os.WriteFile(hostAuth, []byte(authSecret), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -252,10 +252,12 @@ func TestBuildTaskEnv_CopiesCodeBuddyAuthAndConfigPrivately(t *testing.T) {
 	if err := os.MkdirAll(hostCB, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(hostCB, "models.json"), []byte(`{"models":["m1"]}`), 0o600); err != nil {
+	const modelsBody = `{"models":["m1"]}`
+	const settingsBody = `{"theme":"dark"}`
+	if err := os.WriteFile(filepath.Join(hostCB, "models.json"), []byte(modelsBody), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(hostCB, "settings.json"), []byte(`{"theme":"dark"}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(hostCB, "settings.json"), []byte(settingsBody), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	hostEnv := []string{
@@ -266,115 +268,135 @@ func TestBuildTaskEnv_CopiesCodeBuddyAuthAndConfigPrivately(t *testing.T) {
 		"COMSPEC=C:/Windows/System32/cmd.exe",
 		"PIEQI_HOOK_TOKEN=must-not-leak",
 	}
+	dataRoot := filepath.Join(base, "data")
 	te, err := BuildTaskEnv(TaskEnvOptions{
 		TaskID: "task-auth-1", Attempt: 1, WorkDir: work,
-		DataRoot: filepath.Join(base, "data"), HostEnv: hostEnv,
-		CopyHostCodeBuddyConfig: true,
+		DataRoot: dataRoot, HostEnv: hostEnv,
+		UseHostCodeBuddyConfig: true,
 	})
 	if err != nil {
 		t.Fatalf("BuildTaskEnv: %v", err)
 	}
-	if !te.AuthCopied || !te.ModelsCopied || !te.SettingsCopied {
-		t.Fatalf("copied flags auth=%v models=%v settings=%v, want all true", te.AuthCopied, te.ModelsCopied, te.SettingsCopied)
+	if !te.HostCodeBuddy {
+		t.Fatal("HostCodeBuddy=false, want true")
 	}
-	if !sameCleanPath(te.AuthFile, filepath.Join(te.LocalAppData, authRel)) {
-		t.Fatalf("AuthFile=%q not under private LOCALAPPDATA %q", te.AuthFile, te.LocalAppData)
+	if te.AuthCopied || te.ModelsCopied || te.SettingsCopied {
+		t.Fatalf("copy flags must be false (no copy): auth=%v models=%v settings=%v", te.AuthCopied, te.ModelsCopied, te.SettingsCopied)
 	}
-	if !strings.HasPrefix(filepath.Clean(te.AuthFile), filepath.Clean(te.PrivateRoot)) {
-		t.Fatalf("AuthFile %q outside private root %q", te.AuthFile, te.PrivateRoot)
+	if !sameCleanPath(te.CodebuddyConfigDir, hostCB) || !sameCleanPath(te.HostConfigDir, hostCB) {
+		t.Fatalf("CodebuddyConfigDir=%q HostConfigDir=%q want host %q", te.CodebuddyConfigDir, te.HostConfigDir, hostCB)
 	}
-	gotAuth, err := os.ReadFile(te.AuthFile)
-	if err != nil || string(gotAuth) != authSecret {
-		t.Fatalf("private auth copy=%q err=%v", string(gotAuth), err)
+	if !sameCleanPath(te.AuthFile, hostAuth) || !sameCleanPath(te.HostAuthFile, hostAuth) {
+		t.Fatalf("AuthFile=%q HostAuthFile=%q want host %q", te.AuthFile, te.HostAuthFile, hostAuth)
 	}
-	// 宿主原件只读拷贝，内容不变。
+	slug, err := CodeBuddyProjectSlug(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantProjectDir := filepath.Join(hostCB, "projects", slug)
+	if !sameCleanPath(te.HostProjectDir, wantProjectDir) {
+		t.Fatalf("HostProjectDir=%q want %q", te.HostProjectDir, wantProjectDir)
+	}
+	if st, serr := os.Stat(wantProjectDir); serr != nil || !st.IsDir() {
+		t.Fatalf("host project dir not pre-created: %v", serr)
+	}
+	m := envMap(t, te.Env)
+	if !sameCleanPath(m["CODEBUDDY_CONFIG_DIR"], hostCB) {
+		t.Fatalf("env CODEBUDDY_CONFIG_DIR=%q want host %q", m["CODEBUDDY_CONFIG_DIR"], hostCB)
+	}
+	if !sameCleanPath(m["PIEQI_SANDBOX_CODEBUDDY_HOST_PROJECT_DIR"], wantProjectDir) ||
+		!sameCleanPath(m["PIEQI_SANDBOX_CODEBUDDY_HOST_AUTH_FILE"], hostAuth) {
+		t.Fatalf("host codebuddy env missing/wrong: project=%q auth=%q", m["PIEQI_SANDBOX_CODEBUDDY_HOST_PROJECT_DIR"], m["PIEQI_SANDBOX_CODEBUDDY_HOST_AUTH_FILE"])
+	}
+	// 私有 HOME/tmp 隔离保持；宿主配置不被拷贝进私有根。
+	for _, k := range []string{"HOME", "USERPROFILE", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA"} {
+		if m[k] == "" || !strings.HasPrefix(filepath.Clean(m[k]), filepath.Clean(te.PrivateRoot)) {
+			t.Fatalf("%s=%q not private under %q", k, m[k], te.PrivateRoot)
+		}
+	}
+	privateCBB := filepath.Join(te.HomeDir, ".codebuddy")
+	for _, name := range []string{"models.json", "settings.json"} {
+		if _, serr := os.Stat(filepath.Join(privateCBB, name)); !os.IsNotExist(serr) {
+			t.Fatalf("private copy %s must not exist: %v", name, serr)
+		}
+	}
+	// auth 通过私有根内 junction 直读宿主文件（同一文件对象，非拷贝）。
+	if te.AuthViewFile == "" {
+		t.Fatal("AuthViewFile is empty; auth junction missing")
+	}
+	gotAuth, rerr := os.ReadFile(te.AuthViewFile)
+	if rerr != nil || string(gotAuth) != authSecret {
+		t.Fatalf("auth view read=%q err=%v want host content", string(gotAuth), rerr)
+	}
+	stHost, _ := os.Stat(hostAuth)
+	stView, _ := os.Stat(te.AuthViewFile)
+	if stHost == nil || stView == nil || !os.SameFile(stHost, stView) {
+		t.Fatalf("auth view is not the host file (copy detected): host=%v view=%v", stHost, stView)
+	}
 	orig, _ := os.ReadFile(hostAuth)
 	if string(orig) != authSecret {
 		t.Fatalf("host auth source mutated: %q", string(orig))
 	}
-	for _, name := range []string{"models.json", "settings.json"} {
-		p := filepath.Join(te.CodebuddyConfigDir, name)
-		if _, err := os.Stat(p); err != nil {
-			t.Fatalf("private %s missing: %v", name, err)
-		}
-	}
-	m := envMap(t, te.Env)
-	for _, k := range []string{"HOME", "USERPROFILE", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "CODEBUDDY_CONFIG_DIR", "PATH", "SystemRoot", "COMSPEC", "PIEQI_TASK_ID"} {
-		if m[k] == "" {
-			t.Fatalf("required whitelist env %s missing", k)
-		}
-	}
-	if m["PIEQI_TASK_ID"] != "task-auth-1" {
-		t.Fatalf("PIEQI_TASK_ID=%q", m["PIEQI_TASK_ID"])
-	}
-	for _, k := range []string{"TEMP", "TMP", "APPDATA", "LOCALAPPDATA"} {
-		if !strings.HasPrefix(filepath.Clean(m[k]), filepath.Clean(te.PrivateRoot)) {
-			t.Fatalf("%s=%q not under private root %q", k, m[k], te.PrivateRoot)
-		}
+	modelsOrig, _ := os.ReadFile(filepath.Join(hostCB, "models.json"))
+	if string(modelsOrig) != modelsBody {
+		t.Fatalf("host models.json mutated")
 	}
 	for _, kv := range te.Env {
 		if strings.Contains(kv, authSecret) || strings.Contains(kv, "must-not-leak") {
 			t.Fatalf("secret leaked into env: %q", kv)
 		}
 	}
-	// 销毁后 auth 副本与私有根消失；重复调用幂等。
-	if err := RemoveTaskPrivateRoot(filepath.Join(base, "data"), "task-auth-1", 1); err != nil {
+	// 销毁私有根：不得跟随 junction 删除宿主 auth，也不得删除宿主项目状态。
+	if err := RemoveTaskPrivateRoot(dataRoot, "task-auth-1", 1); err != nil {
 		t.Fatalf("RemoveTaskPrivateRoot: %v", err)
 	}
-	if _, err := os.Stat(te.AuthFile); !os.IsNotExist(err) {
-		t.Fatalf("auth copy still exists after destroy: %v", err)
+	if _, serr := os.Stat(te.PrivateRoot); !os.IsNotExist(serr) {
+		t.Fatalf("private root still exists after destroy: %v", serr)
 	}
-	if _, err := os.Stat(te.PrivateRoot); !os.IsNotExist(err) {
-		t.Fatalf("private root still exists after destroy: %v", err)
+	if got, rerr := os.ReadFile(hostAuth); rerr != nil || string(got) != authSecret {
+		t.Fatalf("host auth damaged after private root removal: %q err=%v", string(got), rerr)
 	}
-	if err := RemoveTaskPrivateRoot(filepath.Join(base, "data"), "task-auth-1", 1); err != nil {
+	if got, rerr := os.ReadFile(filepath.Join(hostCB, "models.json")); rerr != nil || string(got) != modelsBody {
+		t.Fatalf("host models damaged: err=%v", rerr)
+	}
+	if st, serr := os.Stat(wantProjectDir); serr != nil || !st.IsDir() {
+		t.Fatalf("host project dir removed by private cleanup: %v", serr)
+	}
+	if err := RemoveTaskPrivateRoot(dataRoot, "task-auth-1", 1); err != nil {
 		t.Fatalf("RemoveTaskPrivateRoot idempotent: %v", err)
 	}
 }
 
-func TestBuildTaskEnv_MissingAuthLeavesCopyAbsent(t *testing.T) {
+func TestBuildTaskEnv_MissingAuthDirSkipsLinkAndCopy(t *testing.T) {
 	base := t.TempDir()
 	work := filepath.Join(base, "work")
 	if err := os.MkdirAll(work, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	hostProfile := filepath.Join(base, "host-profile")
 	te, err := BuildTaskEnv(TaskEnvOptions{
 		TaskID: "task-noauth", WorkDir: work, DataRoot: filepath.Join(base, "data"),
-		HostEnv:                 []string{"LOCALAPPDATA=" + filepath.Join(base, "empty-local"), "PATH=C:/bin"},
-		CopyHostCodeBuddyConfig: true,
+		HostEnv: []string{
+			"USERPROFILE=" + hostProfile,
+			"LOCALAPPDATA=" + filepath.Join(base, "empty-local"),
+			"PATH=C:/bin",
+		},
+		UseHostCodeBuddyConfig: true,
 	})
 	if err != nil {
 		t.Fatalf("BuildTaskEnv: %v", err)
 	}
-	if te.AuthCopied {
-		t.Fatal("AuthCopied=true without host auth source")
+	if te.AuthCopied || te.ModelsCopied || te.SettingsCopied {
+		t.Fatal("copy flags must stay false")
 	}
-	if _, err := os.Stat(te.AuthFile); !os.IsNotExist(err) {
-		t.Fatalf("auth file created without host source: %v", err)
+	if te.AuthViewFile != "" {
+		t.Fatalf("AuthViewFile=%q, want empty without host auth dir", te.AuthViewFile)
 	}
-}
-
-func TestRemoveAuthCopyOnlyRemovesAuth(t *testing.T) {
-	root := t.TempDir()
-	auth := filepath.Join(root, "home", "AppData", "Local", "CodeBuddyExtension", "Data", "Public", "auth", "Tencent-Cloud.coding-copilot.info")
-	if err := os.MkdirAll(filepath.Dir(auth), 0o700); err != nil {
-		t.Fatal(err)
+	if _, serr := os.Stat(TaskPrivateAuthViewDir(te.PrivateRoot)); !os.IsNotExist(serr) {
+		t.Fatalf("private auth path created without host auth dir: %v", serr)
 	}
-	if err := os.WriteFile(auth, []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	keep := filepath.Join(root, "keep.txt")
-	if err := os.WriteFile(keep, []byte("keep"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := RemoveAuthCopy(root); err != nil {
-		t.Fatalf("RemoveAuthCopy: %v", err)
-	}
-	if _, err := os.Stat(auth); !os.IsNotExist(err) {
-		t.Fatalf("auth not removed: %v", err)
-	}
-	if _, err := os.Stat(keep); err != nil {
-		t.Fatalf("unrelated file removed: %v", err)
+	if _, serr := os.Stat(filepath.Join(te.HomeDir, ".codebuddy", "models.json")); !os.IsNotExist(serr) {
+		t.Fatalf("private models copy created: %v", serr)
 	}
 }
 

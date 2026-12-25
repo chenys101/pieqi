@@ -464,8 +464,30 @@ func TestPlanLeaseForTask_ReadRootsGenerateReadOnlyLeaseAndDedup(t *testing.T) {
 		SecretDenies: func(*model.Task) ([]DenySpec, error) { return nil, nil },
 		ReadRoots:    func(*model.Task) ([]string, error) { return []string{fileRoot}, nil },
 	}
-	if _, _, err := PlanLeaseForTask(task, fileRead); LeasePlanErrorCode(err) != LeasePlanCodeScopeInvalid {
-		t.Fatalf("file read root err=%v code=%q want %s", err, LeasePlanErrorCode(err), LeasePlanCodeScopeInvalid)
+	// 精确文件读根（CodeBuddy 宿主三文件）允许：只生成 read grant，不进入写 grant。
+	fileReadPlan, _, err := PlanLeaseForTask(task, fileRead)
+	if err != nil {
+		t.Fatalf("file read root: %v", err)
+	}
+	fileReadGrants := 0
+	for _, g := range fileReadPlan.Grants {
+		if g.Operation == OperationRead && strings.EqualFold(filepath.Clean(g.Resource.Value), CanonicalHostPath(fileRoot)) {
+			fileReadGrants++
+		}
+		if g.Operation != OperationRead && strings.EqualFold(filepath.Clean(g.Resource.Value), CanonicalHostPath(fileRoot)) {
+			t.Fatalf("file read root leaked into non-read grant: %+v", g)
+		}
+	}
+	if fileReadGrants != 1 {
+		t.Fatalf("file read grants=%d want 1", fileReadGrants)
+	}
+	// 写根仍必须是目录（不能把文件当写根）。
+	fileWrite := LeasePlanPolicy{
+		SecretDenies: func(*model.Task) ([]DenySpec, error) { return nil, nil },
+		WriteRoots:   func(*model.Task) ([]string, error) { return []string{fileRoot}, nil },
+	}
+	if _, _, err := PlanLeaseForTask(task, fileWrite); LeasePlanErrorCode(err) != LeasePlanCodeScopeInvalid {
+		t.Fatalf("file write root err=%v code=%q want %s", err, LeasePlanErrorCode(err), LeasePlanCodeScopeInvalid)
 	}
 }
 

@@ -6,11 +6,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"pieqi/internal/codebuddy"
+	"pieqi/internal/model"
 )
 
 // M3 3.2 架构裁决（2026-12-19，方案 B：最小写面）：
-// 保留每任务私有根本身不变，不把整个 TaskPrivateRoot 授写；仅把 CodeBuddy
-// 必需的状态写入子目录作为该 Attempt 的附加写根加入 LeasePlan。
+// 保留每任务私有根本身不变，不把整个 TaskPrivateRoot 授写；仅把 agent 必需的状态写入子目录
+// 作为该 Attempt 的附加写根加入 LeasePlan。2026-12-25：CodeBuddy 状态写入改为宿主
+// ~/.codebuddy/projects/<slug>（由 TaskStateWriteRootsForTask 分派），非 CodeBuddy 保持本文件规则。
 //
 // 允许写（每任务私有根内相对路径）：
 //   - home/.codebuddy/projects：CodeBuddy ACP 会话 JSONL/项目状态目录（真机探针：
@@ -55,4 +59,41 @@ func TaskStateWriteRoots(dataRoot, taskID string, attempt int) ([]string, error)
 		out = append(out, p)
 	}
 	return out, nil
+}
+
+// TaskStateWriteRootsForTask 按 agent 类型返回任务状态写根（宿主预建）：
+//   - CodeBuddy：宿主 ~/.codebuddy/projects/<当前项目 slug>（含 memory/）+ 私有 tmp；
+//     不再授写私有根内 home/.codebuddy/projects（配置已改为直读宿主，写面最小化）。
+//   - 其他 agent（claude/qoder/cursor/dsh）：保持原有私有根状态目录行为不变。
+func TaskStateWriteRootsForTask(dataRoot string, hostEnv []string, task *model.Task) ([]string, error) {
+	if task == nil {
+		return nil, errors.New("sandbox state write roots: task is nil")
+	}
+	if strings.EqualFold(strings.TrimSpace(task.Agent), codebuddy.AgentType) {
+		if strings.TrimSpace(task.ID) == "" {
+			return nil, errors.New("sandbox state write roots: task id is required")
+		}
+		paths, err := ResolveHostCodeBuddyPaths(hostEnv)
+		if err != nil {
+			return nil, err
+		}
+		workDir := TaskWorkDirForCodeBuddy(task.WorktreePath, task.ProjectPath)
+		if workDir == "" {
+			return nil, errors.New("sandbox state write roots: codebuddy task work dir is empty")
+		}
+		projectDir, err := EnsureHostCodeBuddyProjectDir(paths, workDir)
+		if err != nil {
+			return nil, err
+		}
+		privateRoot := TaskPrivateRoot(dataRoot, task.ID, task.EffectiveAttempt())
+		if abs, aerr := filepath.Abs(privateRoot); aerr == nil {
+			privateRoot = abs
+		}
+		tmpDir := filepath.Join(filepath.Clean(privateRoot), "tmp")
+		if err := os.MkdirAll(tmpDir, 0o700); err != nil {
+			return nil, fmt.Errorf("sandbox state write roots: mkdir %s: %w", tmpDir, err)
+		}
+		return []string{filepath.Clean(projectDir), tmpDir}, nil
+	}
+	return TaskStateWriteRoots(dataRoot, task.ID, task.EffectiveAttempt())
 }

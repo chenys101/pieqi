@@ -42,6 +42,11 @@ type DenySpec struct {
 	DenyRead  bool   `json:"deny_read,omitempty"`
 	DenyWrite bool   `json:"deny_write,omitempty"`
 	Reason    string `json:"reason,omitempty"`
+	// ExceptRead/ExceptWrite 是目录级 deny 的显式子路径 carve-out（必须严格位于 deny 路径内）：
+	// 对应 allow ACE 由显式读租约/写根授予；SecretDenyManager 仅对同一 holder 放行这些子路径，
+	// 其余（父目录本身、兄弟目录/其他项目、memory）仍拒绝。Windows 上显式子 ACE 优先于继承 deny。
+	ExceptRead  []string `json:"except_read,omitempty"`
+	ExceptWrite []string `json:"except_write,omitempty"`
 }
 
 func (d DenySpec) validate() error {
@@ -67,6 +72,8 @@ type ResolvedDenyTarget struct {
 	Inheritance   string       `json:"inheritance"`
 	HardLinkCount int          `json:"hard_link_count,omitempty"`
 	Exists        bool         `json:"exists"`
+	ExceptRead    []string     `json:"except_read,omitempty"`
+	ExceptWrite   []string     `json:"except_write,omitempty"`
 }
 
 // SecretPolicy 显式秘密拒绝策略（只声明显式 deny 列表，不依赖未授权）。
@@ -114,6 +121,14 @@ func (p *SecretPolicy) ResolveTargets() ([]ResolvedDenyTarget, error) {
 		if canonical == "" {
 			canonical = givenAbs
 		}
+		exceptRead, eerr := resolveDenyExceptionPaths(spec.ExceptRead, canonical, p.ResolveOptions)
+		if eerr != nil {
+			return nil, eerr
+		}
+		exceptWrite, werr := resolveDenyExceptionPaths(spec.ExceptWrite, canonical, p.ResolveOptions)
+		if werr != nil {
+			return nil, werr
+		}
 		hardLinks := 0
 		if res.Exists {
 			// M2-11 硬链接缺口修复：登记/规划阶段 fail-closed。
@@ -127,7 +142,7 @@ func (p *SecretPolicy) ResolveTargets() ([]ResolvedDenyTarget, error) {
 			// fail-closed。文件型 overlay 目标（.git/config、packed-refs 等）仍做
 			// 单文件硬链接检查；目录的写入保护由 srt-win deny-write ACE 承担。
 			skipDirScan := false
-			if spec.Reason == overlayDenyReason && !spec.DenyRead {
+			if (spec.Reason == overlayDenyReason && !spec.DenyRead) || spec.Reason == hostCodeBuddyConfigDenyReason {
 				if st, sterr := os.Stat(canonical); sterr == nil && st.IsDir() {
 					skipDirScan = true
 				}
@@ -157,10 +172,53 @@ func (p *SecretPolicy) ResolveTargets() ([]ResolvedDenyTarget, error) {
 				Inheritance:   DenyInheritance,
 				HardLinkCount: hardLinks,
 				Exists:        res.Exists,
+				ExceptRead:    exceptRead,
+				ExceptWrite:   exceptWrite,
 			})
 		}
 	}
 	return dedupeResolvedDenyTargets(out), nil
+}
+
+func resolveDenyExceptionPaths(rawList []string, targetCanonical string, opts ResolveOptions) ([]string, error) {
+	if len(rawList) == 0 {
+		return nil, nil
+	}
+	targetKey := filepath.Clean(targetCanonical)
+	out := make([]string, 0, len(rawList))
+	seen := map[string]struct{}{}
+	for _, raw := range rawList {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		res, err := resolveDenyPathFollow(raw, opts)
+		if err != nil {
+			return nil, err
+		}
+		abs := res.AbsolutePath
+		if abs == "" {
+			abs, err = normalizeRequestedAbsolute(raw, opts.BaseDir)
+			if err != nil {
+				return nil, err
+			}
+		}
+		canon := res.CanonicalPath
+		if canon == "" {
+			canon = abs
+		}
+		canon = filepath.Clean(canon)
+		if !pathWithin(canon, targetKey) || sameResolvedPath(canon, targetKey) {
+			return nil, newReasonError(ReasonInvalidPath, raw, "deny exception must be a strict child of deny path", nil)
+		}
+		key := pathCompareKey(canon)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, canon)
+	}
+	return out, nil
 }
 
 func dedupeResolvedDenyTargets(in []ResolvedDenyTarget) []ResolvedDenyTarget {
@@ -244,7 +302,115 @@ type secretDenyTarget struct {
 	subtree       bool
 	readHolders   map[string]struct{}
 	writeHolders  map[string]struct{}
-	revision      uint64
+	// readExcept/writeExcept: holder -> carve-out path key set（仅同一 holder 生效）。
+	readExcept  map[string]map[string]struct{}
+	writeExcept map[string]map[string]struct{}
+	revision    uint64
+}
+
+func canonicalPathKeySet(paths []string) map[string]struct{} {
+	if len(paths) == 0 {
+		return nil
+	}
+	out := make(map[string]struct{}, len(paths))
+	for _, p := range paths {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		out[pathCompareKey(filepath.Clean(p))] = struct{}{}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func sameStringSet(a, b map[string]struct{}) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k := range a {
+		if _, ok := b[k]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func (t *secretDenyTarget) setHolderExceptionMap(holder string, want map[string]struct{}, writeSide bool) bool {
+	if t == nil {
+		return false
+	}
+	targetMap := &t.readExcept
+	if writeSide {
+		targetMap = &t.writeExcept
+	}
+	var cur map[string]struct{}
+	if *targetMap != nil {
+		cur = (*targetMap)[holder]
+	}
+	if sameStringSet(cur, want) {
+		return false
+	}
+	if len(want) == 0 {
+		if *targetMap != nil {
+			delete(*targetMap, holder)
+		}
+		return true
+	}
+	if *targetMap == nil {
+		*targetMap = map[string]map[string]struct{}{}
+	}
+	cp := make(map[string]struct{}, len(want))
+	for k := range want {
+		cp[k] = struct{}{}
+	}
+	(*targetMap)[holder] = cp
+	return true
+}
+
+func (t *secretDenyTarget) setHolderExceptions(holder string, readSet, writeSet map[string]struct{}) bool {
+	if t == nil {
+		return false
+	}
+	changed := false
+	if t.setHolderExceptionMap(holder, readSet, false) {
+		changed = true
+	}
+	if t.setHolderExceptionMap(holder, writeSet, true) {
+		changed = true
+	}
+	return changed
+}
+
+func (t *secretDenyTarget) deleteHolderExceptions(holder string) {
+	if t == nil {
+		return
+	}
+	if t.readExcept != nil {
+		delete(t.readExcept, holder)
+	}
+	if t.writeExcept != nil {
+		delete(t.writeExcept, holder)
+	}
+}
+
+func (t *secretDenyTarget) exceptionsFor(holder string, wantWrite bool) map[string]struct{} {
+	if t == nil || holder == "" {
+		// 未指定 holder 时保守不放行任何 carve-out（doctor 自检/fail-closed）。
+		return nil
+	}
+	if wantWrite {
+		if t.writeExcept == nil {
+			return nil
+		}
+		return t.writeExcept[holder]
+	}
+	if t.readExcept == nil {
+		return nil
+	}
+	return t.readExcept[holder]
 }
 
 // SecretDenyManager 显式拒绝 ACL 的宿主侧引用计数与生命周期管理。
@@ -381,7 +547,7 @@ type denyApplyPlanItem struct {
 // grantDenyWrite 按 target reason 选择后端入口：布局 overlay（deny-write-only）走
 // 可选 OverlayDenyWriteBackend（目录跳过递归硬链接/reparse 预检）；其余保持原语义。
 func (m *SecretDenyManager) grantDenyWrite(principal, path, reason string) error {
-	if reason == overlayDenyReason {
+	if reason == overlayDenyReason || reason == hostCodeBuddyConfigDenyReason {
 		if ob, ok := m.Backend.(OverlayDenyWriteBackend); ok {
 			return ob.GrantOverlayDenyWrite(principal, path)
 		}
@@ -407,11 +573,24 @@ func (m *SecretDenyManager) AddHolder(holder string, specs ...DenySpec) (uint64,
 	}
 
 	type accumulated struct {
-		target   ResolvedDenyTarget
-		addRead  bool
-		addWrite bool
+		target      ResolvedDenyTarget
+		addRead     bool
+		addWrite    bool
+		readExcept  map[string]struct{}
+		writeExcept map[string]struct{}
 	}
 	acc := map[string]*accumulated{}
+	mergeSet := func(dst *map[string]struct{}, add map[string]struct{}) {
+		if len(add) == 0 {
+			return
+		}
+		if *dst == nil {
+			*dst = make(map[string]struct{}, len(add))
+		}
+		for k := range add {
+			(*dst)[k] = struct{}{}
+		}
+	}
 	for _, t := range resolved {
 		key := pathCompareKey(t.Path)
 		a := acc[key]
@@ -430,6 +609,8 @@ func (m *SecretDenyManager) AddHolder(holder string, specs ...DenySpec) (uint64,
 		if a.target.Reason == "" {
 			a.target.Reason = t.Reason
 		}
+		mergeSet(&a.readExcept, canonicalPathKeySet(t.ExceptRead))
+		mergeSet(&a.writeExcept, canonicalPathKeySet(t.ExceptWrite))
 	}
 	keys := make([]string, 0, len(acc))
 	for key := range acc {
@@ -440,6 +621,20 @@ func (m *SecretDenyManager) AddHolder(holder string, specs ...DenySpec) (uint64,
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	principal := m.backendPrincipal()
+	applyExceptions := func() bool {
+		changed := false
+		for _, key := range keys {
+			a := acc[key]
+			t := m.targets[key]
+			if t == nil {
+				continue
+			}
+			if t.setHolderExceptions(holder, a.readExcept, a.writeExcept) {
+				changed = true
+			}
+		}
+		return changed
+	}
 	var plans []denyApplyPlanItem
 	for _, key := range keys {
 		a := acc[key]
@@ -475,6 +670,16 @@ func (m *SecretDenyManager) AddHolder(holder string, specs ...DenySpec) (uint64,
 		}
 	}
 	if len(plans) == 0 {
+		if applyExceptions() {
+			m.revision++
+			rev := m.revision
+			for _, key := range keys {
+				if t := m.targets[key]; t != nil {
+					t.revision = rev
+				}
+			}
+			return rev, nil
+		}
 		return m.revision, nil
 	}
 
@@ -534,6 +739,12 @@ func (m *SecretDenyManager) AddHolder(holder string, specs ...DenySpec) (uint64,
 			t.writeHolders[holder] = struct{}{}
 		}
 		t.revision = rev
+	}
+	applyExceptions()
+	for _, key := range keys {
+		if t := m.targets[key]; t != nil {
+			t.revision = rev
+		}
 	}
 	return rev, nil
 }
@@ -657,12 +868,18 @@ func (m *SecretDenyManager) SyncHolder(holder string, specs ...DenySpec) (uint64
 	rev := m.revision
 	for _, plan := range plans {
 		if plan.remove {
+			plan.target.deleteHolderExceptions(holder)
 			m.indexRemoveLocked(plan.key, plan.target)
 			delete(m.targets, plan.key)
 			continue
 		}
 		plan.target.readHolders = map[string]struct{}(plan.nextRead)
 		plan.target.writeHolders = map[string]struct{}(plan.nextWrite)
+		if _, r := plan.nextRead[holder]; !r {
+			if _, w := plan.nextWrite[holder]; !w {
+				plan.target.deleteHolderExceptions(holder)
+			}
+		}
 		plan.target.revision = rev
 	}
 	return rev, nil
@@ -747,12 +964,18 @@ func (m *SecretDenyManager) RemoveHolder(holder string) (uint64, error) {
 	rev := m.revision
 	for _, plan := range plans {
 		if plan.remove {
+			plan.target.deleteHolderExceptions(holder)
 			m.indexRemoveLocked(plan.key, plan.target)
 			delete(m.targets, plan.key)
 			continue
 		}
 		plan.target.readHolders = map[string]struct{}(plan.nextRead)
 		plan.target.writeHolders = map[string]struct{}(plan.nextWrite)
+		if _, r := plan.nextRead[holder]; !r {
+			if _, w := plan.nextWrite[holder]; !w {
+				plan.target.deleteHolderExceptions(holder)
+			}
+		}
 		plan.target.revision = rev
 	}
 	return rev, nil
@@ -869,7 +1092,73 @@ func (m *SecretDenyManager) ReleaseInactive(active []ActiveAttempt) ([]string, e
 	return released, nil
 }
 
+func resWithinExceptionSet(res ResolveResult, exceptions map[string]struct{}) bool {
+	if len(exceptions) == 0 {
+		return false
+	}
+	for _, p := range []string{res.CanonicalPath, res.AbsolutePath} {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		for exc := range exceptions {
+			if exc != "" && pathWithin(p, exc) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// CheckResolvedForTask 与 CheckResolved 相同，但按 task/attempt holder 应用目录 deny 的
+// 显式子路径 carve-out（允许本任务自己的只读三文件/项目 slug；其他任务/子路径仍拒绝）。
+func (m *SecretDenyManager) CheckResolvedForTask(taskID string, attempt int, res ResolveResult, op Operation) error {
+	if m == nil {
+		return nil
+	}
+	holder := ""
+	if strings.TrimSpace(taskID) != "" {
+		holder = SecretHolder(taskID, attempt)
+	}
+	if holder == "" {
+		return m.CheckResolved(res, op)
+	}
+	wantRead, wantWrite := denyModesForOperation(op)
+	if !wantRead && !wantWrite {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, t := range m.targets {
+		if wantRead && len(t.readHolders) == 0 {
+			continue
+		}
+		if wantWrite && len(t.writeHolders) == 0 {
+			continue
+		}
+		if !resolvedDeniedByTarget(res, t) {
+			continue
+		}
+		if resWithinExceptionSet(res, t.exceptionsFor(holder, wantWrite)) {
+			continue
+		}
+		mode := "deny-read"
+		if wantWrite {
+			mode = "deny-write"
+		}
+		return newReasonError(ReasonSecretDenied, res.RequestedPath,
+			fmt.Sprintf("%s explicit deny target %q (canonical %q)", mode, t.path, t.canonicalPath), nil)
+	}
+	return nil
+}
+
+// TaskSecretDenyChecker 可选扩展：TaskFilesystem 按 task/attempt 传入 holder 以应用 deny carve-out。
+type TaskSecretDenyChecker interface {
+	CheckResolvedForTask(taskID string, attempt int, res ResolveResult, op Operation) error
+}
+
 // CheckResolved 检查已解析目标在指定操作下是否被显式 deny 覆盖（目标本身或子树/同身份硬链接）。
+// 未指定 holder 时不应用 carve-out（保守 fail-closed；doctor/自检用）。
 func (m *SecretDenyManager) CheckResolved(res ResolveResult, op Operation) error {
 	if m == nil {
 		return nil
@@ -924,6 +1213,10 @@ func (m *SecretDenyManager) CheckGrant(g LeaseGrant) error {
 	if err != nil {
 		return err
 	}
+	holder := ""
+	if strings.TrimSpace(g.TaskID) != "" {
+		holder = SecretHolder(g.TaskID, g.Attempt)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, t := range m.targets {
@@ -931,6 +1224,9 @@ func (m *SecretDenyManager) CheckGrant(g LeaseGrant) error {
 			continue
 		}
 		if wantWrite && len(t.writeHolders) == 0 {
+			continue
+		}
+		if resWithinExceptionSet(res, t.exceptionsFor(holder, wantWrite)) {
 			continue
 		}
 		if t.reason == overlayDenyReason {
@@ -1229,6 +1525,7 @@ func (m *SecretDenyManager) effectiveModesForPath(p string) (read, write bool) {
 }
 
 var _ SecretDenyChecker = (*SecretDenyManager)(nil)
+var _ TaskSecretDenyChecker = (*SecretDenyManager)(nil)
 
 // HolderMatches reports whether holder already holds exactly the explicit secret deny
 // specs (and no additional targets). Used by idle-reuse fast path without re-applying
@@ -1246,8 +1543,22 @@ func (m *SecretDenyManager) HolderMatches(holder string, specs ...DenySpec) bool
 	if err != nil {
 		return false
 	}
-	type need struct{ read, write bool }
+	type need struct {
+		read, write             bool
+		readExcept, writeExcept map[string]struct{}
+	}
 	expected := make(map[string]need, len(resolved))
+	mergeSet := func(dst *map[string]struct{}, add map[string]struct{}) {
+		if len(add) == 0 {
+			return
+		}
+		if *dst == nil {
+			*dst = make(map[string]struct{}, len(add))
+		}
+		for k := range add {
+			(*dst)[k] = struct{}{}
+		}
+	}
 	for _, t := range resolved {
 		key := pathCompareKey(t.Path)
 		n := expected[key]
@@ -1257,6 +1568,8 @@ func (m *SecretDenyManager) HolderMatches(holder string, specs ...DenySpec) bool
 		if t.DenyWrite {
 			n.write = true
 		}
+		mergeSet(&n.readExcept, canonicalPathKeySet(t.ExceptRead))
+		mergeSet(&n.writeExcept, canonicalPathKeySet(t.ExceptWrite))
 		expected[key] = n
 	}
 	m.mu.Lock()
@@ -1272,6 +1585,12 @@ func (m *SecretDenyManager) HolderMatches(holder string, specs ...DenySpec) bool
 			return false
 		}
 		if want.write && !w {
+			return false
+		}
+		if !sameStringSet(cur.exceptionsFor(holder, false), want.readExcept) {
+			return false
+		}
+		if !sameStringSet(cur.exceptionsFor(holder, true), want.writeExcept) {
 			return false
 		}
 	}

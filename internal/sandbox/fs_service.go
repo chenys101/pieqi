@@ -369,7 +369,13 @@ func resolveTargetWithinLease(wc *writeContext, targetPath string) (ResolveResul
 		}
 	}
 	if wc.req.SecretDenies != nil {
-		if derr := wc.req.SecretDenies.CheckResolved(tr, wc.req.Operation); derr != nil {
+		var derr error
+		if scoped, ok := wc.req.SecretDenies.(TaskSecretDenyChecker); ok && strings.TrimSpace(wc.req.TaskID) != "" {
+			derr = scoped.CheckResolvedForTask(wc.req.TaskID, wc.req.Attempt, tr, wc.req.Operation)
+		} else {
+			derr = wc.req.SecretDenies.CheckResolved(tr, wc.req.Operation)
+		}
+		if derr != nil {
 			return ResolveResult{}, rejectionFromErr(wc.req, wc.grant.LeaseID, ReasonSecretDenied, derr)
 		}
 	}

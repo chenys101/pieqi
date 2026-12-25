@@ -111,6 +111,16 @@ func (tf *TaskFilesystem) checkAttemptRoot(target, canonical string, op Operatio
 	return nil
 }
 
+func (tf *TaskFilesystem) checkSecretResolved(res ResolveResult, op Operation) error {
+	if tf == nil || tf.secretDenies == nil {
+		return nil
+	}
+	if scoped, ok := tf.secretDenies.(TaskSecretDenyChecker); ok {
+		return scoped.CheckResolvedForTask(tf.taskID, tf.attempt, res, op)
+	}
+	return tf.secretDenies.CheckResolved(res, op)
+}
+
 // IsFsHelperBacked 报告该 TaskFilesystem 是否绑定了独立 fs-helper 子进程服务。
 // M3-4（G7）：沙箱模式只允许 provider 产出 helper-backed 实例，核心层据此强制 fail-closed。
 func (tf *TaskFilesystem) IsFsHelperBacked() bool {
@@ -206,10 +216,8 @@ func (tf *TaskFilesystem) requestFor(target string, op Operation) (ValidateWrite
 	if rej != nil {
 		return ValidateWriteRequest{}, rej
 	}
-	if tf.secretDenies != nil {
-		if derr := tf.secretDenies.CheckResolved(targetRes, op); derr != nil {
-			return ValidateWriteRequest{}, rejectionFromErr(ValidateWriteRequest{RequestedPath: targetRes.AbsolutePath, Operation: op}, "", ReasonSecretDenied, derr)
-		}
+	if derr := tf.checkSecretResolved(targetRes, op); derr != nil {
+		return ValidateWriteRequest{}, rejectionFromErr(ValidateWriteRequest{RequestedPath: targetRes.AbsolutePath, Operation: op}, "", ReasonSecretDenied, derr)
 	}
 	var best *LeaseGrant
 	bestLen := -1
@@ -362,10 +370,8 @@ func (tf *TaskFilesystem) Rename(ctx context.Context, src, dst string) error {
 	if rej != nil {
 		return rej
 	}
-	if tf.secretDenies != nil {
-		if derr := tf.secretDenies.CheckResolved(dstRes, OperationMove); derr != nil {
-			return rejectionFromErr(ValidateWriteRequest{RequestedPath: dstRes.AbsolutePath, Operation: OperationMove}, "", ReasonSecretDenied, derr)
-		}
+	if derr := tf.checkSecretResolved(dstRes, OperationMove); derr != nil {
+		return rejectionFromErr(ValidateWriteRequest{RequestedPath: dstRes.AbsolutePath, Operation: OperationMove}, "", ReasonSecretDenied, derr)
 	}
 	if rej := tf.checkAttemptRoot(dstRes.AbsolutePath, dstRes.CanonicalPath, OperationMove); rej != nil {
 		return rej
