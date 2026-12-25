@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"pieqi/internal/agent"
 	"pieqi/internal/codebuddy"
 	"pieqi/internal/model"
 )
@@ -64,12 +65,16 @@ func TaskStateWriteRoots(dataRoot, taskID string, attempt int) ([]string, error)
 // TaskStateWriteRootsForTask 按 agent 类型返回任务状态写根（宿主预建）：
 //   - CodeBuddy：宿主 ~/.codebuddy/projects/<当前项目 slug>（含 memory/）+ 私有 tmp；
 //     不再授写私有根内 home/.codebuddy/projects（配置已改为直读宿主，写面最小化）。
-//   - 其他 agent（claude/qoder/cursor/dsh）：保持原有私有根状态目录行为不变。
+//   - qoder/dsh/cursor/claude：私有根内各自的 HOME 状态目录（home/.qoder、home/.dsh、
+//     home/.cursor、home/.claude）+ 私有 tmp；认证/配置由 BuildTaskEnv 首次从宿主播种到
+//     这些私有目录（不写宿主），会话/缓存也落在私有根内，任务间隔离。
+//   - 其他未知 agent：保持原有私有根状态目录行为（home/.codebuddy/projects + tmp）。
 func TaskStateWriteRootsForTask(dataRoot string, hostEnv []string, task *model.Task) ([]string, error) {
 	if task == nil {
 		return nil, errors.New("sandbox state write roots: task is nil")
 	}
-	if strings.EqualFold(strings.TrimSpace(task.Agent), codebuddy.AgentType) {
+	agentName := strings.ToLower(strings.TrimSpace(task.Agent))
+	if agentName == codebuddy.AgentType {
 		if strings.TrimSpace(task.ID) == "" {
 			return nil, errors.New("sandbox state write roots: task id is required")
 		}
@@ -95,5 +100,42 @@ func TaskStateWriteRootsForTask(dataRoot string, hostEnv []string, task *model.T
 		}
 		return []string{filepath.Clean(projectDir), tmpDir}, nil
 	}
+	if rel, ok := agentPrivateStateDir(agentName); ok {
+		return taskPrivateAgentWriteRoots(dataRoot, task, rel)
+	}
 	return TaskStateWriteRoots(dataRoot, task.ID, task.EffectiveAttempt())
+}
+
+// agentPrivateStateDir 返回各 agent 在私有 HOME 下的状态目录名。
+func agentPrivateStateDir(agentName string) (string, bool) {
+	switch agentName {
+	case agent.AgentQoder:
+		return ".qoder", true
+	case agent.AgentDsh:
+		return ".dsh", true
+	case agent.AgentCursor:
+		return ".cursor", true
+	case agent.AgentClaude:
+		return ".claude", true
+	}
+	return "", false
+}
+
+func taskPrivateAgentWriteRoots(dataRoot string, task *model.Task, relDir string) ([]string, error) {
+	if strings.TrimSpace(task.ID) == "" {
+		return nil, errors.New("sandbox state write roots: task id is required")
+	}
+	privateRoot := TaskPrivateRoot(dataRoot, task.ID, task.EffectiveAttempt())
+	if abs, aerr := filepath.Abs(privateRoot); aerr == nil {
+		privateRoot = abs
+	}
+	privateRoot = filepath.Clean(privateRoot)
+	stateDir := filepath.Join(privateRoot, "home", relDir)
+	tmpDir := filepath.Join(privateRoot, "tmp")
+	for _, d := range []string{stateDir, tmpDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return nil, fmt.Errorf("sandbox state write roots: mkdir %s: %w", d, err)
+		}
+	}
+	return []string{stateDir, tmpDir}, nil
 }

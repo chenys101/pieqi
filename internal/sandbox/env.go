@@ -68,6 +68,9 @@ type TaskEnvOptions struct {
 	UseHostCodeBuddyConfig bool
 	// CopyHostCodeBuddyConfig 为旧字段名兼容别名；语义同上（不再复制文件）。
 	CopyHostCodeBuddyConfig bool
+	// Agent 任务所选 agent 名（manifest 业务名）；用于把该 agent 的最小认证/配置
+	// 播种到私有根（qoder/dsh/cursor/claude）。空/未知保持旧行为。
+	Agent string
 }
 
 // TaskEnv 构造结果（含路径与完整 env 切片）。
@@ -263,6 +266,10 @@ func BuildTaskEnv(opts TaskEnvOptions) (*TaskEnv, error) {
 	hostEnv := opts.HostEnv
 	if hostEnv == nil {
 		hostEnv = os.Environ()
+	}
+	// 非 CodeBuddy agent：把宿主最小认证/配置播种到私有根（仅首次，不覆盖沙箱内刷新）。
+	if err := seedAgentPrivateConfig(homeDir, hostEnv, opts.Agent); err != nil {
+		return nil, err
 	}
 
 	useHostCodeBuddy := opts.UseHostCodeBuddyConfig || opts.CopyHostCodeBuddyConfig

@@ -228,16 +228,21 @@ func TestTaskStateWriteRootsForTask_CodeBuddyHostVsOther(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacy, err := TaskStateWriteRoots(dataRoot, "claude-task", 1)
-	if err != nil {
-		t.Fatal(err)
+	wantPrivate := filepath.Join(TaskPrivateRoot(dataRoot, "claude-task", 1), "home", ".claude")
+	if len(otherRoots) != 2 || !sameCleanPath(otherRoots[0], wantPrivate) ||
+		!strings.HasSuffix(filepath.ToSlash(otherRoots[1]), "/tmp") {
+		t.Fatalf("claude write roots=%v want [%q, private tmp]", otherRoots, wantPrivate)
 	}
-	if len(otherRoots) != len(legacy) {
-		t.Fatalf("non-codebuddy write roots changed: %v want %v", otherRoots, legacy)
-	}
-	for i := range legacy {
-		if !sameCleanPath(otherRoots[i], legacy[i]) {
-			t.Fatalf("non-codebuddy root[%d]=%q want %q", i, otherRoots[i], legacy[i])
+	// 其余 ACP agent 各自拿到私有 HOME 下的状态目录（互不共享）。
+	for agentName, dirName := range map[string]string{"qoder": ".qoder", "dsh": ".dsh", "cursor": ".cursor"} {
+		task := &model.Task{ID: "t-" + agentName, Agent: agentName, WorktreePath: work}
+		got, err := TaskStateWriteRootsForTask(dataRoot, env, task)
+		if err != nil {
+			t.Fatalf("%s write roots: %v", agentName, err)
+		}
+		want := filepath.Join(TaskPrivateRoot(dataRoot, task.ID, 1), "home", dirName)
+		if len(got) != 2 || !sameCleanPath(got[0], want) || !strings.HasSuffix(filepath.ToSlash(got[1]), "/tmp") {
+			t.Fatalf("%s write roots=%v want [%q, private tmp]", agentName, got, want)
 		}
 	}
 }

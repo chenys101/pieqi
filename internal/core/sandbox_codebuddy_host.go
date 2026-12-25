@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"pieqi/internal/agent"
 	"pieqi/internal/codebuddy"
 	"pieqi/internal/model"
 	"pieqi/internal/sandbox"
@@ -69,7 +70,40 @@ func (rt *SandboxRuntime) taskReadRoots(task *model.Task, createPrivate bool) ([
 		}
 		out = append(out, sandbox.ExistingHostCodeBuddyReadFiles(paths)...)
 	}
+	if dir := rt.cursorAgentReadDir(task); dir != "" {
+		out = append(out, dir)
+	}
 	return out, nil
+}
+
+// cursorAgentReadDir 返回 cursor 任务需要只读访问的宿主 CLI 安装目录
+// （C:\Users\<user>\AppData\Local\cursor-agent：agent.cmd / node.exe / index.js）。
+// 该目录位于用户目录下，srt-sandbox 默认无读 ACE；只授读（不授写），执行由
+// write-restricted token + 写根约束。找不到返回空（由冷启动/认领门禁 fail-closed）。
+func (rt *SandboxRuntime) cursorAgentReadDir(task *model.Task) string {
+	if rt == nil || task == nil || !task.IsSandbox() ||
+		!strings.EqualFold(strings.TrimSpace(task.Agent), agent.AgentCursor) {
+		return ""
+	}
+	local := ""
+	for _, kv := range rt.hostEnv {
+		i := strings.IndexByte(kv, '=')
+		if i <= 0 {
+			continue
+		}
+		if strings.EqualFold(kv[:i], "LOCALAPPDATA") {
+			local = strings.TrimSpace(kv[i+1:])
+			break
+		}
+	}
+	if local == "" {
+		return ""
+	}
+	dir := filepath.Join(local, "cursor-agent")
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		return ""
+	}
+	return filepath.Clean(dir)
 }
 
 func (rt *SandboxRuntime) codeBuddySharedPaths(task *model.Task) ([]string, error) {

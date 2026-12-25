@@ -1655,6 +1655,7 @@ func (tr *TaskRunner) buildSandboxTaskEnv(task *model.Task) ([]string, error) {
 		WorkDir:                task.WorktreePath,
 		DataRoot:               dataRoot,                           // M2-9g：私有根只由宿主按 DataRoot+TaskID+Attempt 派生
 		UseHostCodeBuddyConfig: task.Agent == agent.AgentCodebuddy, // CodeBuddy 沙箱直读宿主三文件并写宿主 projects/<slug>（不复制）
+		Agent:                  task.Agent,
 	})
 	if err != nil {
 		return nil, err
