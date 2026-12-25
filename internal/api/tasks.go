@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -139,12 +140,36 @@ func (s *Server) createTask(c *gin.Context) {
 		worktreePath = ""
 	}
 
+	// Phase 2 预热租约池（flag 默认关闭；池未接入即直接未命中）：沙箱任务先尝试认领
+	// 一个 key 完全一致的 ready 池 Lease；命中则任务直接用 lease.LeaseID 作为
+	// ID/LogicalTaskID（lease_id=task_id，worktree/私有根/ACL/env 自洽），跳过冷启动
+	// 构建链；未命中/失败一律走原有冷启动链，不阻塞创建。
+	taskID := uuid.New().String()
+	var claimedLeaseID string
+	if sandboxOn && s.runner != nil {
+		if lease, ok := s.runner.TryClaimPooledSandboxTask(c.Request.Context(), core.PoolClaimInput{
+			ProjectPath: projectPath,
+			Worktree:    req.Worktree,
+			Agent:       agentName,
+			Model:       strings.TrimSpace(req.Model),
+			Mode:        modeID,
+		}); ok {
+			claimedLeaseID = lease.LeaseID
+			taskID = lease.LeaseID
+			if wp := strings.TrimSpace(lease.WorktreePath); wp != "" {
+				worktreePath = wp
+			}
+			if pp := strings.TrimSpace(lease.Key.ProjectPath); pp != "" {
+				projectPath = pp
+			}
+		}
+	}
+
 	// 预置首条 user 事件（seq=1）：POST 返回即带该事件，前端立刻渲染用户气泡，
 	// 且已持久化，WS 推送不会丢。续问事件由 Resume 以 EventUser 追加，风格一致。
 	// 带图时记图片**元数据**（类型/大小/哈希），base64 本体绝不入任务文件
 	// —— 理由见 model.TaskEvent.Images。
 	// 短路径任务：LogicalTaskID = TaskID（沙箱 v5 身份模型；Attempt 缺省按 1）。
-	taskID := uuid.New().String()
 	newTask := &model.Task{
 		ID:            taskID,
 		LogicalTaskID: taskID,
@@ -169,6 +194,10 @@ func (s *Server) createTask(c *gin.Context) {
 	newTask.SandboxLayout = core.SandboxLayoutSnapshot(newTask)
 	task, err := s.store.Create(newTask)
 	if err != nil {
+		if claimedLeaseID != "" {
+			// 任务记录未建成：回收已认领的池 Lease（停进程/撤 ACL/删私有根/worktree），不泄漏。
+			s.runner.AbortPooledClaim(context.Background(), claimedLeaseID, "task_create_failed")
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}

@@ -290,6 +290,18 @@ func (s *sessionAdapter) RespondPermission(ctx context.Context, reqID string, al
 	return s.adapter.Deny(ctx, reqID)
 }
 
+// SetBootstrapMode 实现 BootstrapModeSetter：透传底层 adapter（ACP 系）；底层不支持时返回 false。
+func (s *sessionAdapter) SetBootstrapMode(on bool) bool {
+	if s == nil || s.adapter == nil {
+		return false
+	}
+	setter, ok := s.adapter.(BootstrapModeSetter)
+	if !ok {
+		return false
+	}
+	return setter.SetBootstrapMode(on)
+}
+
 // OnEvent 注册中性事件回调，把现有 split 回调桥接为统一 Event。
 // 重复调用以最后一次为准；fn=nil 时停止投递（不解除 adapter 回调，投递侧判空）。
 func (s *sessionAdapter) OnEvent(fn func(Event)) {

@@ -819,6 +819,10 @@ func (rt *SandboxRuntime) AttachTaskRunner(tr *TaskRunner) {
 	tr.SetSandboxAttemptRetired(rt.IsTaskAttemptRetired)
 	tr.SetSandboxDataRoot(rt.dataRoot)
 	tr.sandboxHostEnv = append([]string(nil), rt.hostEnv...)
+	// Phase 2：池认领/回收路径需要同仓会话锁与 CleanupLeaseArtifacts 的运行时句柄。
+	tr.sandboxPoolMu.Lock()
+	tr.sandboxRT = rt
+	tr.sandboxPoolMu.Unlock()
 	// 审批链沙箱判定（2026-12-22）：仅对沙箱任务注入 LeaseSandbox——租约内读写/命令
 	// 直接放行（InLease→自动免卡），越界写判 OutOfLease 强制人工卡，获批后经
 	// Applier（LeaseApplyService）扩租约并物化 ACL。非沙箱任务保持 NoSandbox 不变。

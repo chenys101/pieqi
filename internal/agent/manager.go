@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -35,6 +36,10 @@ import (
 // （历史 bug：并发 Resume 撞出该错误 → failTask → 正在正常跑的任务被打成 failed，
 // 终态→终态又被 transition 拦住，任务永远停在 failed）。
 var ErrSessionBusy = errors.New("agent: session busy")
+
+// ErrSessionNotPooled 表示目标会话不存在、不是池化待命会话、或已被认领/关闭：
+// ClaimPooledSession 只接受「池预置且尚未被认领」的会话，且每个会话只能认领一次（I3）。
+var ErrSessionNotPooled = errors.New("agent: session is not a claimable pooled session")
 
 // AgentKind 标识 adapter 底层类型（诊断/回退事件记录用）。
 type AgentKind string
@@ -102,6 +107,13 @@ type managedSession struct {
 	fellBack  bool
 	sem       *semaphore
 
+	// pooled 标记池预置会话（Prepared Lease，Phase 2）：不占并发槽、CloseIdle 跳过、
+	// 只能经 ClaimPooledSession 认领一次（认领后置 false 并附上并发槽）。
+	// closed 在 CloseWithReason 的 closeOnce 内经 m.mu 置位：与 ClaimPooledSession 的
+	// 「取槽后挂回会话」互斥，避免把并发槽挂到已关闭会话上泄漏。
+	pooled bool
+	closed bool
+
 	// lastActivity 最近一次 Run（prompt turn）开始/结束的时间；空闲回收器据此判断会话是否闲置。
 	lastActivity time.Time
 
@@ -153,6 +165,8 @@ const (
 	SessionCloseCancel = "cancel" // 用户取消
 	SessionCloseDelete = "delete" // 删任务
 	SessionCloseOther  = "close"  // 其它 Close / CloseAll
+	// SessionClosePooled 池租约回收/预置失败时关闭尚未认领的池化会话（无任务记录）。
+	SessionClosePooled = "pooled"
 )
 
 // SetOnSessionClosed 注入会话关闭回调（可选）。会话被 Close（含 reaper 空闲回收、Cancel、
@@ -171,6 +185,21 @@ func (m *AgentManager) SetOnSessionClosed(fn func(taskID, reason string)) {
 // cfg.Cwd 用于 worktree；cfg 整体透传给 NewSession（含 ResumeFrom 续问字段、Agent 选路字段）。
 // 已存在同 taskID 的会话返回错误。回退时 fellBack=true。
 func (m *AgentManager) Open(ctx context.Context, taskID, projectID string, cfg SessionConfig) (AgentAdapter, bool, error) {
+	return m.open(ctx, taskID, projectID, cfg, false)
+}
+
+// OpenPooled 为预热租约（Prepared Lease）预置一个待命 agent 会话（点击前）：
+// 与 Open 同一条创建路径，但有三处差异：
+//   - 不占用项目并发槽（池待命不占槽；认领时由 ClaimPooledSession 取槽）；
+//   - 会话标记 pooled=true：CloseIdle 跳过（池自有 TTL/回收管理），且只能被认领一次；
+//   - 适配器必须在 NewSession 之前支持并开启 Bootstrap 隔离（I8）：预置期只做
+//     initialize/authenticate/session/new 握手，拒绝 prompt / 权限请求 / fs 代读写；
+//     适配器不支持时 fail-closed（不回退、不入池）。
+func (m *AgentManager) OpenPooled(ctx context.Context, taskID, projectID string, cfg SessionConfig) (AgentAdapter, bool, error) {
+	return m.open(ctx, taskID, projectID, cfg, true)
+}
+
+func (m *AgentManager) open(ctx context.Context, taskID, projectID string, cfg SessionConfig, pooled bool) (AgentAdapter, bool, error) {
 	m.mu.Lock()
 	if _, exists := m.sessions[taskID]; exists {
 		m.mu.Unlock()
@@ -179,29 +208,33 @@ func (m *AgentManager) Open(ctx context.Context, taskID, projectID string, cfg S
 	m.mu.Unlock()
 
 	// 取项目并发槽（MaxConcurrent<=0 时 sem=nil，acquire/release 为 no-op）。
-	sem := m.projectSem(projectID)
-	m.logger.Debug("open: before sem acquire", zap.String("task", taskID), zap.String("project", projectID))
-	if sem != nil {
-		// 排队超过 20s 打一条 warn：槽被闲置会话占满时，这里会无限等，
-		// 任务停在 pending 且日志里只有一句 before sem acquire ——
-		// 现象是「点了没反应」，而原因根本不在调用方。
-		done := make(chan struct{})
-		go func() {
-			select {
-			case <-time.After(20 * time.Second):
-				m.logger.Warn("agent concurrency slot busy; session queued",
-					zap.String("task", taskID),
-					zap.String("project", projectID),
-					zap.Int("max_concurrent", m.cfg.MaxConcurrent))
-			case <-done:
-			}
-		}()
-		sem.acquire()
-		close(done)
+	// 池预置（pooled）不占槽：认领时由 ClaimPooledSession 取槽。
+	var sem *semaphore
+	if !pooled {
+		sem = m.projectSem(projectID)
+		m.logger.Debug("open: before sem acquire", zap.String("task", taskID), zap.String("project", projectID))
+		if sem != nil {
+			// 排队超过 20s 打一条 warn：槽被闲置会话占满时，这里会无限等，
+			// 任务停在 pending 且日志里只有一句 before sem acquire ——
+			// 现象是「点了没反应」，而原因根本不在调用方。
+			done := make(chan struct{})
+			go func() {
+				select {
+				case <-time.After(20 * time.Second):
+					m.logger.Warn("agent concurrency slot busy; session queued",
+						zap.String("task", taskID),
+						zap.String("project", projectID),
+						zap.Int("max_concurrent", m.cfg.MaxConcurrent))
+				case <-done:
+				}
+			}()
+			sem.acquire()
+			close(done)
+		}
+		m.logger.Debug("open: sem acquired", zap.String("task", taskID), zap.String("project", projectID))
 	}
-	m.logger.Debug("open: sem acquired", zap.String("task", taskID), zap.String("project", projectID))
 
-	att, err := m.createAdapterWithFallback(ctx, cfg)
+	att, err := m.createAdapterWithFallback(ctx, cfg, pooled)
 	if err != nil {
 		// 全失败：释放并发槽，不登记会话。
 		sem.release()
@@ -221,6 +254,7 @@ func (m *AgentManager) Open(ctx context.Context, taskID, projectID string, cfg S
 		sessionID: att.sessionID,
 		fellBack:  att.fellBack,
 		sem:       sem,
+		pooled:    pooled,
 	}
 
 	m.mu.Lock()
@@ -235,6 +269,45 @@ func (m *AgentManager) Open(ctx context.Context, taskID, projectID string, cfg S
 	m.mu.Unlock()
 
 	return att.adapter, att.fellBack, nil
+}
+
+// ClaimPooledSession 把预置的池化会话移交为正式任务的会话（claim commit 的一部分）：
+// 认领独占（并发认领者立即 ErrSessionNotPooled）→ 取项目并发槽 → 附上并发槽（此后
+// CloseWithReason 正常释放）。仅 OpenPooled 登记且未被认领的会话可被认领一次（I3）。
+func (m *AgentManager) ClaimPooledSession(ctx context.Context, taskID, projectID string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	m.mu.Lock()
+	sess, ok := m.sessions[taskID]
+	if !ok || sess == nil || !sess.pooled {
+		m.mu.Unlock()
+		return fmt.Errorf("%w: %s", ErrSessionNotPooled, taskID)
+	}
+	// 认领独占：先摘掉 pooled 标记，并发/重复认领立即失败。
+	sess.pooled = false
+	if strings.TrimSpace(projectID) == "" {
+		projectID = sess.projectID
+	}
+	m.mu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	sem := m.projectSem(projectID)
+	sem.acquire() // 可能排队：槽满由调用方/超时控制；池化不承诺无条件 ≤1s
+
+	m.mu.Lock()
+	if sess.closed || m.sessions[taskID] != sess {
+		m.mu.Unlock()
+		sem.release()
+		return fmt.Errorf("%w: %s closed during claim", ErrSessionNotPooled, taskID)
+	}
+	sess.sem = sem
+	sess.projectID = projectID
+	sess.lastActivity = time.Now() // 认领起算空闲计时
+	m.mu.Unlock()
+	return nil
 }
 
 // adapterAttempt createAdapterWithFallback 的结果。
@@ -253,7 +326,7 @@ type adapterAttempt struct {
 // 返回 att（含 adapter/kind/sessionID/fellBack/primaryErr）与 err（全失败时非 nil）。
 // 调用方负责在 err != nil 时释放并发槽（本方法不碰 sem，避免双重释放）；在 err == nil 时
 // 登记 session。primary NewSession 失败时先 Close primary adapter 再回退，防资源泄漏。
-func (m *AgentManager) createAdapterWithFallback(ctx context.Context, cfg SessionConfig) (adapterAttempt, error) {
+func (m *AgentManager) createAdapterWithFallback(ctx context.Context, cfg SessionConfig, pooled bool) (adapterAttempt, error) {
 	m.logger.Debug("fallback: before primaryFor", zap.String("agent", cfg.Agent), zap.String("task", cfg.TaskID))
 	primaryFactory, err := m.primaryFor(cfg.Agent)
 	if err != nil {
@@ -264,6 +337,14 @@ func (m *AgentManager) createAdapterWithFallback(ctx context.Context, cfg Sessio
 	}
 	primaryAdapter, primaryKind, perr := primaryFactory()
 	m.logger.Debug("fallback: after primaryFor", zap.String("agent", cfg.Agent), zap.Bool("factory_ok", perr == nil))
+	if perr == nil && pooled {
+		// 池预置：必须在 NewSession 之前开启 Bootstrap 隔离（I8），否则握手/待命期
+		// 任何权限请求会走「无回调自动放行」且无隔离可依赖。不支持则 fail-closed。
+		if setter, ok := primaryAdapter.(BootstrapModeSetter); !ok || !setter.SetBootstrapMode(true) {
+			_ = primaryAdapter.Close(ctx)
+			return adapterAttempt{primaryErr: ErrBootstrapMode}, ErrBootstrapMode
+		}
+	}
 	if perr == nil {
 		m.logger.Debug("fallback: before NewSession", zap.String("task", cfg.TaskID), zap.String("cwd", cfg.Cwd), zap.String("model", cfg.Model))
 		sid, nerr := primaryAdapter.NewSession(ctx, cfg)
@@ -278,7 +359,8 @@ func (m *AgentManager) createAdapterWithFallback(ctx context.Context, cfg Sessio
 
 	// 到这里 perr != nil（primary 工厂失败 或 其 NewSession 失败）。
 	// 沙箱任务 fail-closed：绝不回退到 PrintAgent 等非沙箱传输，直接 surface 错误。
-	if cfg.Sandbox {
+	// 池预置同理：回退传输（print 等）不支持 Bootstrap 隔离，不得入池。
+	if cfg.Sandbox || pooled {
 		return adapterAttempt{primaryErr: perr}, perr
 	}
 	if m.fallback == nil {
@@ -507,16 +589,20 @@ func (m *AgentManager) CloseWithReason(taskID, reason string) error {
 			m.logger.Warn("agent session close failed",
 				zap.String("task", taskID), zap.String("reason", reason), zap.Error(err))
 		}
-		sess.sem.release()
 		// 先结束 adapter.Close 再从登记表摘除并通知外部：并发 CloseWithReason 在 closeOnce
 		// 上等待直到进程退出确认完成；回调内再 Close 同 task 已是 no-op（避免重入死锁），
 		// 销毁路径也不会因「已摘表但 Close 仍在途」跳过退出确认（2.4 F3）。
+		// closed 与 ClaimPooledSession 的「取槽后挂回会话」在 m.mu 下互斥：已关会话不会被
+		// 挂上新取的并发槽而泄漏。
 		m.mu.Lock()
+		sess.closed = true
+		sem := sess.sem
 		if m.sessions[taskID] == sess {
 			delete(m.sessions, taskID)
 		}
 		fn := m.onSessionClosed
 		m.mu.Unlock()
+		sem.release()
 		if fn != nil {
 			fn(taskID, reason)
 		}
@@ -601,6 +687,14 @@ func (m *AgentManager) CloseIdle(now time.Time) {
 		sess := m.session(id)
 		if sess == nil {
 			continue // 已被并发 Close
+		}
+		// 池化待命会话（pooled）由预热池 TTL/回收管理，不走空闲回收：其进程必须活到
+		// 认领或池回收（ready 态不持同仓锁也不占并发槽）。
+		m.mu.Lock()
+		pooled := sess.pooled
+		m.mu.Unlock()
+		if pooled {
+			continue
 		}
 		sess.runMu.Lock()
 		idle := !sess.running && now.Sub(sess.lastActivity) >= m.cfg.IdleTimeout

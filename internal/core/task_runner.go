@@ -104,6 +104,14 @@ type TaskRunner struct {
 	sandboxDataRoot            string
 	sandboxHostEnv             []string
 
+	// Phase 2 预热租约池（Prepared Lease；flag 默认关闭，sandboxPool==nil = 未接入）：
+	//   sandboxPool 池状态机；sandboxRT 池物化/回收/同仓锁所用运行时（AttachTaskRunner 注入）；
+	//   poolClaims 已认领（ready→claiming，key=leaseID=taskID）待 run 消费的 Lease。
+	sandboxPoolMu sync.Mutex
+	sandboxPool   *PreparedLeasePool
+	sandboxRT     *SandboxRuntime
+	poolClaims    map[string]SandboxPoolLease
+
 	// requirements 协作平面回流钩子（Fix→重验→Resolve）；nil = 短路径 / 未接线。
 	requirements *RequirementStore
 
@@ -1491,6 +1499,14 @@ func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resume
 			return
 		}
 		defer tr.endSandboxTurn(task)
+	}
+	// Phase 2 预热池认领路径：任务由创建入口认领池 Lease 得到（taskID=leaseID），
+	// 直接走 claim commit 路径，不再冷启动预置（doctor/物化/Open 均已在预置期完成）。
+	if task != nil && task.IsSandbox() {
+		if lease, ok := tr.takePoolClaim(task.ID); ok {
+			tr.runClaimedSandboxACP(parentCtx, task, lease, resumePrompt, turnModel, images)
+			return
+		}
 	}
 	tr.logger.Debug("runACP: enter", zap.String("task", task.ID), zap.String("agent", task.Agent),
 		zap.String("worktree", task.WorktreePath), zap.Bool("use_acp", tr.useACP), zap.Bool("has_mgr", tr.agentMgr != nil))

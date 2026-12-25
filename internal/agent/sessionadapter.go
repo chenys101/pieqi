@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"pieqi/internal/agent/transport"
 
@@ -70,6 +71,10 @@ type sessionBackedAdapter struct {
 
 	done     chan struct{}
 	doneOnce sync.Once
+
+	// bootstrap 预置期 Bootstrap 隔离标志（见 BootstrapModeSetter）。NewSession 建立底层会话时
+	// 补设；底层不支持该隔离时 fail-closed（关闭会话并返回 ErrBootstrapMode）。
+	bootstrap atomic.Bool
 }
 
 // newSessionBackedAdapter 创建桥接 adapter。open 为 nil 时用全局 agent.Open。
@@ -96,8 +101,42 @@ func (a *sessionBackedAdapter) NewSession(ctx context.Context, cfg SessionConfig
 	a.mu.Lock()
 	a.sess = sess
 	a.sid = sess.ID()
+	bootstrap := a.bootstrap.Load()
 	a.mu.Unlock()
+	if bootstrap {
+		// 预置期隔离：底层会话必须支持，否则 fail-closed（绝不把无隔离会话放进池）。
+		setter, ok := sess.(BootstrapModeSetter)
+		if !ok || !setter.SetBootstrapMode(true) {
+			_ = sess.Close(ctx)
+			a.mu.Lock()
+			a.sess = nil
+			a.sid = ""
+			a.mu.Unlock()
+			return "", ErrBootstrapMode
+		}
+	}
 	return a.sid, nil
+}
+
+// SetBootstrapMode 实现 BootstrapModeSetter：记录预置期隔离状态并透传给已建立的底层会话。
+// 会话尚未建立（NewSession 前调用）时只需记录，NewSession 会补设并校验；
+// 解除隔离（on=false）永远允许；开启隔离而底层不支持时返回 false。
+func (a *sessionBackedAdapter) SetBootstrapMode(on bool) bool {
+	if a == nil {
+		return false
+	}
+	a.bootstrap.Store(on)
+	a.mu.Lock()
+	sess := a.sess
+	a.mu.Unlock()
+	if sess == nil {
+		return true
+	}
+	setter, ok := sess.(BootstrapModeSetter)
+	if !ok {
+		return !on
+	}
+	return setter.SetBootstrapMode(on)
 }
 
 // RealSessionID 返回可续问的真实句柄：桥会话取 SDK resume id（turn_end 后才有），
@@ -323,6 +362,19 @@ func (a *sessionBackedAdapter) markDone() { a.doneOnce.Do(func() { close(a.done)
 
 // onEvent 把中性事件翻译成 AgentAdapter 回调。
 func (a *sessionBackedAdapter) onEvent(ev Event) {
+	if a.bootstrap.Load() {
+		// 预置期 Bootstrap 隔离（I8）：丢弃一切事件；若对端误发权限请求必须立即拒绝
+		// （不能静默等待，更不能放行）。
+		if ev.Kind == EventPermissionNeeded {
+			a.mu.Lock()
+			sess := a.sess
+			a.mu.Unlock()
+			if sess != nil {
+				_ = sess.RespondPermission(context.Background(), ev.Permission.ReqID, false, "")
+			}
+		}
+		return
+	}
 	switch ev.Kind {
 	case EventTextDelta:
 		a.emitDelta(ContentDelta{SessionID: a.sid, Text: ev.Text, IsThought: false})

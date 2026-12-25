@@ -272,8 +272,29 @@ func (f *botFlow) handle(msg model.Message, content string) {
 			Type: model.EventUser, Text: content, Seq: 1, At: time.Now(),
 		}},
 	}
+	// Phase 2：沙箱 bot 任务尝试认领预热池（project_root 布局；lease_id=task_id）；
+	// 未命中/失败走原有冷启动链，不阻塞建任务。
+	var claimedLeaseID string
+	if task.SandboxMode == model.SandboxModeSandbox && pm.runner != nil {
+		if lease, ok := pm.runner.TryClaimPooledSandboxTask(context.Background(), PoolClaimInput{
+			ProjectPath: absPath,
+			Worktree:    false,
+			Agent:       strings.TrimSpace(bot.ExecConfig.Agent),
+			Model:       strings.TrimSpace(bot.ExecConfig.Model),
+		}); ok {
+			claimedLeaseID = lease.LeaseID
+			task.ID = lease.LeaseID
+			task.LogicalTaskID = lease.LeaseID
+			if wp := strings.TrimSpace(lease.WorktreePath); wp != "" {
+				task.WorktreePath = wp
+			}
+		}
+	}
 	created, err := pm.store.Create(task)
 	if err != nil {
+		if claimedLeaseID != "" && pm.runner != nil {
+			pm.runner.AbortPooledClaim(context.Background(), claimedLeaseID, "task_create_failed")
+		}
 		f.bridge.logger.Error("bot task create failed",
 			zap.String("bot", bot.ID), zap.Error(err))
 		f.seen.forget(msg.MessageID) // 未建成不算「已处理」，允许重试

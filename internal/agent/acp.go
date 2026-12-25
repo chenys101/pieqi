@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"pieqi/internal/agent/transport"
@@ -139,6 +140,11 @@ type ACPAgent struct {
 	startOnce sync.Once
 	startErr  error
 	started   bool
+
+	// bootstrap 预置期 Bootstrap 隔离模式（I8，Prepared Lease 专用）：true 时只保留握手级
+	// 交互，拒绝 prompt / 权限请求 / 宿主 fs 代读写，并丢弃 session/update 事件；
+	// 认领提交后由 SetBootstrapMode(false) 解除。见 BootstrapModeSetter。
+	bootstrap atomic.Bool
 
 	// 回调（OnXxx 注册；并发读用 mu 保护）
 	cbMu        sync.RWMutex
@@ -1450,6 +1456,10 @@ func isBase64Char(c byte) bool {
 // 两个参数并存是为了让**模型选择逻辑只有这一份** —— 富文本路径若自己再实现一遍
 // 模型写回，日后改通道（如 bd0cd28 那种）必然漏掉一边。
 func (a *ACPAgent) promptOnce(ctx context.Context, sessionID, text string, blocks []acp.ContentBlock) (err error) {
+	// 预置期 Bootstrap 隔离（I8）：认领提交（解除隔离）前不得发 prompt / 调用模型。
+	if a.bootstrap.Load() {
+		return ErrBootstrapMode
+	}
 	// 本轮结束（无论成败）都要清掉残留的权限请求。
 	//
 	// 「prompt 返回」= 这一轮已经结束，那条工具调用不可能再执行，请求也就不可能有人答复。
@@ -1552,6 +1562,23 @@ func (a *ACPAgent) OnPermissionRequest(fn PermissionRequestFunc) {
 	a.onPerm = fn
 	a.cbMu.Unlock()
 }
+
+// SetBootstrapMode 实现 BootstrapModeSetter：开启/解除预置期 Bootstrap 隔离。
+// 返回 true 表示支持该隔离（ACPAgent 恒支持）。
+func (a *ACPAgent) SetBootstrapMode(on bool) bool {
+	if a == nil {
+		return false
+	}
+	a.bootstrap.Store(on)
+	return true
+}
+
+// BootstrapMode 报告当前是否处于预置期 Bootstrap 隔离。
+func (a *ACPAgent) BootstrapMode() bool {
+	return a != nil && a.bootstrap.Load()
+}
+
+var _ BootstrapModeSetter = (*ACPAgent)(nil)
 
 // OnPermissionEnded 实现 PermissionEndedNotifier：RequestPermission 因 ctx/进程退出结束时通知。
 func (a *ACPAgent) OnPermissionEnded(fn PermissionEndedFunc) {
@@ -1856,6 +1883,10 @@ func (a *ACPAgent) Done() <-chan struct{} { return a.done }
 // SessionUpdate 处理 agent 推送的会话更新（内容增量 / 工具调用 / 计划等）。
 // 这是 M1 端到端出文本的核心入口：AgentMessageChunk.Content.Text → OnContentDelta 回调。
 func (a *ACPAgent) SessionUpdate(ctx context.Context, params acp.SessionNotification) error {
+	// 预置期 Bootstrap 隔离（I8）：丢弃一切会话事件（不进回调，也不记忆工具入参）。
+	if a.bootstrap.Load() {
+		return nil
+	}
 	u := params.Update
 	sid := string(params.SessionId)
 
@@ -2250,6 +2281,11 @@ func (a *ACPAgent) RequestPermission(ctx context.Context, params acp.RequestPerm
 	onPerm := a.onPerm
 	a.cbMu.RUnlock()
 
+	// 预置期 Bootstrap 隔离（I8）：未认领前拒绝一切权限请求，绝不走下方「无回调自动放行」。
+	if a.bootstrap.Load() {
+		return acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeCancelled()}, nil
+	}
+
 	// 无回调：自动放行（M1 默认行为）
 	if onPerm == nil {
 		outcome := autoApproveOutcome(opts)
@@ -2399,6 +2435,10 @@ func (a *ACPAgent) RequestPermission(ctx context.Context, params acp.RequestPerm
 // 每个 Edit 都必然命中 "The provided `old_string` does not appear in the file"。
 // 归一化只影响 agent 看到的文本，磁盘行尾由 WriteTextFile 按原风格还原。
 func (a *ACPAgent) ReadTextFile(ctx context.Context, params acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
+	// 预置期 Bootstrap 隔离（I8）：未认领前不代读任何宿主文件。
+	if a.bootstrap.Load() {
+		return acp.ReadTextFileResponse{}, toACPFileError(ErrBootstrapMode)
+	}
 	var path string
 	var b []byte
 	if a.sandbox {
@@ -2449,6 +2489,10 @@ func (a *ACPAgent) ReadTextFile(ctx context.Context, params acp.ReadTextFileRequ
 // 落盘前按原文件行尾风格还原（见 restoreLineEndings）：读侧把 CRLF 折成 LF 给 agent，
 // 写侧必须折回去，否则一次 Edit 就把整文件行尾翻成 LF。
 func (a *ACPAgent) WriteTextFile(ctx context.Context, params acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
+	// 预置期 Bootstrap 隔离（I8）：未认领前不代写任何宿主文件。
+	if a.bootstrap.Load() {
+		return acp.WriteTextFileResponse{}, toACPFileError(ErrBootstrapMode)
+	}
 	path := ""
 	if a.sandbox {
 		// M2-9a：沙箱任务宿主代写以 Filesystem Service 为准（ValidateWrite → 同句柄写入）。
