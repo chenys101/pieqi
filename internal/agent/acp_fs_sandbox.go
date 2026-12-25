@@ -4,6 +4,8 @@ import (
 	"context"
 	"path/filepath"
 	"strings"
+
+	"pieqi/internal/codebuddy"
 )
 
 // M2-9a / M2-9d：ACP 沙箱模式的宿主代写入口。
@@ -64,19 +66,64 @@ func sandboxAgentDirName(agentType string) string {
 //
 // 仅取沙箱 env 里的任务私有 HOME 与 agent 自己的配置目录（M2-2 BuildTaskEnv 构造），
 // 绝不回落宿主 os.UserHomeDir()（宿主家目录不在任务租约内，且可能含宿主私有凭据）。
+func sandboxHomeDir(env []string) string {
+	home := strings.TrimSpace(sandboxEnvValue(env, "HOME"))
+	if home == "" {
+		home = strings.TrimSpace(sandboxEnvValue(env, "USERPROFILE"))
+	}
+	return home
+}
+
+// codeBuddyHostState 返回 CodeBuddy 任务是否启用宿主配置直读（非复制）及精确宿主路径：
+//   - configDir = 宿主 ~/.codebuddy（CODEBUDDY_CONFIG_DIR）；
+//   - projectDir = 宿主 ~/.codebuddy/projects/<当前项目 slug>（宿主注入 env，缺失时按
+//     CodeBuddy compressPath 规则从 workDir 推导，仅供兼容手工构造 env 的测试）；
+//   - authFile = 宿主认证文件（宿主注入 env；经私有 home 的 auth 目录 junction 直读）。
+func (a *ACPAgent) codeBuddyHostState() (enabled bool, configDir, projectDir, authFile string) {
+	if a == nil || a.cfg.AgentType != "codebuddy" {
+		return false, "", "", ""
+	}
+	env := a.sandboxEnv
+	home := sandboxHomeDir(env)
+	configDir = strings.TrimSpace(sandboxEnvValue(env, "CODEBUDDY_CONFIG_DIR"))
+	projectDir = strings.TrimSpace(sandboxEnvValue(env, codebuddy.EnvHostProjectDir))
+	authFile = strings.TrimSpace(sandboxEnvValue(env, codebuddy.EnvHostAuthFile))
+	if projectDir == "" && configDir != "" && !pathHasPrefixFold(configDir, home) && strings.TrimSpace(a.workDir) != "" {
+		if abs, err := filepath.Abs(filepath.Clean(a.workDir)); err == nil {
+			if slug, serr := codebuddy.CompressProjectSlug(abs); serr == nil {
+				projectDir = filepath.Join(configDir, "projects", slug)
+			}
+		}
+	}
+	enabled = projectDir != "" || authFile != "" || (configDir != "" && home != "" && !pathHasPrefixFold(configDir, home))
+	return enabled, configDir, projectDir, authFile
+}
+
 func (a *ACPAgent) sandboxPrivateRoots() []string {
 	env := a.sandboxEnv
-	home := sandboxEnvValue(env, "HOME")
-	if home == "" {
-		home = sandboxEnvValue(env, "USERPROFILE")
-	}
-	candidates := make([]string, 0, 3)
+	home := sandboxHomeDir(env)
+	candidates := make([]string, 0, 5)
 	if home != "" {
 		candidates = append(candidates, home)
 	}
 	switch a.cfg.AgentType {
 	case "codebuddy":
-		if d := sandboxEnvValue(env, "CODEBUDDY_CONFIG_DIR"); d != "" {
+		hostMode, configDir, projectDir, authFile := a.codeBuddyHostState()
+		if hostMode {
+			// M2-2 + 2026-12-25：宿主配置直读只开放三文件与当前项目 slug（+私有 HOME 内 auth junction）；
+			// 绝不整体放行宿主 ~/.codebuddy 目录或其他项目。
+			if configDir != "" {
+				candidates = append(candidates,
+					filepath.Join(configDir, "models.json"),
+					filepath.Join(configDir, "settings.json"))
+			}
+			if projectDir != "" {
+				candidates = append(candidates, projectDir)
+			}
+			if authFile != "" {
+				candidates = append(candidates, authFile)
+			}
+		} else if d := sandboxEnvValue(env, "CODEBUDDY_CONFIG_DIR"); d != "" {
 			candidates = append(candidates, d)
 		}
 	case "claude":
@@ -116,6 +163,16 @@ func (a *ACPAgent) sandboxStateWriteRoots() []string {
 	home := sandboxEnvValue(env, "HOME")
 	if home == "" {
 		home = sandboxEnvValue(env, "USERPROFILE")
+	}
+	if a.cfg.AgentType == "codebuddy" {
+		hostMode, _, projectDir, _ := a.codeBuddyHostState()
+		if hostMode {
+			// 宿主状态只允许写当前项目 projects/<slug>（含 memory/）；models/settings/其它宿主路径拒绝。
+			if strings.TrimSpace(projectDir) == "" {
+				return nil
+			}
+			return []string{filepath.Clean(projectDir)}
+		}
 	}
 	var bases []string
 	seenBase := map[string]bool{}

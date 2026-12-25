@@ -85,7 +85,9 @@ type sandboxWiringDeps struct {
 	// DoctorHolderStarter 测试接缝：启动 doctor 独立 holder 进程，返回 (pid, closer, error)；
 	// nil 时使用 `pieqi sandbox-holder` 真实子进程。
 	DoctorHolderStarter func() (int, func(), error)
-	Now                 func() time.Time
+	// HostEnv 可选：宿主环境快照（默认 os.Environ()）；测试注入隔离 USERPROFILE/LOCALAPPDATA。
+	HostEnv []string
+	Now     func() time.Time
 }
 
 func defaultSandboxTrustVerifier() sandbox.TrustVerifier {
@@ -221,6 +223,53 @@ func resolveDefaultSrtWinDeployment(getenv func(string) string, verifier sandbox
 		TrustVerifier: verifier,
 	})
 	return resolver.Resolve()
+}
+
+// overlayHostEnvFromGetenv 用注入的 Getenv（测试 mapGetenv/自定义）覆盖宿主路径类 env 键；
+// 生产 Getenv=os.Getenv 与 os.Environ 同源，行为一致。空值不覆盖（保持机器真实值，避免误伤）。
+func overlayHostEnvFromGetenv(hostEnv []string, getenv func(string) string) []string {
+	if getenv == nil {
+		return hostEnv
+	}
+	keys := map[string]string{
+		"USERPROFILE":          getenv("USERPROFILE"),
+		"HOME":                 getenv("HOME"),
+		"LOCALAPPDATA":         getenv("LOCALAPPDATA"),
+		"CODEBUDDY_CONFIG_DIR": getenv("CODEBUDDY_CONFIG_DIR"),
+	}
+	overridden := false
+	for _, v := range keys {
+		if strings.TrimSpace(v) != "" {
+			overridden = true
+			break
+		}
+	}
+	if !overridden {
+		return hostEnv
+	}
+	out := make([]string, 0, len(hostEnv)+len(keys))
+	for _, kv := range hostEnv {
+		if i := strings.IndexByte(kv, '='); i > 0 {
+			k := strings.ToUpper(kv[:i])
+			skip := false
+			for want, v := range keys {
+				if strings.TrimSpace(v) != "" && k == want {
+					skip = true
+					break
+				}
+			}
+			if skip {
+				continue
+			}
+		}
+		out = append(out, kv)
+	}
+	for k, v := range keys {
+		if strings.TrimSpace(v) != "" {
+			out = append(out, k+"="+v)
+		}
+	}
+	return out
 }
 
 // productionSandboxACLBackend 构造生产 srt-win ACL adapter（默认依赖）。
@@ -466,15 +515,20 @@ func canonicalSandboxWiringDataRoot(dataRoot string) (string, error) {
 	return filepath.Clean(abs), nil
 }
 
-// sandboxTaskLeaseWriteRoots 返回任务 LeasePlan 的写根：worktree（默认写根）+ 私有根内
-// 允许写的 CodeBuddy 状态子目录（方案 B，最小写面）。回调执行时宿主预建状态目录，
-// 使后续 LeasePlan 物化与生产 TransportFactory 的 --write-root 自动覆盖它们。
-func sandboxTaskLeaseWriteRoots(dataRoot string) func(task *model.Task) ([]string, error) {
+// sandboxTaskLeaseWriteRoots 返回任务 LeasePlan 的写根：worktree（默认写根）+ 任务状态写根。
+// CodeBuddy 任务的状态写根为宿主 ~/.codebuddy/projects/<当前项目 slug> + 私有 tmp（不授写私有配置）；
+// 其他 agent 保持私有状态子目录行为。回调执行时宿主预建这些目录，使后续 LeasePlan 物化与
+// 生产 TransportFactory 的 --write-root 自动覆盖它们。
+func sandboxTaskLeaseWriteRoots(dataRoot string, hostEnvArg ...[]string) func(task *model.Task) ([]string, error) {
+	var hostEnv []string
+	if len(hostEnvArg) > 0 {
+		hostEnv = hostEnvArg[0]
+	}
 	return func(task *model.Task) ([]string, error) {
 		if task == nil {
 			return nil, errors.New("sandbox lease write roots: task is nil")
 		}
-		stateRoots, err := sandbox.TaskStateWriteRoots(dataRoot, task.ID, task.EffectiveAttempt())
+		stateRoots, err := sandbox.TaskStateWriteRootsForTask(dataRoot, hostEnv, task)
 		if err != nil {
 			return nil, err
 		}
@@ -620,6 +674,11 @@ func assembleSandboxRuntimeForServerWithDeps(ctx context.Context, cfg *config.Co
 	if nowFn == nil {
 		nowFn = time.Now
 	}
+	hostEnv := deps.HostEnv
+	if hostEnv == nil {
+		hostEnv = os.Environ()
+	}
+	hostEnv = overlayHostEnvFromGetenv(hostEnv, deps.Getenv)
 	opts := core.SandboxWiringOptions{
 		Enabled:                    true,
 		DataRoot:                   dataRoot,
@@ -640,12 +699,12 @@ func assembleSandboxRuntimeForServerWithDeps(ctx context.Context, cfg *config.Co
 		AllowNetworkEgress:         cfg.Sandbox.AllowNetworkEgress,
 		HelperExe:                  helperExe,
 		HelperArgs:                 helperArgs,
-		HostEnv:                    os.Environ(),
+		HostEnv:                    hostEnv,
 		Now:                        nowFn,
 		SecretDenyPolicy:           secretPolicy,
-		// 3.2 架构裁决（方案 B）：写根 = 任务 worktree + 私有根内 CodeBuddy 必需状态子目录；
-		// 不授写整个私有根，auth/models/settings 等只读副本保持不可写。
-		LeaseWriteRoots: sandboxTaskLeaseWriteRoots(dataRoot),
+		// 写根 = 任务 worktree + 任务状态写根：CodeBuddy 授写宿主 ~/.codebuddy/projects/<slug>
+		// （含 memory/）+ 私有 tmp；非 CodeBuddy 保持私有状态子目录。绝不授写整个私有根或宿主 ~/.codebuddy。
+		LeaseWriteRoots: sandboxTaskLeaseWriteRoots(dataRoot, hostEnv),
 		// 3.2 前置：沙箱 ACP Named Pipe 传输配置（srt-win 路径/SID/holder 与 ACL 后端同源）。
 		TransportSrtWinPath: doctorCfg.SrtWinPath,
 		TransportUserSID:    userSID,

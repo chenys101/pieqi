@@ -115,7 +115,7 @@ func (rt *SandboxRuntime) sandboxTransportConfig(task *model.Task) (pipe.Sandbox
 			}
 		}
 	}
-	specs, err := resolveTaskDenySpecs(task, policy)
+	specs, err := rt.resolveTaskDenySpecs(task)
 	if err != nil {
 		return pipe.SandboxConfig{}, err
 	}

@@ -38,10 +38,8 @@ func (tf *TaskFilesystem) CheckRead(target string) (ResolveResult, *FsRejection)
 		return ResolveResult{}, newFsRejection(FsCodeNotFound, ValidateWriteRequest{RequestedPath: res.AbsolutePath, Operation: OperationRead},
 			fmt.Sprintf("read target does not exist: %q", res.CanonicalPath), nil)
 	}
-	if tf.secretDenies != nil {
-		if derr := tf.secretDenies.CheckResolved(res, OperationRead); derr != nil {
-			return ResolveResult{}, rejectionFromErr(ValidateWriteRequest{RequestedPath: res.AbsolutePath, Operation: OperationRead}, "", ReasonSecretDenied, derr)
-		}
+	if derr := tf.checkSecretResolved(res, OperationRead); derr != nil {
+		return ResolveResult{}, rejectionFromErr(ValidateWriteRequest{RequestedPath: res.AbsolutePath, Operation: OperationRead}, "", ReasonSecretDenied, derr)
 	}
 	if !tf.readAllowed(res.CanonicalPath) {
 		return ResolveResult{}, rejectionForTaskFS(FsCodeOutOfLease, res.AbsolutePath, OperationRead,

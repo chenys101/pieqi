@@ -7,13 +7,17 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"pieqi/internal/codebuddy"
 )
 
 // M2-2：沙箱进程 env / HOME / 私有配置隔离构造器。
 //
 // 冻结口径（v5 / M0-0 / ADR-0026 D9.1/R6/R14）：
 //   - 沙箱 env 零继承宿主环境；只显式透传四类：代理 / 凭据白名单 / PATH / HOME；
-//   - HOME/USERPROFILE 与 CLAUDE_CONFIG_DIR/CODEBUDDY_CONFIG_DIR 等指向每任务私有目录；
+//   - HOME/USERPROFILE/CLAUDE_CONFIG_DIR 等指向每任务私有目录；CodeBuddy 任务改为
+//     CODEBUDDY_CONFIG_DIR 指向宿主 ~/.codebuddy 直读三文件（不复制），仅 auth 私有视图经
+//     junction 直达宿主 auth 目录；
 //   - GIT_CONFIG_GLOBAL / GIT_CONFIG_SYSTEM / GIT_CONFIG_COUNT 固定，safe.directory 精确到
 //     该任务 worktree（绝不再写 *）；
 //   - 高权限宿主凭据（host:admin 等）、PIEQI_HOOK_TOKEN、PIEQI_TUNNEL_CREDENTIAL 绝不进沙箱 env；
@@ -58,9 +62,11 @@ type TaskEnvOptions struct {
 	PrivateRoot string
 	// HostEnv 宿主环境快照；nil 时取 os.Environ()（测试可注入）。
 	HostEnv []string
-	// CopyHostCodeBuddyConfig 为 true 时把宿主 CodeBuddy 认证文件与
-	// models.json/settings.json 只读拷贝到任务私有目录（值不落日志）。
-	// 核心生产路径传 true；测试可注入临时 HostEnv 避免读取真实用户凭据。
+	// UseHostCodeBuddyConfig 为 true 时（CodeBuddy 任务）：沙箱直接读宿主三文件
+	// （auth/models.json/settings.json），CODEBUDDY_CONFIG_DIR 指向宿主 config dir，
+	// 私有根只建 auth 目录 junction，不复制任何宿主文件；会话写到宿主 projects/<slug>。
+	UseHostCodeBuddyConfig bool
+	// CopyHostCodeBuddyConfig 为旧字段名兼容别名；语义同上（不再复制文件）。
 	CopyHostCodeBuddyConfig bool
 }
 
@@ -75,12 +81,21 @@ type TaskEnv struct {
 	AppData            string
 	LocalAppData       string
 	AuthFile           string
-	AuthCopied         bool
-	ModelsCopied       bool
-	SettingsCopied     bool
-	GitConfigGlobal    string
-	GitConfigSystem    string
-	SafeDirectory      string
+	// HostCodeBuddy 表示本任务启用宿主 CodeBuddy 配置直读（非复制）。
+	HostCodeBuddy  bool
+	HostConfigDir  string
+	HostProjectDir string
+	HostAuthFile   string
+	AuthViewFile   string
+	ModelsFile     string
+	SettingsFile   string
+	// Deprecated: 保留字段兼容旧测试/调用方；宿主配置不再复制，恒为 false。
+	AuthCopied      bool
+	ModelsCopied    bool
+	SettingsCopied  bool
+	GitConfigGlobal string
+	GitConfigSystem string
+	SafeDirectory   string
 }
 
 // TaskPrivateRoot 返回某任务 Attempt 的私有根目录：<dataRoot>/sandbox/tasks/<task>/attempt-<n>。
@@ -250,6 +265,35 @@ func BuildTaskEnv(opts TaskEnvOptions) (*TaskEnv, error) {
 		hostEnv = os.Environ()
 	}
 
+	useHostCodeBuddy := opts.UseHostCodeBuddyConfig || opts.CopyHostCodeBuddyConfig
+	codebuddyConfigDir := codebuddyDir
+	var hostPaths HostCodeBuddyPaths
+	hostProjectDir := ""
+	authViewFile := ""
+	if useHostCodeBuddy {
+		var herr error
+		hostPaths, herr = ResolveHostCodeBuddyPaths(hostEnv)
+		if herr != nil {
+			return nil, fmt.Errorf("sandbox env: resolve host codebuddy paths: %w", herr)
+		}
+		hostProjectDir, herr = EnsureHostCodeBuddyProjectDir(hostPaths, workDir)
+		if herr != nil {
+			return nil, fmt.Errorf("sandbox env: resolve codebuddy project dir: %w", herr)
+		}
+		if st, serr := os.Stat(hostPaths.AuthDir); serr == nil {
+			if !st.IsDir() {
+				return nil, errors.New("sandbox env: host codebuddy auth dir is not a directory (fail-closed)")
+			}
+			if herr := ensureDirJunction(TaskPrivateAuthViewDir(privateRoot), hostPaths.AuthDir); herr != nil {
+				return nil, fmt.Errorf("sandbox env: link host codebuddy auth dir: %w", herr)
+			}
+			authViewFile = TaskPrivateAuthViewFile(privateRoot)
+		} else if !os.IsNotExist(serr) {
+			return nil, fmt.Errorf("sandbox env: stat host codebuddy auth dir: %w", serr)
+		}
+		codebuddyConfigDir = hostPaths.ConfigDir
+	}
+
 	env := make([]string, 0, 64)
 	seen := map[string]bool{}
 	add := func(k, v string) {
@@ -288,7 +332,11 @@ func BuildTaskEnv(opts TaskEnvOptions) (*TaskEnv, error) {
 	add("HOME", homeDir)
 	add("USERPROFILE", homeDir)
 	add("CLAUDE_CONFIG_DIR", claudeDir)
-	add("CODEBUDDY_CONFIG_DIR", codebuddyDir)
+	add("CODEBUDDY_CONFIG_DIR", codebuddyConfigDir)
+	if useHostCodeBuddy {
+		add(codebuddy.EnvHostProjectDir, hostProjectDir)
+		add(codebuddy.EnvHostAuthFile, hostPaths.AuthFile)
+	}
 	add("APPDATA", appData)
 	add("LOCALAPPDATA", localAppData)
 	add("XDG_CONFIG_HOME", xdgConfig)
@@ -310,33 +358,13 @@ func BuildTaskEnv(opts TaskEnvOptions) (*TaskEnv, error) {
 	add("GIT_COMMITTER_NAME", "pieqi")
 	add("GIT_COMMITTER_EMAIL", "pieqi@localhost")
 
-	authFile := filepath.Join(localAppData, "CodeBuddyExtension", "Data", "Public", "auth", "Tencent-Cloud.coding-copilot.info")
-	authCopied, modelsCopied, settingsCopied := false, false, false
-	if opts.CopyHostCodeBuddyConfig {
-		var err error
-		if authCopied, err = copyHostFileIfExists(hostEnv, []string{"LOCALAPPDATA"},
-			[]string{"CodeBuddyExtension", "Data", "Public", "auth", "Tencent-Cloud.coding-copilot.info"},
-			authFile); err != nil {
-			return nil, fmt.Errorf("sandbox env: copy auth file: %w", err)
-		}
-		hostConfigDir := ""
-		if v, ok := envLookup(hostEnv, "CODEBUDDY_CONFIG_DIR"); ok && strings.TrimSpace(v) != "" {
-			hostConfigDir = strings.TrimSpace(v)
-		} else if v, ok := envLookup(hostEnv, "USERPROFILE"); ok && strings.TrimSpace(v) != "" {
-			hostConfigDir = filepath.Join(strings.TrimSpace(v), ".codebuddy")
-		} else if v, ok := envLookup(hostEnv, "HOME"); ok && strings.TrimSpace(v) != "" {
-			hostConfigDir = filepath.Join(strings.TrimSpace(v), ".codebuddy")
-		}
-		if hostConfigDir != "" {
-			if modelsCopied, err = copyPlainFileIfExists(filepath.Join(hostConfigDir, "models.json"),
-				filepath.Join(codebuddyDir, "models.json")); err != nil {
-				return nil, fmt.Errorf("sandbox env: copy models.json: %w", err)
-			}
-			if settingsCopied, err = copyPlainFileIfExists(filepath.Join(hostConfigDir, "settings.json"),
-				filepath.Join(codebuddyDir, "settings.json")); err != nil {
-				return nil, fmt.Errorf("sandbox env: copy settings.json: %w", err)
-			}
-		}
+	authFile := filepath.Join(localAppData, "CodeBuddyExtension", "Data", "Public", "auth", codeBuddyAuthFileName)
+	modelsFile := ""
+	settingsFile := ""
+	if useHostCodeBuddy {
+		authFile = hostPaths.AuthFile
+		modelsFile = hostPaths.ModelsFile
+		settingsFile = hostPaths.SettingsFile
 	}
 
 	return &TaskEnv{
@@ -344,77 +372,63 @@ func BuildTaskEnv(opts TaskEnvOptions) (*TaskEnv, error) {
 		PrivateRoot:        privateRoot,
 		HomeDir:            homeDir,
 		ClaudeConfigDir:    claudeDir,
-		CodebuddyConfigDir: codebuddyDir,
+		CodebuddyConfigDir: codebuddyConfigDir,
 		TmpDir:             tmpDir,
 		AppData:            appData,
 		LocalAppData:       localAppData,
 		AuthFile:           authFile,
-		AuthCopied:         authCopied,
-		ModelsCopied:       modelsCopied,
-		SettingsCopied:     settingsCopied,
+		HostCodeBuddy:      useHostCodeBuddy,
+		HostConfigDir:      hostPaths.ConfigDir,
+		HostProjectDir:     hostProjectDir,
+		HostAuthFile:       hostPaths.AuthFile,
+		AuthViewFile:       authViewFile,
+		ModelsFile:         modelsFile,
+		SettingsFile:       settingsFile,
 		GitConfigGlobal:    gitGlobal,
 		GitConfigSystem:    gitSystem,
 		SafeDirectory:      workDir,
 	}, nil
 }
 
-// copyHostFileIfExists copies <hostBaseDir>/<rel...> to dst if the source exists.
-// Values are never logged; permissions are restricted to the current user (0600).
-func copyHostFileIfExists(hostEnv []string, baseKeys []string, rel []string, dst string) (bool, error) {
-	var base string
-	for _, k := range baseKeys {
-		if v, ok := envLookup(hostEnv, k); ok && strings.TrimSpace(v) != "" {
-			base = strings.TrimSpace(v)
-			break
-		}
-	}
-	if base == "" {
-		return false, nil
-	}
-	src := filepath.Join(append([]string{base}, rel...)...)
-	return copyPlainFileIfExists(src, dst)
-}
-
-func copyPlainFileIfExists(src, dst string) (bool, error) {
-	st, err := os.Stat(src)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
-		}
-		return false, err
-	}
-	if st.IsDir() {
-		return false, nil
-	}
-	data, err := os.ReadFile(src)
-	if err != nil {
-		return false, err
-	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-		return false, err
-	}
-	if err := os.WriteFile(dst, data, 0o600); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-// RemoveTaskPrivateRoot deletes the per-task private root (including the copied
-// auth file and private HOME/config). Idempotent: a missing root returns nil.
+// RemoveTaskPrivateRoot deletes the per-task private root (including the auth view
+// junction and private HOME/config). Idempotent: a missing root returns nil.
 func RemoveTaskPrivateRoot(dataRoot, taskID string, attempt int) error {
 	if strings.TrimSpace(dataRoot) == "" || strings.TrimSpace(taskID) == "" {
 		return errors.New("sandbox env: data root and task id are required")
 	}
 	root := TaskPrivateRoot(dataRoot, taskID, attempt)
+	// 私有根内可能有 auth 目录 junction；先只删除链接本身（不跟随目标），
+	// 避免 RemoveAll 误删宿主 auth 目录。普通目录/文件不存在时 no-op。
+	viewDir := TaskPrivateAuthViewDir(root)
+	if _, lerr := os.Lstat(viewDir); lerr == nil {
+		if rep, rerr := pathIsReparsePoint(viewDir); rerr == nil && rep {
+			if err := removeDirJunction(viewDir); err != nil {
+				return fmt.Errorf("sandbox env: remove auth junction: %w", err)
+			}
+		}
+	}
 	if err := os.RemoveAll(root); err != nil {
 		return fmt.Errorf("sandbox env: remove private root %s: %w", root, err)
 	}
 	return nil
 }
 
-// RemoveAuthCopy deletes only the copied CodeBuddy auth file inside privateRoot.
+// RemoveAuthCopy 兼容旧接口：只删除旧版拷贝到私有根内的 auth 普通文件（不触碰链接/宿主文件）。
 func RemoveAuthCopy(privateRoot string) error {
-	auth := filepath.Join(privateRoot, "home", "AppData", "Local", "CodeBuddyExtension", "Data", "Public", "auth", "Tencent-Cloud.coding-copilot.info")
+	if rep, rerr := pathIsReparsePoint(TaskPrivateAuthViewDir(privateRoot)); rerr == nil && rep {
+		return nil
+	}
+	auth := TaskPrivateAuthViewFile(privateRoot)
+	st, err := os.Lstat(auth)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if st.Mode()&os.ModeSymlink != 0 {
+		return nil
+	}
 	if err := os.Remove(auth); err != nil && !os.IsNotExist(err) {
 		return err
 	}
