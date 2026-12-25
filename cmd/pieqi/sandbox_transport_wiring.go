@@ -30,6 +30,12 @@ func sandboxTransportFactoryFor(rt *core.SandboxRuntime, store *core.TaskStore) 
 			return nil, errors.New("sandbox transport: task store unavailable (fail-closed)")
 		}
 		task, ok := store.Get(taskID)
+		if (!ok || task == nil) && rt != nil {
+			// 池预置阶段只有池行（leaseID=未来 taskID），尚无 Task 记录。
+			if pt, pok := rt.PoolLeaseTaskForTransport(taskID); pok {
+				task, ok = pt, true
+			}
+		}
 		if !ok || task == nil {
 			return nil, fmt.Errorf("sandbox transport: task %s not found (fail-closed)", taskID)
 		}

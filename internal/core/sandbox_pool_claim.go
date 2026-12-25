@@ -203,6 +203,30 @@ func (tr *TaskRunner) TryClaimPooledSandboxTask(ctx context.Context, in PoolClai
 	return lease, true
 }
 
+// PoolLeaseTaskForTransport 返回池 Lease 对应的候选 task（无任务记录时供沙箱传输工厂解析）。
+// 池预置阶段只有池行（leaseID=未来 taskID）尚无 Task 记录；OpenPooled 的沙箱传输需要
+// 按 taskID 解析写根/拒绝列表，因此允许从池行构造同口径 task。非池 lease 返回 false。
+func (rt *SandboxRuntime) PoolLeaseTaskForTransport(leaseID string) (*model.Task, bool) {
+	if rt == nil {
+		return nil, false
+	}
+	leaseID = strings.TrimSpace(leaseID)
+	if leaseID == "" {
+		return nil, false
+	}
+	rt.poolMu.Lock()
+	p := rt.pool
+	rt.poolMu.Unlock()
+	if p == nil {
+		return nil, false
+	}
+	l, ok := p.Get(leaseID)
+	if !ok {
+		return nil, false
+	}
+	return poolLeaseTaskForClaim(l), true
+}
+
 // poolLeaseTaskForClaim 用池 Lease 构造与真实任务同路径/同身份（ID=LeaseID）的候选 task，
 // 供认领门禁/布局校验使用（不入库）。
 func poolLeaseTaskForClaim(l SandboxPoolLease) *model.Task {
