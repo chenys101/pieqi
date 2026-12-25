@@ -177,6 +177,13 @@ type SandboxWiringOptions struct {
 	// ExtraCloser 可选：与 runtime 生命周期绑定的额外资源释放（如 doctor 独立 holder 进程）；
 	// runtime.Close() 时调用且幂等。
 	ExtraCloser func() error
+	// Phase 2 预热租约池（feature flag 默认关闭）：PoolEnabled=true 且 PoolSize>0 才启用；
+	// PoolRepo 必填（与 sandbox_leases 同一 SQLite 实例的 sandbox_pool_leases 仓库）；
+	// PoolTTL<=0 使用 DefaultSandboxPoolTTL(10m)，建议小于 acp idle_timeout。
+	PoolEnabled bool
+	PoolSize    int
+	PoolTTL     time.Duration
+	PoolRepo    store.SandboxPoolRepo
 }
 
 // SandboxRuntime 已装配的沙箱运行时（持有 AuditStore/租约/Reaper/provider/doctor）。
@@ -219,9 +226,15 @@ type SandboxRuntime struct {
 	doctorRefreshStop          chan struct{}
 	doctorRefreshWG            sync.WaitGroup
 	doctorRefreshInterval      time.Duration
-	extraCloser                func() error
-	mu                         sync.Mutex
-	closed                     bool
+	// Phase 2 预热租约池：nil = 未启用（flag 默认关闭）。
+	pool        *PreparedLeasePool
+	poolSize    int
+	poolMu      sync.Mutex
+	poolProv    *sandboxPoolProvisioner
+	poolTR      *TaskRunner
+	extraCloser func() error
+	mu          sync.Mutex
+	closed      bool
 }
 
 type repoSessionHold struct {
@@ -611,6 +624,23 @@ func AssembleSandboxRuntime(ctx context.Context, opts SandboxWiringOptions) (*Sa
 		cancelSettleTO:             settleTO,
 		extraCloser:                opts.ExtraCloser,
 	}
+	if opts.PoolEnabled && opts.PoolSize > 0 {
+		if opts.PoolRepo == nil {
+			cleanupOnErr()
+			return nil, &SandboxWiringError{Code: SandboxWiringCodeLeaseStoreFailed, Detail: "sandbox pool repository is unavailable"}
+		}
+		poolTTL := opts.PoolTTL
+		if poolTTL <= 0 {
+			poolTTL = DefaultSandboxPoolTTL
+		}
+		pool, perr := NewPreparedLeasePool(opts.PoolRepo, poolTTL, opts.Now)
+		if perr != nil {
+			cleanupOnErr()
+			return nil, &SandboxWiringError{Code: SandboxWiringCodeLeaseStoreFailed, Detail: "open sandbox pool", Err: perr}
+		}
+		rt.pool = pool
+		rt.poolSize = opts.PoolSize
+	}
 	if opts.Provider != nil {
 		rt.provider = opts.Provider
 	} else if opts.ProviderFactory != nil || opts.ProviderBuilder != nil {
@@ -640,6 +670,8 @@ func AssembleSandboxRuntime(ctx context.Context, opts SandboxWiringOptions) (*Sa
 		zap.Uint64("lease_revision", leases.CurrentRevision()),
 		zap.Int("checks", rep.Summary.Total),
 		zap.Duration("sandbox_idle_ttl", rt.idleTTL),
+		zap.Bool("pool_enabled", rt.pool != nil),
+		zap.Int("pool_size", rt.poolSize),
 		zap.String("highest_warning", rep.HighestWarningSeverity))
 	return rt, nil
 }
@@ -713,6 +745,8 @@ func (rt *SandboxRuntime) Close() error {
 	rt.mu.Unlock()
 	rt.stopDoctorCacheRefresher()
 	rt.stopIdleReaper()
+	rt.stopPoolProvisioner()
+	rt.recyclePoolLeasesOnShutdown()
 	rt.releaseAllRepoSessionLocks()
 	if provider != nil {
 		provider.Close()
@@ -833,6 +867,7 @@ func (rt *SandboxRuntime) AttachTaskRunner(tr *TaskRunner) {
 			}
 		}
 	})
+	rt.attachPoolRuntime(tr)
 	rt.startIdleReaper(tr)
 	rt.startDoctorCacheRefresher()
 }
@@ -1521,18 +1556,20 @@ func (rt *SandboxRuntime) restampReadGrantsAfterDoctor() error {
 // EnsureTaskReady 任务运行前重验 doctor（EnsureFreshForStartup）、激活 Attempt 身份并确保
 // LeasePlan 已生成/物化（有 worktree 时立即物化；worktree 尚未创建时由 post-worktree 钩子物化）；
 // 失败 fail-closed（不启动 agent、不弹卡、不写 hook settings、不降级非沙箱）。
-func (rt *SandboxRuntime) EnsureTaskReady(ctx context.Context, task *model.Task) (retErr error) {
-	if task == nil || !task.IsSandbox() {
-		return nil
-	}
+// ensureDoctorFresh 在沙箱任务启动/池预置与池认领门禁前校验 doctor 新鲜度，并恢复被
+// doctor 探针 cleanupGrant 抹掉的读租约。不获取同仓锁、不改租约/Attempt/ACL（除幂等
+// restamp）。fail-closed：doc 调用失败、restamp 失败或报告不健康都返回错误。
+//
+// 新鲜度口径（用户 2026-12-25 拍板）：「过期不拒绝任务，但避免过期」——TTL 内命中缓存
+// （生产后台每 2 分钟续期，TTL 5 分钟，正常不会过期）；若缓存失效/过期则此处按
+// EnsureFresh(false) 的既定语义 live 重验（约 6s，不拒任务、不跳过安全门）。
+func (rt *SandboxRuntime) ensureDoctorFresh(ctx context.Context) error {
 	if rt == nil {
 		return &SandboxWiringError{Code: SandboxWiringCodeRuntimeClosed, Detail: "sandbox runtime is not assembled"}
 	}
 	rt.mu.Lock()
 	closed := rt.closed
 	doc := rt.doctor
-	provider := rt.provider
-	policy := rt.secretDenyPolicy
 	rt.mu.Unlock()
 	if closed || doc == nil {
 		return &SandboxWiringError{Code: SandboxWiringCodeRuntimeClosed, Detail: "sandbox runtime is closed"}
@@ -1570,6 +1607,27 @@ func (rt *SandboxRuntime) EnsureTaskReady(ctx context.Context, task *model.Task)
 	}
 	if !doctorReportHealthy(rep) {
 		return &SandboxWiringError{Code: SandboxWiringCodeDoctorUnhealthy, Detail: doctorReportFailureDetail(rep)}
+	}
+	return nil
+}
+
+func (rt *SandboxRuntime) EnsureTaskReady(ctx context.Context, task *model.Task) (retErr error) {
+	if task == nil || !task.IsSandbox() {
+		return nil
+	}
+	if rt == nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeRuntimeClosed, Detail: "sandbox runtime is not assembled"}
+	}
+	rt.mu.Lock()
+	closed := rt.closed
+	provider := rt.provider
+	policy := rt.secretDenyPolicy
+	rt.mu.Unlock()
+	if closed || rt.doctor == nil {
+		return &SandboxWiringError{Code: SandboxWiringCodeRuntimeClosed, Detail: "sandbox runtime is closed"}
+	}
+	if err := rt.ensureDoctorFresh(ctx); err != nil {
+		return err
 	}
 	// 2.3：在建 worktree/物化前先获取同仓单会话锁（第二会话在此排队，超时返回
 	// sandbox_repo_session_busy；失败则在 Activate Attempt / 建 worktree 之前返回）。

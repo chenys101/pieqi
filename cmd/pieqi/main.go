@@ -403,7 +403,7 @@ func main() {
 			Bots:      botStore,
 			StartTask: runner.Start,
 			// 结论文本闸门（pieqi.trace_gate，默认 off → nil）。
-			TraceGate: core.NewTraceGate(core.TraceGateMode(cfg.Pieqi.TraceGate)),
+			TraceGate:  core.NewTraceGate(core.TraceGateMode(cfg.Pieqi.TraceGate)),
 			AppendTurn: convSvc.AppendTurn,
 			NewTopic:   convSvc.NewTopic,
 		})
@@ -579,13 +579,13 @@ func main() {
 			"所有外网请求将返回 401（内网/本机不受影响）")
 	}
 	authSvc := &auth.Service{
-		Debug:           auth.NewDebugSwitch(cfg.Auth.DebugSkipAllAuth),
-		Bindings:        authBindings,
-		Tokens:          authTokens,
-		Limiter:         auth.NewIPLimiter(cfg.Auth.RateLimit.MaxFailuresPerMin, cfg.Auth.RateLimit.BlacklistDuration),
-		Audit:           auth.NewAuditLogger(logger),
-		Access:          accessVerifier,
-		TokenDisabled:   tokenDisabled,
+		Debug:         auth.NewDebugSwitch(cfg.Auth.DebugSkipAllAuth),
+		Bindings:      authBindings,
+		Tokens:        authTokens,
+		Limiter:       auth.NewIPLimiter(cfg.Auth.RateLimit.MaxFailuresPerMin, cfg.Auth.RateLimit.BlacklistDuration),
+		Audit:         auth.NewAuditLogger(logger),
+		Access:        accessVerifier,
+		TokenDisabled: tokenDisabled,
 	}
 	// 隧道凭据解析：优先配置值（含 PIEQI_AUTH_CLOUDFLARED_TUNNEL_TOKEN 覆盖），
 	// 其次仓外 token 文件（默认 ~/.pieqi/cloudflared_token）。
@@ -607,10 +607,10 @@ func main() {
 		logger.Info("quick tunnel mode (trycloudflare 临时域名)")
 	}
 	tunnelMgr := auth.NewTunnelManager(auth.TunnelConfig{
-		BinaryPath:       cfg.Auth.Cloudflared.BinaryPath,
-		LocalURL:         internalBaseURL(cfg.Server.Port),
-		Tokens:           authTokens,
-		Logger:           logger,
+		BinaryPath: cfg.Auth.Cloudflared.BinaryPath,
+		LocalURL:   internalBaseURL(cfg.Server.Port),
+		Tokens:     authTokens,
+		Logger:     logger,
 		// 隧道模式：quick = trycloudflare 随机域名（默认）；named = 固定域名
 		// （Zero Trust named tunnel，域名永不回收）。named 需 tunnel_token +
 		// public_hostname，见 config.yaml cloudflared 段注释。
@@ -723,8 +723,15 @@ func main() {
 		// 期间仍持有它，新实例启动装配会以 sandbox_audit_open_failed 立即失败。
 		// 故 spawn 前先让出锁；新实例未就绪、本进程回滚继续服务时再取回。
 		if sandboxRuntime != nil {
-			selfRestart.SetBeforeSpawn(sandboxRuntime.ReleaseAuditWriterLockForHandoff)
-			selfRestart.SetAfterFailedSpawn(sandboxRuntime.ReacquireAuditWriterLockAfterFailedHandoff)
+			selfRestart.SetBeforeSpawn(func() error {
+				// 先回收池 Lease（终止池化进程/撤 ACL）再释放审计库写者锁，最后新实例启动。
+				sandboxRuntime.PreparePoolHandoff()
+				return sandboxRuntime.ReleaseAuditWriterLockForHandoff()
+			})
+			selfRestart.SetAfterFailedSpawn(func() error {
+				sandboxRuntime.ResumePoolAfterFailedHandoff()
+				return sandboxRuntime.ReacquireAuditWriterLockAfterFailedHandoff()
+			})
 		}
 		if stageDir == "" {
 			// 算不出来（dataRoot 为空，或 <dataRoot>/bin 不存在/不可用）：

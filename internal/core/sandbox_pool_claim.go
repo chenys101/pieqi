@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -137,8 +138,51 @@ func (tr *TaskRunner) TryClaimPooledSandboxTask(ctx context.Context, in PoolClai
 	if err := key.Validate(); err != nil {
 		return SandboxPoolLease{}, false
 	}
+	// miss：未命中/门禁不过 → 登记该键让后台补池（下次同组合命中），返回未命中走冷启动。
+	miss := func() (SandboxPoolLease, bool) {
+		tr.noteSandboxPoolDemand(key)
+		return SandboxPoolLease{}, false
+	}
+	// 池中没有该键的可用 ready Lease：直接登记需求（冷启动后补池）并返回未命中，
+	// 不做门禁/doctor/git 检查，避免池空时给每次冷启动任务增加额外开销。
+	if pool.ReadyCount(key) == 0 {
+		return miss()
+	}
+	// 组 D：认领门禁（租约无关部分）。任一项不过按未命中走冷启动链（冷启动会以同一门禁
+	// fail-closed），绝不消耗待命 Lease、绝不跳过安全门。
+	preflight := &model.Task{
+		ID: "pool-claim-preflight", ProjectPath: key.ProjectPath,
+		Agent: key.Agent, Model: key.Model, Mode: key.Mode,
+		Worktree:    strings.EqualFold(key.Layout, string(sandbox.LayoutWorktree)),
+		SandboxMode: model.SandboxModeSandbox, Attempt: 1,
+	}
+	if err := tr.sandboxGate(preflight); err != nil {
+		return miss()
+	}
+	if err := tr.sandboxMixedModeGate(preflight); err != nil {
+		return miss()
+	}
+	if err := checkSandboxGitHygienePreWorktree(ctx, preflight); err != nil {
+		return miss()
+	}
+	rt := tr.sandboxRuntime()
+	if rt == nil {
+		return miss()
+	}
+	if err := rt.ensureDoctorFresh(ctx); err != nil {
+		tr.logger.Warn("sandbox pool claim: doctor gate rejected", zap.Error(err))
+		return miss()
+	}
 	lease, ok, err := pool.Claim(key)
 	if err != nil || !ok {
+		return miss()
+	}
+	claimTask := poolLeaseTaskForClaim(lease)
+	// 认领后门禁（Lease 侧）：目录/布局仍成立、git 卫生仍通过；失败回收 Lease 按未命中处理。
+	if err := tr.verifyPooledClaimGates(ctx, lease, claimTask); err != nil {
+		tr.logger.Warn("sandbox pool claim: lease gate rejected; recycling lease",
+			zap.String("lease", lease.LeaseID), zap.Error(err))
+		_ = tr.cleanupPoolLease(ctx, lease, "claim_gate_failed")
 		return SandboxPoolLease{}, false
 	}
 	adapter := tr.agentMgr.Adapter(lease.LeaseID)
@@ -154,7 +198,60 @@ func (tr *TaskRunner) TryClaimPooledSandboxTask(ctx context.Context, in PoolClai
 	}
 	tr.poolClaims[lease.LeaseID] = lease
 	tr.sandboxPoolMu.Unlock()
+	// 认领消耗了一份待命 Lease：登记该键让 worker 在同仓空闲时补池。
+	tr.noteSandboxPoolDemand(key)
 	return lease, true
+}
+
+// poolLeaseTaskForClaim 用池 Lease 构造与真实任务同路径/同身份（ID=LeaseID）的候选 task，
+// 供认领门禁/布局校验使用（不入库）。
+func poolLeaseTaskForClaim(l SandboxPoolLease) *model.Task {
+	attempt := model.NormalizeAttempt(l.Attempt)
+	return &model.Task{
+		ID:            l.LeaseID,
+		LogicalTaskID: l.LeaseID,
+		ProjectID:     ProjectIDFromPath(l.Key.ProjectPath),
+		ProjectPath:   l.Key.ProjectPath,
+		WorktreePath:  l.WorktreePath,
+		Worktree:      strings.EqualFold(l.Key.Layout, string(sandbox.LayoutWorktree)),
+		Agent:         l.Key.Agent,
+		Model:         l.Key.Model,
+		Mode:          l.Key.Mode,
+		SandboxMode:   model.SandboxModeSandbox,
+		Attempt:       attempt,
+	}
+}
+
+// verifyPooledClaimGates 校验池 Lease 在认领时刻仍满足进入沙箱的前置条件（fail-closed）：
+// Lease 自己的 worktree 目录存在、静态准入（agent/transport）、混合模式互斥、provider
+// 已配置、git 卫生。任何一项不满足都不得把待命会话移交给任务。
+func (tr *TaskRunner) verifyPooledClaimGates(ctx context.Context, lease SandboxPoolLease, task *model.Task) error {
+	if tr == nil || task == nil {
+		return errors.New("sandbox pool claim gate: nil task")
+	}
+	if lease.LeaseID == "" || lease.LeaseID != task.ID {
+		return errors.New("sandbox pool claim gate: lease/task id mismatch")
+	}
+	wt := strings.TrimSpace(task.WorktreePath)
+	if wt == "" {
+		return errors.New("sandbox pool claim gate: pooled lease has no worktree path")
+	}
+	if st, err := os.Stat(wt); err != nil || !st.IsDir() {
+		return fmt.Errorf("sandbox pool claim gate: pooled worktree unavailable: %s", wt)
+	}
+	if err := tr.sandboxGate(task); err != nil {
+		return err
+	}
+	if err := tr.sandboxMixedModeGate(task); err != nil {
+		return err
+	}
+	if err := tr.sandboxProviderConfiguredGate(task); err != nil {
+		return err
+	}
+	if err := checkSandboxGitHygiene(ctx, task); err != nil {
+		return fmt.Errorf("sandbox git hygiene: %w", err)
+	}
+	return nil
 }
 
 // AbortPooledClaim 创建入口在认领成功后建任务记录失败等场景调用：撤销待消费的 claim
@@ -268,6 +365,21 @@ func (tr *TaskRunner) runClaimedSandboxACP(parentCtx context.Context, task *mode
 		failClaim("precondition", errors.New("agent manager does not support pooled sessions"))
 		return
 	}
+	// 0) 组 D claim 门禁：认领提交前重验 doctor 新鲜度、静态准入、混合模式互斥、provider、
+	//    池 worktree 可用性与 git 卫生。任一项失败 fail-closed：回收 Lease + 任务 failed，
+	//    绝不发 prompt（I8：门禁不得因池命中而跳过）。
+	if err := rt.ensureDoctorFresh(parentCtx); err != nil {
+		failClaim("doctor", err)
+		return
+	}
+	if err := tr.sandboxInitGate(task); err != nil {
+		failClaim("provider", err)
+		return
+	}
+	if err := tr.verifyPooledClaimGates(parentCtx, lease, task); err != nil {
+		failClaim("gates", err)
+		return
+	}
 
 	// 1) 同仓单会话锁：认领时才取（预置/待命不持有）。成功后不在此处释放：
 	//    与冷启动路径一致，由任务终态 CleanupTask 的 defer releaseRepoSessionLock 释放。
@@ -316,6 +428,9 @@ func (tr *TaskRunner) runClaimedSandboxACP(parentCtx context.Context, task *mode
 		failClaim("activate", err)
 		return
 	}
+	// 6.5) Feedback P0 baseline：认领提交后、prompt 前捕获（project_root 活工作区必须
+	//     在此刻捕获；worktree 布局与冷启动同口径，失败不影响主流程）。
+	tr.captureBaseline(task.ID)
 	// 7) 全部提交完成后才发 prompt（session/prompt → 调用模型 API）。
 	prompt := strings.TrimSpace(task.Prompt)
 	if rp := strings.TrimSpace(resumePrompt); rp != "" {

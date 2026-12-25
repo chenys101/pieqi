@@ -202,6 +202,7 @@ func (rt *SandboxRuntime) CleanupLeaseArtifacts(ctx context.Context, lease PoolL
 		rt.attempts.RetireByTask(lease.TaskID, lease.Attempt)
 		rt.attempts.MarkRootsReclaimed(sandbox.NewAttemptIdentity(lease.TaskID, lease.TaskID, lease.Attempt))
 	}
+	EndW2Attempt(lease.TaskID)
 
 	// 5) fs-helper + 私有根。
 	if rt.provider != nil {

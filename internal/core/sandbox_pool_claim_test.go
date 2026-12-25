@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -50,6 +51,8 @@ type claimFakeRunner struct {
 	sids       map[string]string
 	claimed    []string
 	claimErr   error
+	openErr    error
+	openCalls  []string
 	runPrompts []string
 	closed     []string
 	onClosed   func(taskID, reason string)
@@ -58,6 +61,7 @@ type claimFakeRunner struct {
 var (
 	_ agentRunner          = (*claimFakeRunner)(nil)
 	_ pooledSessionManager = (*claimFakeRunner)(nil)
+	_ pooledSessionOpener  = (*claimFakeRunner)(nil)
 )
 
 func newClaimFakeRunner() *claimFakeRunner {
@@ -130,6 +134,35 @@ func (f *claimFakeRunner) SetOnSessionClosed(fn func(taskID, reason string)) {
 	f.onClosed = fn
 	f.mu.Unlock()
 }
+
+// OpenPooled 模拟 AgentManager.OpenPooled：登记一个处于 Bootstrap 隔离、不占并发槽的池化会话。
+func (f *claimFakeRunner) OpenPooled(_ context.Context, taskID, projectID string, cfg agent.SessionConfig) (agent.AgentAdapter, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.openCalls = append(f.openCalls, taskID)
+	if f.openErr != nil {
+		return nil, false, f.openErr
+	}
+	if _, exists := f.adapters[taskID]; exists {
+		return nil, false, agent.ErrSessionBusy
+	}
+	ad := &claimTestAdapter{fakeAgentAdapter: &fakeAgentAdapter{
+		sessionID:         "sess-" + taskID,
+		realSessionID:     "real-" + taskID,
+		deltaText:         "ok",
+		imageCapable:      true,
+		releaseOnce:       sync.Once{},
+		closeOnce:         sync.Once{},
+		permRelease:       make(chan struct{}),
+		sendPromptStarted: make(chan struct{}, 1),
+		done:              make(chan struct{}),
+	}}
+	ad.bootstrap.Store(true)
+	f.adapters[taskID] = ad
+	f.sids[taskID] = ad.sessionID
+	return ad, false, nil
+}
+
 func (f *claimFakeRunner) ClaimPooledSession(_ context.Context, taskID, projectID string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -162,6 +195,9 @@ func newClaimTestEnv(t *testing.T) (*TaskRunner, *TaskStore, *SandboxRuntime, *P
 	bus := NewEventBus()
 	hooks := NewHookService(5 * time.Second)
 	tr := NewTaskRunner(zap.NewNop(), ts, wm, bus, hooks, "", "bypassPermissions", false, "", 0, nil, 0, 0)
+	if rt.provider != nil {
+		tr.SetSandboxFSProvider(rt.provider)
+	}
 	fake := newClaimFakeRunner()
 	tr.SetAgentManager(fake, true, 0)
 	tr.SetClaudeTransport("acp")
@@ -373,5 +409,72 @@ func TestTryClaimPooledSandbox_DeadSessionRecycledAndMissed(t *testing.T) {
 	// 池已无 ready Lease：再次尝试自然未命中。
 	if _, ok := tr.TryClaimPooledSandboxTask(context.Background(), in); ok {
 		t.Fatal("second attempt must miss after dead lease recycled")
+	}
+}
+
+// 组 D claim 门禁：同仓混合模式冲突（存在活跃非沙箱任务）→ 不认领、不消耗 Lease，
+// 仍保持 ready（回冷启动链由同一门禁 fail-closed）。
+func TestTryClaimPooledSandbox_MixedModeGateMissKeepsLeaseReady(t *testing.T) {
+	tr, ts, rt, pool, fake, work := newClaimTestEnv(t)
+	in := PoolClaimInput{ProjectPath: work, Agent: "codebuddy", Model: "m1", Mode: "default"}
+	lease := provisionPoolLeaseForTest(t, tr, rt, pool, fake, "pool-lease-mixed", work, in)
+	if _, err := ts.Create(&model.Task{
+		ID: "other-nonsandbox", ProjectID: "p-mixed", ProjectPath: work, WorktreePath: work,
+		Prompt: "x", Agent: "claude", SandboxMode: model.SandboxModeOff, Status: model.TaskRunning,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := tr.TryClaimPooledSandboxTask(context.Background(), in); ok {
+		t.Fatal("mixed-mode conflict must miss the pool claim")
+	}
+	got, ok := pool.Get(lease.LeaseID)
+	if !ok || got.State != PoolLeaseStateReady {
+		t.Fatalf("lease after gate miss = %+v ok=%v, want ready/untouched", got, ok)
+	}
+	fake.mu.Lock()
+	claimed := append([]string(nil), fake.claimed...)
+	fake.mu.Unlock()
+	if len(claimed) != 0 {
+		t.Fatalf("ClaimPooledSession called despite gate miss: %v", claimed)
+	}
+}
+
+// 组 D claim 门禁（commit 时刻）：认领后待命 worktree 消失 → fail-closed 回收 Lease、
+// 任务 failed、不发 prompt。
+func TestClaimPooledSandbox_GateFailureRecyclesLeaseFailClosed(t *testing.T) {
+	tr, ts, rt, pool, fake, work := newClaimTestEnv(t)
+	in := PoolClaimInput{ProjectPath: work, Agent: "codebuddy", Model: "m1", Mode: "default"}
+	lease := provisionPoolLeaseForTest(t, tr, rt, pool, fake, "pool-lease-gatefail", work, in)
+	claimed, ok := tr.TryClaimPooledSandboxTask(context.Background(), in)
+	if !ok {
+		t.Fatal("TryClaim should hit ready lease")
+	}
+	// 模拟认领后 worktree 被外部删除/不可用（门禁必须重验）。
+	if err := os.RemoveAll(claimed.WorktreePath); err != nil {
+		t.Fatal(err)
+	}
+	task, err := ts.Create(&model.Task{
+		ID: claimed.LeaseID, LogicalTaskID: claimed.LeaseID, ProjectID: "proj-gatefail",
+		ProjectPath: work, WorktreePath: claimed.WorktreePath, Prompt: "111",
+		Agent: "codebuddy", SandboxMode: model.SandboxModeSandbox,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.Start(context.Background(), task)
+	waitRunACPDone(t, ts, task.ID)
+
+	final, _ := ts.Get(task.ID)
+	if final == nil || final.Status != model.TaskFailed {
+		t.Fatalf("task status=%v, want failed", final)
+	}
+	if got, ok := pool.Get(lease.LeaseID); !ok || got.State != PoolLeaseStateRecycled {
+		t.Fatalf("lease state after gate failure=%+v ok=%v, want recycled", got, ok)
+	}
+	fake.mu.Lock()
+	prompts := append([]string(nil), fake.runPrompts...)
+	fake.mu.Unlock()
+	if len(prompts) != 0 {
+		t.Fatalf("prompt sent despite failed claim gate: %v", prompts)
 	}
 }

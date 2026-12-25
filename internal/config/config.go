@@ -99,7 +99,8 @@ type SandboxConfig struct {
 	//   - pool_enabled=false 时完全不启用（冷启动路径行为不变）；
 	//   - pool_size<=0 也视为关闭；默认 1；
 	//   - pool_ttl 为池内待命 Lease 的保留期（必须 >0；建议 < pieqi.acp.idle_timeout，
-	//     默认 10m）。开关与状态机在 internal/core/sandbox_pool.go（组 A 未接生产启动链）。
+	//     默认 10m）。按真实请求组合按需补池（同仓空闲时），当前仅 worktree 布局可预置
+	//     （project_root 待 P1 真机探针通过）。状态机/worker 在 internal/core/sandbox_pool*.go。
 	PoolEnabled bool          `mapstructure:"pool_enabled"`
 	PoolSize    int           `mapstructure:"pool_size"`
 	PoolTTL     time.Duration `mapstructure:"pool_ttl"`

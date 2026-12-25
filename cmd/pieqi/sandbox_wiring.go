@@ -713,6 +713,11 @@ func assembleSandboxRuntimeForServerWithDeps(ctx context.Context, cfg *config.Co
 		// D1：沙箱空闲资源保留期独立于 ACP 进程空闲回收（pieqi.acp.idle_timeout）；
 		// sandbox.idle_ttl<=0 时回退旧行为（与 ACP idle reaper 对齐）。
 		SandboxIdleTTL: sandboxIdleTTLEffective(cfg),
+		// Phase 2 预热租约池（feature flag 默认关闭；pool_enabled=true 且 pool_size>0 才启用）。
+		PoolEnabled: cfg.Sandbox.PoolEnabled,
+		PoolSize:    cfg.Sandbox.PoolSize,
+		PoolTTL:     cfg.Sandbox.PoolTTL,
+		PoolRepo:    store.SandboxPoolRepo(),
 	}
 	if v := strings.TrimSpace(sandboxWiringGetenv(deps, "PIEQI_SANDBOX_CANCEL_SETTLE_TIMEOUT")); v != "" {
 		if d, perr := time.ParseDuration(v); perr == nil && d > 0 {
