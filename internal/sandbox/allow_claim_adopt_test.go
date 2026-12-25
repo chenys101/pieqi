@@ -2,7 +2,10 @@ package sandbox
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -129,5 +132,70 @@ func TestReconcileLeasesOnStartup_AdoptsPersistedClaimsAndRevokesOrphanACLs(t *t
 	}
 	if len(got) != 1 || got[0] != AttemptPrincipal("task-a", 1) {
 		t.Fatalf("principals after reconcile=%v, want only active task-a", got)
+	}
+}
+
+// 启动对账回归：孤儿会话的读租约不得重建进 holder 会话追踪并重授。
+// 真实故障（2026-12-25 发布）：持久化读租约指向被 CodeBuddy 替换的宿主 auth 文件
+// （file_id 变化）与已删除的 attempt 目录，srt-win 以 "path was substituted (refusing)"
+// 拒绝整批 acl grant --persistent，导致启动 fail-closed 回滚。活跃读租约仍须重授，
+// 孤儿写根仍须 forget。
+func TestReconcileLeasesOnStartup_SkipsOrphanReadGrantReplay(t *testing.T) {
+	repo := &memLeaseRepo{}
+	now := time.Date(2026, 12, 25, 18, 0, 0, 0, time.UTC)
+	m, err := OpenPersistentLeaseManager(repo, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempts := NewAttemptRegistry()
+	m.SetAttemptRegistry(attempts)
+	for _, tid := range []string{"task-a", "task-b"} {
+		if err := attempts.Activate(NewAttemptIdentity(tid, tid, 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	activeRead := t.TempDir()
+	orphanRead := filepath.Join(t.TempDir(), "substituted-auth.info") // 不存在/被替换（file_id 变化）
+	orphanWrite := t.TempDir()
+	activeGrant := persistTestGrant("lease-a-read", "task-a", "task-a", 1, activeRead)
+	activeGrant.Operation = OperationRead
+	orphanReadGrant := persistTestGrant("lease-b-read", "task-b", "task-b", 1, orphanRead)
+	orphanReadGrant.Operation = OperationRead
+	for _, g := range []LeaseGrant{activeGrant, orphanReadGrant, persistTestGrant("lease-b-write", "task-b", "task-b", 1, orphanWrite)} {
+		if _, err := m.Grant(g); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	m2, err := OpenPersistentLeaseManager(repo, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempts2 := NewAttemptRegistry()
+	m2.SetAttemptRegistry(attempts2)
+	runner := &g10Runner{failOn: func(args []string, stdin string) error {
+		if len(args) >= 2 && args[0] == "acl" && args[1] == "grant" && strings.Contains(stdin, orphanRead) {
+			return fmt.Errorf("path was substituted (refusing)")
+		}
+		return nil
+	}}
+	ad := NewSrtWinACLBackend("srt-win.exe", "1234", "S-1-test", runner)
+	reaper := NewReaper(ad, m2)
+	reaper.Attempts = attempts2
+
+	if _, err := ReconcileLeasesOnStartup(context.Background(), m2, attempts2, reaper, []ActiveAttempt{{TaskID: "task-a", Attempt: 1}}); err != nil {
+		t.Fatalf("ReconcileLeasesOnStartup must not replay orphan read claims: %v", err)
+	}
+	if n := adoptRunnerForgetCount(runner, orphanWrite); n != 1 {
+		t.Fatalf("orphan write root forget count=%d, want 1", n)
+	}
+	for _, c := range runner.calls {
+		if len(c.args) >= 2 && c.args[0] == "acl" && c.args[1] == "grant" && strings.Contains(c.stdin, orphanRead) {
+			t.Fatalf("orphan read claim was replayed to srt-win: stdin=%s", c.stdin)
+		}
+	}
+	got, err := ad.ListPrincipals("attempt:")
+	if err != nil || !slices.Contains(got, AttemptPrincipal("task-a", 1)) || slices.Contains(got, AttemptPrincipal("task-b", 1)) {
+		t.Fatalf("principals after reconcile=%v err=%v, want only active task-a", got, err)
 	}
 }

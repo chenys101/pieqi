@@ -44,7 +44,7 @@ func ReconcileLeasesOnStartup(ctx context.Context, manager *PersistentLeaseManag
 	// （revoke 假成功），且后续 last-principal 判定失准可能误 forget 仍被活跃 Attempt
 	// 使用的写根。未实现 AllowClaimAdopter 的后端（fake）保持原行为。
 	if adopter, ok := reaper.Backend.(AllowClaimAdopter); ok {
-		adopter.AdoptAllowClaims(manager.PersistedGrants())
+		adopter.AdoptAllowClaims(startupAdoptableGrants(manager.PersistedGrants(), keep))
 	}
 
 	// 1) 活跃 Attempt 注册 + 根归属重建（跨 Attempt 根冲突 fail-closed）。
@@ -96,4 +96,24 @@ func ReconcileLeasesOnStartup(ctx context.Context, manager *PersistentLeaseManag
 	report.Reclaimed = reclaimed
 	report.Revision = manager.CurrentRevision()
 	return report, nil
+}
+
+// startupAdoptableGrants 筛选跨重启要重建进 ACL 后端内存追踪的 allow claim：
+//   - 写/删/移 claim 全量重建：RevokePrincipal 需按 last-principal 判定 forget 孤儿持久写根；
+//   - 读/执行 claim 是 holder 级会话态，只重建活跃 Attempt 的。孤儿会话的读租约随旧进程
+//     结束而失效，若纳入 restampReadsLocked 的批量重授，其路径可能已删除或被替换
+//     （file_id 变化），srt-win 会以 "path was substituted (refusing)" 拒绝整批，
+//     使启动对账 fail-closed 无法完成。孤儿读租约由 Reaper.Reconcile 的
+//     Manager.RevokeTask 兜底清理，不依赖 ACL 回放。
+func startupAdoptableGrants(grants []LeaseGrant, active map[string]struct{}) []LeaseGrant {
+	out := make([]LeaseGrant, 0, len(grants))
+	for _, g := range grants {
+		if g.Operation == OperationRead || g.Operation == OperationExec {
+			if _, ok := active[activeAttemptKey(logicalTaskIDOrTaskID(g), g.Attempt)]; !ok {
+				continue
+			}
+		}
+		out = append(out, g)
+	}
+	return out
 }
