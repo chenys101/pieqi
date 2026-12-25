@@ -95,6 +95,14 @@ type SandboxConfig struct {
 	// （session/load 恢复完整上下文）。与 pieqi.acp.idle_timeout 解耦：ACP 进程仍按
 	// idle_timeout 回收，但不再销毁沙箱资源。<=0 时回退 pieqi.acp.idle_timeout（旧行为）。
 	IdleTTL time.Duration `mapstructure:"idle_ttl"`
+	// Phase 2 预热租约池（Prepared Lease Pool，feature flag 默认关闭）：
+	//   - pool_enabled=false 时完全不启用（冷启动路径行为不变）；
+	//   - pool_size<=0 也视为关闭；默认 1；
+	//   - pool_ttl 为池内待命 Lease 的保留期（必须 >0；建议 < pieqi.acp.idle_timeout，
+	//     默认 10m）。开关与状态机在 internal/core/sandbox_pool.go（组 A 未接生产启动链）。
+	PoolEnabled bool          `mapstructure:"pool_enabled"`
+	PoolSize    int           `mapstructure:"pool_size"`
+	PoolTTL     time.Duration `mapstructure:"pool_ttl"`
 	// AllowNetworkEgress 显式放开沙箱出站网络限制（产品决策 2026-12-22）：
 	// true 时启动 doctor 不再注册/要求 network.outbound_denied 探针（该探针断言
 	// "沙箱外连必须被 WFP 拒绝"，放开后必然 FAIL 并让 doctor 判 unhealthy →
@@ -626,6 +634,10 @@ func Load(configPath string) (*Config, error) {
 	v.SetDefault("pieqi.acp.agent_type", "claude-code")
 	v.SetDefault("pieqi.acp.init_timeout", "30s")
 	v.SetDefault("pieqi.acp.idle_timeout", "15m") // ACP 会话空闲回收阈值（轮间保活上限）
+	// Phase 2 预热租约池：默认关闭；pool_ttl 默认 10m（小于 acp.idle_timeout 15m）。
+	v.SetDefault("sandbox.pool_enabled", false)
+	v.SetDefault("sandbox.pool_size", 1)
+	v.SetDefault("sandbox.pool_ttl", "10m")
 	v.SetDefault("agents.claude.transport", "sdk-bridge")
 	v.SetDefault("agents.claude.bridge.base_url", "http://127.0.0.1:18790")
 	v.SetDefault("agents.claude.bridge.auto_start", true)

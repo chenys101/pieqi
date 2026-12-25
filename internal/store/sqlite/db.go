@@ -186,6 +186,27 @@ CREATE TABLE IF NOT EXISTS sandbox_leases (
 CREATE INDEX IF NOT EXISTS idx_sandbox_leases_task ON sandbox_leases(task_id, attempt);
 CREATE INDEX IF NOT EXISTS idx_sandbox_leases_logical ON sandbox_leases(logical_task_id, attempt);
 CREATE INDEX IF NOT EXISTS idx_sandbox_leases_state ON sandbox_leases(state);
+
+-- Phase 2 预热租约池（sandbox.pool_enabled，默认关闭）：状态机 + generation fencing；
+-- 认领后 lease_id 直接作为任务 TaskID（lease_id=task_id）。CAS 条件 state+generation。
+CREATE TABLE IF NOT EXISTS sandbox_pool_leases (
+  lease_id       TEXT PRIMARY KEY,
+  state          TEXT NOT NULL,
+  pool_key       TEXT NOT NULL,
+  owner_kind     TEXT NOT NULL DEFAULT '',
+  owner_id       TEXT NOT NULL DEFAULT '',
+  task_id        TEXT NOT NULL DEFAULT '',
+  project_path   TEXT NOT NULL DEFAULT '',
+  worktree_path  TEXT NOT NULL DEFAULT '',
+  private_root   TEXT NOT NULL DEFAULT '',
+  generation     INTEGER NOT NULL DEFAULT 0,
+  attempt        INTEGER NOT NULL DEFAULT 1,
+  err            TEXT NOT NULL DEFAULT '',
+  created_at     TEXT NOT NULL,
+  updated_at     TEXT NOT NULL,
+  expires_at     TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_sandbox_pool_leases_key_state ON sandbox_pool_leases(pool_key, state);
 `
 	if _, err := s.db.Exec(schema); err != nil {
 		return fmt.Errorf("schema: %w", err)

@@ -1637,6 +1637,20 @@ func ActiveSandboxAttempts(store *TaskStore) []sandbox.ActiveAttempt {
 }
 
 // SandboxLeaseRepo 返回任务库底层实现的 sandbox_leases 持久化仓库（未实现返回 nil）。
+// TaskStore.SandboxLeaseRepo 暴露底层 sandbox_leases 仓库（TaskStore.Backend 实现）。
+// 同口径：Phase 2 预热池仓库从同一 SQLite 实例取得；旧 fake Store 未实现时返回 nil。
+func (s *TaskStore) SandboxPoolRepo() store.SandboxPoolRepo {
+	if s == nil {
+		return nil
+	}
+	backend := s.Backend()
+	if backend == nil {
+		return nil
+	}
+	repo, _ := backend.(store.SandboxPoolRepo)
+	return repo
+}
+
 func (s *TaskStore) SandboxLeaseRepo() store.SandboxLeaseRepo {
 	if s == nil {
 		return nil

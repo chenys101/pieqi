@@ -155,6 +155,11 @@ sandbox:
   # 记录）保留该时长，期间可继续下一轮（session/load 恢复上下文）；ACP 进程仍按
   # pieqi.acp.idle_timeout 单独回收。<=0 回退旧行为（与 acp.idle_timeout 对齐）。
   idle_ttl: 120h
+  # Phase 2：预热租约池（Prepared Lease Pool）feature flag，默认关闭。
+  # pool_enabled=true 且 pool_size>0 才启用；pool_ttl 为待命 Lease 保留期（建议 < acp.idle_timeout）。
+  pool_enabled: false
+  pool_size: 1
+  pool_ttl: 10m
   # 放开沙箱出站网络（默认 false = 保持 srt-win WFP 出站阻断）：
   # true 时启动 doctor 不再注册/要求 network.outbound_denied 探针（该探针断言
   # 沙箱外连被拒，放开后必然 FAIL → doctor unhealthy → 启动/任务前置门 fail-closed）；
