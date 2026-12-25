@@ -153,6 +153,15 @@ type OverlayDenyWriteBackend interface {
 	GrantOverlayDenyWrite(principal, path string) error
 }
 
+// DenyDirSkipScanBackend 可选后端扩展：登记「目录级 deny 目标跳过递归硬链接/reparse 预检」。
+// 与 SecretPolicy.ResolveTargets 的 skipDirScan 例外同口径（overlay deny-write 目录、
+// CodeBuddy 宿主配置目录）：目录子树由继承 deny ACE 覆盖、carve-out 由显式 allow ACE 保证；
+// 递归扫描大目录会阻塞数秒，且宿主目录内用户合法的 reparse point（rules/skills 链接）会误伤 fail-closed。
+// 必须在 GrantDenyRead 之前登记（read-deny 的 stamp 预检同样按此跳过）。
+type DenyDirSkipScanBackend interface {
+	MarkDenyDirSkipScan(path string)
+}
+
 // ReadGrantInspector 可选后端扩展：报告某已物化读授权当前是否仍存在（OS/后端状态）。
 // 用于 doctor 探针后按需恢复读授权：只重授被外部 holder 级 revoke 抹掉的读 ACE，
 // 保留已物化任务重复 EnsureTaskReady 的幂等快路径（不无谓重发 ACL 命令）。
@@ -946,7 +955,8 @@ func (s *SrtWinACLBackend) GrantDenyWrite(principal, path string) error {
 	return nil
 }
 
-// isOverlayDenyDir 报告 path 是否为已登记的布局 overlay deny-write 目录。
+// isOverlayDenyDir 报告 path 是否为已登记的「目录级 deny 跳过递归预检」路径
+// （布局 overlay deny-write 目录或 CodeBuddy 宿主配置目录；见 MarkDenyDirSkipScan）。
 // 调用方必须持有 s.denyMu（或未初始化追踪表时可安全返回 false）。
 func (s *SrtWinACLBackend) isOverlayDenyDir(path string) bool {
 	d := s.denyPaths[s.denyHolderPID()]
@@ -958,6 +968,28 @@ func (s *SrtWinACLBackend) isOverlayDenyDir(path string) bool {
 	}
 	st, err := os.Stat(path)
 	return err == nil && st.IsDir()
+}
+
+// MarkDenyDirSkipScan 实现 DenyDirSkipScanBackend：登记目录级 deny 目标（如宿主
+// ~/.codebuddy 及其 projects 目录）跳过递归硬链接/reparse 预检。与 SecretPolicy 的
+// skipDirScan 例外同口径（子树由继承 deny ACE 覆盖、carve-out 由显式 allow ACE 保证）；
+// 非目录或 stat 失败不登记（仍走原有 fail-closed 预检语义）。
+func (s *SrtWinACLBackend) MarkDenyDirSkipScan(path string) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return
+	}
+	st, err := os.Stat(path)
+	if err != nil || !st.IsDir() {
+		return
+	}
+	s.denyMu.Lock()
+	defer s.denyMu.Unlock()
+	d := s.denyTracked(s.denyHolderPID())
+	if d.overlay == nil {
+		d.overlay = make(map[string]struct{})
+	}
+	d.overlay[path] = struct{}{}
 }
 
 // GrantOverlayDenyWrite 授予布局 overlay deny-write-only 目标（见 OverlayDenyWriteBackend）。

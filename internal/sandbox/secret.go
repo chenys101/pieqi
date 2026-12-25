@@ -546,6 +546,22 @@ type denyApplyPlanItem struct {
 // 失败回滚本次已做的 backend 调用并保持状态不变（fail-closed）。
 // grantDenyWrite 按 target reason 选择后端入口：布局 overlay（deny-write-only）走
 // 可选 OverlayDenyWriteBackend（目录跳过递归硬链接/reparse 预检）；其余保持原语义。
+// markDenyDirSkipScan 在授予目录级 deny（read）前，把与 ResolveTargets skipDirScan
+// 同口径的目录目标登记到可选 DenyDirSkipScanBackend（overlay deny-write 目录、
+// CodeBuddy 宿主配置目录）；否则 ACL 后端 stamp 前的递归硬链接预检会扫宿主大目录
+// 并因用户合法 reparse point（rules/skills 等）误判 fail-closed。
+func (m *SecretDenyManager) markDenyDirSkipScan(path, reason string) {
+	if m == nil || m.Backend == nil {
+		return
+	}
+	if reason != overlayDenyReason && reason != hostCodeBuddyConfigDenyReason {
+		return
+	}
+	if sb, ok := m.Backend.(DenyDirSkipScanBackend); ok {
+		sb.MarkDenyDirSkipScan(path)
+	}
+}
+
 func (m *SecretDenyManager) grantDenyWrite(principal, path, reason string) error {
 	if reason == overlayDenyReason || reason == hostCodeBuddyConfigDenyReason {
 		if ob, ok := m.Backend.(OverlayDenyWriteBackend); ok {
@@ -697,6 +713,9 @@ func (m *SecretDenyManager) AddHolder(holder string, specs ...DenySpec) (uint64,
 				_ = m.Backend.RevokeDenyWrite(principal, op.path)
 			}
 		}
+	}
+	for _, plan := range plans {
+		m.markDenyDirSkipScan(plan.path, plan.reason)
 	}
 	for _, plan := range plans {
 		if plan.grantRead {
