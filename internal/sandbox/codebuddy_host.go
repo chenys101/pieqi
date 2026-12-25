@@ -14,10 +14,14 @@ import (
 // 宿主 CodeBuddy 配置/状态路径（2026-12-25 改造）：沙箱不复制三文件，直接读宿主
 // auth/models.json/settings.json；CodeBuddy 会话等状态写到宿主 projects/<当前项目 slug>。
 //
-// 约束：
-//   - 读面只有三份具体文件（ACL 读 ACE 精确授予）；父目录 ~/.codebuddy 显式 deny-read/deny-write
-//     并带精确子路径 carve-out（Windows 上显式子 ACE 优先于继承 deny，2026-12-25 srt-win 真机探针验证）；
-//   - 写面只有宿主 ~/.codebuddy/projects/<slug>（含其下 memory/）；projects 父目录与 memory 显式 deny；
+// 约束（默认拒绝 + 精确授权）：
+//   - 读面只有三份具体文件（LeasePlan 只对 auth/models.json/settings.json 授读 ACE）；
+//     宿主 ~/.codebuddy 及其子目录/文件没有 srt-sandbox 的 DACL ACE，OS 层默认拒绝
+//     读/列目录/写，因此不做整目录 deny（整目录 stamp 会带 (OI)(CI) 继承传播整棵
+//     宿主配置树，实测单任务物化 2m36s 且 doctor 刷新超时）；
+//   - 写面只有宿主 ~/.codebuddy/projects/<slug>（write root，含其下 memory/）；其余路径
+//     同样因无 ACE/非写根被 OS 拒绝；
+//   - 三份文件保留单文件 deny-write（只读保护，防止未来 ACL 放宽或误授写根）；
 //   - 认证文件的宿主路径仍按 CodeBuddy FilePathServiceImpl：<homedir>/AppData/Local/...，
 //     沙箱里 homedir 是私有根，因此在私有根建 auth 目录 junction 指向宿主 auth 目录（不复制文件）；
 //   - 其它 CodeBuddy 配置/目录不开放给沙箱。
@@ -25,10 +29,10 @@ import (
 const (
 	codeBuddyAuthFileName = "Tencent-Cloud.coding-copilot.info"
 
-	// hostCodeBuddyConfigDenyReason 标记宿主 ~/.codebuddy 目录级 deny（允许子树硬链接跳过：
-	// 子树由继承 deny ACE 覆盖；子路径 carve-out 例外由显式 allow ACE 保证）。
+	// hostCodeBuddyConfigDenyReason 标记宿主 CodeBuddy 配置文件（models.json/settings.json）
+	// 的单文件 deny-write 只读保护（不做目录级 deny，见上）。
 	hostCodeBuddyConfigDenyReason = "codebuddy_host_config_deny"
-	// hostCodeBuddyAuthDenyReason 标记宿主认证文件只读。认证文件是单文件 deny-write（仍做硬链接预检）。
+	// hostCodeBuddyAuthDenyReason 标记宿主认证文件只读。单文件 deny-write。
 	hostCodeBuddyAuthDenyReason = "codebuddy_host_auth_readonly"
 )
 
@@ -211,60 +215,50 @@ func ExistingHostCodeBuddyReadFiles(paths HostCodeBuddyPaths) []string {
 	return out
 }
 
-// CodeBuddyHostDenySpecs 返回当前 CodeBuddy 任务的宿主配置 deny 规格：
-//   - 宿主 ~/.codebuddy：deny-read + deny-write，读 carve-out 三文件(位于其中的 models/settings)+当前 slug，
-//     写 carve-out 仅当前 slug（含 memory 子目录）；
-//   - 宿主 ~/.codebuddy/projects：父目录显式 deny-read/deny-write，carve-out 仅当前 slug；
-//   - 宿主 ~/.codebuddy/memory：全局 memory 不可读写；
-//   - 宿主 auth 文件（存在时）：只读（deny-write）。
+// CodeBuddyHostDenySpecs 返回当前 CodeBuddy 任务的宿主文件级 deny 规格：
+//   - 宿主 ~/.codebuddy/models.json、settings.json（存在时）：单文件 deny-write（只读保护）；
+//   - 宿主 auth 文件（存在时）：单文件 deny-write（只读保护）。
 //
-// carve-out 语义：显式子路径允许由对应 allow ACE 保证（读 ACE / persistent 写根能力 SID）；
-// SecretDenyManager 对同一 holder/Attempt 按 carve-out 放行，其余一律拒（含父目录本身、其他项目）。
+// 不生成目录级 deny（~/.codebuddy、projects、memory）：
+//   - 这些路径本来就没有 srt-sandbox 的 DACL ACE，srt-win 受限令牌在 OS 层默认拒绝
+//     读/列目录/写；写面仅由写根 projects/<slug> 授予；
+//   - 目录级 stamp 会让 (OI)(CI)(N) 继承传播整个宿主 ~/.codebuddy 树（实测 6858 文件，
+//     单任务物化 ~2m36s，且 doctor 后台刷新超时）；carve-out 也依赖显式 ACE 覆盖继承 deny。
+//   - 对不存在的路径不生成规格：srt-win acl stamp 会创建占位文件，必须只对已存在的普通文件生效。
 func CodeBuddyHostDenySpecs(paths HostCodeBuddyPaths, projectDir string) ([]DenySpec, error) {
 	configDir, err := cleanHostAbsPath(paths.ConfigDir, "config dir")
 	if err != nil {
 		return nil, err
 	}
-	projectDir, err = cleanHostAbsPath(projectDir, "project dir")
-	if err != nil {
+	// projectDir 仍需校验为合法宿主绝对路径（写根 carve-out 由调用方保证）；本函数不生成其 deny。
+	if _, err := cleanHostAbsPath(projectDir, "project dir"); err != nil {
 		return nil, err
 	}
-	modelsFile := filepath.Join(configDir, "models.json")
-	settingsFile := filepath.Join(configDir, "settings.json")
-	projectsDir := filepath.Join(configDir, "projects")
-	memoryDir := filepath.Join(configDir, "memory")
-	readExceptions := dedupeHostPaths([]string{modelsFile, settingsFile, projectDir})
-	specs := []DenySpec{
-		{
-			Path:        configDir,
-			DenyRead:    true,
-			DenyWrite:   true,
-			Reason:      hostCodeBuddyConfigDenyReason,
-			ExceptRead:  readExceptions,
-			ExceptWrite: []string{projectDir},
-		},
-		{
-			Path:        projectsDir,
-			DenyRead:    true,
-			DenyWrite:   true,
-			Reason:      hostCodeBuddyConfigDenyReason,
-			ExceptRead:  []string{projectDir},
-			ExceptWrite: []string{projectDir},
-		},
-		{
-			Path:      memoryDir,
-			DenyRead:  true,
+	var specs []DenySpec
+	addReadonlyFile := func(path, reason string) error {
+		p, ferr := cleanHostAbsPath(path, "host config file")
+		if ferr != nil {
+			return ferr
+		}
+		if _, serr := os.Stat(p); serr != nil {
+			return nil
+		}
+		specs = append(specs, DenySpec{
+			Path:      p,
 			DenyWrite: true,
-			Reason:    hostCodeBuddyConfigDenyReason,
-		},
+			Reason:    reason,
+		})
+		return nil
+	}
+	if err := addReadonlyFile(filepath.Join(configDir, "models.json"), hostCodeBuddyConfigDenyReason); err != nil {
+		return nil, err
+	}
+	if err := addReadonlyFile(filepath.Join(configDir, "settings.json"), hostCodeBuddyConfigDenyReason); err != nil {
+		return nil, err
 	}
 	if strings.TrimSpace(paths.AuthFile) != "" {
-		if st, statErr := os.Stat(paths.AuthFile); statErr == nil && st.Mode().IsRegular() {
-			specs = append(specs, DenySpec{
-				Path:      filepath.Clean(paths.AuthFile),
-				DenyWrite: true,
-				Reason:    hostCodeBuddyAuthDenyReason,
-			})
+		if err := addReadonlyFile(paths.AuthFile, hostCodeBuddyAuthDenyReason); err != nil {
+			return nil, err
 		}
 	}
 	return specs, nil

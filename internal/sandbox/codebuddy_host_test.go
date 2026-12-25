@@ -141,33 +141,37 @@ func TestCodeBuddyHostDenySpecs_CarveoutsAndManagerScoping(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var sawConfig, sawProjects, sawMemory, sawAuth bool
+	// 仅生成三份既有文件的单文件 deny-write；不得生成 ~/.codebuddy / projects / memory
+	// 目录级 deny（整目录 stamp 会 (OI)(CI) 继承传播整棵宿主配置树；未授权路径由
+	// 默认 DACL（无 srt-sandbox ACE）+ 精确读 ACE/写根保证不可访问）。
+	sawModels, sawSettings, sawAuth := false, false, false
 	for _, sp := range specs1 {
+		if sp.DenyRead {
+			t.Fatalf("host config specs must be deny-write only: %+v", sp)
+		}
+		if !sp.DenyWrite {
+			t.Fatalf("host config spec must be deny-write: %+v", sp)
+		}
 		switch {
-		case sameCleanPath(sp.Path, paths.ConfigDir):
-			sawConfig = true
-			if !sp.DenyRead || !sp.DenyWrite || len(sp.ExceptRead) == 0 || len(sp.ExceptWrite) != 1 || !sameCleanPath(sp.ExceptWrite[0], slug1) {
-				t.Fatalf("config deny spec wrong: %+v", sp)
-			}
-		case sameCleanPath(sp.Path, filepath.Join(paths.ConfigDir, "projects")):
-			sawProjects = true
-			if !sp.DenyWrite || len(sp.ExceptWrite) != 1 || !sameCleanPath(sp.ExceptWrite[0], slug1) {
-				t.Fatalf("projects deny spec wrong: %+v", sp)
-			}
-		case sameCleanPath(sp.Path, filepath.Join(paths.ConfigDir, "memory")):
-			sawMemory = true
-			if !sp.DenyRead || !sp.DenyWrite || len(sp.ExceptRead) != 0 || len(sp.ExceptWrite) != 0 {
-				t.Fatalf("memory deny spec wrong: %+v", sp)
-			}
+		case sameCleanPath(sp.Path, paths.ModelsFile):
+			sawModels = true
+		case sameCleanPath(sp.Path, paths.SettingsFile):
+			sawSettings = true
 		case sameCleanPath(sp.Path, paths.AuthFile):
 			sawAuth = true
-			if sp.DenyRead || !sp.DenyWrite {
-				t.Fatalf("auth deny spec wrong: %+v", sp)
-			}
+		default:
+			t.Fatalf("unexpected host config deny spec: %+v", sp)
 		}
 	}
-	if !sawConfig || !sawProjects || !sawMemory || !sawAuth {
-		t.Fatalf("missing deny specs: config=%v projects=%v memory=%v auth=%v (%+v)", sawConfig, sawProjects, sawMemory, sawAuth, specs1)
+	if !sawModels || !sawSettings || !sawAuth {
+		t.Fatalf("missing host file deny specs: models=%v settings=%v auth=%v (%+v)", sawModels, sawSettings, sawAuth, specs1)
+	}
+	for _, sp := range specs1 {
+		for _, dir := range []string{paths.ConfigDir, filepath.Join(paths.ConfigDir, "projects"), filepath.Join(paths.ConfigDir, "memory")} {
+			if sameCleanPath(sp.Path, dir) {
+				t.Fatalf("directory-level deny spec must not be generated: %+v", sp)
+			}
+		}
 	}
 
 	backend := NewFakeACLBackend()
@@ -184,7 +188,7 @@ func TestCodeBuddyHostDenySpecs_CarveoutsAndManagerScoping(t *testing.T) {
 	if _, err := mgr.AddHolder(holder2, specs2...); err != nil {
 		t.Fatalf("AddHolder task2: %v", err)
 	}
-	// task1 允许：读 models/settings/auth，写/删/移动当前 slug（含子路径）。
+	// 三文件：读放行（由租约读 ACE 授权），写由单文件 deny-write 拒绝。
 	resModels, err := ResolvePath(paths.ModelsFile, ResolveOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -199,6 +203,9 @@ func TestCodeBuddyHostDenySpecs_CarveoutsAndManagerScoping(t *testing.T) {
 	if err := mgr.CheckResolvedForTask("task1", 1, resSettings, OperationRead); err != nil {
 		t.Fatalf("task1 read settings denied: %v", err)
 	}
+	if err := mgr.CheckResolvedForTask("task1", 1, resSettings, OperationWrite); err == nil {
+		t.Fatal("task1 write settings must be denied")
+	}
 	resAuth, _ := ResolvePath(paths.AuthFile, ResolveOptions{})
 	if err := mgr.CheckResolvedForTask("task1", 1, resAuth, OperationRead); err != nil {
 		t.Fatalf("task1 read auth denied: %v", err)
@@ -206,14 +213,7 @@ func TestCodeBuddyHostDenySpecs_CarveoutsAndManagerScoping(t *testing.T) {
 	if err := mgr.CheckResolvedForTask("task1", 1, resAuth, OperationWrite); err == nil {
 		t.Fatal("task1 write auth must be denied")
 	}
-	resOther, _ := ResolvePath(filepath.Join(paths.ConfigDir, "other.txt"), ResolveOptions{})
-	if err := mgr.CheckResolvedForTask("task1", 1, resOther, OperationRead); err == nil {
-		t.Fatal("task1 read other config file must be denied")
-	}
-	resMemory, _ := ResolvePath(filepath.Join(paths.ConfigDir, "memory"), ResolveOptions{})
-	if err := mgr.CheckResolvedForTask("task1", 1, resMemory, OperationWrite); err == nil {
-		t.Fatal("task1 write memory must be denied")
-	}
+	// 当前项目 slug 下的状态/记忆读写放行（不在 deny 集合内；写面由写根限定）。
 	resSlug1File, _ := ResolvePath(filepath.Join(slug1, "memory", "MEMORY.md"), ResolveOptions{})
 	if err := mgr.CheckResolvedForTask("task1", 1, resSlug1File, OperationWrite); err != nil {
 		t.Fatalf("task1 write own slug memory denied: %v", err)
@@ -221,18 +221,7 @@ func TestCodeBuddyHostDenySpecs_CarveoutsAndManagerScoping(t *testing.T) {
 	if err := mgr.CheckResolvedForTask("task1", 1, resSlug1File, OperationRead); err != nil {
 		t.Fatalf("task1 read own slug memory denied: %v", err)
 	}
-	// task1 不能读写其他项目 slug；task2 不能写 task1 slug（carve-out 按 holder 隔离）。
-	resSlug2File, _ := ResolvePath(filepath.Join(slug2, "s.jsonl"), ResolveOptions{})
-	if err := mgr.CheckResolvedForTask("task1", 1, resSlug2File, OperationWrite); err == nil {
-		t.Fatal("task1 write task2 slug must be denied")
-	}
-	if err := mgr.CheckResolvedForTask("task2", 1, resSlug1File, OperationWrite); err == nil {
-		t.Fatal("task2 write task1 slug must be denied")
-	}
-	if err := mgr.CheckResolvedForTask("task2", 1, resSlug2File, OperationWrite); err != nil {
-		t.Fatalf("task2 write own slug denied: %v", err)
-	}
-	// CheckGrant：allow read/write grant on carved-out paths passes；others denied。
+	// CheckGrant：单文件 deny-write 不得被 allow grant 覆盖。
 	grant := func(id, task string, op Operation, p string) LeaseGrant {
 		return LeaseGrant{LeaseID: id, TaskID: task, Attempt: 1, Principal: AttemptPrincipal(task, 1), Operation: op, Resource: Resource{Kind: "path", Value: p}}
 	}
@@ -248,16 +237,7 @@ func TestCodeBuddyHostDenySpecs_CarveoutsAndManagerScoping(t *testing.T) {
 	if err := mgr.CheckGrant(grant("l4", "task1", OperationWrite, paths.SettingsFile)); err == nil {
 		t.Fatal("CheckGrant write settings must be denied")
 	}
-	if err := mgr.CheckGrant(grant("l5", "task1", OperationWrite, filepath.Join(paths.ConfigDir, "projects", "other-project"))); err == nil {
-		t.Fatal("CheckGrant write other project must be denied")
-	}
-	if err := mgr.CheckGrant(grant("l6", "task1", OperationWrite, filepath.Join(paths.ConfigDir, "memory"))); err == nil {
-		t.Fatal("CheckGrant write memory must be denied")
-	}
-	if err := mgr.CheckGrant(grant("l7", "task2", OperationWrite, slug1)); err == nil {
-		t.Fatal("CheckGrant task2 write slug1 must be denied")
-	}
-	if err := mgr.CheckGrant(grant("l8", "task2", OperationRead, paths.ModelsFile)); err != nil {
+	if err := mgr.CheckGrant(grant("l5", "task2", OperationRead, paths.ModelsFile)); err != nil {
 		t.Fatalf("CheckGrant task2 read models: %v", err)
 	}
 	// 回收：清理 task1 不影响 task2 仍在的 deny；最后 holder 释放后 deny ACE 撤销。
@@ -267,8 +247,8 @@ func TestCodeBuddyHostDenySpecs_CarveoutsAndManagerScoping(t *testing.T) {
 	if !mgr.HasHolder(holder2) {
 		t.Fatal("task2 holder lost after task1 cleanup")
 	}
-	if err := mgr.CheckResolvedForTask("task2", 1, resOther, OperationRead); err == nil {
-		t.Fatal("task2 read other config must stay denied while target held")
+	if err := mgr.CheckResolvedForTask("task2", 1, resModels, OperationWrite); err == nil {
+		t.Fatal("task2 write models must stay denied while target held")
 	}
 	if _, err := mgr.RemoveHolder(holder2); err != nil {
 		t.Fatalf("RemoveHolder task2: %v", err)
@@ -332,11 +312,13 @@ func TestTaskFilesystem_CodeBuddyHostScope(t *testing.T) {
 		t.Fatalf("write own slug memory rejected: %+v", rej)
 	}
 	// Denied: other host config file, memory, other project, models write.
-	if _, rej := tf.CheckRead(filepath.Join(paths.ConfigDir, "other.txt")); rej == nil || rej.Code != ReasonSecretDenied {
-		t.Fatalf("read other config file rej=%+v want %s", rej, ReasonSecretDenied)
+	// 其它宿主配置/全局 memory 不再做目录级 deny，由「不在读/写根内」（out_of_lease）
+	// 拒绝；models/settings/auth 的写与其它项目 slug 的拒绝可落在 out_of_lease 或 deny-write。
+	if _, rej := tf.CheckRead(filepath.Join(paths.ConfigDir, "other.txt")); rej == nil || (rej.Code != ReasonSecretDenied && rej.Code != FsCodeOutOfLease) {
+		t.Fatalf("read other config file rej=%+v want reject (%s/%s)", rej, ReasonSecretDenied, FsCodeOutOfLease)
 	}
-	if _, rej := tf.requestFor(filepath.Join(paths.ConfigDir, "memory", "x.md"), OperationWrite); rej == nil || rej.Code != ReasonSecretDenied {
-		t.Fatalf("write memory rej=%+v want %s", rej, ReasonSecretDenied)
+	if _, rej := tf.requestFor(filepath.Join(paths.ConfigDir, "memory", "x.md"), OperationWrite); rej == nil || (rej.Code != ReasonSecretDenied && rej.Code != FsCodeOutOfLease) {
+		t.Fatalf("write memory rej=%+v want reject (%s/%s)", rej, ReasonSecretDenied, FsCodeOutOfLease)
 	}
 	if _, rej := tf.requestFor(filepath.Join(otherSlug, "s.jsonl"), OperationWrite); rej != nil && rej.Code != FsCodeOutOfLease && rej.Code != ReasonSecretDenied {
 		t.Fatalf("write other slug rej=%+v want reject", rej)

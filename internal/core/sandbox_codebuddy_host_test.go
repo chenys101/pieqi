@@ -150,21 +150,18 @@ func TestSandboxRuntime_CodeBuddyHostLeasePlanSharedAndCleanup(t *testing.T) {
 			t.Fatalf("missing read ACL for %s: %+v", p, backend.Entries())
 		}
 	}
-	// 宿主目录 deny：~/.codebuddy（读+写）、projects（读+写）、memory（读+写）、auth（写）。
-	for _, tc := range []struct {
-		path   string
-		access string
-	}{
-		{paths.ConfigDir, sandbox.ACLAccessDenyRead},
-		{paths.ConfigDir, sandbox.ACLAccessDenyWrite},
-		{filepath.Join(paths.ConfigDir, "projects"), sandbox.ACLAccessDenyRead},
-		{filepath.Join(paths.ConfigDir, "projects"), sandbox.ACLAccessDenyWrite},
-		{filepath.Join(paths.ConfigDir, "memory"), sandbox.ACLAccessDenyRead},
-		{filepath.Join(paths.ConfigDir, "memory"), sandbox.ACLAccessDenyWrite},
-		{authFile, sandbox.ACLAccessDenyWrite},
-	} {
-		if !testHasACLEntry(backend, sandbox.SecretDenyPrincipal, tc.path, tc.access) {
-			t.Fatalf("missing deny ACE %s on %s: %+v", tc.access, tc.path, backend.Entries())
+	// 宿主文件 deny：仅三份既有文件的单文件 deny-write；不得对 ~/.codebuddy / projects /
+	// memory 做目录级 deny（整目录 stamp 会 (OI)(CI) 继承传播整棵宿主配置树，实测 2m36s）。
+	for _, p := range []string{models, settings, authFile} {
+		if !testHasACLEntry(backend, sandbox.SecretDenyPrincipal, p, sandbox.ACLAccessDenyWrite) {
+			t.Fatalf("missing deny-write ACE on %s: %+v", p, backend.Entries())
+		}
+	}
+	for _, p := range []string{paths.ConfigDir, filepath.Join(paths.ConfigDir, "projects"), filepath.Join(paths.ConfigDir, "memory")} {
+		for _, e := range backend.Entries() {
+			if e.Principal == sandbox.SecretDenyPrincipal && strings.EqualFold(filepath.Clean(e.Path), filepath.Clean(p)) {
+				t.Fatalf("unexpected directory-level deny ACE on %s: %+v", p, e)
+			}
 		}
 	}
 	// 终态清理：撤销宿主读写 ACE 与 deny，不影响宿主文件/目录本身。
@@ -176,9 +173,10 @@ func TestSandboxRuntime_CodeBuddyHostLeasePlanSharedAndCleanup(t *testing.T) {
 		testHasACLEntry(backend, principal, authFile, sandbox.ACLAccessRead) {
 		t.Fatalf("host allow ACE leaked after cleanup: %+v", backend.Entries())
 	}
-	if testHasACLEntry(backend, sandbox.SecretDenyPrincipal, paths.ConfigDir, sandbox.ACLAccessDenyRead) ||
-		testHasACLEntry(backend, sandbox.SecretDenyPrincipal, filepath.Join(paths.ConfigDir, "memory"), sandbox.ACLAccessDenyWrite) {
-		t.Fatalf("host deny ACE leaked after cleanup: %+v", backend.Entries())
+	for _, p := range []string{models, settings, authFile} {
+		if testHasACLEntry(backend, sandbox.SecretDenyPrincipal, p, sandbox.ACLAccessDenyWrite) {
+			t.Fatalf("host file deny ACE leaked after cleanup: %s %+v", p, backend.Entries())
+		}
 	}
 	for _, f := range []string{models, settings, authFile} {
 		if _, serr := os.Stat(f); serr != nil {

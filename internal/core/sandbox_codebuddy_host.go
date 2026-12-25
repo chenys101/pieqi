@@ -11,10 +11,12 @@ import (
 	"pieqi/internal/sandbox"
 )
 
-// CodeBuddy 宿主状态面接线（2026-12-25）：
+// CodeBuddy 宿主状态面接线（2026-12-25，2026-12-25 二改去整目录 deny）：
 //   - 读根：宿主 auth/models.json/settings.json（存在时，精确文件读租约；不复制）；
-//   - 写根：宿主 ~/.codebuddy/projects/<当前项目 slug>（shared，含 memory/），
-//     projects 父目录/宿主其它路径/全局 memory 显式 deny；
+//   - 写根：宿主 ~/.codebuddy/projects/<当前项目 slug>（shared，含 memory/）；
+//   - 宿主 ~/.codebuddy 及其 projects/memory 等其它路径不做目录级 deny：它们没有
+//     srt-sandbox 的 DACL ACE，OS 默认拒绝；仅对三份既有文件做单文件 deny-write
+//     （见 sandbox.CodeBuddyHostDenySpecs），避免整目录继承 stamp 传播整棵树；
 //   - 宿主导入路径只来自宿主配置的 HostEnv，不接受 agent 输入。
 
 func isCodeBuddySandboxTask(task *model.Task) bool {
