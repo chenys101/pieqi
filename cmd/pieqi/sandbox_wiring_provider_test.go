@@ -495,11 +495,11 @@ func TestSandboxWiring_RealACLAdapterSequenceAndCleanup(t *testing.T) {
 	}
 	calls := runner.Calls()
 	firstStamp, lastStamp, firstGrant := -1, -1, -1
-	// 3.2 方案 B：写根 = worktree + 私有根内状态目录（home/.codebuddy/projects、tmp）。
+	// 3.2 方案 B：写根 = worktree + 私有根内该 agent 状态目录（claude → home/.claude、tmp）。
 	privateRoot := sandbox.TaskPrivateRoot(dataRoot, task.ID, task.EffectiveAttempt())
 	wantWrites := []string{
 		work,
-		filepath.Join(privateRoot, "home", ".codebuddy", "projects"),
+		filepath.Join(privateRoot, "home", ".claude"),
 		filepath.Join(privateRoot, "tmp"),
 	}
 	grantedWrites := map[string]bool{}

@@ -630,7 +630,7 @@ func assembleSandboxRuntimeForServerWithDeps(ctx context.Context, cfg *config.Co
 		return nil, &core.SandboxWiringError{Code: core.SandboxWiringCodeACLBackendUnavailable, Detail: "sandbox acl backend unavailable (fail-closed)"}
 	}
 	if deps.ACLBackendFactory == nil && strings.TrimSpace(sandboxWiringGetenv(deps, sandboxEnvDenyHolder)) == "" {
-		logger.Warn("sandbox deny holder reuses session holder pid; independent long-lived holder service not wired (pending)")
+		logger.Debug("sandbox deny holder will be wired to an independent long-lived holder process")
 	}
 	// M5-6 secret-policy：enabled=true 时必须从生产配置构造显式秘密 deny 策略并注入；
 	// 配置缺失/空/非法返回结构化错误（fail-closed，不进入后续审计/doctor/租约装配）。
@@ -739,6 +739,30 @@ func assembleSandboxRuntimeForServerWithDeps(ctx context.Context, cfg *config.Co
 	if deps.DoctorRealProbeConfig != nil {
 		opts.DoctorRealProbeConfig = deps.DoctorRealProbeConfig
 	}
+	// D1/池化（2026-12-25）：deny stamp 必须使用独立长存活 holder。srt-win `acl restore`
+	// 在 holder 仍有任何 grant 记录时拒绝（fail-closed）；若 deny 与 grant 复用主进程
+	// holder，池预置/其他任务的 persistent grant 会让任务清理的 deny restore 失败。
+	// 生产默认启动独立 `pieqi sandbox-holder` 子进程作为 deny holder（测试注入
+	// ACLBackendFactory/ACLRunner 时不启动子进程）。
+	var denyHolderCloser func()
+	if sb, ok := backend.(*sandbox.SrtWinACLBackend); ok && deps.ACLBackendFactory == nil && deps.ACLRunner == nil {
+		if strings.TrimSpace(sandboxWiringGetenv(deps, sandboxEnvDenyHolder)) == "" {
+			holderExe := strings.TrimSpace(execPath)
+			if holderExe == "" {
+				holderExe = doctorCfg.TokenProbeExe
+			}
+			hp, herr := sandbox.StartHolderProcess(holderExe, "sandbox-holder")
+			if herr != nil || hp == nil || hp.PID() <= 0 || hp.PID() == doctorCfg.HolderPID {
+				if hp != nil {
+					_ = hp.Close()
+				}
+				return nil, &core.SandboxWiringError{Code: core.SandboxWiringCodeDoctorConfigInvalid, Detail: "sandbox deny holder unavailable (fail-closed)", Err: herr}
+			}
+			sb.DenyHolderPID = strconv.Itoa(hp.PID())
+			denyHolderCloser = func() { _ = hp.Close() }
+			logger.Info("sandbox deny holder wired", zap.Int("pid", hp.PID()))
+		}
+	}
 	// doctor 真实探针使用独立 holder 进程：srt-win `acl revoke --holder-pid` 按 holder
 	// 全量释放会话读授权，若与运行时 ACL holder（主进程 pid）相同，每次 doctor 都会
 	// 抹掉所有已物化任务的读租约（私有根 auth/models/settings 不可读）。仅对默认真实
@@ -752,6 +776,9 @@ func assembleSandboxRuntimeForServerWithDeps(ctx context.Context, cfg *config.Co
 		}
 		holderPID, closer, herr := startSandboxDoctorHolder(holderExe, doctorCfg.HolderPID, deps.DoctorHolderStarter)
 		if herr != nil {
+			if denyHolderCloser != nil {
+				denyHolderCloser()
+			}
 			return nil, &core.SandboxWiringError{Code: core.SandboxWiringCodeDoctorConfigInvalid, Detail: "sandbox doctor holder unavailable (fail-closed)", Err: herr}
 		}
 		holderCloser = closer
@@ -760,6 +787,14 @@ func assembleSandboxRuntimeForServerWithDeps(ctx context.Context, cfg *config.Co
 			if holderCloser != nil {
 				holderCloser()
 			}
+			if denyHolderCloser != nil {
+				denyHolderCloser()
+			}
+			return nil
+		}
+	} else if denyHolderCloser != nil {
+		opts.ExtraCloser = func() error {
+			denyHolderCloser()
 			return nil
 		}
 	}
@@ -767,6 +802,9 @@ func assembleSandboxRuntimeForServerWithDeps(ctx context.Context, cfg *config.Co
 	if aerr != nil {
 		if holderCloser != nil {
 			holderCloser()
+		}
+		if denyHolderCloser != nil {
+			denyHolderCloser()
 		}
 		return nil, aerr
 	}
