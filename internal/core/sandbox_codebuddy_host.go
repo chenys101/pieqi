@@ -14,9 +14,9 @@ import (
 // CodeBuddy 宿主状态面接线（2026-12-25，2026-12-25 二改去整目录 deny）：
 //   - 读根：宿主 auth/models.json/settings.json（存在时，精确文件读租约；不复制）；
 //   - 写根：宿主 ~/.codebuddy/projects/<当前项目 slug>（shared，含 memory/）；
-//   - 宿主 ~/.codebuddy 及其 projects/memory 等其它路径不做目录级 deny：它们没有
-//     srt-sandbox 的 DACL ACE，OS 默认拒绝；仅对三份既有文件做单文件 deny-write
-//     （见 sandbox.CodeBuddyHostDenySpecs），避免整目录继承 stamp 传播整棵树；
+//   - 宿主 ~/.codebuddy 及其 projects/memory/三文件均不做 ACL deny：无 ACE 即 OS 默认拒绝读写；
+//     三文件仅授读 ACE（写拒绝由无写 ACE + write-restricted token + 写根白名单保证），
+//     避免 srt-win stamp 的父目录 (OI)(CI)(DC) 继承传播（实测让物化多花 ~5.6s）；
 //   - 宿主导入路径只来自宿主配置的 HostEnv，不接受 agent 输入。
 
 func isCodeBuddySandboxTask(task *model.Task) bool {
@@ -87,21 +87,6 @@ func (rt *SandboxRuntime) codeBuddySharedPaths(task *model.Task) ([]string, erro
 	out := []string{projectDir}
 	out = append(out, sandbox.ExistingHostCodeBuddyReadFiles(paths)...)
 	return out, nil
-}
-
-func (rt *SandboxRuntime) codeBuddyDenySpecs(task *model.Task) ([]sandbox.DenySpec, error) {
-	if !isCodeBuddySandboxTask(task) {
-		return nil, nil
-	}
-	paths, err := rt.codeBuddyHostPaths()
-	if err != nil {
-		return nil, err
-	}
-	projectDir, err := rt.codeBuddyHostProjectDir(paths, task)
-	if err != nil {
-		return nil, err
-	}
-	return sandbox.CodeBuddyHostDenySpecs(paths, projectDir)
 }
 
 // codeBuddyAuthorizedReparsePaths 授权宿主 CodeBuddy 路径（及私有 auth junction）自身的 reparse 祖先链：

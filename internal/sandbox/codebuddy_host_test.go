@@ -116,148 +116,28 @@ func TestCodeBuddyProjectSlug_TempAndJunction(t *testing.T) {
 	}
 }
 
-func TestCodeBuddyHostDenySpecs_CarveoutsAndManagerScoping(t *testing.T) {
-	paths, _, work, env := newTestCodeBuddyHostEnv(t)
-	_ = env
-	slug1, err := HostCodeBuddyProjectDir(paths, work)
-	if err != nil {
-		t.Fatal(err)
+func TestHostCodeBuddyReadFiles_OnlyThreeExistingFiles(t *testing.T) {
+	paths, _, _, _ := newTestCodeBuddyHostEnv(t)
+	files := ExistingHostCodeBuddyReadFiles(paths)
+	if len(files) != 3 {
+		t.Fatalf("read files = %v, want exactly models/settings/auth", files)
 	}
-	if err := os.MkdirAll(slug1, 0o700); err != nil {
-		t.Fatal(err)
+	want := map[string]bool{
+		strings.ToLower(filepath.Clean(paths.ModelsFile)):   false,
+		strings.ToLower(filepath.Clean(paths.SettingsFile)): false,
+		strings.ToLower(filepath.Clean(paths.AuthFile)):     false,
 	}
-	otherWork := filepath.Join(filepath.Dir(work), "other-work")
-	if err := os.MkdirAll(otherWork, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	slug2, err := HostCodeBuddyProjectDir(paths, otherWork)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(slug2, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	specs1, err := CodeBuddyHostDenySpecs(paths, slug1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// 仅生成三份既有文件的单文件 deny-write；不得生成 ~/.codebuddy / projects / memory
-	// 目录级 deny（整目录 stamp 会 (OI)(CI) 继承传播整棵宿主配置树；未授权路径由
-	// 默认 DACL（无 srt-sandbox ACE）+ 精确读 ACE/写根保证不可访问）。
-	sawModels, sawSettings, sawAuth := false, false, false
-	for _, sp := range specs1 {
-		if sp.DenyRead {
-			t.Fatalf("host config specs must be deny-write only: %+v", sp)
+	for _, f := range files {
+		key := strings.ToLower(filepath.Clean(f))
+		if _, ok := want[key]; !ok {
+			t.Fatalf("unexpected host read file %q in %v", f, files)
 		}
-		if !sp.DenyWrite {
-			t.Fatalf("host config spec must be deny-write: %+v", sp)
+		want[key] = true
+	}
+	for f, seen := range want {
+		if !seen {
+			t.Fatalf("missing host read file %s in %v", f, files)
 		}
-		switch {
-		case sameCleanPath(sp.Path, paths.ModelsFile):
-			sawModels = true
-		case sameCleanPath(sp.Path, paths.SettingsFile):
-			sawSettings = true
-		case sameCleanPath(sp.Path, paths.AuthFile):
-			sawAuth = true
-		default:
-			t.Fatalf("unexpected host config deny spec: %+v", sp)
-		}
-	}
-	if !sawModels || !sawSettings || !sawAuth {
-		t.Fatalf("missing host file deny specs: models=%v settings=%v auth=%v (%+v)", sawModels, sawSettings, sawAuth, specs1)
-	}
-	for _, sp := range specs1 {
-		for _, dir := range []string{paths.ConfigDir, filepath.Join(paths.ConfigDir, "projects"), filepath.Join(paths.ConfigDir, "memory")} {
-			if sameCleanPath(sp.Path, dir) {
-				t.Fatalf("directory-level deny spec must not be generated: %+v", sp)
-			}
-		}
-	}
-
-	backend := NewFakeACLBackend()
-	mgr := NewSecretDenyManager(backend)
-	holder1 := SecretHolder("task1", 1)
-	if _, err := mgr.AddHolder(holder1, specs1...); err != nil {
-		t.Fatalf("AddHolder task1: %v", err)
-	}
-	holder2 := SecretHolder("task2", 1)
-	specs2, err := CodeBuddyHostDenySpecs(paths, slug2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := mgr.AddHolder(holder2, specs2...); err != nil {
-		t.Fatalf("AddHolder task2: %v", err)
-	}
-	// 三文件：读放行（由租约读 ACE 授权），写由单文件 deny-write 拒绝。
-	resModels, err := ResolvePath(paths.ModelsFile, ResolveOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := mgr.CheckResolvedForTask("task1", 1, resModels, OperationRead); err != nil {
-		t.Fatalf("task1 read models denied: %v", err)
-	}
-	if err := mgr.CheckResolvedForTask("task1", 1, resModels, OperationWrite); err == nil {
-		t.Fatal("task1 write models must be denied")
-	}
-	resSettings, _ := ResolvePath(paths.SettingsFile, ResolveOptions{})
-	if err := mgr.CheckResolvedForTask("task1", 1, resSettings, OperationRead); err != nil {
-		t.Fatalf("task1 read settings denied: %v", err)
-	}
-	if err := mgr.CheckResolvedForTask("task1", 1, resSettings, OperationWrite); err == nil {
-		t.Fatal("task1 write settings must be denied")
-	}
-	resAuth, _ := ResolvePath(paths.AuthFile, ResolveOptions{})
-	if err := mgr.CheckResolvedForTask("task1", 1, resAuth, OperationRead); err != nil {
-		t.Fatalf("task1 read auth denied: %v", err)
-	}
-	if err := mgr.CheckResolvedForTask("task1", 1, resAuth, OperationWrite); err == nil {
-		t.Fatal("task1 write auth must be denied")
-	}
-	// 当前项目 slug 下的状态/记忆读写放行（不在 deny 集合内；写面由写根限定）。
-	resSlug1File, _ := ResolvePath(filepath.Join(slug1, "memory", "MEMORY.md"), ResolveOptions{})
-	if err := mgr.CheckResolvedForTask("task1", 1, resSlug1File, OperationWrite); err != nil {
-		t.Fatalf("task1 write own slug memory denied: %v", err)
-	}
-	if err := mgr.CheckResolvedForTask("task1", 1, resSlug1File, OperationRead); err != nil {
-		t.Fatalf("task1 read own slug memory denied: %v", err)
-	}
-	// CheckGrant：单文件 deny-write 不得被 allow grant 覆盖。
-	grant := func(id, task string, op Operation, p string) LeaseGrant {
-		return LeaseGrant{LeaseID: id, TaskID: task, Attempt: 1, Principal: AttemptPrincipal(task, 1), Operation: op, Resource: Resource{Kind: "path", Value: p}}
-	}
-	if err := mgr.CheckGrant(grant("l1", "task1", OperationRead, paths.ModelsFile)); err != nil {
-		t.Fatalf("CheckGrant read models: %v", err)
-	}
-	if err := mgr.CheckGrant(grant("l2", "task1", OperationRead, paths.AuthFile)); err != nil {
-		t.Fatalf("CheckGrant read auth: %v", err)
-	}
-	if err := mgr.CheckGrant(grant("l3", "task1", OperationWrite, slug1)); err != nil {
-		t.Fatalf("CheckGrant write slug1: %v", err)
-	}
-	if err := mgr.CheckGrant(grant("l4", "task1", OperationWrite, paths.SettingsFile)); err == nil {
-		t.Fatal("CheckGrant write settings must be denied")
-	}
-	if err := mgr.CheckGrant(grant("l5", "task2", OperationRead, paths.ModelsFile)); err != nil {
-		t.Fatalf("CheckGrant task2 read models: %v", err)
-	}
-	// 回收：清理 task1 不影响 task2 仍在的 deny；最后 holder 释放后 deny ACE 撤销。
-	if _, err := mgr.RemoveHolder(holder1); err != nil {
-		t.Fatalf("RemoveHolder task1: %v", err)
-	}
-	if !mgr.HasHolder(holder2) {
-		t.Fatal("task2 holder lost after task1 cleanup")
-	}
-	if err := mgr.CheckResolvedForTask("task2", 1, resModels, OperationWrite); err == nil {
-		t.Fatal("task2 write models must stay denied while target held")
-	}
-	if _, err := mgr.RemoveHolder(holder2); err != nil {
-		t.Fatalf("RemoveHolder task2: %v", err)
-	}
-	if mgr.HasHolder(holder1) || mgr.HasHolder(holder2) {
-		t.Fatal("holders remain after cleanup")
-	}
-	if len(backend.Entries()) != 0 {
-		t.Fatalf("deny ACE entries leaked after final cleanup: %+v", backend.Entries())
 	}
 }
 
@@ -281,15 +161,9 @@ func TestTaskFilesystem_CodeBuddyHostScope(t *testing.T) {
 	if err := os.MkdirAll(otherSlug, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	specs, err := CodeBuddyHostDenySpecs(paths, slug)
-	if err != nil {
-		t.Fatal(err)
-	}
-	backend := NewFakeACLBackend()
-	mgr := NewSecretDenyManager(backend)
-	if _, err := mgr.AddHolder(SecretHolder("t-cb", 1), specs...); err != nil {
-		t.Fatal(err)
-	}
+	// 宿主配置不再生成任何 ACL deny 规格；越权读写由「不在读/写根内（out_of_lease）」
+	// + OS 默认拒绝（无 srt-sandbox ACE）保证。
+	mgr := NewSecretDenyManager(NewFakeACLBackend())
 	plan := LeasePlan{Revision: 1, Grants: []LeaseGrant{
 		{LeaseID: "write-slug", TaskID: "t-cb", Attempt: 1, LogicalTaskID: "t-cb", Principal: AttemptPrincipal("t-cb", 1), Operation: OperationWrite, Resource: Resource{Kind: "path", Value: slug}},
 		{LeaseID: "read-models", TaskID: "t-cb", Attempt: 1, LogicalTaskID: "t-cb", Principal: AttemptPrincipal("t-cb", 1), Operation: OperationRead, Resource: Resource{Kind: "path", Value: paths.ModelsFile}},

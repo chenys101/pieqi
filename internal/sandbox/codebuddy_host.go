@@ -28,12 +28,6 @@ import (
 
 const (
 	codeBuddyAuthFileName = "Tencent-Cloud.coding-copilot.info"
-
-	// hostCodeBuddyConfigDenyReason 标记宿主 CodeBuddy 配置文件（models.json/settings.json）
-	// 的单文件 deny-write 只读保护（不做目录级 deny，见上）。
-	hostCodeBuddyConfigDenyReason = "codebuddy_host_config_deny"
-	// hostCodeBuddyAuthDenyReason 标记宿主认证文件只读。单文件 deny-write。
-	hostCodeBuddyAuthDenyReason = "codebuddy_host_auth_readonly"
 )
 
 // HostCodeBuddyPaths 宿主 CodeBuddy 相关路径（全部来自宿主 environment，不接受 agent 输入）。
@@ -215,54 +209,13 @@ func ExistingHostCodeBuddyReadFiles(paths HostCodeBuddyPaths) []string {
 	return out
 }
 
-// CodeBuddyHostDenySpecs 返回当前 CodeBuddy 任务的宿主文件级 deny 规格：
-//   - 宿主 ~/.codebuddy/models.json、settings.json（存在时）：单文件 deny-write（只读保护）；
-//   - 宿主 auth 文件（存在时）：单文件 deny-write（只读保护）。
-//
-// 不生成目录级 deny（~/.codebuddy、projects、memory）：
-//   - 这些路径本来就没有 srt-sandbox 的 DACL ACE，srt-win 受限令牌在 OS 层默认拒绝
-//     读/列目录/写；写面仅由写根 projects/<slug> 授予；
-//   - 目录级 stamp 会让 (OI)(CI)(N) 继承传播整个宿主 ~/.codebuddy 树（实测 6858 文件，
-//     单任务物化 ~2m36s，且 doctor 后台刷新超时）；carve-out 也依赖显式 ACE 覆盖继承 deny。
-//   - 对不存在的路径不生成规格：srt-win acl stamp 会创建占位文件，必须只对已存在的普通文件生效。
-func CodeBuddyHostDenySpecs(paths HostCodeBuddyPaths, projectDir string) ([]DenySpec, error) {
-	configDir, err := cleanHostAbsPath(paths.ConfigDir, "config dir")
-	if err != nil {
-		return nil, err
-	}
-	// projectDir 仍需校验为合法宿主绝对路径（写根 carve-out 由调用方保证）；本函数不生成其 deny。
-	if _, err := cleanHostAbsPath(projectDir, "project dir"); err != nil {
-		return nil, err
-	}
-	var specs []DenySpec
-	addReadonlyFile := func(path, reason string) error {
-		p, ferr := cleanHostAbsPath(path, "host config file")
-		if ferr != nil {
-			return ferr
-		}
-		if _, serr := os.Stat(p); serr != nil {
-			return nil
-		}
-		specs = append(specs, DenySpec{
-			Path:      p,
-			DenyWrite: true,
-			Reason:    reason,
-		})
-		return nil
-	}
-	if err := addReadonlyFile(filepath.Join(configDir, "models.json"), hostCodeBuddyConfigDenyReason); err != nil {
-		return nil, err
-	}
-	if err := addReadonlyFile(filepath.Join(configDir, "settings.json"), hostCodeBuddyConfigDenyReason); err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(paths.AuthFile) != "" {
-		if err := addReadonlyFile(paths.AuthFile, hostCodeBuddyAuthDenyReason); err != nil {
-			return nil, err
-		}
-	}
-	return specs, nil
-}
+// 说明：不为宿主 CodeBuddy 配置生成任何 ACL deny 规格。
+//   - 读面由 LeasePlan 的精确读 ACE（仅 auth/models.json/settings.json）授予；
+//   - 写面仅由写根 projects/<slug> 授予；
+//   - ~/.codebuddy 及其它子路径没有 srt-sandbox DACL ACE，OS 默认拒绝读写/列举；
+//   - srt-win `acl stamp` 单个文件会在父目录 .codebuddy 上写 (OI)(CI)(DENY)(DC) 并
+//     触发整棵子树继承传播（实测 3 个文件 deny 让单任务物化从 ~2.7s 涨到 ~5.6s），
+//     且写拒绝已由「无写 ACE + write-restricted token + 写根白名单」保证，无需重复 stamp。
 
 func dedupeHostPaths(in []string) []string {
 	out := make([]string, 0, len(in))

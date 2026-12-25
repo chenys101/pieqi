@@ -1265,11 +1265,6 @@ func (rt *SandboxRuntime) resolveTaskDenySpecs(task *model.Task) ([]sandbox.Deny
 	if err != nil {
 		return nil, &SandboxWiringError{Code: SandboxWiringCodeSecretPolicyFailed, Detail: "resolve sandbox secret deny policy failed", Err: redactSandboxPolicyError(err)}
 	}
-	if cbSpecs, cbErr := rt.codeBuddyDenySpecs(task); cbErr != nil {
-		return nil, &SandboxWiringError{Code: SandboxWiringCodeLeasePlanFailed, Detail: "resolve codebuddy host deny policy failed", Err: cbErr}
-	} else if len(cbSpecs) > 0 {
-		specs = append(specs, cbSpecs...)
-	}
 	layout, err := sandboxTaskLayout(task, false)
 	if err != nil {
 		code := sandbox.LayoutCodeWorktreeRequired
