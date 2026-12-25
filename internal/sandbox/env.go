@@ -353,6 +353,16 @@ func BuildTaskEnv(opts TaskEnvOptions) (*TaskEnv, error) {
 	add("TEMP", tmpDir)
 	add("TMPDIR", tmpDir)
 	add("PIEQI_TASK_ID", taskID)
+	// cursor 任务：CursorExtra ACP 代理通过 MYCURSOR_ACP_AGENT_HOME 定位宿主 cursor-agent
+	// 安装目录（默认从 LOCALAPPDATA 推，但沙箱里 LOCALAPPDATA 已隔离到私有根）。
+	if strings.EqualFold(strings.TrimSpace(opts.Agent), "cursor") {
+		if local, ok := envLookup(hostEnv, "LOCALAPPDATA"); ok && strings.TrimSpace(local) != "" {
+			agentHome := filepath.Join(strings.TrimSpace(local), "cursor-agent")
+			if st, serr := os.Stat(agentHome); serr == nil && st.IsDir() {
+				add("MYCURSOR_ACP_AGENT_HOME", agentHome)
+			}
+		}
+	}
 
 	// 固定 GIT_CONFIG_GLOBAL/SYSTEM/COUNT；safe.directory 精确到该任务 worktree。
 	add("GIT_CONFIG_GLOBAL", gitGlobal)

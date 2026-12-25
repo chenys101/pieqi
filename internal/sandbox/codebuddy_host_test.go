@@ -233,7 +233,8 @@ func TestTaskStateWriteRootsForTask_CodeBuddyHostVsOther(t *testing.T) {
 		!strings.HasSuffix(filepath.ToSlash(otherRoots[1]), "/tmp") {
 		t.Fatalf("claude write roots=%v want [%q, private tmp]", otherRoots, wantPrivate)
 	}
-	// 其余 ACP agent 各自拿到私有 HOME 下的状态目录（互不共享）。
+	// 其余 ACP agent 各自拿到私有 HOME 下的状态目录（互不共享）；cursor 额外含
+	// 私有 APPDATA\Cursor（CursorExtra ACP 代理写 hook/状态）。
 	for agentName, dirName := range map[string]string{"qoder": ".qoder", "dsh": ".dsh", "cursor": ".cursor"} {
 		task := &model.Task{ID: "t-" + agentName, Agent: agentName, WorktreePath: work}
 		got, err := TaskStateWriteRootsForTask(dataRoot, env, task)
@@ -241,8 +242,12 @@ func TestTaskStateWriteRootsForTask_CodeBuddyHostVsOther(t *testing.T) {
 			t.Fatalf("%s write roots: %v", agentName, err)
 		}
 		want := filepath.Join(TaskPrivateRoot(dataRoot, task.ID, 1), "home", dirName)
-		if len(got) != 2 || !sameCleanPath(got[0], want) || !strings.HasSuffix(filepath.ToSlash(got[1]), "/tmp") {
-			t.Fatalf("%s write roots=%v want [%q, private tmp]", agentName, got, want)
+		wantLen := 2
+		if agentName == "cursor" {
+			wantLen = 3
+		}
+		if len(got) != wantLen || !sameCleanPath(got[0], want) || !strings.HasSuffix(filepath.ToSlash(got[len(got)-1]), "/tmp") {
+			t.Fatalf("%s write roots=%v want [%q, private tmp] (len=%d)", agentName, got, want, wantLen)
 		}
 	}
 }

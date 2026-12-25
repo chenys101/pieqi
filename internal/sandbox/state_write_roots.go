@@ -130,12 +130,23 @@ func taskPrivateAgentWriteRoots(dataRoot string, task *model.Task, relDir string
 		privateRoot = abs
 	}
 	privateRoot = filepath.Clean(privateRoot)
-	stateDir := filepath.Join(privateRoot, "home", relDir)
-	tmpDir := filepath.Join(privateRoot, "tmp")
-	for _, d := range []string{stateDir, tmpDir} {
+	relDirs := []string{filepath.Join("home", relDir)}
+	if relDir == ".cursor" {
+		// CursorExtra ACP 代理会在 APPDATA\Cursor 写 hook/日志/状态（私有副本，非宿主）。
+		relDirs = append(relDirs, filepath.Join("home", "AppData", "Roaming", "Cursor"))
+	}
+	out := make([]string, 0, len(relDirs)+1)
+	for _, rel := range relDirs {
+		d := filepath.Join(privateRoot, rel)
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return nil, fmt.Errorf("sandbox state write roots: mkdir %s: %w", d, err)
 		}
+		out = append(out, d)
 	}
-	return []string{stateDir, tmpDir}, nil
+	tmpDir := filepath.Join(privateRoot, "tmp")
+	if err := os.MkdirAll(tmpDir, 0o700); err != nil {
+		return nil, fmt.Errorf("sandbox state write roots: mkdir %s: %w", tmpDir, err)
+	}
+	out = append(out, tmpDir)
+	return out, nil
 }

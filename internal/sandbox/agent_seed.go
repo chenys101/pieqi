@@ -34,11 +34,27 @@ func seedAgentPrivateConfig(homeDir string, hostEnv []string, agentName string) 
 		})
 	case agent.AgentDsh:
 		return seedAgentFiles(filepath.Join(hostHome, ".dsh"), filepath.Join(homeDir, ".dsh"), []string{
-			".credentials.yaml", ".env", "settings.yaml", "cordis.patch.yml", "AGENTS.md",
+			".credentials.yaml", ".env", "settings.yaml", "cordis.patch.yml", "AGENTS.md", "profiles/acp",
 		})
 	case agent.AgentCursor:
-		return seedAgentFiles(filepath.Join(hostHome, ".cursor"), filepath.Join(homeDir, ".cursor"), []string{
+		if err := seedAgentFiles(filepath.Join(hostHome, ".cursor"), filepath.Join(homeDir, ".cursor"), []string{
 			"cli-config.json", "acp-config.json", "agent-cli-state.json", "argv.json", "mcp.json", "hooks.json",
+		}); err != nil {
+			return err
+		}
+		// CursorExtra ACP 代理读取 APPDATA\Cursor\auth.json（号池/认证状态）。
+		appData := ""
+		for _, k := range []string{"APPDATA"} {
+			if v, ok := envLookup(hostEnv, k); ok && strings.TrimSpace(v) != "" {
+				appData = strings.TrimSpace(v)
+				break
+			}
+		}
+		if appData == "" {
+			appData = filepath.Join(hostHome, "AppData", "Roaming")
+		}
+		return seedAgentFiles(filepath.Join(appData, "Cursor"), filepath.Join(homeDir, "AppData", "Roaming", "Cursor"), []string{
+			"auth.json",
 		})
 	case agent.AgentClaude:
 		if err := seedAgentFiles(filepath.Join(hostHome, ".claude"), filepath.Join(homeDir, ".claude"), []string{
