@@ -307,8 +307,24 @@ func TestAPI_CreateAttempt_DestroysPreviousSandboxResources(t *testing.T) {
 	if err := rt.EnsureTaskReady(context.Background(), src); err != nil {
 		t.Fatalf("EnsureTaskReady source: %v", err)
 	}
-	if plan, err := rt.PlanForTask(src); err != nil || len(plan.Grants) != 3 {
-		t.Fatalf("source sandbox lease plan=%+v err=%v", plan, err)
+	// 计划包含写根的三条写租约（write/delete/move）；另可能有私有根只读租约（I2 改造后
+	// 私有根内 auth 等只读副本由显式 read 租约授权），故按写操作计数而不是总条数。
+	plan, planErr := rt.PlanForTask(src)
+	if planErr != nil {
+		t.Fatalf("source sandbox lease plan=%+v err=%v", plan, planErr)
+	}
+	writeOps := 0
+	for _, g := range plan.Grants {
+		switch g.Operation {
+		case sandbox.OperationWrite, sandbox.OperationDelete, sandbox.OperationMove:
+			if !strings.EqualFold(filepath.Clean(g.Resource.Value), filepath.Clean(work)) {
+				t.Fatalf("unexpected write grant: %+v", g)
+			}
+			writeOps++
+		}
+	}
+	if writeOps != 3 {
+		t.Fatalf("source sandbox lease write ops=%d, want 3 (plan=%+v)", writeOps, plan)
 	}
 	if !backend.HasPrincipal(sandbox.AttemptPrincipal(src.ID, 1)) {
 		t.Fatal("source sandbox principal missing before Attempt+1")

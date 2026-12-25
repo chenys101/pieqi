@@ -164,8 +164,16 @@ func TestSandboxDoctor_BackgroundCacheRefreshKeepsCacheFresh(t *testing.T) {
 	if _, err := os.Stat(cachePath); err != nil {
 		t.Fatalf("doctor cache not refreshed: %v", err)
 	}
+	// 刷新顺序是「live doctor → restamp 读租约」：缓存文件先于 restamp 落盘，且测试期间
+	// refresher 每 15ms 还会再跑下一轮（再次抹掉读租约）。先停掉 refresher（WG 等待在途
+	// 一轮连同 restamp 完成），再做断言，避免轮询窗口里被下一轮 doctor 抹掉而偶发误报。
+	rt.stopDoctorCacheRefresher()
 	principal := sandbox.AttemptPrincipal(task.ID, task.EffectiveAttempt())
 	root := sandbox.TaskPrivateRoot(dataRoot, task.ID, task.EffectiveAttempt())
+	deadline = time.Now().Add(3 * time.Second)
+	for !backend.HasEntry(principal, root, sandbox.ACLAccessRead) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
 	if !backend.HasEntry(principal, root, sandbox.ACLAccessRead) {
 		t.Fatalf("background doctor refresh lost read lease for private root; entries=%+v", backend.Entries())
 	}
