@@ -115,12 +115,32 @@ func (l *SharedRootLedger) EnsureSharedRoots(ctx context.Context, backend ACLBac
 		done[strings.ToLower(p)] = struct{}{}
 	}
 	var granted []string
+	_, realSrtWin := backend.(*SrtWinACLBackend)
 	for _, root := range roots {
-		if _, ok := done[strings.ToLower(root)]; ok {
-			continue
+		_, doneAlready := done[strings.ToLower(root)]
+		st, statErr := os.Stat(root)
+		exists := statErr == nil && st.IsDir()
+		if !exists {
+			if err := os.MkdirAll(root, 0o755); err != nil {
+				return granted, fmt.Errorf("sandbox shared roots: mkdir %s: %w", root, err)
+			}
 		}
-		if err := os.MkdirAll(root, 0o755); err != nil {
-			return granted, fmt.Errorf("sandbox shared roots: mkdir %s: %w", root, err)
+		if doneAlready {
+			if exists && (!realSrtWin || sharedRootGrantIntact(root)) {
+				continue
+			}
+			// 目录曾被 git 清理（如删除最后一个 task/* 分支会一并删掉空的
+			// refs/heads/task、logs/refs/heads/task）后又被重建：新目录没有 capability
+			// ACE；或目录直接缺失。两种情况都重新授予持久写根（srt-win 同路径幂等）。
+			if ctx != nil {
+				if err := ctx.Err(); err != nil {
+					return granted, err
+				}
+			}
+			if err := backend.GrantWrite(principal, root); err != nil {
+				return granted, fmt.Errorf("sandbox shared roots: regrant %s: %w", root, err)
+			}
+			continue
 		}
 		if ctx != nil {
 			if err := ctx.Err(); err != nil {
@@ -140,6 +160,16 @@ func (l *SharedRootLedger) EnsureSharedRoots(ctx context.Context, backend ACLBac
 		}
 	}
 	return granted, nil
+}
+
+// sharedRootGrantIntact 报告已有 ledger 记录的共享根是否仍有效：Windows 上要求路径
+// 存在且 DACL 仍带 srt-win 写根 capability SID（S-1-0-…）；重建的空目录不带该 ACE。
+func sharedRootGrantIntact(root string) bool {
+	if !runtimeIsWindows() {
+		return true
+	}
+	sids, err := CapabilitySIDsInDACL(root)
+	return err == nil && len(sids) > 0
 }
 
 // Granted returns a sorted copy of the granted shared roots for repoRoot.
