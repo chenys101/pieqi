@@ -25,8 +25,10 @@ import (
 //     lease 物化/共享根、w2 快照），返回 ready 前释放；待命态不持锁、不占项目并发槽。
 //   - 补池限同仓空闲（G2 闸门）：同项目存在活跃任务（pending/running/waiting_input）
 //     或混合模式活跃任务时不预置，避免未真机验证的「补池与在途任务并发 srt-win ACL」。
-//   - 布局闸门（G1/P1）：当前只为 worktree 布局预置（独占写根，静默性风险最小）；
-//     project_root 布局共享根待命在 P1 真机探针通过前不池化（sandboxPoolLayoutAllowed）。
+//   - 布局闸门（G1/P1）：worktree 与 project_root 两种布局均可预置。
+//     project_root 布局共享项目根（LeaseGrant.Shared=true）在单 holder 单进程下由 ACL 后端
+//     per-(principal,path) 引用计数保护（P1 真机探针 5/5、P4 4/4 已过）；跨 holder 共享根
+//     回收隔离（G2）仍保持关闭——补池仍只在同仓空闲时进行。
 //   - fail-closed：任一步失败回收该 Lease 全部产物（CleanupLeaseArtifacts），不留半成品；
 //     预置失败对该键退避重试，不阻塞服务/任务创建。
 
@@ -35,11 +37,10 @@ const (
 	sandboxPoolProvisionRetryInterval = 30 * time.Second
 )
 
-// sandboxPoolLayoutAllowed 当前允许池化的布局：仅 worktree。
-// project_root 布局（共享项目根 + 共享根 persistent grant 待命）须待 P1 静默性/
-// 引用计数真机探针通过后再开放（G1 闸门）。
+// sandboxPoolLayoutAllowed 允许池化的布局：worktree 与 project_root（G1 解禁）。
 func sandboxPoolLayoutAllowed(layout string) bool {
-	return strings.EqualFold(strings.TrimSpace(layout), string(sandbox.LayoutWorktree))
+	l := strings.ToLower(strings.TrimSpace(layout))
+	return l == string(sandbox.LayoutWorktree) || l == string(sandbox.LayoutProjectRoot)
 }
 
 // pooledSessionOpener 是 AgentManager 的池化会话预置能力（可选接口；生产 *agent.AgentManager 实现）。
@@ -334,15 +335,20 @@ func (p *sandboxPoolProvisioner) provisionOne(ctx context.Context, key SandboxPo
 	if !sandboxPoolLayoutAllowed(layout) {
 		return fmt.Errorf("sandbox pool provision: layout %q is not enabled for pooling", layout)
 	}
-	if !tr.useWorktrees || tr.wm == nil {
+	isWorktree := layout == string(sandbox.LayoutWorktree)
+	if isWorktree && (!tr.useWorktrees || tr.wm == nil) {
 		return errors.New("sandbox pool provision: worktree layout requires use_worktrees and worktree manager")
 	}
 	leaseID := uuid.NewString()
 	projectID := ProjectIDFromPath(key.ProjectPath)
 	project := &model.Project{ID: projectID, RepoPath: key.ProjectPath}
-	worktreePath, werr := WorktreePathFor(tr.wm.worktreeBase, project, leaseID)
-	if werr != nil {
-		return fmt.Errorf("sandbox pool provision: resolve worktree path: %w", werr)
+	worktreePath := key.ProjectPath
+	if isWorktree {
+		var werr error
+		worktreePath, werr = WorktreePathFor(tr.wm.worktreeBase, project, leaseID)
+		if werr != nil {
+			return fmt.Errorf("sandbox pool provision: resolve worktree path: %w", werr)
+		}
 	}
 	task := &model.Task{
 		ID:            leaseID,
@@ -350,7 +356,7 @@ func (p *sandboxPoolProvisioner) provisionOne(ctx context.Context, key SandboxPo
 		ProjectID:     projectID,
 		ProjectPath:   key.ProjectPath,
 		WorktreePath:  worktreePath,
-		Worktree:      true,
+		Worktree:      isWorktree,
 		Agent:         key.Agent,
 		Model:         key.Model,
 		Mode:          key.Mode,
@@ -410,8 +416,10 @@ func (p *sandboxPoolProvisioner) provisionOne(ctx context.Context, key SandboxPo
 		}
 	}()
 	gitCtx := withHostGitAllowedTask(ctx, leaseID)
-	if _, cerr := tr.wm.Create(gitCtx, project, leaseID); cerr != nil {
-		return fmt.Errorf("create worktree: %w", cerr)
+	if isWorktree {
+		if _, cerr := tr.wm.Create(gitCtx, project, leaseID); cerr != nil {
+			return fmt.Errorf("create worktree: %w", cerr)
+		}
 	}
 	id := sandbox.NewAttemptIdentity(leaseID, leaseID, 1)
 	if aerr := rt.attempts.Activate(id); aerr != nil {

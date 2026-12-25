@@ -104,24 +104,44 @@ func TestSandboxPoolProvisioner_ProvisionsReadyWorktreeLease(t *testing.T) {
 	}
 }
 
-// G1/P1 闸门：当前只允许 worktree 布局池化；project_root 的 demand 被忽略。
-func TestSandboxPoolProvisioner_IgnoresProjectRootLayout(t *testing.T) {
-	// 只需临时目录，不涉及 git 工作树创建。
-	tr, _, rt, pool, fake, work := newClaimTestEnv(t)
-	key := tr.SandboxPoolKeyForCreate(PoolClaimInput{ProjectPath: work, Worktree: false, Agent: "codebuddy", Model: "m1"})
-	p := newSandboxPoolProvisioner(tr, pool, 1, zap.NewNop())
+// G1 解禁：project_root 布局也可池化；预置不建 worktree，WorktreePath=项目根，
+// 回收时绝不删除项目根。
+func TestSandboxPoolProvisioner_ProvisionsProjectRootLease(t *testing.T) {
+	env := newPoolClaimTestEnv(t)
+	env.tr.SetUseWorktrees(false)
+	repo := initRepo(t, testTempDir(t), "main")
+	key := env.tr.SandboxPoolKeyForCreate(PoolClaimInput{ProjectPath: repo, Worktree: false, Agent: "codebuddy", Model: "m1"})
+	p := poolTestProvisioner(env)
 	p.NoteKey(key)
 	p.runOnce(context.Background())
-	if got := pool.List(); len(got) != 0 {
-		t.Fatalf("project_root must not be pooled yet; got %d leases", len(got))
+	list := env.pool.List()
+	if len(list) != 1 {
+		t.Fatalf("project_root pool leases=%d, want 1 ready", len(list))
 	}
-	fake.mu.Lock()
-	calls := len(fake.openCalls)
-	fake.mu.Unlock()
-	if calls != 0 {
-		t.Fatalf("OpenPooled called %d times for disallowed layout", calls)
+	lease := list[0]
+	if lease.State != PoolLeaseStateReady || lease.Key.Layout != "project_root" {
+		t.Fatalf("lease state=%q layout=%q, want ready/project_root", lease.State, lease.Key.Layout)
 	}
-	_ = rt
+	if !samePoolHostPath(lease.WorktreePath, repo) {
+		t.Fatalf("project_root lease WorktreePath=%q, want project root %q", lease.WorktreePath, repo)
+	}
+	env.fake.mu.Lock()
+	openCalls := append([]string(nil), env.fake.openCalls...)
+	env.fake.mu.Unlock()
+	if len(openCalls) != 1 || openCalls[0] != lease.LeaseID {
+		t.Fatalf("OpenPooled calls=%v, want [%s]", openCalls, lease.LeaseID)
+	}
+	// 关闭回收：池行删除、会话关闭，但项目根目录绝不能被当作 worktree 删除。
+	env.rt.pool = env.pool
+	env.rt.poolSize = 1
+	env.rt.poolTR = env.tr
+	env.rt.recyclePoolLeasesOnShutdown()
+	if got := env.pool.List(); len(got) != 0 {
+		t.Fatalf("pool leases after shutdown recycle=%d, want 0", len(got))
+	}
+	if st, err := os.Stat(repo); err != nil || !st.IsDir() {
+		t.Fatalf("project root removed by pool cleanup: %v (%s)", err, repo)
+	}
 }
 
 // G2 闸门：同仓有活跃任务时不补池；任务终态后下一轮补池。

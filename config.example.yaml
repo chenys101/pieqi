@@ -157,7 +157,7 @@ sandbox:
   idle_ttl: 120h
   # Phase 2：预热租约池（Prepared Lease Pool）feature flag，默认关闭。
   # pool_enabled=true 且 pool_size>0 才启用；按真实请求组合按需补池（仅同仓空闲时），
-  # 当前仅 worktree 布局可预置（project_root 待 P1 真机探针通过）；pool_ttl 为待命 Lease
+  # worktree 与 project_root 布局均可预置；pool_ttl 为待命 Lease
   # 保留期（建议 < acp.idle_timeout）。
   pool_enabled: false
   pool_size: 1
