@@ -173,18 +173,25 @@ func (rt *SandboxRuntime) CleanupLeaseArtifacts(ctx context.Context, lease PoolL
 	}
 
 	// 3) 撤销该 Lease 自己的租约/ACL/secret（按 TaskID=LeaseID + Attempt 精确限定）。
+	// 仅当管理器里仍有该 Attempt 的 active 租约时调用 apply.RevokeTask：已 revoked/orphan
+	// 的历史行（如重启后对账清理）没有候选，apply 服务在新进程 applied=0 会报 stale
+	// revision；其 ACL/secret 由下方 reaper.ReapAttempt 兜底回收。
 	var errs []error
-	if rt.apply != nil {
-		if _, err := rt.apply.RevokeTask(lease.TaskID, lease.Attempt); err != nil {
-			errs = append(errs, fmt.Errorf("revoke lease/acl: %w", err))
-		}
-	} else if rt.leases != nil {
+	leasePlanActive := false
+	if rt.leases != nil {
 		for _, g := range rt.leases.Plan().Grants {
 			if strings.TrimSpace(g.TaskID) == lease.TaskID && model.NormalizeAttempt(g.Attempt) == lease.Attempt {
-				errs = append(errs, errors.New("lease apply service unavailable"))
+				leasePlanActive = true
 				break
 			}
 		}
+	}
+	if rt.apply != nil && leasePlanActive {
+		if _, err := rt.apply.RevokeTask(lease.TaskID, lease.Attempt); err != nil {
+			errs = append(errs, fmt.Errorf("revoke lease/acl: %w", err))
+		}
+	} else if rt.apply == nil && leasePlanActive {
+		errs = append(errs, errors.New("lease apply service unavailable"))
 	}
 	if rt.reaper != nil {
 		if _, err := rt.reaper.ReapAttempt(ctx, lease.TaskID, lease.Attempt); err != nil {
