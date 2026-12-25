@@ -275,10 +275,26 @@ func PlanLeaseForTask(task *model.Task, policy LeasePlanPolicy) (LeasePlan, []De
 	if policyVersion == "" {
 		policyVersion = model.SandboxPolicyVersion
 	}
+	// 共享项目根（project_root 布局）：任务直接在工作区根里跑，多条单任务/多条 IM 消息
+	// 会指向同一个项目根；把它标为 Shared，允许不同 Attempt 共同持有（worktree 布局的
+	// 独占根不标，跨 Attempt 仍拒绝）。
+	sharedRootKey := ""
+	if layout == LayoutProjectRoot {
+		sharedRoot := strings.TrimSpace(task.ProjectPath)
+		if sharedRoot == "" {
+			sharedRoot = strings.TrimSpace(task.WorktreePath)
+		}
+		if sharedRoot != "" {
+			if nr, nerr := normalizeLeasePlanRoot(sharedRoot, "write"); nerr == nil {
+				sharedRootKey = leasePlanPathKey(nr)
+			}
+		}
+	}
 	principal := AttemptPrincipal(taskID, attempt)
 	ops := []Operation{OperationWrite, OperationDelete, OperationMove}
 	plan := LeasePlan{Revision: 1}
 	for _, root := range roots {
+		shared := sharedRootKey != "" && leasePlanPathKey(root) == sharedRootKey
 		for _, op := range ops {
 			plan.Grants = append(plan.Grants, LeaseGrant{
 				LeaseID:       fmt.Sprintf("lease:%s:%d:%s:%s", taskID, attempt, string(op), root),
@@ -291,6 +307,7 @@ func PlanLeaseForTask(task *model.Task, policy LeasePlanPolicy) (LeasePlan, []De
 				TTL:           policy.TTL,
 				MaxUses:       policy.MaxUses,
 				PolicyVersion: policyVersion,
+				Shared:        shared,
 			})
 		}
 	}

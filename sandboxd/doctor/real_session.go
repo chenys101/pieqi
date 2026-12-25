@@ -93,9 +93,11 @@ func (st *realState) releaseSession(s *sharedGrantSession, out *Outcome) {
 		if perr != nil {
 			errs = append(errs, "status_reconcile_error")
 		} else if statusHasRoot(post.User.PersistentGrants.Roots, s.dirs.work) {
-			// 只复核本轮探针自己的 work 根已撤销。persistent_grants.state 是全局聚合量：
-			// SharedRootLedger 的共享根与任务根按设计长期存在，不能把正常业务状态误判成
-			// probe_cleanup_failed（否则跑过任务后每次重启都会 fail-closed FATAL）。
+			// 只复核本轮自己的 work 根是否已撤销。不能用
+			// PersistentGrants.State != "none" 判：persistent_grants.state 是全局聚合量，
+			// 宿主机上本来就可能已有其他持久授权（SharedRootLedger 共享根、任务根、并行
+			// 沙箱任务、历史残留），那样每轮 doctor 都会误判 probe_cleanup_failed
+			// （2026-12-24 本机 75 条既有授权实测）。
 			errs = append(errs, "status_root_still_present")
 		}
 	}

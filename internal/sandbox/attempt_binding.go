@@ -81,6 +81,7 @@ type attemptRootClaim struct {
 	given     string
 	identity  FileIdentity
 	reclaimed bool // 清理确认后可被不同 LogicalTaskID 的新任务接管（Attempt+1 不适用）
+	shared    bool // 共享项目根：同一 canonical 路径允许多个 Attempt 共同持有
 }
 
 // AttemptRegistry 活跃 Attempt 注册表 + 根目录归属表（进程内；线程安全）。
@@ -304,6 +305,29 @@ func attemptRootIntersects(canonical string, identity FileIdentity, claim attemp
 // ClaimRoot 为活跃 Attempt 登记根目录；与其他任何 Attempt（含已退休旧 Attempt）的根目录
 // 相交/别名/同文件身份时拒绝（ReasonCrossAttemptRoot）。
 func (r *AttemptRegistry) ClaimRoot(id AttemptIdentity, root string, opts ResolveOptions) (string, error) {
+	return r.claimRoot(id, root, opts, false)
+}
+
+// ClaimSharedRoot 登记「共享项目根」（project_root 布局的沙箱任务直接在工作区根里跑）：
+// 与另一个 shared claim 指向**同一 canonical 路径**时允许共存（不同 LogicalTaskID 的
+// 多条单任务/多条 IM 消息共享同一项目根）；包含/父子/别名/硬链接身份关系仍拒绝，
+// 与独占 claim 的同路径也仍拒绝（fail-closed）。
+func (r *AttemptRegistry) ClaimSharedRoot(id AttemptIdentity, root string, opts ResolveOptions) (string, error) {
+	return r.claimRoot(id, root, opts, true)
+}
+
+// claimGrantRoot 按 LeaseGrant.Shared 选择独占/共享登记，统一全部租约调用点。
+func claimGrantRoot(reg *AttemptRegistry, id AttemptIdentity, g LeaseGrant, opts ResolveOptions) (string, error) {
+	if reg == nil {
+		return "", attemptReasonErr(ReasonAttemptMismatch, g.Resource.Value, ErrAttemptMismatch, "attempt registry is nil")
+	}
+	if g.Shared {
+		return reg.ClaimSharedRoot(id, g.Resource.Value, opts)
+	}
+	return reg.ClaimRoot(id, g.Resource.Value, opts)
+}
+
+func (r *AttemptRegistry) claimRoot(id AttemptIdentity, root string, opts ResolveOptions, shared bool) (string, error) {
 	if r == nil {
 		return "", attemptReasonErr(ReasonAttemptMismatch, root, ErrAttemptMismatch, "attempt registry is nil")
 	}
@@ -320,14 +344,21 @@ func (r *AttemptRegistry) ClaimRoot(id AttemptIdentity, root string, opts Resolv
 	if err := r.checkActiveLocked(id); err != nil {
 		return "", err
 	}
-	for _, claim := range r.roots {
+	for i, claim := range r.roots {
 		if claim.owner.same(id) {
 			if sameResolvedPath(claim.path, canonical) {
+				if shared && !claim.shared {
+					r.roots[i].shared = true
+				}
 				return canonical, nil
 			}
 			continue
 		}
 		if r.rootClaimReclaimableLocked(id, claim) {
+			continue
+		}
+		if shared && claim.shared && sameResolvedPath(claim.path, canonical) {
+			// 共享项目根：双方都声明为共享且 canonical 完全相同 → 允许共同持有。
 			continue
 		}
 		if attemptRootIntersects(canonical, res.FileIdentity, claim) {
@@ -341,6 +372,7 @@ func (r *AttemptRegistry) ClaimRoot(id AttemptIdentity, root string, opts Resolv
 		path:     canonical,
 		given:    root,
 		identity: res.FileIdentity,
+		shared:   shared,
 	})
 	return canonical, nil
 }
@@ -360,11 +392,22 @@ func (r *AttemptRegistry) CheckRoot(id AttemptIdentity, root string, opts Resolv
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// 本身份持有的共享根：与另一 Attempt 的 shared claim 同路径时，目标落在共享根内
+	// 属于本身份自己的租约范围，不按跨 Attempt 根拒绝。
+	var ownShared []string
+	for _, claim := range r.roots {
+		if claim.owner.same(id) && claim.shared {
+			ownShared = append(ownShared, claim.path)
+		}
+	}
 	for _, claim := range r.roots {
 		if claim.owner.same(id) {
 			continue
 		}
 		if r.rootClaimReclaimableLocked(id, claim) {
+			continue
+		}
+		if claim.shared && claimSharedBy(claim.path, ownShared) {
 			continue
 		}
 		if attemptRootIntersects(canonical, res.FileIdentity, claim) {
@@ -374,6 +417,16 @@ func (r *AttemptRegistry) CheckRoot(id AttemptIdentity, root string, opts Resolv
 		}
 	}
 	return nil
+}
+
+// claimSharedBy 报告 path 是否与 ownShared 中某条 canonical 路径相同。
+func claimSharedBy(path string, ownShared []string) bool {
+	for _, own := range ownShared {
+		if sameResolvedPath(path, own) {
+			return true
+		}
+	}
+	return false
 }
 
 // RootOwner 返回与给定路径相交/包含的已登记根归属（优先最长匹配；无则 false）。

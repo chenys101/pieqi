@@ -54,7 +54,7 @@ func ReconcileLeasesOnStartup(ctx context.Context, manager *PersistentLeaseManag
 				continue
 			}
 			id := AttemptIdentity{LogicalTaskID: logicalTaskIDOrTaskID(g), TaskID: g.TaskID, Attempt: g.Attempt}.Normalize()
-			if _, err := attempts.ClaimRoot(id, g.Resource.Value, claimRootResolveOptions(g.Resource.Value)); err != nil {
+			if _, err := claimGrantRoot(attempts, id, g, claimRootResolveOptions(g.Resource.Value)); err != nil {
 				return report, err
 			}
 		}

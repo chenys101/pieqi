@@ -215,6 +215,11 @@ func (p *ContainmentPolicy) validateGrantAgainst(g LeaseGrant, others []LeaseGra
 			return newReasonError(ReasonLeaseIntersection, reqPath,
 				fmt.Sprintf("active lease %q path unresolvable", other.LeaseID), oerr)
 		}
+		if g.Shared && other.Shared && sameResolvedPath(res.CanonicalPath, orr.CanonicalPath) {
+			// 共享项目根：双方都声明为共享且 canonical 完全相同 → 允许共存
+			// （project_root 布局的多条单任务/多条 IM 消息共享同一项目根）。
+			continue
+		}
 		if resolvedIntersects(res, orr) {
 			return newReasonError(ReasonLeaseIntersection, reqPath,
 				fmt.Sprintf("target %q intersects active lease %q (%s) of task %s attempt %d",

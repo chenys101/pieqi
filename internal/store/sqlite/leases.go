@@ -20,7 +20,8 @@ func (s *DB) ListSandboxLeases() ([]store.SandboxLeaseRow, uint64, error) {
 	rows, err := s.db.Query(`
 SELECT lease_id, logical_task_id, task_id, attempt, principal, resource, operation,
        policy_version, ttl_seconds, max_uses, used_count, revision, applied_revision,
-       state, backend, contract_version, created_at, updated_at, COALESCE(expires_at, '')
+       state, backend, contract_version, created_at, updated_at, COALESCE(expires_at, ''),
+       COALESCE(shared, 0)
 FROM sandbox_leases
 ORDER BY lease_id`)
 	if err != nil {
@@ -31,14 +32,16 @@ ORDER BY lease_id`)
 	for rows.Next() {
 		var r store.SandboxLeaseRow
 		var rev, applied int64
+		var shared int
 		if err := rows.Scan(
 			&r.LeaseID, &r.LogicalTaskID, &r.TaskID, &r.Attempt, &r.Principal, &r.Resource,
 			&r.Operation, &r.PolicyVersion, &r.TTLSeconds, &r.MaxUses, &r.UsedCount,
 			&rev, &applied, &r.State, &r.Backend, &r.ContractVersion,
-			&r.CreatedAt, &r.UpdatedAt, &r.ExpiresAt,
+			&r.CreatedAt, &r.UpdatedAt, &r.ExpiresAt, &shared,
 		); err != nil {
 			return nil, 0, fmt.Errorf("scan sandbox lease: %w", err)
 		}
+		r.Shared = shared != 0
 		if rev < 0 || applied < 0 {
 			return nil, 0, fmt.Errorf("sandbox lease %s has negative revision", r.LeaseID)
 		}
@@ -91,18 +94,22 @@ func (s *DB) SaveSandboxLeases(rows []store.SandboxLeaseRow, revision uint64) er
 INSERT INTO sandbox_leases (
   lease_id, logical_task_id, task_id, attempt, principal, resource, operation,
   policy_version, ttl_seconds, max_uses, used_count, revision, applied_revision,
-  state, backend, contract_version, created_at, updated_at, expires_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''))`)
+  state, backend, contract_version, created_at, updated_at, expires_at, shared
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?)`)
 	if err != nil {
 		return fmt.Errorf("prepare sandbox lease insert: %w", err)
 	}
 	defer stmt.Close()
 	for _, r := range rows {
+		shared := 0
+		if r.Shared {
+			shared = 1
+		}
 		if _, err := stmt.Exec(
 			r.LeaseID, r.LogicalTaskID, r.TaskID, r.Attempt, r.Principal, r.Resource,
 			r.Operation, r.PolicyVersion, r.TTLSeconds, r.MaxUses, r.UsedCount,
 			int64(r.Revision), int64(r.AppliedRevision), r.State, r.Backend,
-			r.ContractVersion, r.CreatedAt, r.UpdatedAt, r.ExpiresAt,
+			r.ContractVersion, r.CreatedAt, r.UpdatedAt, r.ExpiresAt, shared,
 		); err != nil {
 			return fmt.Errorf("insert sandbox lease %s: %w", r.LeaseID, err)
 		}

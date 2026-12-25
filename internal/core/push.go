@@ -250,6 +250,8 @@ func OutcomePushText(task *model.Task) string {
 		status = "已完成"
 	} else if task.Status == model.TaskFailed {
 		status = "失败"
+	} else if task.Status == model.TaskCancelled {
+		status = "已取消"
 	}
 	return fmt.Sprintf("📋 任务 %s\n状态：%s\n描述：%s", task.ID, status, pushDescription(task))
 }

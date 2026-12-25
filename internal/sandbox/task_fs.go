@@ -256,7 +256,7 @@ func (tf *TaskFilesystem) requestFor(target string, op Operation) (ValidateWrite
 			fmt.Sprintf("no LeasePlan grant allows %q on %q", op, targetRes.CanonicalPath))
 	}
 	if tf.attempts != nil {
-		if _, err := tf.attempts.ClaimRoot(tf.AttemptIdentity(), best.Resource.Value, tf.options()); err != nil {
+		if _, err := claimGrantRoot(tf.attempts, tf.AttemptIdentity(), *best, tf.options()); err != nil {
 			return ValidateWriteRequest{}, rejectionForTaskFS(FsCodeOutOfLease, targetRes.AbsolutePath, op,
 				"attempt root rejected: "+err.Error())
 		}

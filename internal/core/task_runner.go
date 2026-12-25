@@ -1901,6 +1901,16 @@ func (tr *TaskRunner) runACPTurn(ctx context.Context, task *model.Task, prompt s
 		// 先清未决审批再 fail，避免 soft-complete 把孤儿 pending 打成 approval unresolved。
 		if errors.Is(runErr, agent.ErrPromptCancelled) {
 			tr.abandonPendingApprovals(task.ID)
+			// F-2（39bcf023 smoke）：codebuddy 上拒绝审批会让对端取消整个 prompt
+			// （stopReason=cancelled），不是任务失败。最近一次决策干预是拒绝 → 落 cancelled
+			// 并给明确文案，避免用户看到「❌ 任务失败: prompt cancelled」还带出 blocker Issue。
+			if cur, ok := tr.store.Get(task.ID); ok && lastDecisionDenied(cur) {
+				tr.cancelAfterDeny(task.ID)
+				if !keepAlive && tr.agentMgr.Adapter(task.ID) != nil {
+					_ = tr.agentMgr.Close(task.ID)
+				}
+				return
+			}
 			tr.failTask(task.ID, errPromptCancelled)
 			if !keepAlive && tr.agentMgr.Adapter(task.ID) != nil {
 				_ = tr.agentMgr.Close(task.ID)
@@ -2948,6 +2958,41 @@ func (tr *TaskRunner) failTaskWithFailureClass(taskID, errMsg, failureClass stri
 		tr.startPlannedTasks(updated.RequirementID, ReadyPlannedTasks(tr.store, updated.RequirementID))
 	}
 	tr.refreshAcceptanceStage(updated)
+}
+
+// lastDecisionDenied 报告任务最近一次「决策类」干预是否为拒绝（PWA/IM 的 /deny）。
+// 只看最后一条 Kind=="decision" 的干预；没有决策干预时返回 false。
+// 用于区分 codebuddy 的 prompt cancelled：用户拒绝审批导致对端取消整轮 ≠ 任务失败。
+func lastDecisionDenied(t *model.Task) bool {
+	if t == nil {
+		return false
+	}
+	for i := len(t.Interventions) - 1; i >= 0; i-- {
+		iv := t.Interventions[i]
+		if iv.Kind != "decision" {
+			continue
+		}
+		return strings.HasPrefix(iv.Choice, "deny")
+	}
+	return false
+}
+
+// cancelAfterDeny 把因用户拒绝审批而被对端取消的任务落 cancelled（不是 failed）：
+// 不写 Error、不触发 OnTaskFailed（否则 test 票会开 blocker Issue / fix 票自愈空转），
+// 时间线写一条原因，并经 notifyFinished 回一条 IM 终态通知。
+func (tr *TaskRunner) cancelAfterDeny(taskID string) {
+	const reason = "已拒绝审批，任务已取消"
+	updated := tr.transition(taskID, model.TaskCancelled, func(t *model.Task) {
+		t.CurrentDecision = nil
+		now := time.Now()
+		t.FinishedAt = &now
+	})
+	if updated == nil {
+		return
+	}
+	tr.appendEvent(taskID, model.TaskEvent{Type: model.EventStatus, Text: "任务已取消：" + reason})
+	tr.logger.Info("task cancelled after user deny", zap.String("task", taskID))
+	tr.notifyFinished(updated, "⏹ "+reason)
 }
 
 // failOrphanedApproval 清算"孤儿审批卡"：任务停在 waiting_input(approval)，

@@ -54,6 +54,10 @@ type LeaseGrant struct {
 	TTL           time.Duration `json:"ttl"`
 	MaxUses       int           `json:"max_uses"`
 	PolicyVersion string        `json:"policy_version"`
+	// Shared 标记该写根为「共享项目根」（project_root 布局的沙箱任务直接在工作区根跑）：
+	// 同一 canonical 根允许被不同 LogicalTaskID 的 Attempt 共同持有（多个单任务/多条 IM
+	// 消息共享同一项目根）；包含/别名关系仍拒绝，worktree 布局根仍独占。
+	Shared bool `json:"shared,omitempty"`
 }
 
 // LeasePlan pieqi 持有的带 revision 的租约计划（单一真相）。
@@ -305,7 +309,8 @@ func sameGrant(a, b LeaseGrant) bool {
 		a.Operation == b.Operation &&
 		a.TTL == b.TTL &&
 		a.MaxUses == b.MaxUses &&
-		a.PolicyVersion == b.PolicyVersion
+		a.PolicyVersion == b.PolicyVersion &&
+		a.Shared == b.Shared
 }
 
 // bumpLocked 递增 revision 并把全部活跃租约的 appliedRevision 对齐到新 revision
@@ -338,7 +343,7 @@ func (m *MemoryLeaseManager) Grant(g LeaseGrant) (uint64, error) {
 			return m.revision, err
 		}
 		if isPathResource(g.Resource) {
-			if _, err := m.attempts.ClaimRoot(id, g.Resource.Value, claimRootResolveOptions(g.Resource.Value)); err != nil {
+			if _, err := claimGrantRoot(m.attempts, id, g, claimRootResolveOptions(g.Resource.Value)); err != nil {
 				return m.revision, err
 			}
 		}
@@ -403,7 +408,7 @@ func (m *MemoryLeaseManager) GrantPlan(grants []LeaseGrant) (uint64, error) {
 				return m.revision, err
 			}
 			if isPathResource(g.Resource) {
-				if _, err := m.attempts.ClaimRoot(id, g.Resource.Value, claimRootResolveOptions(g.Resource.Value)); err != nil {
+				if _, err := claimGrantRoot(m.attempts, id, g, claimRootResolveOptions(g.Resource.Value)); err != nil {
 					return m.revision, err
 				}
 			}
