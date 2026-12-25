@@ -239,6 +239,12 @@ type probeRunResult struct {
 	end     time.Time
 }
 
+// runResetHook 可选探针扩展：每轮 live 探针开始前调用，用于丢弃上一轮缓存的
+// 会话初始化失败（同轮内仍共享失败，fail-closed 语义不变）。
+type runResetHook interface {
+	ResetForRun()
+}
+
 func (d *Doctor) runProbe(ctx context.Context, p Probe, timeout time.Duration) Outcome {
 	if timeout <= 0 {
 		timeout = d.cfg.DefaultProbeTimeout
@@ -336,6 +342,13 @@ func (d *Doctor) runLiveOnce(ctx context.Context) (Report, error) {
 		StartedAt:       start,
 	}
 	if len(d.probes) > 0 {
+		// 每轮 live 开始前重置探针缓存的跨轮失败状态（若有）：同轮内仍共享失败（fail-closed），
+		// 但上一轮的瞬时失败（如 srt-win 状态被占用）不能把 Doctor 永久钉死在 unhealthy。
+		for _, p := range d.probes {
+			if r, ok := p.(runResetHook); ok {
+				r.ResetForRun()
+			}
+		}
 		results := make(chan probeRunResult, len(d.probes))
 		var wg sync.WaitGroup
 		for i, p := range d.probes {

@@ -66,3 +66,45 @@ func TestReleaseSession_OwnRootStillPresentFails(t *testing.T) {
 		t.Fatalf("own work root still present must fail closed: %+v", out)
 	}
 }
+
+// 2026-12-25：srt-win 状态被并发占用（本机 acl recover 期间）导致一次 acl grant 失败后，
+// acquireSession 把失败缓存在 st.session，后续每一轮 doctor 都直接复读该错误，
+// 后台刷新永久 unhealthy 直到重启。失败只能在同轮内共享，新一轮必须重试。
+func TestAcquireSession_FailureNotStickyAcrossRounds(t *testing.T) {
+	grants := 0
+	runner := &fakeCmdRunner{handler: func(ctx context.Context, name string, args []string, stdin string, env []string) (CommandResult, error) {
+		if len(args) >= 2 && args[0] == "acl" && args[1] == "grant" {
+			grants++
+			if grants == 1 {
+				return CommandResult{ExitCode: 1, Stderr: "busy"}, nil
+			}
+			return CommandResult{ExitCode: 0}, nil
+		}
+		return CommandResult{ExitCode: 0}, nil
+	}}
+	st := &realState{
+		cfg:    RealProbeConfig{SrtWinPath: `C:/ProgramData/pqsrt/srt-win.exe`, HolderPID: 42, TempRoot: t.TempDir()},
+		runner: runner,
+		verify: &fakeTrustVerifier{},
+		sid:    fakeSID,
+	}
+	// 第一轮：grant 失败（缓存失败，同轮后到的探针复读，不重复调用 grant）。
+	if _, err := st.acquireSession(context.Background()); err == nil || grants != 1 {
+		t.Fatalf("first acquire err=%v grants=%d, want acl_grant_failed and 1 grant", err, grants)
+	}
+	if _, err := st.acquireSession(context.Background()); err == nil || grants != 1 {
+		t.Fatalf("same-round reuse err=%v grants=%d, want cached failure without new grant", err, grants)
+	}
+	// 新一轮 ResetForRun：清除失败缓存并允许重新授权成功。
+	st.resetSessionFailure()
+	s, err := st.acquireSession(context.Background())
+	if err != nil || s == nil {
+		t.Fatalf("acquire after reset err=%v", err)
+	}
+	if grants != 2 {
+		t.Fatalf("grants=%d, want retry on new round", grants)
+	}
+	if st.session != s {
+		t.Fatalf("active session lost after reset")
+	}
+}

@@ -229,11 +229,27 @@ func RealWindowsProbes(cfg RealProbeConfig) ([]Probe, error) {
 			spec.Timeout = 90 * time.Second
 		}
 		n := name
-		probes = append(probes, NewFuncProbe(spec, func(ctx context.Context) Outcome {
-			return st.runNamed(ctx, n)
-		}))
+		probes = append(probes, &realRunProbe{
+			FuncProbe: NewFuncProbe(spec, func(ctx context.Context) Outcome {
+				return st.runNamed(ctx, n)
+			}),
+			st: st,
+		})
 	}
 	return probes, nil
+}
+
+// realRunProbe 包装真实探针：每轮开始时清理上一轮缓存的会话初始化失败
+// （st.session.err），避免一次瞬时失败让 Doctor 本轮之后永远复读同一错误。
+type realRunProbe struct {
+	*FuncProbe
+	st *realState
+}
+
+func (p *realRunProbe) ResetForRun() {
+	if p != nil && p.st != nil {
+		p.st.resetSessionFailure()
+	}
 }
 
 type srtStatus struct {

@@ -26,8 +26,19 @@ func (e *sessionInitError) Error() string {
 	return e.code + ": " + e.evidence
 }
 
+// resetSessionFailure 丢弃上一轮缓存的会话初始化失败，让新一轮探针重新尝试授权。
+// 仅清除失败占位（err != nil）；仍在使用的成功会话不动。
+func (st *realState) resetSessionFailure() {
+	st.mu.Lock()
+	if st.session != nil && st.session.err != nil {
+		st.session = nil
+	}
+	st.mu.Unlock()
+}
+
 // acquireSession 持 st.mu 初始化或复用共享授权会话。初始化失败会缓存该
-// 失败（fail-closed），后续探针不再重复尝试。
+// 失败（fail-closed），本轮后续探针不再重复尝试；下一轮开始前由
+// resetSessionFailure 清除，瞬时失败不会跨轮永久毒化 Doctor。
 func (st *realState) acquireSession(ctx context.Context) (*sharedGrantSession, error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
