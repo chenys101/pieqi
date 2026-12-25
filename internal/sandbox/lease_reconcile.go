@@ -44,7 +44,7 @@ func ReconcileLeasesOnStartup(ctx context.Context, manager *PersistentLeaseManag
 	// （revoke 假成功），且后续 last-principal 判定失准可能误 forget 仍被活跃 Attempt
 	// 使用的写根。未实现 AllowClaimAdopter 的后端（fake）保持原行为。
 	if adopter, ok := reaper.Backend.(AllowClaimAdopter); ok {
-		adopter.AdoptAllowClaims(startupAdoptableGrants(manager.PersistedGrants(), keep))
+		adopter.AdoptAllowClaims(startupAdoptableGrants(manager.PersistedActiveGrants(), keep))
 	}
 
 	// 1) 活跃 Attempt 注册 + 根归属重建（跨 Attempt 根冲突 fail-closed）。

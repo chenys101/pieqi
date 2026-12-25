@@ -796,6 +796,26 @@ func (m *PersistentLeaseManager) PersistedGrants() []LeaseGrant {
 	return out
 }
 
+// PersistedActiveGrants 返回持久化租约表中仍处于 active 状态的 grant 副本。
+// 供启动对账重建 ACL 后端 claim 追踪：已 revoked 的租约其 OS ACE 已回收，
+// 再次采纳会导致每次启动重复回收同一 principal（假成功 / 不幂等）。
+func (m *PersistentLeaseManager) PersistedActiveGrants() []LeaseGrant {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]LeaseGrant, 0, len(m.leases))
+	for _, id := range m.order {
+		e := m.leases[id]
+		if e == nil || e.state != LeaseActive {
+			continue
+		}
+		out = append(out, e.grant)
+	}
+	return out
+}
+
 // MarkOrphans 把不在 active 集合中的活跃租约标为 orphan 并持久化（revision 单调推进）。
 func (m *PersistentLeaseManager) MarkOrphans(active []ActiveAttempt) (orphans []string, revision uint64, err error) {
 	if m == nil {

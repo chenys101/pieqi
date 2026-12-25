@@ -405,6 +405,10 @@ func (tr *TaskRunner) runClaimedSandboxACP(parentCtx context.Context, task *mode
 	}
 	// 4) 绑定 wires / 审批策略：运行期设置（autoApprove/trustedRecipes/localExecute）此刻固化。
 	tr.bindPoolClaimedWires(task, adapter)
+	if err := claimProbeCheck("handler_switch_after"); err != nil {
+		failClaim("probe_handler_switch_after", err)
+		return
+	}
 	// 5) 持久化真实 session ID、同步 modes、通知绑定（与 ensureACPSession 同口径）。
 	if realSid := adapter.RealSessionID(tr.agentMgr.SessionID(task.ID)); realSid != "" {
 		_, _ = tr.store.Update(task.ID, func(t *model.Task) bool {
@@ -414,11 +418,23 @@ func (tr *TaskRunner) runClaimedSandboxACP(parentCtx context.Context, task *mode
 			}
 			return false
 		})
+		if err := claimProbeCheck("acp_session_id_persisted_after"); err != nil {
+			failClaim("probe_acp_session_id_persisted_after", err)
+			return
+		}
 		tr.notifySessionBound(task.ID, realSid)
 	}
 	SyncModesFromAdapter(tr.store, tr.bus, task.ID, adapter)
+	if err := claimProbeCheck("notify_session_bound_after"); err != nil {
+		failClaim("probe_notify_session_bound_after", err)
+		return
+	}
 	// 6) claim commit point：CAS claiming→claimed（所有权 Pool→Task，lease_id=task_id），
 	//    再 claimed→active（任务开始执行）。CAS 失败 = generation/状态被对账改写 → fail-closed。
+	if err := claimProbeCheck("claim_commit_before"); err != nil {
+		failClaim("probe_claim_commit_before", err)
+		return
+	}
 	claimed, err := pool.MarkClaimed(lease.LeaseID, lease.Generation)
 	if err != nil {
 		failClaim("mark_claimed", err)
@@ -439,6 +455,22 @@ func (tr *TaskRunner) runClaimedSandboxACP(parentCtx context.Context, task *mode
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 	tr.runACPTurn(ctx, task, prompt, true, turnModel, images)
+	if err := claimProbeCheck("prompt_after"); err != nil {
+		tr.logger.Warn("sandbox pool claim probe injected failure after prompt",
+			zap.String("task", task.ID), zap.Error(err))
+	}
+}
+
+// ClaimProbeStage 是 P3 认领原子性真机探针的故障注入接缝（默认 nil，生产零行为变化）。
+// 仅由构建标签 p3probe 的探针设置；返回非 nil 错误表示在该阶段模拟崩溃/失败，
+// 用于验证「不重复建任务/事件、不重复绑定、不双认领、已认领不回池、未完成认领可可靠回收」。
+var ClaimProbeStage func(stage string) error
+
+func claimProbeCheck(stage string) error {
+	if ClaimProbeStage == nil {
+		return nil
+	}
+	return ClaimProbeStage(stage)
 }
 
 // bindPoolClaimedWires 认领提交时绑定与 ensureACPSession 相同的 wires/审批策略。

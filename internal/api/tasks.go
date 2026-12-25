@@ -192,7 +192,15 @@ func (s *Server) createTask(c *gin.Context) {
 	// 固化实际生效布局（预检阶段 allowMissingWorktree=true）：与 sandbox_mode_at_start
 	// 同为创建时快照，运行期不随 worktree 建成而改写；非沙箱任务留空。
 	newTask.SandboxLayout = core.SandboxLayoutSnapshot(newTask)
-	task, err := s.store.Create(newTask)
+	var task *model.Task
+	if core.ClaimProbeStage == nil {
+		task, err = s.store.Create(newTask)
+	} else if err = core.ClaimProbeStage("store_create_before"); err == nil {
+		task, err = s.store.Create(newTask)
+		if err == nil {
+			err = core.ClaimProbeStage("store_create_after")
+		}
+	}
 	if err != nil {
 		if claimedLeaseID != "" {
 			// 任务记录未建成：回收已认领的池 Lease（停进程/撤 ACL/删私有根/worktree），不泄漏。
