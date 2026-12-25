@@ -1,0 +1,448 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"pieqi/internal/agent"
+	"pieqi/internal/model"
+	"pieqi/internal/sandbox"
+)
+
+func newPoolReconcilerTestRuntime(t *testing.T) (*SandboxRuntime, *sandbox.FakeACLBackend, string) {
+	t.Helper()
+	ts, dataRoot := newWiringTestStore(t)
+	backend := sandbox.NewFakeACLBackend()
+	opts := baseWiringOpts(ts, dataRoot, backend, wiringFakeProbes(nil))
+	opts.SecretDenyPolicy = autoLeaseTestPolicy()
+	rt, err := AssembleSandboxRuntime(context.Background(), opts)
+	if err != nil || rt == nil {
+		t.Fatalf("assemble sandbox runtime rt=%v err=%v", rt, err)
+	}
+	t.Cleanup(func() { _ = rt.Close() })
+	return rt, backend, dataRoot
+}
+
+// provisionAndReady 把一条池 Lease 推进到 ready（building→ready）。
+func provisionAndReady(t *testing.T, pool *PreparedLeasePool, leaseID, project, worktree, privateRoot, layout string) SandboxPoolLease {
+	t.Helper()
+	key := testPoolKey(project, "claude")
+	key.Layout = layout
+	if _, err := pool.Provisioning(leaseID, key, project, worktree, privateRoot, 1); err != nil {
+		t.Fatalf("Provisioning(%s): %v", leaseID, err)
+	}
+	l, err := pool.MarkReady(leaseID)
+	if err != nil {
+		t.Fatalf("MarkReady(%s): %v", leaseID, err)
+	}
+	return l
+}
+
+// CleanupLeaseArtifacts：只回收该 Lease 自己的产物（先停进程、再撤 principal、不碰其他
+// principal 的 ACE、删私有根/worktree），完成后池行 recycled；再次调用幂等删除审计行。
+func TestCleanupLeaseArtifacts_RemovesOwnArtifactsAndPreservesOthers(t *testing.T) {
+	rt, backend, dataRoot := newPoolReconcilerTestRuntime(t)
+	pool, err := NewPreparedLeasePool(newFakePoolRepo(), 10*time.Minute, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const leaseID = "pool-lease-a"
+	project := t.TempDir()
+	worktree := filepath.Join(t.TempDir(), "wt-a")
+	if err := os.MkdirAll(worktree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	privateRoot := sandbox.TaskPrivateRoot(dataRoot, leaseID, 1)
+	if err := os.MkdirAll(filepath.Join(privateRoot, "tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lease := provisionAndReady(t, pool, leaseID, project, worktree, privateRoot, string(sandbox.LayoutWorktree))
+
+	// 该 Lease 自己的 ACE 与另一个无关任务的 ACE 同时存在。
+	principal := sandbox.AttemptPrincipal(leaseID, 1)
+	if err := backend.GrantWrite(principal, worktree); err != nil {
+		t.Fatal(err)
+	}
+	otherPrincipal := sandbox.AttemptPrincipal("other-task", 1)
+	if err := backend.GrantWrite(otherPrincipal, project); err != nil {
+		t.Fatal(err)
+	}
+
+	var terminated, removedWorktree atomic.Int32
+	deps := PoolReclaimDeps{
+		TerminateProcess: func(ctx context.Context, l PoolLeaseArtifacts) error {
+			terminated.Add(1)
+			// 顺序断言：终止进程必须先于撤销 ACL（否则进程仍可写）。
+			if !backend.HasEntry(principal, worktree, sandbox.ACLAccessWrite) {
+				t.Errorf("ACL revoked before lease process termination")
+			}
+			if l.LeaseID != leaseID || l.Layout != string(sandbox.LayoutWorktree) {
+				t.Errorf("unexpected artifacts passed to terminator: %+v", l)
+			}
+			return nil
+		},
+		RemoveWorktree: func(ctx context.Context, l PoolLeaseArtifacts) error {
+			removedWorktree.Add(1)
+			if l.WorktreePath != worktree {
+				t.Errorf("RemoveWorktree path=%q want %q", l.WorktreePath, worktree)
+			}
+			return os.RemoveAll(worktree)
+		},
+	}
+	if err := rt.CleanupLeaseArtifacts(context.Background(), PoolLeaseArtifactsFromLease(lease), pool, deps); err != nil {
+		t.Fatalf("CleanupLeaseArtifacts: %v", err)
+	}
+	if terminated.Load() != 1 || removedWorktree.Load() != 1 {
+		t.Fatalf("deps calls terminated=%d removedWorktree=%d, want 1/1", terminated.Load(), removedWorktree.Load())
+	}
+	if backend.HasEntry(principal, worktree, sandbox.ACLAccessWrite) {
+		t.Fatalf("lease principal ACE leaked after cleanup: %+v", backend.Entries())
+	}
+	if !backend.HasEntry(otherPrincipal, project, sandbox.ACLAccessWrite) {
+		t.Fatalf("unrelated task ACE was removed by pool lease cleanup: %+v", backend.Entries())
+	}
+	if _, err := os.Stat(privateRoot); !os.IsNotExist(err) {
+		t.Fatalf("private root still present after cleanup: err=%v", err)
+	}
+	if _, err := os.Stat(worktree); !os.IsNotExist(err) {
+		t.Fatalf("worktree still present after cleanup: err=%v", err)
+	}
+	if got, ok := pool.Get(leaseID); !ok || got.State != PoolLeaseStateRecycled {
+		t.Fatalf("pool lease after cleanup: ok=%v state=%q, want recycled", ok, got.State)
+	}
+
+	// 幂等：再次回收只删除已 recycled 的审计行。
+	if err := rt.CleanupLeaseArtifacts(context.Background(), PoolLeaseArtifactsFromLease(lease), pool, deps); err != nil {
+		t.Fatalf("repeat CleanupLeaseArtifacts: %v", err)
+	}
+	if _, ok := pool.Get(leaseID); ok {
+		t.Fatal("recycled lease row should be deleted on second cleanup")
+	}
+}
+
+// fail-closed：终止池进程失败时保持 recycling、不撤 ACL、不删私有根，修好后可重试成功。
+func TestCleanupLeaseArtifacts_FailClosedKeepsRecyclingThenRetries(t *testing.T) {
+	rt, backend, dataRoot := newPoolReconcilerTestRuntime(t)
+	pool, err := NewPreparedLeasePool(newFakePoolRepo(), 10*time.Minute, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const leaseID = "pool-lease-retry"
+	project := t.TempDir()
+	worktree := filepath.Join(t.TempDir(), "wt-retry")
+	if err := os.MkdirAll(worktree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	privateRoot := sandbox.TaskPrivateRoot(dataRoot, leaseID, 1)
+	if err := os.MkdirAll(filepath.Join(privateRoot, "tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lease := provisionAndReady(t, pool, leaseID, project, worktree, privateRoot, string(sandbox.LayoutWorktree))
+	principal := sandbox.AttemptPrincipal(leaseID, 1)
+	if err := backend.GrantWrite(principal, worktree); err != nil {
+		t.Fatal(err)
+	}
+	artifacts := PoolLeaseArtifactsFromLease(lease)
+
+	badDeps := PoolReclaimDeps{
+		TerminateProcess: func(context.Context, PoolLeaseArtifacts) error {
+			return errors.New("process still alive")
+		},
+		RemoveWorktree: func(context.Context, PoolLeaseArtifacts) error { return nil },
+	}
+	if err := rt.CleanupLeaseArtifacts(context.Background(), artifacts, pool, badDeps); err == nil {
+		t.Fatal("CleanupLeaseArtifacts succeeded with failing terminator, want fail-closed error")
+	}
+	if got, _ := pool.Get(leaseID); got.State != PoolLeaseStateRecycling {
+		t.Fatalf("state=%q after failed terminate, want recycling", got.State)
+	}
+	if !backend.HasEntry(principal, worktree, sandbox.ACLAccessWrite) {
+		t.Fatal("ACL must not be revoked when process termination failed")
+	}
+	if _, err := os.Stat(privateRoot); err != nil {
+		t.Fatalf("private root must be kept on failed cleanup: %v", err)
+	}
+
+	// 重试（去掉终止失败）：从 recycling 继续，成功后 recycled。RemoveWorktree 也清掉 worktree。
+	okDeps := PoolReclaimDeps{
+		TerminateProcess: func(context.Context, PoolLeaseArtifacts) error { return nil },
+		RemoveWorktree: func(_ context.Context, l PoolLeaseArtifacts) error {
+			return os.RemoveAll(l.WorktreePath)
+		},
+	}
+	if err := rt.CleanupLeaseArtifacts(context.Background(), artifacts, pool, okDeps); err != nil {
+		t.Fatalf("retry CleanupLeaseArtifacts: %v", err)
+	}
+	if got, _ := pool.Get(leaseID); got.State != PoolLeaseStateRecycled {
+		t.Fatalf("state=%q after retry, want recycled", got.State)
+	}
+	if backend.HasEntry(principal, worktree, sandbox.ACLAccessWrite) {
+		t.Fatal("lease principal ACE leaked after retry")
+	}
+}
+
+// 启动对账：building/ready/claiming/失联 claimed/active 回收；活跃任务持有的 claimed 保留；
+// recycling 重试；recycled 仅删行；单条失败不阻塞其它 Lease 且保持 recycling。
+func TestReconcilePoolLeasesOnStartup_ClassifiesAndReclaims(t *testing.T) {
+	rt, backend, dataRoot := newPoolReconcilerTestRuntime(t)
+	now := time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC)
+	pool, err := NewPreparedLeasePool(newFakePoolRepo(), 10*time.Minute, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := t.TempDir()
+	mkLease := func(id, layout string) (SandboxPoolLease, string) {
+		worktree := project
+		if layout != string(sandbox.LayoutProjectRoot) {
+			worktree = filepath.Join(t.TempDir(), "wt-"+id)
+			if err := os.MkdirAll(worktree, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		privateRoot := sandbox.TaskPrivateRoot(dataRoot, id, 1)
+		if err := os.MkdirAll(filepath.Join(privateRoot, "tmp"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return provisionAndReady(t, pool, id, project, worktree, privateRoot, layout), privateRoot
+	}
+
+	// L1 building
+	key := testPoolKey(project, "claude")
+	key.Layout = string(sandbox.LayoutProjectRoot)
+	l1, err := pool.Provisioning("lease-building", key, project, project, sandbox.TaskPrivateRoot(dataRoot, "lease-building", 1), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = l1
+	// L2 ready（project_root：worktree==project，不删项目根）
+	_, privReady := mkLease("lease-ready", string(sandbox.LayoutProjectRoot))
+	// L3 claiming
+	_, _ = mkLease("lease-claiming", string(sandbox.LayoutWorktree))
+	keyWt := testPoolKey(project, "claude")
+	keyWt.Layout = string(sandbox.LayoutWorktree)
+	if _, ok, cerr := pool.Claim(keyWt); cerr != nil || !ok {
+		t.Fatalf("claim for claiming state: ok=%v err=%v", ok, cerr)
+	}
+	// L4 claimed（不活跃 → 回收）；L5 claimed（活跃任务持有 → 保留）
+	claimedA, privClaimedA := mkLease("lease-claimed-dead", string(sandbox.LayoutWorktree))
+	if _, ok, cerr := pool.Claim(keyWt); cerr != nil || !ok {
+		t.Fatalf("claim dead: ok=%v err=%v", ok, cerr)
+	}
+	if _, err := pool.MarkClaimed(claimedA.LeaseID, claimedA.Generation+1); err != nil {
+		t.Fatalf("MarkClaimed dead: %v", err)
+	}
+	claimedLive, privClaimedLive := mkLease("lease-claimed-live", string(sandbox.LayoutProjectRoot))
+	keyPR := testPoolKey(project, "claude")
+	keyPR.Layout = string(sandbox.LayoutProjectRoot)
+	if _, ok, cerr := pool.Claim(keyPR); cerr != nil || !ok {
+		t.Fatalf("claim live: ok=%v err=%v", ok, cerr)
+	}
+	// Claim 已推进 generation+1（ready gen → claiming gen）
+	if _, err := pool.MarkClaimed(claimedLive.LeaseID, claimedLive.Generation+1); err != nil {
+		t.Fatalf("MarkClaimed live: %v", err)
+	}
+	// L6 recycling（上次回收未完成）
+	recyclingLease, _ := mkLease("lease-recycling", string(sandbox.LayoutProjectRoot))
+	if _, err := pool.Recycle(recyclingLease.LeaseID, "pool_ttl_expired"); err != nil {
+		t.Fatalf("Recycle L6: %v", err)
+	}
+	// L7 recycled（物理回收完成，仅删行）
+	recycledLease, _ := mkLease("lease-recycled", string(sandbox.LayoutProjectRoot))
+	if _, err := pool.Recycle(recycledLease.LeaseID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.MarkRecycled(recycledLease.LeaseID, recycledLease.Generation+1); err != nil {
+		t.Fatalf("MarkRecycled L7: %v", err)
+	}
+
+	// 活跃任务：lease-claimed-live 仍在任务库（running/waiting_input）
+	active := []sandbox.ActiveAttempt{{TaskID: "lease-claimed-live", Attempt: 1}}
+
+	var removed []string
+	deps := PoolReclaimDeps{
+		TerminateProcess: func(context.Context, PoolLeaseArtifacts) error { return nil },
+		RemoveWorktree: func(_ context.Context, l PoolLeaseArtifacts) error {
+			removed = append(removed, l.LeaseID)
+			return os.RemoveAll(l.WorktreePath)
+		},
+	}
+	report, err := rt.ReconcilePoolLeasesOnStartup(context.Background(), pool, active, deps)
+	if err != nil {
+		t.Fatalf("ReconcilePoolLeasesOnStartup: %v", err)
+	}
+	if len(report.Failed) != 0 {
+		t.Fatalf("unexpected failures: %+v", report.Failed)
+	}
+	kept := map[string]bool{}
+	for _, id := range report.Kept {
+		kept[id] = true
+	}
+	if len(report.Kept) != 1 || !kept["lease-claimed-live"] {
+		t.Fatalf("kept=%v, want only lease-claimed-live", report.Kept)
+	}
+	recycled := map[string]bool{}
+	for _, id := range report.Recycled {
+		recycled[id] = true
+	}
+	for _, want := range []string{"lease-building", "lease-ready", "lease-claiming", "lease-claimed-dead", "lease-recycling"} {
+		if !recycled[want] {
+			t.Fatalf("recycled=%v missing %s", report.Recycled, want)
+		}
+	}
+	if len(report.Deleted) != 1 || report.Deleted[0] != "lease-recycled" {
+		t.Fatalf("deleted=%v, want [lease-recycled]", report.Deleted)
+	}
+	// project_root 布局的 ready 回收不能删项目根。
+	if _, err := os.Stat(project); err != nil {
+		t.Fatalf("project root must not be removed by project_root lease cleanup: %v", err)
+	}
+	// 仅 worktree 布局且有独立 worktree 的 Lease 触发 RemoveWorktree。
+	for _, id := range removed {
+		if id == "lease-ready" || id == "lease-building" || id == "lease-claiming" || id == "lease-claimed-dead" || id == "lease-recycling" {
+			continue
+		}
+		t.Fatalf("unexpected worktree removal for %s", id)
+	}
+	// 活跃 Lease 保留：池行还在（claimed）、私有根未删。
+	if got, ok := pool.Get("lease-claimed-live"); !ok || got.State != PoolLeaseStateClaimed {
+		t.Fatalf("live lease: ok=%v state=%q, want claimed", ok, got.State)
+	}
+	if _, err := os.Stat(privClaimedLive); err != nil {
+		t.Fatalf("live lease private root removed: %v", err)
+	}
+	// 被回收 Lease：池行已删、私有根已删。
+	for _, id := range []string{"lease-claimed-dead"} {
+		if _, ok := pool.Get(id); ok {
+			t.Fatalf("recycled lease %s row still present", id)
+		}
+	}
+	if _, err := os.Stat(privClaimedA); !os.IsNotExist(err) {
+		t.Fatalf("recycled lease private root still present: %v", err)
+	}
+	_ = privReady
+
+	// 单条失败不阻塞其它：新增两条 ready，其中第一条 RemoveWorktree 失败。
+	failLease, _ := mkLease("lease-fail-wt", string(sandbox.LayoutWorktree))
+	okLease, _ := mkLease("lease-ok-wt", string(sandbox.LayoutWorktree))
+	_ = okLease
+	failingDeps := PoolReclaimDeps{
+		TerminateProcess: func(context.Context, PoolLeaseArtifacts) error { return nil },
+		RemoveWorktree: func(_ context.Context, l PoolLeaseArtifacts) error {
+			if l.LeaseID == failLease.LeaseID {
+				return errors.New("worktree remove denied")
+			}
+			return os.RemoveAll(l.WorktreePath)
+		},
+	}
+	rep2, err2 := rt.ReconcilePoolLeasesOnStartup(context.Background(), pool, active, failingDeps)
+	if err2 == nil {
+		t.Fatal("expected aggregated error for failed lease, got nil")
+	}
+	if len(rep2.Failed) != 1 || rep2.Failed[0].LeaseID != failLease.LeaseID || rep2.Failed[0].State != PoolLeaseStateReady {
+		t.Fatalf("failed=%+v, want single failure on %s", rep2.Failed, failLease.LeaseID)
+	}
+	if !strings.Contains(rep2.Failed[0].Err, "worktree remove denied") {
+		t.Fatalf("failure err=%q", rep2.Failed[0].Err)
+	}
+	if got, ok := pool.Get(failLease.LeaseID); !ok || got.State != PoolLeaseStateRecycling {
+		t.Fatalf("failed lease state: ok=%v state=%q, want recycling", ok, got.State)
+	}
+	if !containsString(rep2.Recycled, "lease-ok-wt") {
+		t.Fatalf("recycled=%v, want lease-ok-wt still processed despite other failure", rep2.Recycled)
+	}
+	_ = backend
+}
+
+func containsString(ss []string, want string) bool {
+	for _, s := range ss {
+		if s == want {
+			return true
+		}
+	}
+	return false
+}
+
+// 池预置物化用短临界区：MaterializePoolLease 返回后不持有同仓会话锁（I6：ready 态不持锁，
+// 不堵同仓其他任务）；普通 MaterializeTaskLease 保持「成功后持锁到终态」原语义。
+func TestMaterializePoolLease_ReleasesRepoSessionLockAfterMaterialize(t *testing.T) {
+	rt, backend, _ := newPoolReconcilerTestRuntime(t)
+	work := t.TempDir()
+	poolTask := &model.Task{
+		ID: "pool-lock-1", ProjectID: "p-lock", ProjectPath: work, WorktreePath: work,
+		Prompt: "111", Agent: agent.AgentClaude, SandboxMode: model.SandboxModeSandbox, Attempt: 1,
+	}
+	if err := rt.attempts.Activate(sandbox.NewAttemptIdentity(poolTask.ID, poolTask.ID, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.MaterializePoolLease(context.Background(), poolTask); err != nil {
+		t.Fatalf("MaterializePoolLease: %v", err)
+	}
+	rt.repoSessionMu.Lock()
+	held := len(rt.repoSessionHeld)
+	rt.repoSessionMu.Unlock()
+	if held != 0 {
+		t.Fatalf("MaterializePoolLease must release repo session lock before returning, still held=%d", held)
+	}
+	// 同仓另一个任务此刻可立即拿到同仓会话锁（待命 Lease 不占锁）。
+	other := &model.Task{
+		ID: "pool-lock-2", ProjectID: "p-lock", ProjectPath: work, WorktreePath: work,
+		Prompt: "111", Agent: agent.AgentClaude, SandboxMode: model.SandboxModeSandbox, Attempt: 1,
+	}
+	got, err := rt.acquireRepoSessionLock(context.Background(), other)
+	if err != nil || !got {
+		t.Fatalf("other task acquire same-repo lock after pool materialize: acquired=%v err=%v", got, err)
+	}
+	rt.releaseRepoSessionLock(other)
+
+	// 物化失败同样释放锁（fail-closed 且不残留占用）。
+	backend.SetFailure(func(op, principal, path string) error {
+		if op == sandbox.ACLOpGrantWrite {
+			return errors.New("injected acl failure")
+		}
+		return nil
+	})
+	failTask := &model.Task{
+		ID: "pool-lock-3", ProjectID: "p-lock", ProjectPath: t.TempDir(), WorktreePath: "",
+		Prompt: "111", Agent: agent.AgentClaude, SandboxMode: model.SandboxModeSandbox, Attempt: 1,
+	}
+	failTask.WorktreePath = failTask.ProjectPath
+	if err := rt.attempts.Activate(sandbox.NewAttemptIdentity(failTask.ID, failTask.ID, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.MaterializePoolLease(context.Background(), failTask); err == nil {
+		t.Fatal("MaterializePoolLease succeeded with injected ACL failure, want error")
+	}
+	backend.SetFailure(nil)
+	rt.repoSessionMu.Lock()
+	heldAfterFail := len(rt.repoSessionHeld)
+	rt.repoSessionMu.Unlock()
+	if heldAfterFail != 0 {
+		t.Fatalf("repo session lock leaked after failed MaterializePoolLease: held=%d", heldAfterFail)
+	}
+
+	// 对照：普通 MaterializeTaskLease 成功后仍持有同仓锁到终态。
+	normal := &model.Task{
+		ID: "normal-lock-1", ProjectID: "p-lock", ProjectPath: t.TempDir(),
+		Prompt: "111", Agent: agent.AgentClaude, SandboxMode: model.SandboxModeSandbox, Attempt: 1,
+	}
+	normal.WorktreePath = normal.ProjectPath
+	if err := rt.attempts.Activate(sandbox.NewAttemptIdentity(normal.ID, normal.ID, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.MaterializeTaskLease(context.Background(), normal); err != nil {
+		t.Fatalf("MaterializeTaskLease: %v", err)
+	}
+	rt.repoSessionMu.Lock()
+	heldNormal := len(rt.repoSessionHeld)
+	rt.repoSessionMu.Unlock()
+	if heldNormal == 0 {
+		t.Fatal("MaterializeTaskLease must keep repo session lock held until terminal (existing semantics)")
+	}
+	rt.releaseAllRepoSessionLocks()
+}

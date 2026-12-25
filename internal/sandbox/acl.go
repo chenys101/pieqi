@@ -160,6 +160,16 @@ type ReadGrantInspector interface {
 	HasReadGrant(principal, path string) bool
 }
 
+// AllowClaimAdopter 可选后端扩展：启动对账（ReconcileLeasesOnStartup）把持久化租约
+// （SQLite sandbox_leases）里的 allow claim 重新登记进进程内追踪表，不重复执行 ACL 命令
+// （OS DACL 已由上次运行物化；read claim 的 OS 侧缺失另由 RestampReadGrants 按状态补齐）。
+// 跨重启后 SrtWinACLBackend 的 per-path principal 引用计数与 ListPrincipals 都是内存态：
+// 不重建则 Reaper/RevokePrincipal 看不到孤儿 principal（清理假成功），且 last-principal
+// 判定失准可能误 forget 仍被其他 Attempt 使用的写根（I7）。
+type AllowClaimAdopter interface {
+	AdoptAllowClaims(grants []LeaseGrant)
+}
+
 // ACLBackendCall fake 调用记录。
 type ACLBackendCall struct {
 	Op        string `json:"op"`
@@ -764,6 +774,35 @@ func (s *SrtWinACLBackend) RevokeRead(principal, path string) error {
 	}
 	st.readDirty = false
 	return nil
+}
+
+// AdoptAllowClaims 实现 AllowClaimAdopter：按持久化租约的 principal/operation/path
+// 重建内存 claim 追踪（不执行任何 srt-win 命令）。read 操作的租约登记为 read claim，
+// 其余（write/delete/move）登记为 write claim；空路径/空 principal 忽略。
+// 幂等（同一 claim 重复登记只置位）；与并发 Grant/Revoke 共用 grantMu。
+func (s *SrtWinACLBackend) AdoptAllowClaims(grants []LeaseGrant) {
+	if s == nil {
+		return
+	}
+	for _, g := range grants {
+		if !isPathResource(g.Resource) {
+			continue
+		}
+		path := strings.TrimSpace(g.Resource.Value)
+		principal := strings.TrimSpace(g.Principal)
+		if path == "" || principal == "" {
+			continue
+		}
+		kind := "write"
+		switch g.Operation {
+		case OperationRead, OperationExec:
+			kind = "read"
+		}
+		s.grantMu.Lock()
+		st := s.grantStateLocked(s.HolderPID)
+		s.recordGrantLocked(st, kind, principal, path)
+		s.grantMu.Unlock()
+	}
 }
 
 // GrantWrite 授予写权限（stdin JSON write，persistent root）。

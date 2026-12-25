@@ -38,6 +38,15 @@ func ReconcileLeasesOnStartup(ctx context.Context, manager *PersistentLeaseManag
 	report.Active = activeNorm
 	report.Loaded = len(manager.PersistedAttempts())
 
+	// 0) 跨重启对账（I7）：ACL 后端的内存 claim 追踪（per-path principal 引用计数 /
+	// ListPrincipals）在重启后清空。先把持久化租约表里仍存在（含即将标 orphan 的）
+	// allow claim 重新登记，再做 MarkOrphans 与 Reaper 回收——否则孤儿 principal 不可见
+	// （revoke 假成功），且后续 last-principal 判定失准可能误 forget 仍被活跃 Attempt
+	// 使用的写根。未实现 AllowClaimAdopter 的后端（fake）保持原行为。
+	if adopter, ok := reaper.Backend.(AllowClaimAdopter); ok {
+		adopter.AdoptAllowClaims(manager.PersistedGrants())
+	}
+
 	// 1) 活跃 Attempt 注册 + 根归属重建（跨 Attempt 根冲突 fail-closed）。
 	if attempts != nil {
 		for _, a := range activeNorm {

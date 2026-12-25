@@ -776,6 +776,26 @@ func (m *PersistentLeaseManager) PersistedAttempts() []AttemptIdentity {
 	return out
 }
 
+// PersistedGrants 返回持久化租约表里全部行的 grant 副本（含 orphan/revoked/expired 等
+// 非活跃状态）：启动对账重建 ACL 后端 claim 追踪、清理上次崩溃遗留的孤儿 ACL 时使用。
+// 注意与 Plan() 区分：Plan() 只含 LeaseActive 租约。
+func (m *PersistentLeaseManager) PersistedGrants() []LeaseGrant {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]LeaseGrant, 0, len(m.leases))
+	for _, id := range m.order {
+		e := m.leases[id]
+		if e == nil {
+			continue
+		}
+		out = append(out, e.grant)
+	}
+	return out
+}
+
 // MarkOrphans 把不在 active 集合中的活跃租约标为 orphan 并持久化（revision 单调推进）。
 func (m *PersistentLeaseManager) MarkOrphans(active []ActiveAttempt) (orphans []string, revision uint64, err error) {
 	if m == nil {

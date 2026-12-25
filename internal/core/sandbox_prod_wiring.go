@@ -1302,13 +1302,62 @@ func (rt *SandboxRuntime) resolveTaskDenySpecs(task *model.Task) ([]sandbox.Deny
 //     经 LeaseApplyService.MaterializePlanWithSecrets 严格按「secret deny → allow ACL/lease」
 //     顺序原子物化并持久化到 sandbox_leases（单 revision；失败不推进 revision、回滚部分资源）；
 //   - 非沙箱任务 no-op（不触发任何沙箱逻辑）；缺 provider/backend/secret policy 结构化 fail-closed。
+//
+// 锁语义：成功后持有同仓单会话锁到任务终态（I6：同仓同一时刻只有一个执行中的沙箱会话）。
+// 池预置阶段必须使用 MaterializePoolLease（短临界区，返回前释放锁），不得调用本函数。
 func (rt *SandboxRuntime) MaterializeTaskLease(ctx context.Context, task *model.Task) (retErr error) {
 	if task == nil || !task.IsSandbox() {
 		return nil
 	}
-	if rt == nil {
-		return &SandboxWiringError{Code: SandboxWiringCodeRuntimeClosed, Detail: "sandbox runtime is not assembled"}
+	if err := rt.validateLeaseMaterialize(task); err != nil {
+		return err
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	newlyLocked, lerr := rt.acquireRepoSessionLock(ctx, task)
+	if lerr != nil {
+		return lerr
+	}
+	if newlyLocked {
+		defer func() {
+			if retErr != nil {
+				rt.releaseRepoSessionLock(task)
+			}
+		}()
+	}
+	return rt.materializeTaskLeaseCore(ctx, task)
+}
+
+// MaterializePoolLease 池预置（Prepared Lease）的物化入口：与 MaterializeTaskLease 共用同一
+// 物化核心（同一 fail-closed 语义），区别只在同仓会话锁的生命周期——只在物化短临界区持有，
+// 返回前（成功或失败）立即释放，ready 待命态不持锁（I6：待命 Lease 不得持有同仓锁，否则
+// 一个空闲 Lease 就堵死整个仓库）。仅限池预置使用；普通任务仍走 MaterializeTaskLease /
+// EnsureTaskReady 把锁持有到终态。
+func (rt *SandboxRuntime) MaterializePoolLease(ctx context.Context, task *model.Task) error {
+	if task == nil || !task.IsSandbox() {
+		return nil
+	}
+	if err := rt.validateLeaseMaterialize(task); err != nil {
+		return err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	newlyLocked, lerr := rt.acquireRepoSessionLock(ctx, task)
+	if lerr != nil {
+		return lerr
+	}
+	if newlyLocked {
+		// 池预置：物化结束（无论成败）立即释放同仓锁，ready 态不持锁。
+		defer rt.releaseRepoSessionLock(task)
+	}
+	return rt.materializeTaskLeaseCore(ctx, task)
+}
+
+// validateLeaseMaterialize 是物化前的无锁前置校验（不写任何状态/ACL）：运行时未关闭，
+// 租约存储 / apply 服务 / secret 策略 / provider 已配置，且 provider 自检通过。
+func (rt *SandboxRuntime) validateLeaseMaterialize(task *model.Task) error {
 	rt.mu.Lock()
 	closed := rt.closed
 	provider := rt.provider
@@ -1335,20 +1384,20 @@ func (rt *SandboxRuntime) MaterializeTaskLease(ctx context.Context, task *model.
 	if policy == nil {
 		return &SandboxWiringError{Code: SandboxWiringCodeSecretPolicyMissing, Detail: "sandbox explicit secret deny policy is not configured"}
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	newlyLocked, lerr := rt.acquireRepoSessionLock(ctx, task)
-	if lerr != nil {
-		return lerr
-	}
-	if newlyLocked {
-		defer func() {
-			if retErr != nil {
-				rt.releaseRepoSessionLock(task)
-			}
-		}()
-	}
+	return nil
+}
+
+// materializeTaskLeaseCore 是 LeasePlan 物化本体（调用方已按其场景持有同仓会话锁：
+// 普通任务持锁到终态，池预置只在物化期间持有）。顺序与失败语义：
+//   - resolveTaskDenySpecs → 生成/补齐 layout deny overlay（写仓库元数据，须在锁内）；
+//   - 已有活跃 plan：幂等重放 secret deny + 缺失 ACL（fastPath 时跳过）；
+//   - 无 plan：PlanLeaseForTask + MaterializePlanWithSecrets 原子物化；
+//   - ensureSharedRoots：仓库共享根（.git/objects 等）持久写授权，每仓一次；写仓库元数据，须在锁内。
+func (rt *SandboxRuntime) materializeTaskLeaseCore(ctx context.Context, task *model.Task) error {
+	rt.mu.Lock()
+	apply := rt.apply
+	secrets := rt.secrets
+	rt.mu.Unlock()
 	matStart := time.Now()
 	specs, err := rt.resolveTaskDenySpecs(task)
 	if err != nil {
