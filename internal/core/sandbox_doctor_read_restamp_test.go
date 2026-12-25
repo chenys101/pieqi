@@ -2,8 +2,11 @@ package core
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"pieqi/internal/agent"
 	"pieqi/internal/model"
@@ -106,4 +109,64 @@ func TestSandboxDoctor_ReadLeaseRestoredAfterEnsureTaskReadyAndMultiTask(t *test
 	}
 	assertReadACE("after EnsureTaskReady B (task A global restore)", taskA)
 	assertReadACE("after EnsureTaskReady B (task B materialize)", taskB)
+}
+
+// 后台 doctor 缓存续期：缓存过期后由 refresher 主动 live 重验并写回，
+// 且必须恢复探针 cleanupGrant 抹掉的会话级读租约；刷新失败不拒绝任务。
+func TestSandboxDoctor_BackgroundCacheRefreshKeepsCacheFresh(t *testing.T) {
+	store, dataRoot := newWiringTestStore(t)
+	backend := sandbox.NewFakeACLBackend()
+	var wipes atomic.Int32
+	opts := baseWiringOpts(store, dataRoot, backend, wiringDoctorWipingReadsProbes(backend, &wipes))
+	cachePath := filepath.Join(dataRoot, "sandbox", "doctor-cache.json")
+	opts.DoctorCache = doctor.NewFileCache(cachePath)
+	rt, err := AssembleSandboxRuntime(context.Background(), opts)
+	if err != nil || rt == nil {
+		t.Fatalf("assemble rt=%v err=%v", rt, err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	work := t.TempDir()
+	task, err := store.Create(&model.Task{
+		ProjectID: "p-bg-refresh", ProjectPath: work, WorktreePath: work,
+		Prompt: "bg-refresh", Agent: agent.AgentClaude, SandboxMode: model.SandboxModeSandbox,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.EnsureTaskReady(context.Background(), task); err != nil {
+		t.Fatalf("EnsureTaskReady: %v", err)
+	}
+	if _, err := os.Stat(cachePath); err != nil {
+		t.Fatalf("doctor cache was not written: %v", err)
+	}
+	// 模拟 TTL 到期（缓存文件失效）
+	if err := os.Remove(cachePath); err != nil {
+		t.Fatal(err)
+	}
+
+	before := wipes.Load()
+	rt.doctorRefreshInterval = 15 * time.Millisecond
+	rt.startDoctorCacheRefresher()
+	deadline := time.Now().Add(3 * time.Second)
+	for wipes.Load() <= before && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if wipes.Load() <= before {
+		t.Fatal("background refresher did not run live doctor probes")
+	}
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(cachePath); err == nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, err := os.Stat(cachePath); err != nil {
+		t.Fatalf("doctor cache not refreshed: %v", err)
+	}
+	principal := sandbox.AttemptPrincipal(task.ID, task.EffectiveAttempt())
+	root := sandbox.TaskPrivateRoot(dataRoot, task.ID, task.EffectiveAttempt())
+	if !backend.HasEntry(principal, root, sandbox.ACLAccessRead) {
+		t.Fatalf("background doctor refresh lost read lease for private root; entries=%+v", backend.Entries())
+	}
 }

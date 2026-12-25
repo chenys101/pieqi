@@ -137,6 +137,9 @@ type SandboxWiringOptions struct {
 	AllowNetworkEgress bool
 	// DoctorListeners 注入监听/隧道配置（敏感端口告警）。
 	DoctorListeners *doctor.PortConfig
+	// DoctorCache 覆盖 doctor 结果缓存（生产默认 <DataRoot>/sandbox/doctor-cache.json，
+	// 使热路径 EnsureFresh(ctx,false) 命中缓存，避免每任务 ~6s 全量探针）。
+	DoctorCache doctor.CacheStore
 	// DoctorAuditSink 覆盖 doctor 审计 sink（默认写 AuditStore）。
 	DoctorAuditSink doctor.AuditSink
 	// Provider 直接注入 fs-helper provider；否则用 ProviderFactory / ProviderBuilder / HelperExe 构造
@@ -212,6 +215,10 @@ type SandboxRuntime struct {
 	idleReaperMu               sync.Mutex
 	idleReaperStop             chan struct{}
 	idleReaperWG               sync.WaitGroup
+	doctorRefreshMu            sync.Mutex
+	doctorRefreshStop          chan struct{}
+	doctorRefreshWG            sync.WaitGroup
+	doctorRefreshInterval      time.Duration
 	extraCloser                func() error
 	mu                         sync.Mutex
 	closed                     bool
@@ -428,9 +435,15 @@ func buildSandboxDoctor(ctx context.Context, opts SandboxWiringOptions, auditSin
 			required = filtered
 		}
 	}
+	cache := opts.DoctorCache
+	// 仅生产真实探针路径默认挂文件缓存；注入 fake 探针的测试保持每次 live 重验语义。
+	if cache == nil && opts.DoctorProbes == nil && opts.DoctorProbeBuilder == nil && strings.TrimSpace(opts.DataRoot) != "" {
+		cache = doctor.NewFileCache(filepath.Join(opts.DataRoot, "sandbox", "doctor-cache.json"))
+	}
 	cfg := doctor.Config{
 		Registry:            reg,
 		AuditSink:           auditSink,
+		Cache:               cache,
 		Backend:             string(model.SandboxBackendSrtWin),
 		PolicyVersion:       model.SandboxPolicyVersion,
 		Listeners:           opts.DoctorListeners,
@@ -693,6 +706,7 @@ func (rt *SandboxRuntime) Close() error {
 	audit := rt.audit
 	extraCloser := rt.extraCloser
 	rt.mu.Unlock()
+	rt.stopDoctorCacheRefresher()
 	rt.stopIdleReaper()
 	rt.releaseAllRepoSessionLocks()
 	if provider != nil {
@@ -810,6 +824,7 @@ func (rt *SandboxRuntime) AttachTaskRunner(tr *TaskRunner) {
 		}
 	})
 	rt.startIdleReaper(tr)
+	rt.startDoctorCacheRefresher()
 }
 
 // PermissionSandbox 返回审批链用的沙箱判定 backend：Manager=持久租约管理器，
@@ -939,6 +954,91 @@ func (rt *SandboxRuntime) stopIdleReaper() {
 		close(stop)
 	}
 	rt.idleReaperWG.Wait()
+}
+
+// startDoctorCacheRefresher 后台续期 doctor 结果缓存，避免热路径在 TTL 到期时
+// 撞上 ~6s 全量探针。刷新失败只令缓存失效（下一个任务 live 重验、fail-closed），
+// 不在此处拒绝任务，符合「过期不拒绝，但要避免过期」的口径。
+// 周期取 doctor.DefaultCacheTTL(5m) 的一半并封顶 2m，留足余量。
+func (rt *SandboxRuntime) startDoctorCacheRefresher() {
+	if rt == nil || rt.doctor == nil {
+		return
+	}
+	rt.doctorRefreshMu.Lock()
+	if rt.doctorRefreshStop != nil {
+		rt.doctorRefreshMu.Unlock()
+		return
+	}
+	interval := rt.doctorRefreshInterval
+	if interval <= 0 {
+		interval = 2 * time.Minute
+	}
+	stop := make(chan struct{})
+	rt.doctorRefreshStop = stop
+	rt.doctorRefreshWG.Add(1)
+	rt.doctorRefreshMu.Unlock()
+	go func() {
+		defer rt.doctorRefreshWG.Done()
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-t.C:
+				rt.refreshDoctorCache()
+			}
+		}
+	}()
+}
+
+func (rt *SandboxRuntime) refreshDoctorCache() {
+	if rt == nil || rt.doctor == nil {
+		return
+	}
+	rt.mu.Lock()
+	closed := rt.closed
+	rt.mu.Unlock()
+	if closed {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	rep, docErr := rt.doctor.EnsureFresh(ctx, true)
+	// doctor 探针 cleanupGrant 会执行 `srt-win acl revoke --holder-pid`，
+	// 按 holder 全量清空会话级读授权；与 EnsureTaskReady 同口径，刷新后必须重授。
+	restampErr := rt.restampReadGrantsAfterDoctor()
+	rt.mu.Lock()
+	rt.lastReport = rep
+	rt.mu.Unlock()
+	if docErr != nil || restampErr != nil || !doctorReportHealthy(rep) {
+		if rt.logger != nil {
+			rt.logger.Warn("doctor background cache refresh did not pass",
+				zap.Error(errors.Join(docErr, restampErr)),
+				zap.String("health", string(rep.Health)),
+				zap.String("cache_status", rep.CacheStatus))
+		}
+		return
+	}
+	if rt.logger != nil {
+		rt.logger.Debug("doctor background cache refreshed",
+			zap.String("health", string(rep.Health)),
+			zap.String("cache_status", rep.CacheStatus))
+	}
+}
+
+func (rt *SandboxRuntime) stopDoctorCacheRefresher() {
+	if rt == nil {
+		return
+	}
+	rt.doctorRefreshMu.Lock()
+	stop := rt.doctorRefreshStop
+	rt.doctorRefreshStop = nil
+	rt.doctorRefreshMu.Unlock()
+	if stop != nil {
+		close(stop)
+	}
+	rt.doctorRefreshWG.Wait()
 }
 
 // PlanForTask 返回任务当前 Attempt 的活跃 LeasePlan（按任务/Attempt/LogicalTaskID 过滤）。
@@ -1240,9 +1340,13 @@ func (rt *SandboxRuntime) MaterializeTaskLease(ctx context.Context, task *model.
 			}
 		}()
 	}
+	matStart := time.Now()
 	specs, err := resolveTaskDenySpecs(task, policy)
 	if err != nil {
 		return err
+	}
+	if rt.logger != nil {
+		rt.logger.Debug("sandbox MaterializeTaskLease: resolveDenySpecs", zap.Duration("elapsed", time.Since(matStart)), zap.Int("specs", len(specs)))
 	}
 	attempt := task.EffectiveAttempt()
 	holder := sandbox.SecretHolder(task.ID, attempt)
@@ -1262,17 +1366,26 @@ func (rt *SandboxRuntime) MaterializeTaskLease(ctx context.Context, task *model.
 			}
 		}
 		if !fastPath {
+			step := time.Now()
 			if _, aerr := apply.ApplyPlanWithSecrets(existing, secretsMap); aerr != nil {
 				return &SandboxWiringError{Code: SandboxWiringCodeLeaseMaterialize, Detail: "materialize existing sandbox lease plan failed", Err: redactSandboxPolicyError(aerr)}
 			}
+			if rt.logger != nil {
+				rt.logger.Debug("sandbox MaterializeTaskLease: applyExisting", zap.Duration("elapsed", time.Since(step)))
+			}
 		}
+		step := time.Now()
 		if err := rt.ensureSharedRoots(task); err != nil {
 			return &SandboxWiringError{Code: SandboxWiringCodeLeaseMaterialize, Detail: "ensure sandbox shared roots failed", Err: err}
+		}
+		if rt.logger != nil {
+			rt.logger.Debug("sandbox MaterializeTaskLease: ensureSharedRoots", zap.Duration("elapsed", time.Since(step)))
 		}
 		return nil
 	} else if SandboxWiringErrorCode(perr) != SandboxWiringCodeLeaseMissing {
 		return perr
 	}
+	step := time.Now()
 	plan, _, gerr := sandbox.PlanLeaseForTask(task, rt.leasePlanPolicy(specs))
 	if gerr != nil {
 		return wrapLeasePlanError(gerr)
@@ -1280,8 +1393,15 @@ func (rt *SandboxRuntime) MaterializeTaskLease(ctx context.Context, task *model.
 	if _, merr := apply.MaterializePlanWithSecrets(plan, secretsMap); merr != nil {
 		return &SandboxWiringError{Code: SandboxWiringCodeLeaseMaterialize, Detail: "materialize sandbox lease plan failed", Err: redactSandboxPolicyError(merr)}
 	}
+	if rt.logger != nil {
+		rt.logger.Debug("sandbox MaterializeTaskLease: planAndMaterialize", zap.Duration("elapsed", time.Since(step)))
+	}
+	step = time.Now()
 	if err := rt.ensureSharedRoots(task); err != nil {
 		return &SandboxWiringError{Code: SandboxWiringCodeLeaseMaterialize, Detail: "ensure sandbox shared roots failed", Err: err}
+	}
+	if rt.logger != nil {
+		rt.logger.Debug("sandbox MaterializeTaskLease: ensureSharedRoots", zap.Duration("elapsed", time.Since(step)))
 	}
 	return nil
 }
@@ -1358,15 +1478,28 @@ func (rt *SandboxRuntime) EnsureTaskReady(ctx context.Context, task *model.Task)
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// 热路径用带 TTL 缓存的 EnsureFresh(ctx,false)：schema/fingerprint/版本/TTL/时钟回拨
+	// 全量失效或任一失败都会实时重验并清缓存（fail-closed）；启动期仍由
+	// EnsureFreshForStartup(force=true) 做一次全量探针。每任务强制 10 探针约 6s，
+	// 超过沙箱启动 ≤1s 的硬指标，故热路径不再 force。
 	// Doctor 探针 cleanupGrant 会执行 `srt-win acl revoke --holder-pid <holder>`，
 	// 按 holder 全量清空会话级读授权（含其他 idle 任务的 OperationRead 租约）。
-	// 无论 doctor 成功与否都在其后全局重授已物化读租约，保证任何 doctor 调用前后
-	// 私有根对 srt-sandbox 保持可读（写租约不受影响，私有根仍不可写）。
-	rep, docErr := doc.EnsureFreshForStartup(ctx)
+	// 无论 doctor 是否真的 live 执行，都在其后幂等重授已物化读租约（缓存命中时
+	// RestampReadGrants 走内存 + DACL 检查快路径，不发 ACL 命令）。
+	docStart := time.Now()
+	rep, docErr := doc.EnsureFresh(ctx, false)
+	docElapsed := time.Since(docStart)
 	rt.mu.Lock()
 	rt.lastReport = rep
 	rt.mu.Unlock()
+	restampStart := time.Now()
 	restampErr := rt.restampReadGrantsAfterDoctor()
+	restampElapsed := time.Since(restampStart)
+	if rt.logger != nil {
+		rt.logger.Debug("sandbox EnsureTaskReady: doctor",
+			zap.Duration("doctor", docElapsed), zap.Duration("restamp", restampElapsed),
+			zap.String("cache_status", rep.CacheStatus), zap.String("health", rep.Health))
+	}
 	if docErr != nil {
 		return &SandboxWiringError{Code: SandboxWiringCodeDoctorFailed, Detail: "doctor pre-task check failed", Err: errors.Join(docErr, restampErr)}
 	}
@@ -1378,7 +1511,11 @@ func (rt *SandboxRuntime) EnsureTaskReady(ctx context.Context, task *model.Task)
 	}
 	// 2.3：在建 worktree/物化前先获取同仓单会话锁（第二会话在此排队，超时返回
 	// sandbox_repo_session_busy；失败则在 Activate Attempt / 建 worktree 之前返回）。
+	lockStart := time.Now()
 	newlyLocked, lerr := rt.acquireRepoSessionLock(ctx, task)
+	if rt.logger != nil {
+		rt.logger.Debug("sandbox EnsureTaskReady: repoSessionLock", zap.Duration("elapsed", time.Since(lockStart)))
+	}
 	if lerr != nil {
 		return lerr
 	}
@@ -1389,6 +1526,7 @@ func (rt *SandboxRuntime) EnsureTaskReady(ctx context.Context, task *model.Task)
 			}
 		}()
 	}
+	activateStart := time.Now()
 	id := sandbox.AttemptIdentity{
 		LogicalTaskID: task.EffectiveLogicalTaskID(),
 		TaskID:        task.ID,
@@ -1396,6 +1534,9 @@ func (rt *SandboxRuntime) EnsureTaskReady(ctx context.Context, task *model.Task)
 	}.Normalize()
 	if err := rt.attempts.Activate(id); err != nil {
 		return &SandboxWiringError{Code: SandboxWiringCodeAttemptActivate, Detail: "activate attempt failed", Err: err}
+	}
+	if rt.logger != nil {
+		rt.logger.Debug("sandbox EnsureTaskReady: activate", zap.Duration("elapsed", time.Since(activateStart)))
 	}
 	if provider == nil {
 		return &SandboxWiringError{Code: SandboxWiringCodeProviderUnavailable, Detail: "sandbox filesystem provider is not configured"}
@@ -1411,8 +1552,12 @@ func (rt *SandboxRuntime) EnsureTaskReady(ctx context.Context, task *model.Task)
 		return &SandboxWiringError{Code: code, Detail: "sandbox task layout precheck failed", Err: err}
 	}
 	if strings.TrimSpace(task.WorktreePath) != "" {
+		matStart := time.Now()
 		if err := rt.MaterializeTaskLease(ctx, task); err != nil {
 			return err
+		}
+		if rt.logger != nil {
+			rt.logger.Debug("sandbox EnsureTaskReady: materialize", zap.Duration("elapsed", time.Since(matStart)))
 		}
 	}
 	return nil
