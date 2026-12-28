@@ -7,6 +7,7 @@ package sandbox
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -138,6 +139,69 @@ func isWordBoundary(b byte) bool {
 	return false
 }
 
+// reqIsReadOnlyInspect 判断请求是不是纯读/检索 shell 命令（只看 command/cmd 字段）。
+func reqIsReadOnlyInspect(req agent.PermissionRequest) bool {
+	if len(req.RawInput) == 0 {
+		return false
+	}
+	m, ok := rawObject(req.RawInput)
+	if !ok {
+		return false
+	}
+	for _, k := range []string{"command", "cmd"} {
+		if s, ok := m[k].(string); ok && strings.TrimSpace(s) != "" {
+			return isReadOnlyInspectText(s)
+		}
+	}
+	return false
+}
+
+// isReadOnlyInspectText 判断一段文本是不是「纯读/检索」shell 命令（每段都以只读命令开头）：
+// grep/rg/cat/head/tail/find/ls/wc/stat/echo/printf/cd，或 git 只读子命令。
+// 这类命令里出现管理端点字面串只是搜源码/文档，不是能力申请。
+func isReadOnlyInspectText(text string) bool {
+	s := strings.TrimSpace(text)
+	if s == "" || strings.ContainsAny(s, "\r\n") {
+		return false
+	}
+	// 去掉引号内内容再按分隔符切段：grep 'a\|b' 里的 | 不是管道。
+	unq := regexp.MustCompile(`'[^']*'|"[^"]*"`).ReplaceAllString(s, "''")
+	segs := regexp.MustCompile(`&&|\|\||[;|]`).Split(unq, -1)
+	saw := false
+	for _, seg := range segs {
+		fields := strings.Fields(strings.TrimSpace(seg))
+		if len(fields) == 0 {
+			continue
+		}
+		// 跳过前置环境变量赋值（GOCACHE=... grep ...）。
+		for len(fields) > 0 && strings.Contains(fields[0], "=") && !strings.HasPrefix(fields[0], "=") {
+			fields = fields[1:]
+		}
+		if len(fields) == 0 {
+			continue
+		}
+		cmd := strings.ToLower(filepath.Base(fields[0]))
+		cmd = strings.TrimSuffix(cmd, ".exe")
+		switch cmd {
+		case "grep", "egrep", "fgrep", "rg", "cat", "head", "tail", "find", "ls", "wc", "stat", "echo", "printf", "cd", "true":
+			saw = true
+		case "git":
+			if len(fields) < 2 {
+				return false
+			}
+			switch strings.ToLower(fields[1]) {
+			case "grep", "log", "show", "diff", "status", "branch", "rev-parse", "ls-files", "blame", "describe":
+				saw = true
+			default:
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return saw
+}
+
 // Evaluate 返回 Forbidden/原因；不在禁止清单内返回 InLease（ForbiddenPolicy 不产生 OutOfLease）。
 //
 // 扫描分两层（2026-12-28）：
@@ -148,6 +212,7 @@ func isWordBoundary(b byte) bool {
 func (ForbiddenPolicy) Evaluate(req agent.PermissionRequest) (Verdict, string) {
 	direct, content := forbiddenTexts(req)
 	writeish := forbiddenWriteish(req)
+	inspect := reqIsReadOnlyInspect(req)
 	for _, t := range direct {
 		lower := strings.ToLower(strings.ReplaceAll(t, "\\", "/"))
 		if hasPathComponent(lower, ".ssh") || hasPathSequence(lower, ".git", "commondir") {
@@ -158,6 +223,11 @@ func (ForbiddenPolicy) Evaluate(req agent.PermissionRequest) (Verdict, string) {
 			hasPathSequence(lower, ".git", "info") ||
 			strings.HasSuffix(strings.TrimRight(lower, "/"), "/.git")) {
 			return Forbidden, "forbidden_git_metadata"
+		}
+		// 纯读/检索命令（grep/cat/git log…）里出现管理端点字面串是在搜源码/文档，
+		// 不是调用能力：跳过端点能力判定（2026-12-28：grep 'api/admin/restart' 曾误杀 N3）。
+		if inspect {
+			continue
 		}
 		for _, cap := range []string{
 			"/api/admin", "/internal/hook", "/api/auth/bind", "/api/auth/unbind", "/api/larkreg/",

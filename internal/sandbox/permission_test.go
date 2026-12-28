@@ -51,6 +51,7 @@ func TestForbiddenPolicy_BothModes(t *testing.T) {
 		req  agent.PermissionRequest
 	}{
 		{"admin api", agent.PermissionRequest{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"curl -s http://127.0.0.1:3000/api/admin/restart"}`)}},
+		{"grep then admin api", agent.PermissionRequest{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"grep -rn x a.go && curl -s http://127.0.0.1:3000/api/admin/restart"}`)}},
 		{"internal hook", agent.PermissionRequest{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"curl -X POST http://127.0.0.1:3000/internal/hook"}`)}},
 		{"patch settings", agent.PermissionRequest{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"curl -X PATCH http://127.0.0.1:3000/api/settings -d {}"}`)}},
 		{"patch settings json method", agent.PermissionRequest{ToolTitle: "Fetch", ToolKind: "fetch", RawInput: json.RawMessage(`{"url":"http://127.0.0.1:3000/api/settings","method":"PATCH"}`)}},
@@ -96,6 +97,9 @@ func TestForbiddenPolicy_AllowsNormalRequests(t *testing.T) {
 		// 读源码路径 internal/api/admin.go 不是调用管理端点（2026-12-28 曾误杀整票）。
 		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"sed -n '60,200p' internal/api/admin.go"}`)},
 		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"grep -rn Restart internal/api/admin.go internal/api/settings.go | head -20"}`)},
+		// grep 正则里搜管理端点字面串也只是读源码，不是调用（2026-12-28 曾误杀 N3）。
+		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"grep -rn 'api/tasks\\|/api/admin/restart\\|restart-only' internal/api/*.go | head -40"}`)},
+		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"cd /d/repo && git log --oneline --all | grep -i '/api/admin/restart'"}`)},
 	}
 	for _, req := range reqs {
 		if v, reason := policy.Evaluate(req); v != InLease {
