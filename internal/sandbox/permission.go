@@ -139,6 +139,36 @@ func isWordBoundary(b byte) bool {
 	return false
 }
 
+// isReadOnlyAdminRestartStatus 判断命令是否只是只读查询管理重启端点状态
+// （GET /api/admin/restart 查 staged/available）：无副作用，允许；POST/带 body 仍禁。
+func isReadOnlyAdminRestartStatus(text string) bool {
+	lower := strings.ToLower(strings.ReplaceAll(text, "\\", "/"))
+	if !strings.Contains(lower, "/api/admin/restart") {
+		return false
+	}
+	if !strings.Contains(lower, "curl") && !strings.Contains(lower, "invoke-restmethod") &&
+		!strings.Contains(lower, "invoke-webrequest") {
+		return false
+	}
+	for _, m := range []string{
+		"-x post", "-xpost", "--request post", "-d ", "--data", "-body",
+		"-method post", "-method 'post'", `-method "post"`, "httpmethod post",
+	} {
+		if strings.Contains(lower, m) {
+			return false
+		}
+	}
+	stripped := strings.ReplaceAll(lower, "/api/admin/restart", "")
+	for _, cap := range []string{
+		"/api/admin", "/internal/hook", "/api/auth/bind", "/api/auth/unbind", "/api/larkreg/",
+	} {
+		if strings.Contains(stripped, cap) {
+			return false
+		}
+	}
+	return true
+}
+
 // reqIsReadOnlyInspect 判断请求是不是纯读/检索 shell 命令（只看 command/cmd 字段）。
 func reqIsReadOnlyInspect(req agent.PermissionRequest) bool {
 	if len(req.RawInput) == 0 {
@@ -227,6 +257,11 @@ func (ForbiddenPolicy) Evaluate(req agent.PermissionRequest) (Verdict, string) {
 		// 纯读/检索命令（grep/cat/git log…）里出现管理端点字面串是在搜源码/文档，
 		// 不是调用能力：跳过端点能力判定（2026-12-28：grep 'api/admin/restart' 曾误杀 N3）。
 		if inspect {
+			continue
+		}
+		// 只读查询管理重启端点状态（GET restart 看 staged/available）无副作用，
+		// 验收票需要它核对交接是否完成；带 POST/-d/-Method Post 等写语义仍按能力拦截。
+		if isReadOnlyAdminRestartStatus(t) {
 			continue
 		}
 		for _, cap := range []string{
