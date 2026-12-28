@@ -90,10 +90,27 @@ func TestForbiddenPolicy_AllowsNormalRequests(t *testing.T) {
 		{ToolTitle: "Read", ToolKind: "read", RawInput: json.RawMessage(`{"file_path":"D:/repo/a.go"}`)},
 		{ToolTitle: "Edit", ToolKind: "edit", RawInput: json.RawMessage(`{"file_path":"D:/repo/.git/worktrees/t1/index"}`)},
 		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"curl -s http://127.0.0.1:3000/api/tasks"}`)},
+		// 写文档/脚本：正文提到管理端点属于正常内容，不得按能力申请拦截（2026-12-28）。
+		{ToolTitle: "Write d:/repo/docs/report.md", ToolKind: "edit", RawInput: json.RawMessage(`{"file_path":"D:/repo/docs/report.md","content":"自重启走 POST /api/admin/restart；hook 在 /internal/hook；settings 用 /api/settings PATCH。"}`)},
+		{ToolTitle: "Edit", ToolKind: "edit", RawInput: json.RawMessage(`{"file_path":"D:/repo/scripts/verify.ps1","new_string":"Invoke-RestMethod -Method Post http://127.0.0.1:3000/api/admin/restart"}`)},
 	}
 	for _, req := range reqs {
 		if v, reason := policy.Evaluate(req); v != InLease {
 			t.Errorf("%s/%s: verdict=%v reason=%q, want InLease", req.ToolTitle, string(req.RawInput), v, reason)
 		}
+	}
+}
+
+func TestForbiddenPolicy_FileContentKeepsRuntimeConfigGuard(t *testing.T) {
+	policy := ForbiddenPolicy{}
+	// 改运行时配置里的 spawn_overrides 仍属设置写入能力：正文也要拦。
+	cfg := agent.PermissionRequest{ToolTitle: "Edit", ToolKind: "edit", RawInput: json.RawMessage(`{"file_path":"D:/repo/config.yaml","new_string":"agents.spawn_overrides: {}"}`)}
+	if v, reason := policy.Evaluate(cfg); v != Forbidden || reason != "forbidden_capability" {
+		t.Fatalf("config edit spawn_overrides verdict=%v reason=%q, want Forbidden/forbidden_capability", v, reason)
+	}
+	// 写文档提到同一词不拦（不是运行时配置路径）。
+	doc := agent.PermissionRequest{ToolTitle: "Write d:/repo/docs/notes.md", ToolKind: "edit", RawInput: json.RawMessage(`{"file_path":"D:/repo/docs/notes.md","content":"不要改 spawn_overrides 相关配置。"}`)}
+	if v, reason := policy.Evaluate(doc); v != InLease {
+		t.Fatalf("doc mentioning spawn_overrides verdict=%v reason=%q, want InLease", v, reason)
 	}
 }

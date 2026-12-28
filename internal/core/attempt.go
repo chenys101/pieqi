@@ -216,10 +216,13 @@ func validateAttemptSource(src *model.Task) error {
 			Message: "requirement meta task cannot create next attempt",
 		}
 	}
-	if src.Status != model.TaskFailed {
+	// 2026-12-28：cancelled 与 failed 一样允许 Attempt+1 —— 用户拒绝审批会按 F-2 直接
+	// 置 cancelled，没有重试入口的话一次误拒就只能整批重新物化；cancelled 同样是一次
+	// 已终止的 Attempt，新 Attempt 走新 TaskID/worktree，旧 Attempt 保留 cancelled 留痕。
+	if src.Status != model.TaskFailed && src.Status != model.TaskCancelled {
 		return &AttemptError{
 			Code:    AttemptCodeSourceNotFailed,
-			Message: fmt.Sprintf("task status is %s, want failed", src.Status),
+			Message: fmt.Sprintf("task status is %s, want failed or cancelled", src.Status),
 		}
 	}
 	return nil

@@ -352,6 +352,32 @@ func BuildTaskEnv(opts TaskEnvOptions) (*TaskEnv, error) {
 	add("TMP", tmpDir)
 	add("TEMP", tmpDir)
 	add("TMPDIR", tmpDir)
+	// Go 工具链缓存：沙箱把 LOCALAPPDATA 隔离到只读私有根，默认 GOCACHE
+	// （%LOCALAPPDATA%\go-build）与 GOMODCACHE（%USERPROFILE%\go\pkg\mod）都不可写，
+	// `go test` 会在 build cache 初始化阶段直接失败。
+	//   - GOCACHE 固定落到任务可写私有 tmp（写根含 tmp 整棵子树），任务间隔离、销毁即清；
+	//   - GOMODCACHE 优先复用宿主既有模块缓存（只读命中即可，避免每任务重下依赖）；
+	//     宿主无缓存时退到私有 tmp，允许按网络策略下载。
+	goCacheDir := filepath.Join(tmpDir, "go-build")
+	if err := os.MkdirAll(goCacheDir, 0o700); err != nil {
+		return nil, fmt.Errorf("sandbox env: mkdir go cache: %w", err)
+	}
+	add("GOCACHE", goCacheDir)
+	goModCache := ""
+	if v, ok := envLookup(hostEnv, "GOMODCACHE"); ok {
+		goModCache = strings.TrimSpace(v)
+	}
+	if goModCache == "" {
+		if gp, ok := envLookup(hostEnv, "GOPATH"); ok && strings.TrimSpace(gp) != "" {
+			goModCache = filepath.Join(strings.TrimSpace(gp), "pkg", "mod")
+		}
+	}
+	if goModCache == "" {
+		goModCache = filepath.Join(tmpDir, "go-mod")
+	} else if st, serr := os.Stat(goModCache); serr != nil || !st.IsDir() {
+		goModCache = filepath.Join(tmpDir, "go-mod")
+	}
+	add("GOMODCACHE", goModCache)
 	add("PIEQI_TASK_ID", taskID)
 	// cursor 任务：CursorExtra ACP 代理通过 MYCURSOR_ACP_AGENT_HOME 定位宿主 cursor-agent
 	// 安装目录（默认从 LOCALAPPDATA 推，但沙箱里 LOCALAPPDATA 已隔离到私有根）。

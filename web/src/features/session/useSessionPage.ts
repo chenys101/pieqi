@@ -354,12 +354,18 @@ export function useSessionPage(taskId: ComputedRef<string>) {
   // 确认不用原生 confirm()：沿用删除的内联确认条口径（用户要看着当前任务/错误决定）。
   const retryConfirming = ref(false)
   const retrying = ref(false)
-  const canRetry = computed(() => !!task.value && task.value.status === 'failed')
+  // 2026-12-28：cancelled 也可重试（用户拒绝审批会置 cancelled，不能一次误拒就无路可走）。
+  const canRetry = computed(
+    () => !!task.value && (task.value.status === 'failed' || task.value.status === 'cancelled'),
+  )
   // M4-3：failed 沙箱任务可显式确认降级为无沙箱 Attempt+1（与继承沙箱的重试分开）。
   const downgradeConfirming = ref(false)
   const downgrading = ref(false)
   const canDowngradeRetry = computed(
-    () => !!task.value && task.value.status === 'failed' && isSandboxMode(task.value.sandboxMode),
+    () =>
+      !!task.value &&
+      (task.value.status === 'failed' || task.value.status === 'cancelled') &&
+      isSandboxMode(task.value.sandboxMode),
   )
   /** 沙箱失败通知的展示判据：沙箱 + failed + 有 failureClass 或可解析错误码。 */
   const isSandboxFailure = computed(() => isSandboxFailureTask(task.value))

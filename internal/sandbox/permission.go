@@ -79,10 +79,16 @@ var (
 )
 
 // Evaluate 返回 Forbidden/原因；不在禁止清单内返回 InLease（ForbiddenPolicy 不产生 OutOfLease）。
+//
+// 扫描分两层（2026-12-28）：
+//   - direct：工具名/命令/URL/路径/资源 —— 真正的「能力申请」，全部禁词照旧拦截；
+//   - content：Write/Edit 的文件正文 —— 写文档/脚本时正文里提到管理端点属于正常内容，
+//     不能当能力申请拦截（曾把含管理重启端点的报告/验证脚本整票判 failed）。
+//     正文只保留一条硬边界：改 config*.yaml/yml 时出现 spawn_overrides 仍禁（设置写入能力）。
 func (ForbiddenPolicy) Evaluate(req agent.PermissionRequest) (Verdict, string) {
-	texts := forbiddenTexts(req)
+	direct, content := forbiddenTexts(req)
 	writeish := forbiddenWriteish(req)
-	for _, t := range texts {
+	for _, t := range direct {
 		lower := strings.ToLower(strings.ReplaceAll(t, "\\", "/"))
 		if hasPathComponent(lower, ".ssh") || hasPathSequence(lower, ".git", "commondir") {
 			return Forbidden, "forbidden_path"
@@ -105,7 +111,36 @@ func (ForbiddenPolicy) Evaluate(req agent.PermissionRequest) (Verdict, string) {
 			return Forbidden, "forbidden_settings_mutation"
 		}
 	}
+	if len(content) > 0 && forbiddenEditsRuntimeConfig(req) {
+		for _, t := range content {
+			lower := strings.ToLower(strings.ReplaceAll(t, "\\", "/"))
+			if strings.Contains(lower, "spawn_overrides") {
+				return Forbidden, "forbidden_capability"
+			}
+		}
+	}
 	return InLease, ""
+}
+
+// forbiddenEditsRuntimeConfig 判断本次写操作是否落在运行时配置文件上
+// （config*.yaml/yml 或 settings.json）：只有这类文件的正文里出现 spawn_overrides 才按
+// 设置写入能力拦截；写 Go 源码/文档/脚本提到该词不拦。
+func forbiddenEditsRuntimeConfig(req agent.PermissionRequest) bool {
+	paths := forbiddenDirectTexts(req)
+	for _, p := range paths {
+		lower := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"))
+		base := lower
+		if i := strings.LastIndex(base, "/"); i >= 0 {
+			base = base[i+1:]
+		}
+		if strings.HasSuffix(base, "settings.json") {
+			return true
+		}
+		if strings.HasPrefix(base, "config") && (strings.HasSuffix(base, ".yaml") || strings.HasSuffix(base, ".yml")) {
+			return true
+		}
+	}
+	return false
 }
 
 // Check 满足统一判定形状（ForbiddenPolicy 模式无关；task 参数保留给未来租约交集判断）。
@@ -120,51 +155,107 @@ func (p ForbiddenPolicy) Reason(req agent.PermissionRequest) string {
 	return reason
 }
 
-func forbiddenTexts(req agent.PermissionRequest) []string {
-	var out []string
-	seen := make(map[string]struct{})
-	add := func(s string) {
+func forbiddenDirectTexts(req agent.PermissionRequest) []string {
+	d, _ := forbiddenTexts(req)
+	return d
+}
+
+// isFileContentTool 判断是否是「写文件正文」类工具（Write/Edit/MultiEdit/NotebookEdit）。
+// 这类工具的 RawInput 正文（content/new_string/text…）是文档/代码内容，不是能力申请。
+func isFileContentTool(req agent.PermissionRequest) bool {
+	title := strings.ToLower(strings.TrimSpace(req.ToolTitle))
+	for _, w := range []string{"write", "edit", "multiedit", "notebookedit", "apply_patch"} {
+		if title == w || strings.HasPrefix(title, w+" ") {
+			return true
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(req.CanonicalOp)) {
+	case "fs.write", "fs.edit", "fs.create":
+		return true
+	}
+	return false
+}
+
+// forbiddenTexts 把请求拆成 direct（能力申请：工具名/命令/URL/路径/资源）与
+// content（写文件类工具的正文）两组文本；非写文件工具 content 为空，全部并入 direct。
+func forbiddenTexts(req agent.PermissionRequest) (direct, content []string) {
+	seenDirect := make(map[string]struct{})
+	addDirect := func(s string) {
 		s = strings.TrimSpace(s)
 		if s == "" {
 			return
 		}
-		if _, ok := seen[s]; ok {
+		if _, ok := seenDirect[s]; ok {
 			return
 		}
-		seen[s] = struct{}{}
-		out = append(out, s)
+		seenDirect[s] = struct{}{}
+		direct = append(direct, s)
 	}
-	add(req.ToolTitle)
-	add(req.CanonicalOp)
-	add(req.ContentText)
+	seenContent := make(map[string]struct{})
+	addContent := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return
+		}
+		if _, ok := seenContent[s]; ok {
+			return
+		}
+		seenContent[s] = struct{}{}
+		content = append(content, s)
+	}
+	addDirect(req.ToolTitle)
+	addDirect(req.CanonicalOp)
+	if isFileContentTool(req) {
+		addContent(req.ContentText)
+	} else {
+		addDirect(req.ContentText)
+	}
 	for _, r := range req.Resources {
-		add(r)
+		addDirect(r)
 	}
 	if len(req.RawInput) > 0 {
-		add(string(req.RawInput))
+		fileTool := isFileContentTool(req)
+		if !fileTool {
+			addDirect(string(req.RawInput))
+		}
 		if m, ok := rawObject(req.RawInput); ok {
-			for _, k := range []string{
-				"command", "cmd", "code", "script", "input", "shell",
-				"url", "uri", "path", "file_path", "notebook_path", "filename",
+			directKeys := []string{
+				"command", "cmd", "url", "uri", "path", "file_path", "notebook_path", "filename",
 				"target_file", "source", "destination", "old_path", "new_path",
 				"toolName", "tool_name", "tool", "name", "method",
-			} {
+			}
+			if !fileTool {
+				directKeys = append(directKeys, "code", "script", "input", "shell")
+			}
+			for _, k := range directKeys {
 				if s, ok := m[k].(string); ok {
-					add(s)
+					addDirect(s)
 				}
 			}
 			for _, k := range []string{"paths", "args"} {
 				if arr, ok := m[k].([]any); ok {
 					for _, e := range arr {
 						if s, ok := e.(string); ok {
-							add(s)
+							addDirect(s)
 						}
+					}
+				}
+			}
+			if fileTool {
+				for _, k := range []string{
+					"content", "contents", "file_text", "text",
+					"new_string", "old_string", "new_str", "old_str",
+					"new_text", "old_text", "replace", "insert_text",
+					"code", "script", "input",
+				} {
+					if s, ok := m[k].(string); ok {
+						addContent(s)
 					}
 				}
 			}
 		}
 	}
-	return out
+	return direct, content
 }
 
 func forbiddenWriteish(req agent.PermissionRequest) bool {

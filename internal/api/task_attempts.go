@@ -32,8 +32,9 @@ type createAttemptReq struct {
 
 // createTaskAttempt POST /api/tasks/:id/attempts — Attempt+1 显式创建入口（M4-1）。
 //
-// 仅接受 failed 的来源 Attempt；新 Attempt 复用 LogicalTaskID、Attempt+1、新 TaskID；
-// 复制 Node 依赖与 AC；旧 Attempt 保持 failed 并记录 SupersededByTaskID；下游按 Node completed
+// 仅接受 failed / cancelled 的来源 Attempt（cancelled 例如用户拒绝审批，2026-12-28 起
+// 也可显式重试）；新 Attempt 复用 LogicalTaskID、Attempt+1、新 TaskID；
+// 复制 Node 依赖与 AC；旧 Attempt 保持原状态并记录 SupersededByTaskID；下游按 Node completed
 // 判定（新 Attempt 成功后下游照常起跑）。鉴权沿用 /api 组（host:admin / 远程有效凭据）。
 func (s *Server) createTaskAttempt(c *gin.Context) {
 	if s == nil || s.store == nil {
@@ -91,7 +92,7 @@ func (s *Server) createTaskAttempt(c *gin.Context) {
 		return
 	}
 	// M1-7：沙箱任务按 agent×transport 能力矩阵准入（创建时拒绝，不静默回退/改配置）。
-	if effectiveSandbox && src.Status == model.TaskFailed && !core.IsMetaRequirementTask(src) {
+	if effectiveSandbox && (src.Status == model.TaskFailed || src.Status == model.TaskCancelled) && !core.IsMetaRequirementTask(src) {
 		agentName := strings.TrimSpace(src.Agent)
 		if agentName == "" {
 			if resolved, err := s.resolveAgent(""); err == nil {

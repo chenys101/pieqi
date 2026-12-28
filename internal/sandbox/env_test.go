@@ -25,6 +25,54 @@ func envMap(t *testing.T, env []string) map[string]string {
 	return m
 }
 
+func TestBuildTaskEnv_GoCaches(t *testing.T) {
+	base := t.TempDir()
+	workDir := filepath.Join(base, "worktree")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hostModCache := filepath.Join(base, "host-modcache")
+	if err := os.MkdirAll(hostModCache, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hostEnv := []string{
+		"PATH=C:\\tools",
+		"GOMODCACHE=" + hostModCache,
+	}
+	te, err := BuildTaskEnv(TaskEnvOptions{
+		TaskID: "task-gocache", Attempt: 1, WorkDir: workDir,
+		PrivateRoot: TaskPrivateRoot(filepath.Join(base, "data"), "task-gocache", 1),
+		HostEnv:     hostEnv,
+	})
+	if err != nil {
+		t.Fatalf("BuildTaskEnv: %v", err)
+	}
+	m := envMap(t, te.Env)
+	if got := m["GOCACHE"]; got == "" || !strings.HasPrefix(filepath.Clean(got), filepath.Clean(te.TmpDir)) {
+		t.Fatalf("GOCACHE=%q must be under writable private tmp %q", got, te.TmpDir)
+	}
+	if st, err := os.Stat(m["GOCACHE"]); err != nil || !st.IsDir() {
+		t.Fatalf("GOCACHE dir not created: %q err=%v", m["GOCACHE"], err)
+	}
+	if got := m["GOMODCACHE"]; !sameCleanPath(got, hostModCache) {
+		t.Fatalf("GOMODCACHE=%q want host module cache %q", got, hostModCache)
+	}
+
+	// 宿主无可用模块缓存时退回私有 tmp（仍可写）。
+	te2, err := BuildTaskEnv(TaskEnvOptions{
+		TaskID: "task-gocache2", Attempt: 1, WorkDir: workDir,
+		PrivateRoot: TaskPrivateRoot(filepath.Join(base, "data"), "task-gocache2", 1),
+		HostEnv:     []string{"PATH=C:\\tools"},
+	})
+	if err != nil {
+		t.Fatalf("BuildTaskEnv fallback: %v", err)
+	}
+	m2 := envMap(t, te2.Env)
+	if got := m2["GOMODCACHE"]; got == "" || !strings.HasPrefix(filepath.Clean(got), filepath.Clean(te2.TmpDir)) {
+		t.Fatalf("GOMODCACHE fallback=%q must be under private tmp %q", got, te2.TmpDir)
+	}
+}
+
 func TestBuildTaskEnv_WhitelistAndPrivateHome(t *testing.T) {
 	base := t.TempDir()
 	workDir := filepath.Join(base, "worktree")

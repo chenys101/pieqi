@@ -300,10 +300,10 @@ func TestCreateNextAttempt_RejectsInvalidStatesAndIdempotency(t *testing.T) {
 	t.Setenv("PIEQI_HOME", testTempDir(t))
 	ts := newTestTaskStore(t)
 
-	// 非 failed 状态拒绝（旧 Attempt 不就地改 completed，也不允许从活跃态派生）。
+	// 非 failed/cancelled 状态拒绝（旧 Attempt 不就地改 completed，也不允许从活跃态派生）。
 	for _, st := range []model.TaskStatus{
 		model.TaskPlanned, model.TaskPending, model.TaskRunning, model.TaskWaitingInput,
-		model.TaskCompleted, model.TaskCancelled,
+		model.TaskCompleted,
 	} {
 		tk, err := ts.Create(&model.Task{ProjectID: "p", ProjectPath: t.TempDir(), Prompt: "x", Status: st})
 		if err != nil {
@@ -312,6 +312,21 @@ func TestCreateNextAttempt_RejectsInvalidStatesAndIdempotency(t *testing.T) {
 		if _, err := CreateNextAttempt(context.Background(), ts, nil, tk.ID, AttemptCreateOptions{}); attemptErrCode(err) != AttemptCodeSourceNotFailed {
 			t.Fatalf("status %s: code=%q err=%v, want %s", st, attemptErrCode(err), err, AttemptCodeSourceNotFailed)
 		}
+	}
+	// cancelled（如用户拒绝审批）可显式创建 Attempt+1，旧 Attempt 保留 cancelled 留痕。
+	cancelled, err := ts.Create(&model.Task{ProjectID: "p", ProjectPath: t.TempDir(), Prompt: "denied", Status: model.TaskCancelled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cres, err := CreateNextAttempt(context.Background(), ts, nil, cancelled.ID, AttemptCreateOptions{})
+	if err != nil {
+		t.Fatalf("cancelled source attempt: %v", err)
+	}
+	if cres.Task == nil || cres.Task.Attempt != 2 || cres.Task.Status != model.TaskPlanned {
+		t.Fatalf("cancelled source next=%+v", cres.Task)
+	}
+	if old, _ := ts.Get(cancelled.ID); old == nil || old.Status != model.TaskCancelled || old.SupersededByTaskID != cres.Task.ID {
+		t.Fatalf("cancelled source must stay cancelled and link successor: %+v", old)
 	}
 	// meta 编排任务不可重试。
 	meta, err := ts.Create(&model.Task{ProjectID: "p", Prompt: "x", Title: "[plan] 需求", Status: model.TaskFailed})
