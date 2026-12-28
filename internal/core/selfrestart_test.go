@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -804,4 +805,288 @@ func TestWaitAfterRelease_NoRebindHookExits(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("没接线 rebind 时既没抢回也没退出 —— 变成僵尸进程")
 	}
+}
+
+// ---- P0-3「池 + recycling 行」交接卡死回归 ----
+//
+// 12-26 事故（旧 PID 20244 交接未完成、旧实例仍占端口、靠 kill + 后台直跑恢复）：
+// beforeSpawn 里 PreparePoolHandoff 同步跑池行回收（TerminateProcess / apply.RevokeTask /
+// srt-win acl forget），任一处无界慢调用都会把「让出端口 → 等报到 → 超时回滚」整条
+// 兜底链挡在**尚未被调用的函数里**。以下用例在独立 dataRoot（隔离 PIEQI_HOME）与
+// 独立端口上用注入的慢 beforeSpawn 复现，并钉住修复后的明确退路与完成交接两条路径。
+
+func dirEntries(dir string) []string {
+	entries, _ := os.ReadDir(dir)
+	var out []string
+	for _, e := range entries {
+		out = append(out, e.Name())
+	}
+	return out
+}
+
+func restartReadyTestLogger() (func(string, ...any), func() []string) {
+	var mu sync.Mutex
+	var logs []string
+	return func(msg string, kv ...any) {
+		mu.Lock()
+		logs = append(logs, fmt.Sprintf("%s %v", msg, kv))
+		mu.Unlock()
+	}, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), logs...)
+	}
+}
+
+// 改前现象的可复现用例：交接准备卡住时，旧 PID 一直占端口、交接单不撤、
+// 回滚不走、也不 spawn。修复后必须在 handoffTimeout 内走明确退路（撤回单子、
+// 恢复 beforeSpawn 释放的资源、回滚已换的二进制），并继续持有端口服务。
+func TestRestartReady_HandoffPrepTimeoutAbortsAndKeepsServing(t *testing.T) {
+	dir := t.TempDir() // 独立数据目录（复现时对应独立 PIEQI_HOME）
+	execPath := filepath.Join(dir, "pieqi.exe")
+	if err := os.WriteFile(execPath, []byte("old-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	staged := filepath.Join(dir, "pieqi.new"+exeSuffix())
+	if err := os.WriteFile(staged, []byte("new-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	addr := ln.Addr().String()
+
+	logf, logs := restartReadyTestLogger()
+	sr := NewSelfRestart(execPath, dir, dir, logf)
+	sr.SetListener(ln)
+	sr.handoffTimeout = 200 * time.Millisecond
+	sr.readyTimeout = 200 * time.Millisecond
+
+	// 模拟「池 + recycling 行」回收卡住：无界的宿主侧慢调用。
+	blocked := make(chan struct{})
+	sr.SetBeforeSpawn(func() error { <-blocked; return nil })
+	restored := make(chan struct{}, 1)
+	sr.SetAfterFailedSpawn(func() error { restored <- struct{}{}; return nil })
+	spawned := make(chan struct{}, 1)
+	sr.spawnFn = func() error { spawned <- struct{}{}; return nil }
+	exited := make(chan int, 1)
+	sr.SetRebindFunc(func() error { return nil })
+
+	go sr.RestartAndExit(addr, func(code int) { exited <- code })
+
+	select {
+	case <-restored:
+	case <-time.After(5 * time.Second):
+		t.Fatal("交接准备超时后没有走明确退路（afterFailedSpawn 未调用）—— 旧 PID 仍卡在交接里")
+	}
+	select {
+	case <-spawned:
+		t.Fatal("准备超时后仍拉起了新实例（会与继续服务的旧实例抢端口）")
+	default:
+	}
+	select {
+	case code := <-exited:
+		t.Fatalf("明确退路下不该退出，却 exit(%d)", code)
+	default:
+	}
+	// 旧 PID 仍占端口：新实例此刻 bind 不上，这是改前复现记录的核心现象。
+	if probe, perr := net.Listen("tcp", addr); perr == nil {
+		_ = probe.Close()
+		t.Fatal("端口已被让出，但本次重启已放弃（明确退路下旧实例应继续服务）")
+	}
+	// 交接单必须撤回：留着会让下一次普通启动把在途会话判成"重启未成功"。
+	if j, jerr := readRestartJournal(dir); jerr != nil {
+		t.Fatalf("读取交接单出错: %v", jerr)
+	} else if j != nil {
+		t.Fatal("准备超时后残留了交接单（幽灵单子）")
+	}
+	// 换过二进制就必须回滚，否则磁盘上是"没起来的新版本"。
+	got, gerr := os.ReadFile(execPath)
+	if gerr != nil || string(got) != "old-binary" {
+		t.Fatalf("超时退路未回滚二进制: content=%q err=%v; logs=%v; dir=%v", got, gerr, logs(), dirEntries(dir))
+	}
+	if !strings.Contains(strings.Join(logs(), "\n"), "aborting restart and keeping the current process serving") {
+		t.Fatalf("缺少明确退路日志: %v", logs())
+	}
+	close(blocked) // 让准备 goroutine 收尾，验证它不会迟到 spawn
+	select {
+	case <-spawned:
+		t.Fatal("慢调用返回后又拉起了迟到的新实例")
+	case <-time.After(500 * time.Millisecond):
+	}
+}
+
+// 只重启（no swap）路径没有 .old 可回滚：退路必须明说"无需回滚"，且不能
+// 让 rollbackBinary 报出误导性的 backup not available。
+func TestRestartReady_HandoffPrepTimeoutNoSwapHasExplicitFallback(t *testing.T) {
+	dir := t.TempDir()
+	execPath := filepath.Join(dir, "pieqi.exe")
+	if err := os.WriteFile(execPath, []byte("old-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	logf, logs := restartReadyTestLogger()
+	sr := NewSelfRestart(execPath, dir, dir, logf)
+	sr.SetListener(ln)
+	sr.handoffTimeout = 200 * time.Millisecond
+	blocked := make(chan struct{})
+	sr.SetBeforeSpawn(func() error { <-blocked; return nil })
+	spawned := make(chan struct{}, 1)
+	sr.spawnFn = func() error { spawned <- struct{}{}; return nil }
+	exited := make(chan int, 1)
+
+	go sr.RestartAndExitNoSwap(ln.Addr().String(), func(code int) { exited <- code })
+
+	select {
+	case <-spawned:
+		t.Fatal("准备超时后不该 spawn")
+	case <-exited:
+		t.Fatal("准备超时后不该退出")
+	case <-time.After(1500 * time.Millisecond):
+	}
+	if j, jerr := readRestartJournal(dir); jerr != nil || j != nil {
+		t.Fatalf("no-swap 超时退路应撤回交接单, journal=%+v err=%v", j, jerr)
+	}
+	if _, ferr := os.Stat(execPath + ".failed"); !os.IsNotExist(ferr) {
+		t.Fatal("no-swap 路径不应产生 .failed（说明误走了 rollbackBinary）")
+	}
+	if !strings.Contains(strings.Join(logs(), "\n"), "nothing to roll back") {
+		t.Fatalf("no-swap 退路没有明说无需回滚: %v", logs())
+	}
+	close(blocked)
+}
+
+// AC-3.4：restart-ready 超时未达时走回滚或明确退路，且重新抢回端口继续服务。
+func TestRestartReady_TimeoutWithoutReadySignalRollsBackOrExplicitFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		swapped    bool
+		wantBinary string
+		wantLog    string
+	}{
+		{"swapped_rolls_back", true, "old-binary", "rolled back to previous binary"},
+		{"restart_only_explicit_fallback", false, "new-binary", "nothing to roll back"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			execPath := filepath.Join(dir, "pieqi.exe")
+			if err := os.WriteFile(execPath, []byte("new-binary"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if tc.swapped {
+				if err := os.WriteFile(execPath+".old", []byte("old-binary"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			logf, logs := restartReadyTestLogger()
+			sr := NewSelfRestart(execPath, dir, dir, logf)
+			sr.swapped = tc.swapped
+			sr.readyTimeout = 200 * time.Millisecond
+			rebound := make(chan struct{}, 1)
+			sr.SetRebindFunc(func() error { rebound <- struct{}{}; return nil })
+			exited := make(chan int, 1)
+			sr.exitFn = func(code int) { exited <- code }
+
+			go sr.WaitAfterRelease()
+
+			select {
+			case <-rebound:
+			case code := <-exited:
+				t.Fatalf("ready 超时不该退出（服务会消失），却 exit(%d)", code)
+			case <-time.After(5 * time.Second):
+				t.Fatalf("ready 超时既没抢回也没退出 —— 卡住了；日志=%v", logs())
+			}
+			got, err := os.ReadFile(execPath)
+			if err != nil || string(got) != tc.wantBinary {
+				t.Fatalf("execPath=%q want %q err=%v", got, tc.wantBinary, err)
+			}
+			if !strings.Contains(strings.Join(logs(), "\n"), tc.wantLog) {
+				t.Fatalf("缺少回滚/明确退路日志 %q: %v", tc.wantLog, logs())
+			}
+		})
+	}
+}
+
+// AC-3.3：同场景（池 + recycling 行）回收被限时隔离后，交接完成、让出端口、
+// 新实例报到、旧进程让位退出，端口无旧实例残留。
+func TestRestartReady_PoolRecyclingRowHandoffCompletes(t *testing.T) {
+	dir := t.TempDir()
+	execPath := filepath.Join(dir, "pieqi.exe")
+	if err := os.WriteFile(execPath, []byte("old-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	staged := filepath.Join(dir, "pieqi.new"+exeSuffix())
+	if err := os.WriteFile(staged, []byte("new-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	addr := ln.Addr().String()
+
+	sr := NewSelfRestart(execPath, dir, dir, nil)
+	sr.SetListener(ln)
+	sr.handoffTimeout = 3 * time.Second
+	sr.readyTimeout = 3 * time.Second
+	// 池行回收慢但**有界**（poolLeaseCleanupTimeout 逐条隔离、apply.RevokeTaskWithContext
+	// 把 srt-win 子进程绑到 ctx）：交接关键路径不再被无限期钉死。
+	sr.SetBeforeSpawn(func() error { time.Sleep(150 * time.Millisecond); return nil })
+	spawned := make(chan struct{}, 1)
+	sr.spawnFn = func() error { spawned <- struct{}{}; return nil }
+	exited := make(chan int, 1)
+	sr.SetRebindFunc(func() error {
+		exited <- -1 // 抢回端口即代表交接失败
+		return nil
+	})
+
+	go sr.RestartAndExit(addr, func(code int) { exited <- code })
+
+	select {
+	case <-spawned:
+	case code := <-exited:
+		t.Fatalf("交接还没完成就退出了: exit(%d)", code)
+	case <-time.After(5 * time.Second):
+		t.Fatal("交接准备超时隔离后仍未拉起新实例")
+	}
+	// 模拟新实例（别的 pid）写就绪信号；重复写以避开 awaitRestartReady 先清陈旧文件的窗口。
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		foreign := RestartReady{PID: os.Getpid() + 1, At: time.Now()}
+		b, _ := json.Marshal(foreign)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_ = os.WriteFile(readyPath(dir), b, 0o644)
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+
+	select {
+	case code := <-exited:
+		if code != 0 {
+			t.Fatalf("交接完成后应 exit(0) 让位，却 exit(%d)", code)
+		}
+	case <-time.After(6 * time.Second):
+		t.Fatal("新实例已报到，旧实例却没有退出让位（端口会被旧 PID 残留占用）")
+	}
+	// 端口无旧实例残留：新实例此刻应当能 bind 上同一地址。
+	_ = ln.Close()
+	probe, perr := net.Listen("tcp", addr)
+	if perr != nil {
+		t.Fatalf("端口仍被旧实例占用: %v", perr)
+	}
+	_ = probe.Close()
 }

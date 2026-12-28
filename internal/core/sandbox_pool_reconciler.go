@@ -7,10 +7,22 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"pieqi/internal/model"
 	"pieqi/internal/sandbox"
 )
+
+// poolLeaseCleanupTimeout 是**单条**池 Lease 回收的硬上限（交接关键路径超时隔离）。
+//
+// 为什么需要它：PreparePoolHandoff 在 beforeSpawn 里同步跑 recyclePoolLeasesOnShutdown，
+// 而后者用 context.Background()；一旦 TerminateProcess / apply.RevokeTask / srt-win
+// acl forget 卡住，旧实例既不让出端口、也走不到 WaitAfterRelease 的 restart-ready
+// 超时回滚（2026-12-26「池 + recycling 行」卡死）。给每条 Lease 一个上限后，
+// 慢的那条保持 recycling 供下次对账重试，其余 Lease 与整条交接链继续推进。
+//
+// 必须显著小于 restartHandoffTimeout（旧实例准备阶段总时限）与 restartReadyTimeout。
+const poolLeaseCleanupTimeout = 8 * time.Second
 
 // Phase 2 组 B：预热租约（Prepared Lease）的回收原语与跨账本启动对账。
 //
@@ -136,6 +148,13 @@ func (rt *SandboxRuntime) CleanupLeaseArtifacts(ctx context.Context, lease PoolL
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// 调用方没给 deadline 时（如关停/交接用 context.Background()）在这里兜一个：
+	// 交接关键路径不允许出现无界的宿主侧慢调用。
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, poolLeaseCleanupTimeout)
+		defer cancel()
+	}
 	needWorktree, werr := leaseNeedsWorktreeRemoval(lease)
 	if werr != nil {
 		return &SandboxWiringError{Code: SandboxWiringCodeCleanupFailed, Detail: "sandbox pool cleanup: " + werr.Error()}
@@ -165,9 +184,15 @@ func (rt *SandboxRuntime) CleanupLeaseArtifacts(ctx context.Context, lease PoolL
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return cleanupTimeoutError("before terminate lease process", err)
+	}
 	// 2) 终止池化 ACP 进程并确认退出（必须在撤 ACL / 删目录之前，否则进程仍可写）。
 	if deps.TerminateProcess != nil {
 		if err := deps.TerminateProcess(ctx, lease); err != nil {
+			if cerr := ctx.Err(); cerr != nil {
+				return cleanupTimeoutError("terminate lease process", cerr)
+			}
 			return &SandboxWiringError{Code: SandboxWiringCodeCleanupFailed, Detail: "sandbox pool cleanup: terminate lease process failed", Err: err}
 		}
 	}
@@ -186,8 +211,11 @@ func (rt *SandboxRuntime) CleanupLeaseArtifacts(ctx context.Context, lease PoolL
 			}
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return cleanupTimeoutError("before revoke lease artifacts", err)
+	}
 	if rt.apply != nil && leasePlanActive {
-		if _, err := rt.apply.RevokeTask(lease.TaskID, lease.Attempt); err != nil {
+		if _, err := rt.apply.RevokeTaskWithContext(ctx, lease.TaskID, lease.Attempt); err != nil {
 			errs = append(errs, fmt.Errorf("revoke lease/acl: %w", err))
 		}
 	} else if rt.apply == nil && leasePlanActive {
@@ -203,6 +231,9 @@ func (rt *SandboxRuntime) CleanupLeaseArtifacts(ctx context.Context, lease PoolL
 	if len(errs) > 0 {
 		return &SandboxWiringError{Code: SandboxWiringCodeCleanupFailed, Detail: "sandbox pool cleanup: revoke lease artifacts failed", Err: errors.Join(errs...)}
 	}
+	if err := ctx.Err(); err != nil {
+		return cleanupTimeoutError("after revoke lease artifacts", err)
+	}
 
 	// 4) 退休 Attempt 身份并标记根已回收（共享根不在 AttemptRegistry 的该 Attempt claim 范围内，不动）。
 	if rt.attempts != nil {
@@ -212,6 +243,9 @@ func (rt *SandboxRuntime) CleanupLeaseArtifacts(ctx context.Context, lease PoolL
 	EndW2Attempt(lease.TaskID)
 
 	// 5) fs-helper + 私有根。
+	if err := ctx.Err(); err != nil {
+		return cleanupTimeoutError("before remove private root", err)
+	}
 	if rt.provider != nil {
 		rt.provider.CloseTask(lease.TaskID)
 	}
@@ -223,9 +257,18 @@ func (rt *SandboxRuntime) CleanupLeaseArtifacts(ctx context.Context, lease PoolL
 
 	// 6) worktree 布局：只删该 Lease 自己的 worktree 与分支。
 	if needWorktree {
+		if err := ctx.Err(); err != nil {
+			return cleanupTimeoutError("before remove worktree", err)
+		}
 		if err := deps.RemoveWorktree(ctx, lease); err != nil {
+			if cerr := ctx.Err(); cerr != nil {
+				return cleanupTimeoutError("remove worktree", cerr)
+			}
 			return &SandboxWiringError{Code: SandboxWiringCodeCleanupFailed, Detail: "sandbox pool cleanup: remove worktree failed", Err: err}
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return cleanupTimeoutError("before mark lease recycled", err)
 	}
 
 	// 7) 池行 → recycled（物理产物全部回收完成才迁移，fail-closed）。
@@ -325,6 +368,16 @@ func (rt *SandboxRuntime) ReconcilePoolLeasesOnStartup(ctx context.Context, pool
 		return report, errors.Join(errs...)
 	}
 	return report, nil
+}
+
+// cleanupTimeoutError 把"回收预算耗尽"变成一条可读、可重试的明确退路：
+// 池行保持 recycling（不标 recycled、不删行），由后续对账重试。
+func cleanupTimeoutError(stage string, err error) error {
+	return &SandboxWiringError{
+		Code:   SandboxWiringCodeCleanupFailed,
+		Detail: "sandbox pool cleanup timed out (" + stage + "); lease kept in recycling for retry",
+		Err:    err,
+	}
 }
 
 func poolActiveKey(taskID string, attempt int) string {

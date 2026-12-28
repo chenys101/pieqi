@@ -330,11 +330,23 @@ func (tr *TaskRunner) takePoolClaim(taskID string) (SandboxPoolLease, bool) {
 // poolReclaimDeps 构造池 Lease 回收所需的外部动作（停池化 ACP 进程、删该 Lease 的 worktree）。
 func (tr *TaskRunner) poolReclaimDeps() PoolReclaimDeps {
 	return PoolReclaimDeps{
-		TerminateProcess: func(_ context.Context, l PoolLeaseArtifacts) error {
+		TerminateProcess: func(ctx context.Context, l PoolLeaseArtifacts) error {
 			if tr.agentMgr == nil {
 				return nil
 			}
-			return tr.agentMgr.CloseWithReason(l.TaskID, agent.SessionClosePooled)
+			// adapter.Close 内部用 context.Background()，可能等一个不退出进程。
+			// 交接回收不能无限期挂在这上面：ctx 到期即返回明确错误，池行保持
+			// recycling 由后续对账重试；CloseWithReason 幂等，迟到完成也安全。
+			done := make(chan error, 1)
+			go func() {
+				done <- tr.agentMgr.CloseWithReason(l.TaskID, agent.SessionClosePooled)
+			}()
+			select {
+			case err := <-done:
+				return err
+			case <-ctx.Done():
+				return fmt.Errorf("sandbox pool cleanup: terminate lease process timed out: %w", ctx.Err())
+			}
 		},
 		RemoveWorktree: func(ctx context.Context, l PoolLeaseArtifacts) error {
 			if tr.wm == nil {
