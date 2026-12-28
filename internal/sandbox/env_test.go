@@ -58,6 +58,24 @@ func TestBuildTaskEnv_GoCaches(t *testing.T) {
 		t.Fatalf("GOMODCACHE=%q want host module cache %q", got, hostModCache)
 	}
 
+	// 服务进程没显式设 GOMODCACHE/GOPATH：按 Go 默认规则从宿主 USERPROFILE 推 go/pkg/mod。
+	hostUser := filepath.Join(base, "host-user")
+	defaultMod := filepath.Join(hostUser, "go", "pkg", "mod")
+	if err := os.MkdirAll(defaultMod, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	te3, err := BuildTaskEnv(TaskEnvOptions{
+		TaskID: "task-gocache3", Attempt: 1, WorkDir: workDir,
+		PrivateRoot: TaskPrivateRoot(filepath.Join(base, "data"), "task-gocache3", 1),
+		HostEnv:     []string{"PATH=C:\\tools", "USERPROFILE=" + hostUser},
+	})
+	if err != nil {
+		t.Fatalf("BuildTaskEnv default gomodcache: %v", err)
+	}
+	if got := envMap(t, te3.Env)["GOMODCACHE"]; !sameCleanPath(got, defaultMod) {
+		t.Fatalf("GOMODCACHE default=%q want %q", got, defaultMod)
+	}
+
 	// 宿主无可用模块缓存时退回私有 tmp（仍可写）。
 	te2, err := BuildTaskEnv(TaskEnvOptions{
 		TaskID: "task-gocache2", Attempt: 1, WorkDir: workDir,

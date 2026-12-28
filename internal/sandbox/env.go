@@ -372,6 +372,22 @@ func BuildTaskEnv(opts TaskEnvOptions) (*TaskEnv, error) {
 			goModCache = filepath.Join(strings.TrimSpace(gp), "pkg", "mod")
 		}
 	}
+	// 服务进程通常没显式设 GOMODCACHE/GOPATH（go env 按默认推导），按 Go 默认规则
+	// 从宿主 USERPROFILE/HOME 推 %USERPROFILE%\go\pkg\mod。
+	if goModCache == "" {
+		hostHome := ""
+		if v, ok := envLookup(hostEnv, "USERPROFILE"); ok {
+			hostHome = strings.TrimSpace(v)
+		}
+		if hostHome == "" {
+			if v, ok := envLookup(hostEnv, "HOME"); ok {
+				hostHome = strings.TrimSpace(v)
+			}
+		}
+		if hostHome != "" {
+			goModCache = filepath.Join(hostHome, "go", "pkg", "mod")
+		}
+	}
 	if goModCache == "" {
 		goModCache = filepath.Join(tmpDir, "go-mod")
 	} else if st, serr := os.Stat(goModCache); serr != nil || !st.IsDir() {
