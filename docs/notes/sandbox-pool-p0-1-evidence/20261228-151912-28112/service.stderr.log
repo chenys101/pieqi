@@ -1,0 +1,255 @@
+2026-12-28T15:19:15.563+0800	[34mINFO[0m	pieqi/main.go:240	default project path resolved	{"default_project_path": "C:\\Users\\13631\\.pieqi\\verify-n4\\home-3100-final2\\workspace"}
+2026-12-28T15:19:15.579+0800	[34mINFO[0m	pieqi/sandbox_wiring.go:596	sandbox srt-win resolved	{"source": "registry", "version": "0.0.1"}
+2026-12-28T15:19:15.621+0800	[35mDEBUG[0m	pieqi/sandbox_wiring.go:633	sandbox deny holder will be wired to an independent long-lived holder process
+2026-12-28T15:19:15.630+0800	[34mINFO[0m	pieqi/sandbox_wiring.go:763	sandbox deny holder wired	{"pid": 28628}
+2026-12-28T15:19:16.767+0800	[34mINFO[0m	core/sandbox_prod_wiring.go:668	sandbox runtime assembled	{"doctor_health": "healthy", "lease_revision": 0, "checks": 9, "sandbox_idle_ttl": "120h0m0s", "pool_enabled": true, "pool_size": 1, "highest_warning": "warning"}
+2026-12-28T15:19:16.767+0800	[34mINFO[0m	core/sandbox_pool_provisioner.go:559	sandbox pool startup reconcile	{"kept": 0, "recycled": 0, "deleted": 0}
+2026-12-28T15:19:16.767+0800	[34mINFO[0m	pieqi/main.go:299	sandbox enabled: doctor/audit/leases/reaper wired
+2026-12-28T15:19:16.767+0800	[34mINFO[0m	pieqi/main.go:368	agent session manager enabled	{"agents": ["claude", "qoder", "dsh", "codebuddy", "cursor"], "default_agent": "claude", "claude_transport": "print"}
+2026-12-28T15:19:16.767+0800	[34mINFO[0m	pieqi/main.go:470	acp agent providers configured	{"agents": ["qoder", "dsh", "codebuddy", "cursor"]}
+2026-12-28T15:19:16.768+0800	[34mINFO[0m	pieqi/main.go:607	quick tunnel mode (trycloudflare 临时域名)
+2026-12-28T15:19:16.769+0800	[34mINFO[0m	pieqi/main.go:690	reconcile enabled	{"interval": "30s", "min_wait": "30s"}
+2026-12-28T15:19:16.769+0800	[34mINFO[0m	core/reconcile.go:80	reconcile loop started	{"interval": "30s", "min_wait": "30s"}
+2026-12-28T15:19:16.769+0800	[34mINFO[0m	pieqi/main.go:747	self-restart staging dir resolved	{"dir": "C:\\Users\\13631\\.pieqi\\verify-n4\\home-3100-final2\\bin", "source": "convention:dataRoot/bin"}
+2026-12-28T15:19:16.781+0800	[34mINFO[0m	pieqi/main.go:788	api enabled
+2026-12-28T15:19:16.781+0800	[34mINFO[0m	pieqi/main.go:823	pieqi starting	{"addr": ":3100", "mode": "debug"}
+2026-12-28T15:19:16.988+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T15:19:19.343+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T15:19:19.405+0800	[35mDEBUG[0m	core/task_runner.go:1511	runACP: enter	{"task": "b60061df-a6d1-476a-a61e-6a9510190e4f", "agent": "claude", "worktree": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "use_acp": true, "has_mgr": true}
+2026-12-28T15:19:19.409+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1598	sandbox EnsureTaskReady: doctor	{"doctor": "3.9874ms", "restamp": "0s", "cache_status": "hit", "health": "healthy"}
+2026-12-28T15:19:19.412+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1637	sandbox EnsureTaskReady: repoSessionLock	{"elapsed": "2.3515ms"}
+2026-12-28T15:19:19.413+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1659	sandbox EnsureTaskReady: activate	{"elapsed": "0s"}
+2026-12-28T15:19:19.413+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1446	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "0s", "specs": 9}
+2026-12-28T15:19:19.415+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T15:19:20.598+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1494	sandbox MaterializeTaskLease: planAndMaterialize	{"elapsed": "1.1844952s"}
+2026-12-28T15:19:20.600+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1501	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "0s"}
+2026-12-28T15:19:20.600+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1680	sandbox EnsureTaskReady: materialize	{"elapsed": "1.1875806s"}
+2026-12-28T15:19:20.600+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "b60061df-a6d1-476a-a61e-6a9510190e4f", "phase": "preStartGate", "elapsed": "1.1951372s", "total": "1.1951372s"}
+2026-12-28T15:19:20.601+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "b60061df-a6d1-476a-a61e-6a9510190e4f", "phase": "providerConfiguredGate", "elapsed": "538µs", "total": "1.1956752s"}
+2026-12-28T15:19:20.601+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "b60061df-a6d1-476a-a61e-6a9510190e4f", "phase": "gitHygienePreWorktree", "elapsed": "0s", "total": "1.1956752s"}
+2026-12-28T15:19:20.601+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "b60061df-a6d1-476a-a61e-6a9510190e4f", "phase": "ensureTaskWorktree", "elapsed": "574µs", "total": "1.1962492s"}
+2026-12-28T15:19:20.601+0800	[35mDEBUG[0m	core/task_runner.go:1561	runACP: before captureBaseline	{"task": "b60061df-a6d1-476a-a61e-6a9510190e4f"}
+2026-12-28T15:19:20.601+0800	[35mDEBUG[0m	core/task_runner.go:554	captureBaseline: before store.Get	{"task": "b60061df-a6d1-476a-a61e-6a9510190e4f"}
+2026-12-28T15:19:20.601+0800	[35mDEBUG[0m	core/task_runner.go:556	captureBaseline: after store.Get	{"task": "b60061df-a6d1-476a-a61e-6a9510190e4f", "ok": true}
+2026-12-28T15:19:20.602+0800	[35mDEBUG[0m	core/task_runner.go:560	captureBaseline: calling feedback.CaptureBaseline	{"task": "b60061df-a6d1-476a-a61e-6a9510190e4f"}
+2026-12-28T15:19:20.741+0800	[35mDEBUG[0m	core/task_runner.go:562	captureBaseline: feedback done	{"task": "b60061df-a6d1-476a-a61e-6a9510190e4f", "nil": false}
+2026-12-28T15:19:20.742+0800	[35mDEBUG[0m	core/task_runner.go:573	captureBaseline: store update done	{"task": "b60061df-a6d1-476a-a61e-6a9510190e4f"}
+2026-12-28T15:19:20.742+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "b60061df-a6d1-476a-a61e-6a9510190e4f", "phase": "captureBaseline", "elapsed": "140.3015ms", "total": "1.3365507s"}
+2026-12-28T15:19:20.996+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "b60061df-a6d1-476a-a61e-6a9510190e4f", "phase": "gitHygiene", "elapsed": "254.533ms", "total": "1.5910837s"}
+2026-12-28T15:19:20.996+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1446	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "0s", "specs": 9}
+2026-12-28T15:19:20.998+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1479	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "0s"}
+2026-12-28T15:19:20.999+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "b60061df-a6d1-476a-a61e-6a9510190e4f", "phase": "leaseMaterialize", "elapsed": "2.5771ms", "total": "1.5936608s"}
+2026-12-28T15:19:21.003+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "b60061df-a6d1-476a-a61e-6a9510190e4f", "phase": "sandboxInitGate", "elapsed": "3.959ms", "total": "1.5976198s"}
+2026-12-28T15:19:21.132+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "b60061df-a6d1-476a-a61e-6a9510190e4f", "phase": "w2AttemptSnapshot", "elapsed": "128.9492ms", "total": "1.726569s"}
+2026-12-28T15:19:21.132+0800	[35mDEBUG[0m	core/task_runner.go:1594	runACP: after captureBaseline	{"task": "b60061df-a6d1-476a-a61e-6a9510190e4f"}
+2026-12-28T15:19:21.132+0800	[35mDEBUG[0m	core/task_runner.go:1595	runACP: store.Get done	{"task": "b60061df-a6d1-476a-a61e-6a9510190e4f"}
+2026-12-28T15:19:21.378+0800	[35mDEBUG[0m	agent/manager.go:215	open: before sem acquire	{"task": "b60061df-a6d1-476a-a61e-6a9510190e4f", "project": "6ebcd534-f6d9-40ad-9294-ff4ad4fedf87"}
+2026-12-28T15:19:21.378+0800	[35mDEBUG[0m	agent/manager.go:234	open: sem acquired	{"task": "b60061df-a6d1-476a-a61e-6a9510190e4f", "project": "6ebcd534-f6d9-40ad-9294-ff4ad4fedf87"}
+2026-12-28T15:19:21.379+0800	[35mDEBUG[0m	agent/manager.go:330	fallback: before primaryFor	{"agent": "claude", "task": "b60061df-a6d1-476a-a61e-6a9510190e4f"}
+2026-12-28T15:19:21.379+0800	[35mDEBUG[0m	agent/manager.go:339	fallback: after primaryFor	{"agent": "claude", "factory_ok": true}
+2026-12-28T15:19:21.379+0800	[35mDEBUG[0m	agent/manager.go:349	fallback: before NewSession	{"task": "b60061df-a6d1-476a-a61e-6a9510190e4f", "cwd": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "model": ""}
+2026-12-28T15:19:21.379+0800	[35mDEBUG[0m	agent/manager.go:351	fallback: after NewSession	{"task": "b60061df-a6d1-476a-a61e-6a9510190e4f", "sid": "a6c9c9ae-1c61-429f-a521-249814ed17da", "ok": true}
+2026-12-28T15:19:21.380+0800	[35mDEBUG[0m	core/task_runner.go:1625	runACP: ensureACPSession done	{"task": "b60061df-a6d1-476a-a61e-6a9510190e4f", "fell_back": false, "history_ok": false, "adapter": true}
+2026-12-28T15:19:21.431+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T15:19:23.442+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T15:19:25.459+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T15:19:27.475+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T15:19:46.777+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1598	sandbox EnsureTaskReady: doctor	{"doctor": "8.9221ms", "restamp": "0s", "cache_status": "hit", "health": "healthy"}
+2026-12-28T15:19:46.781+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1446	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "0s", "specs": 9}
+2026-12-28T15:19:47.407+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1494	sandbox MaterializeTaskLease: planAndMaterialize	{"elapsed": "625.451ms"}
+2026-12-28T15:19:47.407+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1501	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "0s"}
+2026-12-28T15:19:47.575+0800	[35mDEBUG[0m	agent/manager.go:330	fallback: before primaryFor	{"agent": "claude", "task": "6d8c92a2-97de-4b36-82be-81a756b43645"}
+2026-12-28T15:19:47.576+0800	[35mDEBUG[0m	agent/manager.go:339	fallback: after primaryFor	{"agent": "claude", "factory_ok": true}
+2026-12-28T15:19:47.576+0800	[35mDEBUG[0m	agent/manager.go:349	fallback: before NewSession	{"task": "6d8c92a2-97de-4b36-82be-81a756b43645", "cwd": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "model": ""}
+2026-12-28T15:19:47.577+0800	[35mDEBUG[0m	agent/manager.go:351	fallback: after NewSession	{"task": "6d8c92a2-97de-4b36-82be-81a756b43645", "sid": "", "ok": false}
+2026-12-28T15:19:48.051+0800	[33mWARN[0m	core/sandbox_pool_provisioner.go:240	sandbox pool provision failed	{"project": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "agent": "claude", "model": "", "layout": "project_root", "error": "open pooled session: agent: primary new session: agent: session is in bootstrap mode (pooled session not yet claimed)"}
+2026-12-28T15:20:46.778+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1598	sandbox EnsureTaskReady: doctor	{"doctor": "10.3536ms", "restamp": "0s", "cache_status": "hit", "health": "healthy"}
+2026-12-28T15:20:46.783+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1446	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "0s", "specs": 9}
+2026-12-28T15:20:47.403+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1494	sandbox MaterializeTaskLease: planAndMaterialize	{"elapsed": "620.0035ms"}
+2026-12-28T15:20:47.404+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1501	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "0s"}
+2026-12-28T15:20:47.532+0800	[35mDEBUG[0m	agent/manager.go:330	fallback: before primaryFor	{"agent": "claude", "task": "d929ae07-8904-43d6-bb55-decc2d502ff0"}
+2026-12-28T15:20:47.532+0800	[35mDEBUG[0m	agent/manager.go:339	fallback: after primaryFor	{"agent": "claude", "factory_ok": true}
+2026-12-28T15:20:47.532+0800	[35mDEBUG[0m	agent/manager.go:349	fallback: before NewSession	{"task": "d929ae07-8904-43d6-bb55-decc2d502ff0", "cwd": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "model": ""}
+2026-12-28T15:20:47.532+0800	[35mDEBUG[0m	agent/manager.go:351	fallback: after NewSession	{"task": "d929ae07-8904-43d6-bb55-decc2d502ff0", "sid": "", "ok": false}
+2026-12-28T15:20:48.020+0800	[33mWARN[0m	core/sandbox_pool_provisioner.go:240	sandbox pool provision failed	{"project": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "agent": "claude", "model": "", "layout": "project_root", "error": "open pooled session: agent: primary new session: agent: session is in bootstrap mode (pooled session not yet claimed)"}
+2026-12-28T15:21:18.121+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1069	doctor background cache refreshed	{"health": "healthy", "cache_status": "force"}
+2026-12-28T15:21:46.771+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1598	sandbox EnsureTaskReady: doctor	{"doctor": "3.2361ms", "restamp": "536.4µs", "cache_status": "hit", "health": "healthy"}
+2026-12-28T15:21:46.773+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1446	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "0s", "specs": 9}
+2026-12-28T15:21:47.395+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1494	sandbox MaterializeTaskLease: planAndMaterialize	{"elapsed": "621.5318ms"}
+2026-12-28T15:21:47.395+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1501	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "0s"}
+2026-12-28T15:21:47.534+0800	[35mDEBUG[0m	agent/manager.go:330	fallback: before primaryFor	{"agent": "claude", "task": "301a0419-3ef5-482c-9e78-0d8b324e76ba"}
+2026-12-28T15:21:47.535+0800	[35mDEBUG[0m	agent/manager.go:339	fallback: after primaryFor	{"agent": "claude", "factory_ok": true}
+2026-12-28T15:21:47.535+0800	[35mDEBUG[0m	agent/manager.go:349	fallback: before NewSession	{"task": "301a0419-3ef5-482c-9e78-0d8b324e76ba", "cwd": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "model": ""}
+2026-12-28T15:21:47.535+0800	[35mDEBUG[0m	agent/manager.go:351	fallback: after NewSession	{"task": "301a0419-3ef5-482c-9e78-0d8b324e76ba", "sid": "", "ok": false}
+2026-12-28T15:21:47.978+0800	[33mWARN[0m	core/sandbox_pool_provisioner.go:240	sandbox pool provision failed	{"project": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "agent": "claude", "model": "", "layout": "project_root", "error": "open pooled session: agent: primary new session: agent: session is in bootstrap mode (pooled session not yet claimed)"}
+2026-12-28T15:22:46.776+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1598	sandbox EnsureTaskReady: doctor	{"doctor": "7.6477ms", "restamp": "542.2µs", "cache_status": "hit", "health": "healthy"}
+2026-12-28T15:22:46.780+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1446	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "0s", "specs": 9}
+2026-12-28T15:22:47.450+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1494	sandbox MaterializeTaskLease: planAndMaterialize	{"elapsed": "669.5128ms"}
+2026-12-28T15:22:47.450+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1501	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "0s"}
+2026-12-28T15:22:47.580+0800	[35mDEBUG[0m	agent/manager.go:330	fallback: before primaryFor	{"agent": "claude", "task": "f8377e78-2d88-4d89-8b40-ba1c446ac4ad"}
+2026-12-28T15:22:47.581+0800	[35mDEBUG[0m	agent/manager.go:339	fallback: after primaryFor	{"agent": "claude", "factory_ok": true}
+2026-12-28T15:22:47.581+0800	[35mDEBUG[0m	agent/manager.go:349	fallback: before NewSession	{"task": "f8377e78-2d88-4d89-8b40-ba1c446ac4ad", "cwd": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "model": ""}
+2026-12-28T15:22:47.581+0800	[35mDEBUG[0m	agent/manager.go:351	fallback: after NewSession	{"task": "f8377e78-2d88-4d89-8b40-ba1c446ac4ad", "sid": "", "ok": false}
+2026-12-28T15:22:47.994+0800	[33mWARN[0m	core/sandbox_pool_provisioner.go:240	sandbox pool provision failed	{"project": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "agent": "claude", "model": "", "layout": "project_root", "error": "open pooled session: agent: primary new session: agent: session is in bootstrap mode (pooled session not yet claimed)"}
+2026-12-28T15:23:17.974+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1069	doctor background cache refreshed	{"health": "healthy", "cache_status": "force"}
+2026-12-28T15:23:46.775+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1598	sandbox EnsureTaskReady: doctor	{"doctor": "7.8738ms", "restamp": "0s", "cache_status": "hit", "health": "healthy"}
+2026-12-28T15:23:46.781+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1446	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "0s", "specs": 9}
+2026-12-28T15:23:47.415+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1494	sandbox MaterializeTaskLease: planAndMaterialize	{"elapsed": "633.587ms"}
+2026-12-28T15:23:47.416+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1501	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "0s"}
+2026-12-28T15:23:47.584+0800	[35mDEBUG[0m	agent/manager.go:330	fallback: before primaryFor	{"agent": "claude", "task": "e494e8c5-a959-4bdc-8cde-9c5451c4be22"}
+2026-12-28T15:23:47.584+0800	[35mDEBUG[0m	agent/manager.go:339	fallback: after primaryFor	{"agent": "claude", "factory_ok": true}
+2026-12-28T15:23:47.584+0800	[35mDEBUG[0m	agent/manager.go:349	fallback: before NewSession	{"task": "e494e8c5-a959-4bdc-8cde-9c5451c4be22", "cwd": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "model": ""}
+2026-12-28T15:23:47.584+0800	[35mDEBUG[0m	agent/manager.go:351	fallback: after NewSession	{"task": "e494e8c5-a959-4bdc-8cde-9c5451c4be22", "sid": "", "ok": false}
+2026-12-28T15:23:48.055+0800	[33mWARN[0m	core/sandbox_pool_provisioner.go:240	sandbox pool provision failed	{"project": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "agent": "claude", "model": "", "layout": "project_root", "error": "open pooled session: agent: primary new session: agent: session is in bootstrap mode (pooled session not yet claimed)"}
+2026-12-28T15:24:46.776+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1598	sandbox EnsureTaskReady: doctor	{"doctor": "9.0902ms", "restamp": "0s", "cache_status": "hit", "health": "healthy"}
+2026-12-28T15:24:46.781+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1446	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "0s", "specs": 9}
+2026-12-28T15:24:47.409+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1494	sandbox MaterializeTaskLease: planAndMaterialize	{"elapsed": "627.1444ms"}
+2026-12-28T15:24:47.410+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1501	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "0s"}
+2026-12-28T15:24:47.557+0800	[35mDEBUG[0m	agent/manager.go:330	fallback: before primaryFor	{"agent": "claude", "task": "eb65ea49-5ef1-4acb-9b7e-c512d30eabb2"}
+2026-12-28T15:24:47.557+0800	[35mDEBUG[0m	agent/manager.go:339	fallback: after primaryFor	{"agent": "claude", "factory_ok": true}
+2026-12-28T15:24:47.558+0800	[35mDEBUG[0m	agent/manager.go:349	fallback: before NewSession	{"task": "eb65ea49-5ef1-4acb-9b7e-c512d30eabb2", "cwd": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "model": ""}
+2026-12-28T15:24:47.558+0800	[35mDEBUG[0m	agent/manager.go:351	fallback: after NewSession	{"task": "eb65ea49-5ef1-4acb-9b7e-c512d30eabb2", "sid": "", "ok": false}
+2026-12-28T15:24:47.984+0800	[33mWARN[0m	core/sandbox_pool_provisioner.go:240	sandbox pool provision failed	{"project": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "agent": "claude", "model": "", "layout": "project_root", "error": "open pooled session: agent: primary new session: agent: session is in bootstrap mode (pooled session not yet claimed)"}
+2026-12-28T15:25:18.007+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1069	doctor background cache refreshed	{"health": "healthy", "cache_status": "force"}
+2026-12-28T15:25:46.777+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1598	sandbox EnsureTaskReady: doctor	{"doctor": "9.4134ms", "restamp": "0s", "cache_status": "hit", "health": "healthy"}
+2026-12-28T15:25:46.782+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1446	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "0s", "specs": 9}
+2026-12-28T15:25:47.406+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1494	sandbox MaterializeTaskLease: planAndMaterialize	{"elapsed": "624.0185ms"}
+2026-12-28T15:25:47.408+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1501	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "0s"}
+2026-12-28T15:25:47.521+0800	[35mDEBUG[0m	agent/manager.go:330	fallback: before primaryFor	{"agent": "claude", "task": "7f4e89a1-6e5f-4c98-9eef-57f68b8cea98"}
+2026-12-28T15:25:47.521+0800	[35mDEBUG[0m	agent/manager.go:339	fallback: after primaryFor	{"agent": "claude", "factory_ok": true}
+2026-12-28T15:25:47.521+0800	[35mDEBUG[0m	agent/manager.go:349	fallback: before NewSession	{"task": "7f4e89a1-6e5f-4c98-9eef-57f68b8cea98", "cwd": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "model": ""}
+2026-12-28T15:25:47.521+0800	[35mDEBUG[0m	agent/manager.go:351	fallback: after NewSession	{"task": "7f4e89a1-6e5f-4c98-9eef-57f68b8cea98", "sid": "", "ok": false}
+2026-12-28T15:25:48.017+0800	[33mWARN[0m	core/sandbox_pool_provisioner.go:240	sandbox pool provision failed	{"project": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "agent": "claude", "model": "", "layout": "project_root", "error": "open pooled session: agent: primary new session: agent: session is in bootstrap mode (pooled session not yet claimed)"}
+2026-12-28T15:26:46.779+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1598	sandbox EnsureTaskReady: doctor	{"doctor": "10.9709ms", "restamp": "0s", "cache_status": "hit", "health": "healthy"}
+2026-12-28T15:26:46.782+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1446	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "0s", "specs": 9}
+2026-12-28T15:26:47.462+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1494	sandbox MaterializeTaskLease: planAndMaterialize	{"elapsed": "678.845ms"}
+2026-12-28T15:26:47.462+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1501	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "0s"}
+2026-12-28T15:26:47.591+0800	[35mDEBUG[0m	agent/manager.go:330	fallback: before primaryFor	{"agent": "claude", "task": "025578db-7bad-4cc6-9e0b-3fc3aa430e41"}
+2026-12-28T15:26:47.591+0800	[35mDEBUG[0m	agent/manager.go:339	fallback: after primaryFor	{"agent": "claude", "factory_ok": true}
+2026-12-28T15:26:47.591+0800	[35mDEBUG[0m	agent/manager.go:349	fallback: before NewSession	{"task": "025578db-7bad-4cc6-9e0b-3fc3aa430e41", "cwd": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "model": ""}
+2026-12-28T15:26:47.591+0800	[35mDEBUG[0m	agent/manager.go:351	fallback: after NewSession	{"task": "025578db-7bad-4cc6-9e0b-3fc3aa430e41", "sid": "", "ok": false}
+2026-12-28T15:26:48.041+0800	[33mWARN[0m	core/sandbox_pool_provisioner.go:240	sandbox pool provision failed	{"project": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "agent": "claude", "model": "", "layout": "project_root", "error": "open pooled session: agent: primary new session: agent: session is in bootstrap mode (pooled session not yet claimed)"}
+2026-12-28T15:27:17.979+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1069	doctor background cache refreshed	{"health": "healthy", "cache_status": "force"}
+2026-12-28T15:27:46.779+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1598	sandbox EnsureTaskReady: doctor	{"doctor": "11.7939ms", "restamp": "0s", "cache_status": "hit", "health": "healthy"}
+2026-12-28T15:27:46.785+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1446	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "0s", "specs": 9}
+2026-12-28T15:27:47.422+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1494	sandbox MaterializeTaskLease: planAndMaterialize	{"elapsed": "637.7488ms"}
+2026-12-28T15:27:47.422+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1501	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "0s"}
+2026-12-28T15:27:47.528+0800	[35mDEBUG[0m	agent/manager.go:330	fallback: before primaryFor	{"agent": "claude", "task": "3620eb74-4a26-4a58-8860-550099f48e04"}
+2026-12-28T15:27:47.528+0800	[35mDEBUG[0m	agent/manager.go:339	fallback: after primaryFor	{"agent": "claude", "factory_ok": true}
+2026-12-28T15:27:47.528+0800	[35mDEBUG[0m	agent/manager.go:349	fallback: before NewSession	{"task": "3620eb74-4a26-4a58-8860-550099f48e04", "cwd": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "model": ""}
+2026-12-28T15:27:47.528+0800	[35mDEBUG[0m	agent/manager.go:351	fallback: after NewSession	{"task": "3620eb74-4a26-4a58-8860-550099f48e04", "sid": "", "ok": false}
+2026-12-28T15:27:48.040+0800	[33mWARN[0m	core/sandbox_pool_provisioner.go:240	sandbox pool provision failed	{"project": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "agent": "claude", "model": "", "layout": "project_root", "error": "open pooled session: agent: primary new session: agent: session is in bootstrap mode (pooled session not yet claimed)"}
+2026-12-28T15:28:46.777+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1598	sandbox EnsureTaskReady: doctor	{"doctor": "9.1395ms", "restamp": "0s", "cache_status": "hit", "health": "healthy"}
+2026-12-28T15:28:46.781+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1446	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "0s", "specs": 9}
+2026-12-28T15:28:47.335+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1494	sandbox MaterializeTaskLease: planAndMaterialize	{"elapsed": "554.0126ms"}
+2026-12-28T15:28:47.336+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1501	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "0s"}
+2026-12-28T15:28:47.466+0800	[35mDEBUG[0m	agent/manager.go:330	fallback: before primaryFor	{"agent": "claude", "task": "f3164e06-365c-416c-907b-9fb57a928fc9"}
+2026-12-28T15:28:47.466+0800	[35mDEBUG[0m	agent/manager.go:339	fallback: after primaryFor	{"agent": "claude", "factory_ok": true}
+2026-12-28T15:28:47.466+0800	[35mDEBUG[0m	agent/manager.go:349	fallback: before NewSession	{"task": "f3164e06-365c-416c-907b-9fb57a928fc9", "cwd": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "model": ""}
+2026-12-28T15:28:47.466+0800	[35mDEBUG[0m	agent/manager.go:351	fallback: after NewSession	{"task": "f3164e06-365c-416c-907b-9fb57a928fc9", "sid": "", "ok": false}
+2026-12-28T15:28:47.954+0800	[33mWARN[0m	core/sandbox_pool_provisioner.go:240	sandbox pool provision failed	{"project": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "agent": "claude", "model": "", "layout": "project_root", "error": "open pooled session: agent: primary new session: agent: session is in bootstrap mode (pooled session not yet claimed)"}
+2026-12-28T15:29:17.951+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1069	doctor background cache refreshed	{"health": "healthy", "cache_status": "force"}
+2026-12-28T15:29:46.775+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1598	sandbox EnsureTaskReady: doctor	{"doctor": "7.8965ms", "restamp": "0s", "cache_status": "hit", "health": "healthy"}
+2026-12-28T15:29:46.782+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1446	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "714.9µs", "specs": 9}
+2026-12-28T15:29:47.447+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1494	sandbox MaterializeTaskLease: planAndMaterialize	{"elapsed": "664.6868ms"}
+2026-12-28T15:29:47.448+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1501	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "0s"}
+2026-12-28T15:29:47.576+0800	[35mDEBUG[0m	agent/manager.go:330	fallback: before primaryFor	{"agent": "claude", "task": "90c0baf9-14e6-47b5-a9de-d87d74b99749"}
+2026-12-28T15:29:47.576+0800	[35mDEBUG[0m	agent/manager.go:339	fallback: after primaryFor	{"agent": "claude", "factory_ok": true}
+2026-12-28T15:29:47.576+0800	[35mDEBUG[0m	agent/manager.go:349	fallback: before NewSession	{"task": "90c0baf9-14e6-47b5-a9de-d87d74b99749", "cwd": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "model": ""}
+2026-12-28T15:29:47.577+0800	[35mDEBUG[0m	agent/manager.go:351	fallback: after NewSession	{"task": "90c0baf9-14e6-47b5-a9de-d87d74b99749", "sid": "", "ok": false}
+2026-12-28T15:29:48.046+0800	[33mWARN[0m	core/sandbox_pool_provisioner.go:240	sandbox pool provision failed	{"project": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "agent": "claude", "model": "", "layout": "project_root", "error": "open pooled session: agent: primary new session: agent: session is in bootstrap mode (pooled session not yet claimed)"}
+2026-12-28T15:30:46.771+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1598	sandbox EnsureTaskReady: doctor	{"doctor": "4.2808ms", "restamp": "0s", "cache_status": "hit", "health": "healthy"}
+2026-12-28T15:30:46.775+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1446	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "0s", "specs": 9}
+2026-12-28T15:30:47.335+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1494	sandbox MaterializeTaskLease: planAndMaterialize	{"elapsed": "559.9993ms"}
+2026-12-28T15:30:47.337+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1501	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "0s"}
+2026-12-28T15:30:47.474+0800	[35mDEBUG[0m	agent/manager.go:330	fallback: before primaryFor	{"agent": "claude", "task": "e501b698-da75-4c66-9d05-568eac190a0f"}
+2026-12-28T15:30:47.474+0800	[35mDEBUG[0m	agent/manager.go:339	fallback: after primaryFor	{"agent": "claude", "factory_ok": true}
+2026-12-28T15:30:47.474+0800	[35mDEBUG[0m	agent/manager.go:349	fallback: before NewSession	{"task": "e501b698-da75-4c66-9d05-568eac190a0f", "cwd": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "model": ""}
+2026-12-28T15:30:47.474+0800	[35mDEBUG[0m	agent/manager.go:351	fallback: after NewSession	{"task": "e501b698-da75-4c66-9d05-568eac190a0f", "sid": "", "ok": false}
+2026-12-28T15:30:47.905+0800	[33mWARN[0m	core/sandbox_pool_provisioner.go:240	sandbox pool provision failed	{"project": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "agent": "claude", "model": "", "layout": "project_root", "error": "open pooled session: agent: primary new session: agent: session is in bootstrap mode (pooled session not yet claimed)"}
+2026-12-28T15:31:17.933+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1069	doctor background cache refreshed	{"health": "healthy", "cache_status": "force"}
+2026-12-28T15:31:46.774+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1598	sandbox EnsureTaskReady: doctor	{"doctor": "6.4552ms", "restamp": "564.3µs", "cache_status": "hit", "health": "healthy"}
+2026-12-28T15:31:46.779+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1446	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "0s", "specs": 9}
+2026-12-28T15:31:47.428+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1494	sandbox MaterializeTaskLease: planAndMaterialize	{"elapsed": "647.9792ms"}
+2026-12-28T15:31:47.429+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1501	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "0s"}
+2026-12-28T15:31:47.565+0800	[35mDEBUG[0m	agent/manager.go:330	fallback: before primaryFor	{"agent": "claude", "task": "f86a1249-79fe-41a9-b1a4-9a2c4c6e55d9"}
+2026-12-28T15:31:47.565+0800	[35mDEBUG[0m	agent/manager.go:339	fallback: after primaryFor	{"agent": "claude", "factory_ok": true}
+2026-12-28T15:31:47.565+0800	[35mDEBUG[0m	agent/manager.go:349	fallback: before NewSession	{"task": "f86a1249-79fe-41a9-b1a4-9a2c4c6e55d9", "cwd": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "model": ""}
+2026-12-28T15:31:47.565+0800	[35mDEBUG[0m	agent/manager.go:351	fallback: after NewSession	{"task": "f86a1249-79fe-41a9-b1a4-9a2c4c6e55d9", "sid": "", "ok": false}
+2026-12-28T15:31:47.993+0800	[33mWARN[0m	core/sandbox_pool_provisioner.go:240	sandbox pool provision failed	{"project": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "agent": "claude", "model": "", "layout": "project_root", "error": "open pooled session: agent: primary new session: agent: session is in bootstrap mode (pooled session not yet claimed)"}
+2026-12-28T15:32:46.779+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1598	sandbox EnsureTaskReady: doctor	{"doctor": "10.6472ms", "restamp": "402.3µs", "cache_status": "hit", "health": "healthy"}
+2026-12-28T15:32:46.783+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1446	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "0s", "specs": 9}
+2026-12-28T15:32:47.374+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1494	sandbox MaterializeTaskLease: planAndMaterialize	{"elapsed": "591.0956ms"}
+2026-12-28T15:32:47.375+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1501	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "0s"}
+2026-12-28T15:32:47.500+0800	[35mDEBUG[0m	agent/manager.go:330	fallback: before primaryFor	{"agent": "claude", "task": "832132af-b105-4779-b4b6-dbf78c615196"}
+2026-12-28T15:32:47.500+0800	[35mDEBUG[0m	agent/manager.go:339	fallback: after primaryFor	{"agent": "claude", "factory_ok": true}
+2026-12-28T15:32:47.501+0800	[35mDEBUG[0m	agent/manager.go:349	fallback: before NewSession	{"task": "832132af-b105-4779-b4b6-dbf78c615196", "cwd": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "model": ""}
+2026-12-28T15:32:47.501+0800	[35mDEBUG[0m	agent/manager.go:351	fallback: after NewSession	{"task": "832132af-b105-4779-b4b6-dbf78c615196", "sid": "", "ok": false}
+2026-12-28T15:32:47.935+0800	[33mWARN[0m	core/sandbox_pool_provisioner.go:240	sandbox pool provision failed	{"project": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "agent": "claude", "model": "", "layout": "project_root", "error": "open pooled session: agent: primary new session: agent: session is in bootstrap mode (pooled session not yet claimed)"}
+2026-12-28T15:33:17.941+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1069	doctor background cache refreshed	{"health": "healthy", "cache_status": "force"}
+2026-12-28T15:33:46.777+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1598	sandbox EnsureTaskReady: doctor	{"doctor": "7.9264ms", "restamp": "673.2µs", "cache_status": "hit", "health": "healthy"}
+2026-12-28T15:33:46.781+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1446	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "0s", "specs": 9}
+2026-12-28T15:33:47.372+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1494	sandbox MaterializeTaskLease: planAndMaterialize	{"elapsed": "590.3623ms"}
+2026-12-28T15:33:47.373+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1501	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "0s"}
+2026-12-28T15:33:47.506+0800	[35mDEBUG[0m	agent/manager.go:330	fallback: before primaryFor	{"agent": "claude", "task": "5c2cfca9-4dd9-4668-847a-b1778171257e"}
+2026-12-28T15:33:47.506+0800	[35mDEBUG[0m	agent/manager.go:339	fallback: after primaryFor	{"agent": "claude", "factory_ok": true}
+2026-12-28T15:33:47.506+0800	[35mDEBUG[0m	agent/manager.go:349	fallback: before NewSession	{"task": "5c2cfca9-4dd9-4668-847a-b1778171257e", "cwd": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "model": ""}
+2026-12-28T15:33:47.507+0800	[35mDEBUG[0m	agent/manager.go:351	fallback: after NewSession	{"task": "5c2cfca9-4dd9-4668-847a-b1778171257e", "sid": "", "ok": false}
+2026-12-28T15:33:47.957+0800	[33mWARN[0m	core/sandbox_pool_provisioner.go:240	sandbox pool provision failed	{"project": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "agent": "claude", "model": "", "layout": "project_root", "error": "open pooled session: agent: primary new session: agent: session is in bootstrap mode (pooled session not yet claimed)"}
+2026-12-28T15:34:46.771+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1598	sandbox EnsureTaskReady: doctor	{"doctor": "3.5873ms", "restamp": "0s", "cache_status": "hit", "health": "healthy"}
+2026-12-28T15:34:46.773+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1446	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "0s", "specs": 9}
+2026-12-28T15:34:47.340+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1494	sandbox MaterializeTaskLease: planAndMaterialize	{"elapsed": "566.6639ms"}
+2026-12-28T15:34:47.340+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1501	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "0s"}
+2026-12-28T15:34:47.471+0800	[35mDEBUG[0m	agent/manager.go:330	fallback: before primaryFor	{"agent": "claude", "task": "33569065-a6b3-4112-90a3-10cfb3ac0874"}
+2026-12-28T15:34:47.472+0800	[35mDEBUG[0m	agent/manager.go:339	fallback: after primaryFor	{"agent": "claude", "factory_ok": true}
+2026-12-28T15:34:47.472+0800	[35mDEBUG[0m	agent/manager.go:349	fallback: before NewSession	{"task": "33569065-a6b3-4112-90a3-10cfb3ac0874", "cwd": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "model": ""}
+2026-12-28T15:34:47.472+0800	[35mDEBUG[0m	agent/manager.go:351	fallback: after NewSession	{"task": "33569065-a6b3-4112-90a3-10cfb3ac0874", "sid": "", "ok": false}
+2026-12-28T15:34:47.913+0800	[33mWARN[0m	core/sandbox_pool_provisioner.go:240	sandbox pool provision failed	{"project": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "agent": "claude", "model": "", "layout": "project_root", "error": "open pooled session: agent: primary new session: agent: session is in bootstrap mode (pooled session not yet claimed)"}
+2026-12-28T15:34:58.895+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T15:34:58.945+0800	[35mDEBUG[0m	core/task_runner.go:1511	runACP: enter	{"task": "117e3d1e-dff6-417d-b33a-9171791425e4", "agent": "claude", "worktree": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "use_acp": true, "has_mgr": true}
+2026-12-28T15:34:58.946+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T15:34:58.948+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1598	sandbox EnsureTaskReady: doctor	{"doctor": "2.1758ms", "restamp": "0s", "cache_status": "hit", "health": "healthy"}
+2026-12-28T15:34:58.949+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1637	sandbox EnsureTaskReady: repoSessionLock	{"elapsed": "1.7408ms"}
+2026-12-28T15:34:58.949+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1659	sandbox EnsureTaskReady: activate	{"elapsed": "0s"}
+2026-12-28T15:34:58.949+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1446	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "0s", "specs": 9}
+2026-12-28T15:34:59.504+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1494	sandbox MaterializeTaskLease: planAndMaterialize	{"elapsed": "554.7054ms"}
+2026-12-28T15:34:59.504+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1501	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "0s"}
+2026-12-28T15:34:59.504+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1680	sandbox EnsureTaskReady: materialize	{"elapsed": "554.7054ms"}
+2026-12-28T15:34:59.504+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "117e3d1e-dff6-417d-b33a-9171791425e4", "phase": "preStartGate", "elapsed": "558.622ms", "total": "558.622ms"}
+2026-12-28T15:34:59.504+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "117e3d1e-dff6-417d-b33a-9171791425e4", "phase": "providerConfiguredGate", "elapsed": "0s", "total": "558.622ms"}
+2026-12-28T15:34:59.504+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "117e3d1e-dff6-417d-b33a-9171791425e4", "phase": "gitHygienePreWorktree", "elapsed": "0s", "total": "558.622ms"}
+2026-12-28T15:34:59.504+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "117e3d1e-dff6-417d-b33a-9171791425e4", "phase": "ensureTaskWorktree", "elapsed": "0s", "total": "558.622ms"}
+2026-12-28T15:34:59.505+0800	[35mDEBUG[0m	core/task_runner.go:1561	runACP: before captureBaseline	{"task": "117e3d1e-dff6-417d-b33a-9171791425e4"}
+2026-12-28T15:34:59.505+0800	[35mDEBUG[0m	core/task_runner.go:554	captureBaseline: before store.Get	{"task": "117e3d1e-dff6-417d-b33a-9171791425e4"}
+2026-12-28T15:34:59.505+0800	[35mDEBUG[0m	core/task_runner.go:556	captureBaseline: after store.Get	{"task": "117e3d1e-dff6-417d-b33a-9171791425e4", "ok": true}
+2026-12-28T15:34:59.505+0800	[35mDEBUG[0m	core/task_runner.go:560	captureBaseline: calling feedback.CaptureBaseline	{"task": "117e3d1e-dff6-417d-b33a-9171791425e4"}
+2026-12-28T15:34:59.612+0800	[35mDEBUG[0m	core/task_runner.go:562	captureBaseline: feedback done	{"task": "117e3d1e-dff6-417d-b33a-9171791425e4", "nil": false}
+2026-12-28T15:34:59.613+0800	[35mDEBUG[0m	core/task_runner.go:573	captureBaseline: store update done	{"task": "117e3d1e-dff6-417d-b33a-9171791425e4"}
+2026-12-28T15:34:59.613+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "117e3d1e-dff6-417d-b33a-9171791425e4", "phase": "captureBaseline", "elapsed": "109.5081ms", "total": "668.1301ms"}
+2026-12-28T15:34:59.830+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "117e3d1e-dff6-417d-b33a-9171791425e4", "phase": "gitHygiene", "elapsed": "216.6967ms", "total": "884.8268ms"}
+2026-12-28T15:34:59.830+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1446	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "0s", "specs": 9}
+2026-12-28T15:34:59.830+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1479	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "0s"}
+2026-12-28T15:34:59.830+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "117e3d1e-dff6-417d-b33a-9171791425e4", "phase": "leaseMaterialize", "elapsed": "0s", "total": "884.8268ms"}
+2026-12-28T15:34:59.840+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "117e3d1e-dff6-417d-b33a-9171791425e4", "phase": "sandboxInitGate", "elapsed": "9.5507ms", "total": "894.3775ms"}
+2026-12-28T15:34:59.974+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "117e3d1e-dff6-417d-b33a-9171791425e4", "phase": "w2AttemptSnapshot", "elapsed": "134.1646ms", "total": "1.0285421s"}
+2026-12-28T15:34:59.974+0800	[35mDEBUG[0m	core/task_runner.go:1594	runACP: after captureBaseline	{"task": "117e3d1e-dff6-417d-b33a-9171791425e4"}
+2026-12-28T15:34:59.974+0800	[35mDEBUG[0m	core/task_runner.go:1595	runACP: store.Get done	{"task": "117e3d1e-dff6-417d-b33a-9171791425e4"}
+2026-12-28T15:35:00.245+0800	[35mDEBUG[0m	agent/manager.go:215	open: before sem acquire	{"task": "117e3d1e-dff6-417d-b33a-9171791425e4", "project": "6ebcd534-f6d9-40ad-9294-ff4ad4fedf87"}
+2026-12-28T15:35:00.245+0800	[35mDEBUG[0m	agent/manager.go:234	open: sem acquired	{"task": "117e3d1e-dff6-417d-b33a-9171791425e4", "project": "6ebcd534-f6d9-40ad-9294-ff4ad4fedf87"}
+2026-12-28T15:35:00.245+0800	[35mDEBUG[0m	agent/manager.go:330	fallback: before primaryFor	{"agent": "claude", "task": "117e3d1e-dff6-417d-b33a-9171791425e4"}
+2026-12-28T15:35:00.245+0800	[35mDEBUG[0m	agent/manager.go:339	fallback: after primaryFor	{"agent": "claude", "factory_ok": true}
+2026-12-28T15:35:00.245+0800	[35mDEBUG[0m	agent/manager.go:349	fallback: before NewSession	{"task": "117e3d1e-dff6-417d-b33a-9171791425e4", "cwd": "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87", "model": ""}
+2026-12-28T15:35:00.246+0800	[35mDEBUG[0m	agent/manager.go:351	fallback: after NewSession	{"task": "117e3d1e-dff6-417d-b33a-9171791425e4", "sid": "2be66a34-22d2-49be-9b98-d8c5e3413039", "ok": true}
+2026-12-28T15:35:00.247+0800	[35mDEBUG[0m	core/task_runner.go:1625	runACP: ensureACPSession done	{"task": "117e3d1e-dff6-417d-b33a-9171791425e4", "fell_back": false, "history_ok": false, "adapter": true}
+2026-12-28T15:35:00.962+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T15:35:02.974+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T15:35:04.981+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T15:35:06.995+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T15:35:07.682+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "auth.bind", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T15:35:07.683+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T15:35:08.228+0800	[34mINFO[0m	pieqi/main.go:720	self-restart: handoff written, spawning new instance	{"detail": ["path","C:\\Users\\13631\\.pieqi\\verify-n4\\home-3100-final2\\restart-handoff.json","affected",0]}
+2026-12-28T15:35:08.240+0800	[34mINFO[0m	pieqi/main.go:720	self-restart: new instance spawned	{"detail": ["exec","C:\\Users\\13631\\.pieqi\\verify-n4\\bin\\pieqi-n4.exe"]}
+2026-12-28T15:35:08.240+0800	[34mINFO[0m	pieqi/main.go:720	self-restart: releasing listening port so the new instance can bind	{"detail": ["addr",":3100"]}
+[GIN-debug] [ERROR] accept tcp [::]:3100: use of closed network connection
+2026-12-28T15:35:08.240+0800	[34mINFO[0m	pieqi/main.go:909	listener released for self-restart; the outcome is handled in the background
+2026-12-28T15:35:10.152+0800	[34mINFO[0m	pieqi/main.go:720	self-restart: new instance reported ready, exiting old process	{"detail": null}

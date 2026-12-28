@@ -1,0 +1,24 @@
+{
+    "ok":  true,
+    "step":  "expire",
+    "waited_seconds":  60,
+    "pool":  {
+                 "available":  true,
+                 "total":  1,
+                 "states":  {
+                                "building":  1
+                            },
+                 "rows":  [
+                              {
+                                  "lease_id":  "99430b9f-1b7b-4470-afd2-9c7901b84390",
+                                  "state":  "building",
+                                  "pool_key":  "{\"project_path\":\"D:\\\\code\\\\go\\\\pieqi.worktrees\\\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87\",\"layout\":\"project_root\",\"agent\":\"claude\",\"model\":\"\",\"mode\":\"\",\"base_commit\":\"df8e263896db8bdebd14e92c1122e0fe286e4b19\",\"policy_fingerprint\":\"56973f30b38d5691\"}",
+                                  "worktree_path":  "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87",
+                                  "private_root":  "E:\\appData\\AICache\\.pieqi\\verify-n4\\home-3100-final\\sandbox\\tasks\\99430b9f-1b7b-4470-afd2-9c7901b84390\\attempt-1",
+                                  "created_at":  "2026-12-28T06:06:30.7785366Z",
+                                  "expires_at":  ""
+                              }
+                          ],
+                 "db":  "C:\\Users\\13631\\.pieqi\\verify-n4\\home-3100-final\\tasks\\pieqi.db"
+             }
+}

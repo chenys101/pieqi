@@ -1,0 +1,40 @@
+{
+    "poolRows":  0,
+    "poolProbeAvailable":  true,
+    "reconcileLogReadable":  true,
+    "persistentRoots":  6,
+    "rootsProbeAvailable":  true,
+    "orphanRoots":  0,
+    "orphanWorktrees":  0,
+    "orphanPrivateRoots":  18,
+    "fatalCount":  0,
+    "doctorHealthy":  true,
+    "doctorChecks":  3,
+    "doctorAvailable":  true,
+    "fourStepsOk":  false,
+    "orphanRootList":  null,
+    "orphanWorktreeList":  [
+
+                           ],
+    "orphanPrivateRootList":  [
+                                  "C:\\Users\\13631\\.pieqi\\verify-n4\\home-3100-final2\\sandbox\\tasks\\025578db-7bad-4cc6-9e0b-3fc3aa430e41",
+                                  "C:\\Users\\13631\\.pieqi\\verify-n4\\home-3100-final2\\sandbox\\tasks\\117e3d1e-dff6-417d-b33a-9171791425e4",
+                                  "C:\\Users\\13631\\.pieqi\\verify-n4\\home-3100-final2\\sandbox\\tasks\\301a0419-3ef5-482c-9e78-0d8b324e76ba",
+                                  "C:\\Users\\13631\\.pieqi\\verify-n4\\home-3100-final2\\sandbox\\tasks\\33569065-a6b3-4112-90a3-10cfb3ac0874",
+                                  "C:\\Users\\13631\\.pieqi\\verify-n4\\home-3100-final2\\sandbox\\tasks\\3620eb74-4a26-4a58-8860-550099f48e04",
+                                  "C:\\Users\\13631\\.pieqi\\verify-n4\\home-3100-final2\\sandbox\\tasks\\5c2cfca9-4dd9-4668-847a-b1778171257e",
+                                  "C:\\Users\\13631\\.pieqi\\verify-n4\\home-3100-final2\\sandbox\\tasks\\6d8c92a2-97de-4b36-82be-81a756b43645",
+                                  "C:\\Users\\13631\\.pieqi\\verify-n4\\home-3100-final2\\sandbox\\tasks\\7f4e89a1-6e5f-4c98-9eef-57f68b8cea98",
+                                  "C:\\Users\\13631\\.pieqi\\verify-n4\\home-3100-final2\\sandbox\\tasks\\832132af-b105-4779-b4b6-dbf78c615196",
+                                  "C:\\Users\\13631\\.pieqi\\verify-n4\\home-3100-final2\\sandbox\\tasks\\90c0baf9-14e6-47b5-a9de-d87d74b99749",
+                                  "C:\\Users\\13631\\.pieqi\\verify-n4\\home-3100-final2\\sandbox\\tasks\\b60061df-a6d1-476a-a61e-6a9510190e4f",
+                                  "C:\\Users\\13631\\.pieqi\\verify-n4\\home-3100-final2\\sandbox\\tasks\\d929ae07-8904-43d6-bb55-decc2d502ff0",
+                                  "C:\\Users\\13631\\.pieqi\\verify-n4\\home-3100-final2\\sandbox\\tasks\\e494e8c5-a959-4bdc-8cde-9c5451c4be22",
+                                  "C:\\Users\\13631\\.pieqi\\verify-n4\\home-3100-final2\\sandbox\\tasks\\e501b698-da75-4c66-9d05-568eac190a0f",
+                                  "C:\\Users\\13631\\.pieqi\\verify-n4\\home-3100-final2\\sandbox\\tasks\\eb65ea49-5ef1-4acb-9b7e-c512d30eabb2",
+                                  "C:\\Users\\13631\\.pieqi\\verify-n4\\home-3100-final2\\sandbox\\tasks\\f3164e06-365c-416c-907b-9fb57a928fc9",
+                                  "C:\\Users\\13631\\.pieqi\\verify-n4\\home-3100-final2\\sandbox\\tasks\\f8377e78-2d88-4d89-8b40-ba1c446ac4ad",
+                                  "C:\\Users\\13631\\.pieqi\\verify-n4\\home-3100-final2\\sandbox\\tasks\\f86a1249-79fe-41a9-b1a4-9a2c4c6e55d9"
+                              ],
+    "reconcileLine":  "2026-12-28T15:35:10.074+0800\tINFO\tcore/sandbox_pool_provisioner.go:559\tsandbox pool startup reconcile\t{\"kept\": 0, \"recycled\": 0, \"deleted\": 0}"
+}
