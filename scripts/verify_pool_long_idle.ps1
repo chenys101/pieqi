@@ -244,13 +244,54 @@ function Get-PersistentRoots {
     }
 }
 
-function Get-WorktreeList {
-    $raw = (& git -C $RepoRoot worktree list --porcelain 2>&1 | Out-String)
-    $out = @()
-    foreach ($line in ($raw -split "`r?`n")) {
-        if ($line.StartsWith('worktree ')) { $out += $line.Substring(9).Trim() }
+function Convert-NormalizedPath {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return '' }
+    try {
+        return [System.IO.Path]::GetFullPath($Path).TrimEnd([char[]]@('\', '/'))
+    } catch {
+        return $Path.Trim()
     }
-    return $out
+}
+
+function Get-WorktreeRootEntries {
+    param([string]$Repo)
+    $out = @()
+    $repoFull = Convert-NormalizedPath $Repo
+    if ($repoFull -eq '') { return @() }
+    $roots = @()
+    $parent = Split-Path -Parent $repoFull
+    $leaf = Split-Path -Leaf $repoFull
+    if ($parent -ne '' -and $leaf -ne '') {
+        $roots += (Join-Path $parent ($leaf + '.worktrees'))
+    }
+    $roots += (Join-Path $repoFull '.worktrees')
+    foreach ($root in @($roots | Select-Object -Unique)) {
+        if (Test-Path -LiteralPath $root -PathType Container) {
+            foreach ($e in @(Get-ChildItem -LiteralPath $root -Force -ErrorAction SilentlyContinue)) {
+                $p = Convert-NormalizedPath $e.FullName
+                if ($p -ne '') { $out += $p }
+            }
+        }
+    }
+    return @($out)
+}
+
+function Get-WorktreeList {
+    # Union of git worktree registrations and actual entries under the worktree
+    # root dirs. A worktree that git already unregistered (e.g. empty residual
+    # dir left on Windows) is invisible to `git worktree list`; counting real
+    # directory entries catches that orphan (AC-1.4).
+    $out = @()
+    $raw = (& git -C $RepoRoot worktree list --porcelain 2>&1 | Out-String)
+    foreach ($line in ($raw -split "`r?`n")) {
+        if ($line.StartsWith('worktree ')) {
+            $p = Convert-NormalizedPath ($line.Substring(9).Trim())
+            if ($p -ne '') { $out += $p }
+        }
+    }
+    $out += @(Get-WorktreeRootEntries -Repo $RepoRoot)
+    return @($out | Select-Object -Unique)
 }
 
 function Get-PrivateRootDirs {
@@ -380,6 +421,22 @@ function Wait-PoolReady {
     return $last
 }
 
+function Test-PoolSettled {
+    # Expired means the old lease has been recycled and no replacement
+    # ready/building/claiming/claimed/active lease exists. Only an in-flight
+    # recycling row is tolerated (it is asserted on poolRows == 0 later).
+    param($Rows)
+    if ($null -eq $Rows -or -not $Rows.available) { return $false }
+    $names = @()
+    if ($null -ne $Rows.states) { $names = @($Rows.states.PSObject.Properties.Name) }
+    foreach ($name in $names) {
+        $n = [string]$name
+        if ($n -eq '') { continue }
+        if ($n -ne 'recycling') { return $false }
+    }
+    return $true
+}
+
 function Wait-PoolExpired {
     param([int]$TimeoutSec)
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
@@ -387,8 +444,7 @@ function Wait-PoolExpired {
     while ((Get-Date) -lt $deadline) {
         $cur = Get-PoolRows
         $last = $cur
-        if ($cur.available -and $cur.total -eq 0) { return $cur }
-        if ($cur.available -and -not ($cur.states.PSObject.Properties.Name -contains 'ready')) { return $cur }
+        if (Test-PoolSettled -Rows $cur) { return $cur }
         Start-Sleep -Seconds $PollSec
     }
     return $last
@@ -458,7 +514,7 @@ function Test-Case {
     # Step 2: expire (idle past TTL + margin -> ready lease recycled).
     Start-Sleep -Seconds ($TtlSec + $ExpireMarginSec)
     $expired = Wait-PoolExpired -TimeoutSec ($TtlSec + $ExpireMarginSec)
-    $expOk = $expired.available -and -not ($expired.states.PSObject.Properties.Name -contains 'ready')
+    $expOk = Test-PoolSettled -Rows $expired
     Write-JsonEvidence -Path (Join-Path $caseDir 'expiry.json') -Value @{
         step = 'expire'; ok = $expOk; waited_seconds = ($TtlSec + $ExpireMarginSec); pool = $expired
     }
@@ -618,6 +674,31 @@ function Invoke-SelfTest {
         if (-not $bad) { throw 'bad layout accepted' }
         $r.param_reject = 'ok'
     } catch { $r.param_reject = 'FAIL'; $ok = $false }
+    try {
+        $empty = [pscustomobject]@{ available = $true; total = 0; states = [pscustomobject]@{} }
+        $ready = [pscustomobject]@{ available = $true; total = 1; states = [pscustomobject]@{ ready = 1 } }
+        $building = [pscustomobject]@{ available = $true; total = 1; states = [pscustomobject]@{ building = 1 } }
+        $recycling = [pscustomobject]@{ available = $true; total = 1; states = [pscustomobject]@{ recycling = 1 } }
+        if (-not (Test-PoolSettled -Rows $empty)) { throw 'empty not settled' }
+        if (Test-PoolSettled -Rows $ready) { throw 'ready accepted as expired' }
+        if (Test-PoolSettled -Rows $building) { throw 'building accepted as expired' }
+        if (-not (Test-PoolSettled -Rows $recycling)) { throw 'recycling rejected' }
+        $r.pool_expire = 'ok'
+    } catch { $r.pool_expire = 'FAIL'; $ok = $false }
+    try {
+        $tmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('pieqi-pool-selftest-' + [guid]::NewGuid().ToString('N'))
+        $proj = Join-Path $tmpRoot 'proj'
+        $stale = Join-Path (Join-Path $tmpRoot 'proj.worktrees') 'stale-entry'
+        [void](New-Item -ItemType Directory -Path $stale -Force)
+        $entries = @(Get-WorktreeRootEntries -Repo $proj)
+        $hasStale = $false
+        foreach ($e in $entries) {
+            if ($e.ToLowerInvariant() -eq (Convert-NormalizedPath $stale).ToLowerInvariant()) { $hasStale = $true }
+        }
+        [System.IO.Directory]::Delete($tmpRoot, $true)
+        if (-not $hasStale) { throw 'residual worktree dir not detected' }
+        $r.orphan_dir = 'ok'
+    } catch { $r.orphan_dir = 'FAIL'; $ok = $false }
     $usage = Show-Usage
     $r.help = if (($usage -match '-Rounds') -and ($usage -match '-RealTtl') -and ($usage -match '-Layouts') -and ($usage -match 'reproduction')) { 'ok' } else { 'FAIL' }
     if ($r.help -eq 'FAIL') { $ok = $false }
