@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -140,6 +141,9 @@ func (tr *TaskRunner) TryClaimPooledSandboxTask(ctx context.Context, in PoolClai
 	}
 	// miss：未命中/门禁不过 → 登记该键让后台补池（下次同组合命中），返回未命中走冷启动。
 	miss := func() (SandboxPoolLease, bool) {
+		// pool_claim_overhead 的缺失值语义：冷启动无 ready lease → 不打点并标注。
+		tr.skipPoolMetric(MetricPoolClaimOverhead, "", PoolMetricMissingNoReadyLease,
+			zap.String("project", key.ProjectPath))
 		tr.noteSandboxPoolDemand(key)
 		return SandboxPoolLease{}, false
 	}
@@ -177,6 +181,10 @@ func (tr *TaskRunner) TryClaimPooledSandboxTask(ctx context.Context, in PoolClai
 	if err != nil || !ok {
 		return miss()
 	}
+	// pool_claim_overhead：起点 = ready lease 池行 created_at，终点 = claim 完成
+	// （ready→claiming CAS 成功）；leaseID 即池命中任务的 taskID，数值可从日志读出。
+	tr.logPoolMetric(MetricPoolClaimOverhead, lease.LeaseID, lease.CreatedAt, time.Now(),
+		zap.String("lease", lease.LeaseID), zap.String("project", key.ProjectPath))
 	claimTask := poolLeaseTaskForClaim(lease)
 	// 认领后门禁（Lease 侧）：目录/布局仍成立、git 卫生仍通过；失败回收 Lease 按未命中处理。
 	if err := tr.verifyPooledClaimGates(ctx, lease, claimTask); err != nil {
