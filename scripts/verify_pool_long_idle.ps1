@@ -51,6 +51,8 @@ param(
     [int]$RestartTimeoutSec = 180,
     [int]$ExpireMarginSec = 30,
     [int]$PollSec = 2,
+    [int]$OrphanSettleGraceSec = 90,
+    [int]$OrphanSettlePollSec = 5,
     [switch]$StopOnFail
 )
 
@@ -102,6 +104,9 @@ PARAMETERS (layout / TTL / rounds are the three required knobs)
   -Agent <name>             agent for the same-key sandbox task (default codebuddy;
                             sandbox pooling requires a pool-capable ACP agent, not claude)
   -ProvisionTimeoutSec / -TaskTimeoutSec / -RestartTimeoutSec / -ExpireMarginSec / -PollSec
+  -OrphanSettleGraceSec <int> bounded wait after restart reconcile for orphan roots /
+                            worktrees / private roots and pool rows to converge (default 90)
+  -OrphanSettlePollSec <int>  sampling interval while waiting for orphan convergence (default 5)
   -StopOnFail               stop after first FAIL (default: keep going, never rerun a case)
   -Help                     print this usage and exit 0
   -SelfTest                 component check only: params, TTL parsing, -Help text,
@@ -121,6 +126,10 @@ ASSERTIONS PER CASE (any miss => that case FAIL, evidence kept, no silent rerun)
   reconcile log readable              (kept / recycled / deleted keys)
   persistent roots == baseline count  (srt-win status user.persistent_grants.roots)
   orphan roots / worktrees == 0       (diff against baseline captured at start)
+  orphan convergence wait             (poll up to -OrphanSettleGraceSec after restart;
+                                       transient cleanup retried by reaper tick must
+                                       settle; persistent orphan past grace => FAIL;
+                                       waited seconds recorded as orphanSettleSec)
   FATAL count == 0                    (<PIEQI_HOME>/logs/pieqi-YYYY-MM-DD.log slice)
   doctor healthy == true              (pieqi sandbox doctor --json)
 
@@ -483,6 +492,67 @@ function Get-Orphans {
     return $out
 }
 
+function Get-OrphanSnapshot {
+    param([string[]]$BaseRoots, [string[]]$BaseWorktrees, [string[]]$BasePrivateRoots)
+    $pool = Get-PoolRows
+    $roots = Get-PersistentRoots
+    if ($roots.available) {
+        $orphanRoots = @(Get-Orphans -Baseline $BaseRoots -Current @($roots.roots))
+    } else {
+        $orphanRoots = @('probe-unavailable')
+    }
+    $orphanWorktrees = @(Get-Orphans -Baseline $BaseWorktrees -Current (Get-WorktreeList))
+    $orphanPrivate = @(Get-Orphans -Baseline $BasePrivateRoots -Current (Get-PrivateRootDirs))
+    return [pscustomobject]@{
+        pool               = $pool
+        roots              = $roots
+        orphanRoots        = $orphanRoots
+        orphanWorktrees    = $orphanWorktrees
+        orphanPrivateRoots = $orphanPrivate
+    }
+}
+
+function Wait-OrphansSettled {
+    # Transient worktree cleanup failures (e.g. Windows Permission denied on
+    # `git worktree remove`) are retried by the product's startup reconcile /
+    # idle reaper tick. Poll for a bounded grace window so convergence is not
+    # misjudged as FAIL; a persistent orphan past the deadline still fails.
+    param(
+        [string[]]$BaseRoots, [string[]]$BaseWorktrees, [string[]]$BasePrivateRoots,
+        [int]$GraceSec, [int]$SampleSec, [scriptblock]$Probe = $null
+    )
+    $started = Get-Date
+    $deadline = $started.AddSeconds($GraceSec)
+    $polls = 0
+    while ($true) {
+        $polls++
+        if ($null -ne $Probe) {
+            $snap = & $Probe $polls
+        } else {
+            $snap = Get-OrphanSnapshot -BaseRoots $BaseRoots -BaseWorktrees $BaseWorktrees -BasePrivateRoots $BasePrivateRoots
+        }
+        $nRoots = @($snap.orphanRoots).Count
+        $nWt = @($snap.orphanWorktrees).Count
+        $nPriv = @($snap.orphanPrivateRoots).Count
+        $poolSettled = (-not [bool]$snap.pool.available) -or ([int]$snap.pool.total -eq 0)
+        $settled = ($nRoots -eq 0) -and ($nWt -eq 0) -and ($nPriv -eq 0) -and $poolSettled
+        $elapsed = [int][math]::Round(((Get-Date) - $started).TotalSeconds)
+        if ($settled -or (Get-Date) -ge $deadline) {
+            return [pscustomobject]@{
+                settled            = $settled
+                waitedSec          = $elapsed
+                polls              = $polls
+                pool               = $snap.pool
+                roots              = $snap.roots
+                orphanRoots        = @($snap.orphanRoots)
+                orphanWorktrees    = @($snap.orphanWorktrees)
+                orphanPrivateRoots = @($snap.orphanPrivateRoots)
+            }
+        }
+        if ($SampleSec -gt 0) { Start-Sleep -Seconds $SampleSec }
+    }
+}
+
 function Test-Case {
     param(
         [int]$Round, [string]$Layout, [string]$Ttl, [int]$TtlSec, [string]$TtlTag,
@@ -553,12 +623,18 @@ function Test-Case {
     }
     $case.steps.restart = $restartOk
 
+    # Bounded convergence wait: the product retries transient cleanup failures on
+    # the reaper tick, so give orphans a grace window to settle before asserting.
+    $settle = Wait-OrphansSettled -BaseRoots $BaseRoots -BaseWorktrees $BaseWorktrees `
+        -BasePrivateRoots $BasePrivateRoots -GraceSec $OrphanSettleGraceSec -SampleSec $OrphanSettlePollSec
+    $pool = $settle.pool
+    $roots = $settle.roots
+    $orphanRoots = @($settle.orphanRoots)
+    $orphanWorktrees = @($settle.orphanWorktrees)
+    $orphanPrivate = @($settle.orphanPrivateRoots)
+
     # Per-case assertions (AC-1.3 / AC-1.4 / AC-1.5).
-    $pool = Get-PoolRows
-    $roots = Get-PersistentRoots
-    $orphanRoots = if ($roots.available) { @(Get-Orphans -Baseline $BaseRoots -Current @($roots.roots)) } else { @('probe-unavailable') }
-    $orphanWorktrees = @(Get-Orphans -Baseline $BaseWorktrees -Current (Get-WorktreeList))
-    $orphanPrivate = @(Get-Orphans -Baseline $BasePrivateRoots -Current (Get-PrivateRootDirs))
+    $roundLines = @(@(Get-LogLines) | Select-Object -Skip $BeforeLogLines)
     $fatal = @($roundLines | Where-Object { $_ -match '\bFATAL\b' })
     $doctor = Invoke-Doctor
 
@@ -571,6 +647,8 @@ function Test-Case {
         orphanRoots          = $orphanRoots.Count
         orphanWorktrees      = $orphanWorktrees.Count
         orphanPrivateRoots   = $orphanPrivate.Count
+        orphanSettleSec      = [int]$settle.waitedSec
+        orphanSettlePolls    = [int]$settle.polls
         fatalCount           = $fatal.Count
         doctorHealthy        = [bool]$doctor.healthy
         doctorChecks         = [int]$doctor.checks
@@ -589,7 +667,7 @@ function Test-Case {
         -and $a.orphanRoots -eq 0 -and $a.orphanWorktrees -eq 0 -and $a.orphanPrivateRoots -eq 0 `
         -and $a.fatalCount -eq 0 -and $a.doctorAvailable -and $a.doctorHealthy -and $a.fourStepsOk
     $case.verdict = if ($pass) { 'PASS' } else { 'FAIL' }
-    Write-Kv 'ROUND' ('r=' + $Round + ' layout=' + $Layout + ' ttl=' + $Ttl + ' verdict=' + $case.verdict + ' poolRows=' + $a.poolRows + ' roots=' + $a.persistentRoots + ' fatal=' + $a.fatalCount)
+    Write-Kv 'ROUND' ('r=' + $Round + ' layout=' + $Layout + ' ttl=' + $Ttl + ' verdict=' + $case.verdict + ' poolRows=' + $a.poolRows + ' roots=' + $a.persistentRoots + ' fatal=' + $a.fatalCount + ' settleSec=' + $a.orphanSettleSec)
     return $case
 }
 
@@ -699,8 +777,48 @@ function Invoke-SelfTest {
         if (-not $hasStale) { throw 'residual worktree dir not detected' }
         $r.orphan_dir = 'ok'
     } catch { $r.orphan_dir = 'FAIL'; $ok = $false }
+    try {
+        # Transient orphan (1st poll dirty, 2nd poll clean) must converge.
+        $transientProbe = {
+            param([int]$n)
+            $wt = @()
+            if ($n -lt 2) { $wt = @('wt-transient') }
+            return [pscustomobject]@{
+                pool = [pscustomobject]@{ available = $true; total = 0 }
+                roots = [pscustomobject]@{ available = $true; roots = @() }
+                orphanRoots = @(); orphanWorktrees = $wt; orphanPrivateRoots = @()
+            }
+        }
+        $conv = Wait-OrphansSettled -BaseRoots @() -BaseWorktrees @() -BasePrivateRoots @() -GraceSec 5 -SampleSec 0 -Probe $transientProbe
+        if (-not $conv.settled -or $conv.polls -lt 2) { throw 'transient orphan not converged' }
+        # Persistent orphan past grace window must NOT be accepted.
+        $stuckProbe = {
+            param([int]$n)
+            return [pscustomobject]@{
+                pool = [pscustomobject]@{ available = $true; total = 0 }
+                roots = [pscustomobject]@{ available = $true; roots = @() }
+                orphanRoots = @(); orphanWorktrees = @('wt-stuck'); orphanPrivateRoots = @()
+            }
+        }
+        $stuck = Wait-OrphansSettled -BaseRoots @() -BaseWorktrees @() -BasePrivateRoots @() -GraceSec 0 -SampleSec 0 -Probe $stuckProbe
+        if ($stuck.settled) { throw 'persistent orphan accepted as settled' }
+        # Non-zero pool rows also block settlement until they drain.
+        $poolProbe = {
+            param([int]$n)
+            $total = 1
+            if ($n -ge 2) { $total = 0 }
+            return [pscustomobject]@{
+                pool = [pscustomobject]@{ available = $true; total = $total }
+                roots = [pscustomobject]@{ available = $true; roots = @() }
+                orphanRoots = @(); orphanWorktrees = @(); orphanPrivateRoots = @()
+            }
+        }
+        $poolRes = Wait-OrphansSettled -BaseRoots @() -BaseWorktrees @() -BasePrivateRoots @() -GraceSec 5 -SampleSec 0 -Probe $poolProbe
+        if (-not $poolRes.settled -or $poolRes.polls -lt 2) { throw 'pool rows not waited for convergence' }
+        $r.orphan_settle = 'ok'
+    } catch { $r.orphan_settle = 'FAIL'; $ok = $false }
     $usage = Show-Usage
-    $r.help = if (($usage -match '-Rounds') -and ($usage -match '-RealTtl') -and ($usage -match '-Layouts') -and ($usage -match 'reproduction')) { 'ok' } else { 'FAIL' }
+    $r.help = if (($usage -match '-Rounds') -and ($usage -match '-RealTtl') -and ($usage -match '-Layouts') -and ($usage -match 'reproduction') -and ($usage -match 'OrphanSettleGraceSec')) { 'ok' } else { 'FAIL' }
     if ($r.help -eq 'FAIL') { $ok = $false }
     $tpl = if (Test-Path -LiteralPath $ReportPath -PathType Leaf) { [System.IO.File]::ReadAllText($ReportPath) } else { '' }
     $h1 = U -Codes @(0x9010, 0x8F6E, 0x7ED3, 0x8BBA)
