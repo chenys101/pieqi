@@ -154,6 +154,74 @@ func TestWorktreeManager_CleanupIdempotent(t *testing.T) {
 	}
 }
 
+// 回归：git 已注销 worktree（后续 remove 返回 not found）但 Windows 上只剩空顶层目录时，
+// Cleanup 必须清理该残留空目录并视为成功，否则池 lease 永久卡 recycling。
+func TestWorktreeManager_CleanupRemovesEmptyResidualDir(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	dir := t.TempDir()
+	repo := initRepo(t, dir, "main")
+	wm := NewWorktreeManager(zap.NewNop(), filepath.Join(dir, "wt"))
+	project := &model.Project{ID: "cb", RepoPath: repo}
+	ctx := context.Background()
+
+	wtPath, err := wm.Create(ctx, project, "task-residual-empty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 模拟 git 已注销 worktree 元数据但空目录残留。
+	mustGit(t, repo, "worktree", "remove", "--force", wtPath)
+	if _, statErr := os.Stat(wtPath); !os.IsNotExist(statErr) {
+		t.Fatalf("expected git to remove worktree dir, err=%v", statErr)
+	}
+	if err := os.MkdirAll(wtPath, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := wm.Cleanup(ctx, project, "task-residual-empty", wtPath); err != nil {
+		t.Fatalf("Cleanup should remove empty residual dir and succeed, got: %v", err)
+	}
+	if _, statErr := os.Stat(wtPath); !os.IsNotExist(statErr) {
+		t.Fatalf("empty residual dir should be removed, stat err=%v", statErr)
+	}
+	if branchExists(t, repo, "task/task-residual-empty") {
+		t.Fatal("task branch should be deleted after cleanup")
+	}
+}
+
+// 回归：git 已注销但残留目录非空（不可安全删除）时，Cleanup 必须保持错误（fail-closed）。
+func TestWorktreeManager_CleanupKeepsErrorForNonEmptyResidualDir(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	dir := t.TempDir()
+	repo := initRepo(t, dir, "main")
+	wm := NewWorktreeManager(zap.NewNop(), filepath.Join(dir, "wt"))
+	project := &model.Project{ID: "cb", RepoPath: repo}
+	ctx := context.Background()
+
+	wtPath, err := wm.Create(ctx, project, "task-residual-nonempty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, repo, "worktree", "remove", "--force", wtPath)
+	if err := os.MkdirAll(wtPath, 0755); err != nil {
+		t.Fatal(err)
+	}
+	leftover := filepath.Join(wtPath, "leftover.txt")
+	if err := os.WriteFile(leftover, []byte("keep"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := wm.Cleanup(ctx, project, "task-residual-nonempty", wtPath); err == nil {
+		t.Fatal("Cleanup must return error when residual dir is non-empty")
+	}
+	if _, statErr := os.Stat(leftover); statErr != nil {
+		t.Fatalf("non-empty residual content must not be deleted: %v", statErr)
+	}
+}
+
 // 缺陷 1：宿主 git 写门禁（同仓活跃沙箱会话）拒绝 worktree remove 时，Cleanup 必须
 // 返回错误而非只 WARN 后返回 nil；锁释放后重试成功，worktree 与分支消失。
 func TestWorktreeManager_CleanupReturnsErrorWhenBlockedByActiveSession(t *testing.T) {
