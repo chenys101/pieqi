@@ -1,0 +1,25 @@
+{
+    "ok":  true,
+    "step":  "provision",
+    "task_id":  "9470ca41-2f13-437b-9942-d412d04d3f5b",
+    "task_state":  "failed",
+    "pool":  {
+                 "available":  true,
+                 "total":  1,
+                 "states":  {
+                                "ready":  1
+                            },
+                 "rows":  [
+                              {
+                                  "lease_id":  "983e2cfc-60fa-4719-a052-ef2081f33dc4",
+                                  "state":  "ready",
+                                  "pool_key":  "{\"project_path\":\"D:\\\\code\\\\go\\\\sta\",\"layout\":\"worktree\",\"agent\":\"codebuddy\",\"model\":\"\",\"mode\":\"\",\"base_commit\":\"3b91fcdd46680ee07f87e7a397698fca930dbb0f\",\"policy_fingerprint\":\"56973f30b38d5691\"}",
+                                  "worktree_path":  "D:\\code\\go\\sta.worktrees\\983e2cfc-60fa-4719-a052-ef2081f33dc4",
+                                  "private_root":  "C:\\Users\\13631\\verify-n4\\home-cb-sta\\sandbox\\tasks\\983e2cfc-60fa-4719-a052-ef2081f33dc4\\attempt-1",
+                                  "created_at":  "2026-12-28T14:24:02.2622476Z",
+                                  "expires_at":  "2026-12-28T14:24:36.9343406Z"
+                              }
+                          ],
+                 "db":  "C:\\Users\\13631\\verify-n4\\home-cb-sta\\tasks\\pieqi.db"
+             }
+}

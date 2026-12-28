@@ -45,6 +45,7 @@ param(
     [string]$EvidenceDir = '',
     [int]$BaselineRootCount = 6,
     [string]$TaskPrompt = 'Reply with OK and stop.',
+    [string]$Agent = 'codebuddy',
     [int]$ProvisionTimeoutSec = 300,
     [int]$TaskTimeoutSec = 600,
     [int]$RestartTimeoutSec = 180,
@@ -98,6 +99,8 @@ PARAMETERS (layout / TTL / rounds are the three required knobs)
   -EvidenceDir <path>       per-case evidence root (default docs/notes/sandbox-pool-p0-1-evidence/<runId>)
   -BaselineRootCount <int>  expected srt-win persistent roots (default 6, two repos x 3)
   -TaskPrompt <string>      sandbox task prompt (same key every step)
+  -Agent <name>             agent for the same-key sandbox task (default codebuddy;
+                            sandbox pooling requires a pool-capable ACP agent, not claude)
   -ProvisionTimeoutSec / -TaskTimeoutSec / -RestartTimeoutSec / -ExpireMarginSec / -PollSec
   -StopOnFail               stop after first FAIL (default: keep going, never rerun a case)
   -Help                     print this usage and exit 0
@@ -251,9 +254,16 @@ function Get-WorktreeList {
 }
 
 function Get-PrivateRootDirs {
+    # Actual private roots are <tasks>/<taskID>/attempt-N (TaskPrivateRoot). The
+    # parent <taskID> container is left empty by RemoveTaskPrivateRoot and is
+    # NOT a private root; count attempt-* dirs so any real leftover is caught.
     $base = Join-Path $PieqiHome 'sandbox\tasks'
     if (-not (Test-Path -LiteralPath $base -PathType Container)) { return @() }
-    return @(Get-ChildItem -LiteralPath $base -Directory | ForEach-Object { $_.FullName })
+    $out = @()
+    foreach ($taskDir in @(Get-ChildItem -LiteralPath $base -Directory)) {
+        $out += @(Get-ChildItem -LiteralPath $taskDir.FullName -Directory -Filter 'attempt-*' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    }
+    return $out
 }
 
 function Get-LogPath { return (Join-Path $PieqiHome ('logs\pieqi-' + (Get-Date -Format 'yyyy-MM-dd') + '.log')) }
@@ -337,7 +347,7 @@ function New-SandboxTask {
     $body = @{
         project_path = $RepoRoot
         prompt       = $TaskPrompt
-        agent        = 'claude'
+        agent        = $Agent
         sandbox_mode = 'sandbox'
         worktree     = ($Layout -eq 'worktree')
     }

@@ -1,0 +1,752 @@
+{
+    "runId":  "20261228-195107-6568",
+    "note":  "",
+    "rounds":  10,
+    "realTtl":  "10m",
+    "shortTtl":  "30s",
+    "layouts":  "project_root,worktree",
+    "port":  3100,
+    "realTtlRounds":  2,
+    "cases":  [
+                  {
+                      "round":  1,
+                      "layout":  "project_root",
+                      "ttl":  "10m",
+                      "ttl_seconds":  600,
+                      "evidence":  "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87\\docs\\notes\\sandbox-pool-p0-1-evidence\\20261228-195107-6568\\round-01-project_root-real-10m",
+                      "steps":  {
+                                    "cold-start":  true,
+                                    "restart":  true,
+                                    "expire":  true,
+                                    "provision":  true
+                                },
+                      "assertions":  {
+                                         "poolRows":  0,
+                                         "poolProbeAvailable":  true,
+                                         "reconcileLogReadable":  true,
+                                         "persistentRoots":  6,
+                                         "rootsProbeAvailable":  true,
+                                         "orphanRoots":  0,
+                                         "orphanWorktrees":  0,
+                                         "orphanPrivateRoots":  0,
+                                         "fatalCount":  0,
+                                         "doctorHealthy":  true,
+                                         "doctorChecks":  3,
+                                         "doctorAvailable":  true,
+                                         "fourStepsOk":  true,
+                                         "orphanRootList":  null,
+                                         "orphanWorktreeList":  [
+
+                                                                ],
+                                         "orphanPrivateRootList":  [
+
+                                                                   ],
+                                         "reconcileLine":  "2026-12-28T20:12:57.725+0800\tINFO\tcore/sandbox_pool_provisioner.go:559\tsandbox pool startup reconcile\t{\"kept\": 0, \"recycled\": 0, \"deleted\": 0}"
+                                     },
+                      "verdict":  "PASS"
+                  },
+                  {
+                      "round":  1,
+                      "layout":  "worktree",
+                      "ttl":  "10m",
+                      "ttl_seconds":  600,
+                      "evidence":  "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87\\docs\\notes\\sandbox-pool-p0-1-evidence\\20261228-195107-6568\\round-01-worktree-real-10m",
+                      "steps":  {
+                                    "cold-start":  true,
+                                    "restart":  true,
+                                    "expire":  true,
+                                    "provision":  false
+                                },
+                      "assertions":  {
+                                         "poolRows":  0,
+                                         "poolProbeAvailable":  true,
+                                         "reconcileLogReadable":  true,
+                                         "persistentRoots":  6,
+                                         "rootsProbeAvailable":  true,
+                                         "orphanRoots":  0,
+                                         "orphanWorktrees":  0,
+                                         "orphanPrivateRoots":  0,
+                                         "fatalCount":  0,
+                                         "doctorHealthy":  true,
+                                         "doctorChecks":  3,
+                                         "doctorAvailable":  true,
+                                         "fourStepsOk":  false,
+                                         "orphanRootList":  null,
+                                         "orphanWorktreeList":  [
+
+                                                                ],
+                                         "orphanPrivateRootList":  [
+
+                                                                   ],
+                                         "reconcileLine":  "2026-12-28T20:29:02.777+0800\tINFO\tcore/sandbox_pool_provisioner.go:559\tsandbox pool startup reconcile\t{\"kept\": 0, \"recycled\": 0, \"deleted\": 0}"
+                                     },
+                      "verdict":  "FAIL"
+                  },
+                  {
+                      "round":  2,
+                      "layout":  "project_root",
+                      "ttl":  "10m",
+                      "ttl_seconds":  600,
+                      "evidence":  "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87\\docs\\notes\\sandbox-pool-p0-1-evidence\\20261228-195107-6568\\round-02-project_root-real-10m",
+                      "steps":  {
+                                    "cold-start":  true,
+                                    "restart":  true,
+                                    "expire":  true,
+                                    "provision":  true
+                                },
+                      "assertions":  {
+                                         "poolRows":  0,
+                                         "poolProbeAvailable":  true,
+                                         "reconcileLogReadable":  true,
+                                         "persistentRoots":  6,
+                                         "rootsProbeAvailable":  true,
+                                         "orphanRoots":  0,
+                                         "orphanWorktrees":  0,
+                                         "orphanPrivateRoots":  0,
+                                         "fatalCount":  0,
+                                         "doctorHealthy":  true,
+                                         "doctorChecks":  3,
+                                         "doctorAvailable":  true,
+                                         "fourStepsOk":  true,
+                                         "orphanRootList":  null,
+                                         "orphanWorktreeList":  [
+
+                                                                ],
+                                         "orphanPrivateRootList":  [
+
+                                                                   ],
+                                         "reconcileLine":  "2026-12-28T20:50:56.317+0800\tINFO\tcore/sandbox_pool_provisioner.go:559\tsandbox pool startup reconcile\t{\"kept\": 0, \"recycled\": 0, \"deleted\": 0}"
+                                     },
+                      "verdict":  "PASS"
+                  },
+                  {
+                      "round":  2,
+                      "layout":  "worktree",
+                      "ttl":  "10m",
+                      "ttl_seconds":  600,
+                      "evidence":  "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87\\docs\\notes\\sandbox-pool-p0-1-evidence\\20261228-195107-6568\\round-02-worktree-real-10m",
+                      "steps":  {
+                                    "cold-start":  true,
+                                    "restart":  true,
+                                    "expire":  true,
+                                    "provision":  false
+                                },
+                      "assertions":  {
+                                         "poolRows":  0,
+                                         "poolProbeAvailable":  true,
+                                         "reconcileLogReadable":  true,
+                                         "persistentRoots":  6,
+                                         "rootsProbeAvailable":  true,
+                                         "orphanRoots":  0,
+                                         "orphanWorktrees":  0,
+                                         "orphanPrivateRoots":  0,
+                                         "fatalCount":  0,
+                                         "doctorHealthy":  true,
+                                         "doctorChecks":  3,
+                                         "doctorAvailable":  true,
+                                         "fourStepsOk":  false,
+                                         "orphanRootList":  null,
+                                         "orphanWorktreeList":  [
+
+                                                                ],
+                                         "orphanPrivateRootList":  [
+
+                                                                   ],
+                                         "reconcileLine":  "2026-12-28T21:07:01.108+0800\tINFO\tcore/sandbox_pool_provisioner.go:559\tsandbox pool startup reconcile\t{\"kept\": 0, \"recycled\": 0, \"deleted\": 0}"
+                                     },
+                      "verdict":  "FAIL"
+                  },
+                  {
+                      "round":  3,
+                      "layout":  "project_root",
+                      "ttl":  "30s",
+                      "ttl_seconds":  30,
+                      "evidence":  "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87\\docs\\notes\\sandbox-pool-p0-1-evidence\\20261228-195107-6568\\round-03-project_root-short-30s",
+                      "steps":  {
+                                    "cold-start":  true,
+                                    "restart":  true,
+                                    "expire":  true,
+                                    "provision":  true
+                                },
+                      "assertions":  {
+                                         "poolRows":  0,
+                                         "poolProbeAvailable":  true,
+                                         "reconcileLogReadable":  true,
+                                         "persistentRoots":  6,
+                                         "rootsProbeAvailable":  true,
+                                         "orphanRoots":  0,
+                                         "orphanWorktrees":  0,
+                                         "orphanPrivateRoots":  0,
+                                         "fatalCount":  0,
+                                         "doctorHealthy":  true,
+                                         "doctorChecks":  3,
+                                         "doctorAvailable":  true,
+                                         "fourStepsOk":  true,
+                                         "orphanRootList":  null,
+                                         "orphanWorktreeList":  [
+
+                                                                ],
+                                         "orphanPrivateRootList":  [
+
+                                                                   ],
+                                         "reconcileLine":  "2026-12-28T21:09:48.457+0800\tINFO\tcore/sandbox_pool_provisioner.go:559\tsandbox pool startup reconcile\t{\"kept\": 0, \"recycled\": 0, \"deleted\": 0}"
+                                     },
+                      "verdict":  "PASS"
+                  },
+                  {
+                      "round":  3,
+                      "layout":  "worktree",
+                      "ttl":  "30s",
+                      "ttl_seconds":  30,
+                      "evidence":  "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87\\docs\\notes\\sandbox-pool-p0-1-evidence\\20261228-195107-6568\\round-03-worktree-short-30s",
+                      "steps":  {
+                                    "cold-start":  true,
+                                    "restart":  true,
+                                    "expire":  true,
+                                    "provision":  false
+                                },
+                      "assertions":  {
+                                         "poolRows":  0,
+                                         "poolProbeAvailable":  true,
+                                         "reconcileLogReadable":  true,
+                                         "persistentRoots":  6,
+                                         "rootsProbeAvailable":  true,
+                                         "orphanRoots":  0,
+                                         "orphanWorktrees":  0,
+                                         "orphanPrivateRoots":  0,
+                                         "fatalCount":  0,
+                                         "doctorHealthy":  true,
+                                         "doctorChecks":  3,
+                                         "doctorAvailable":  true,
+                                         "fourStepsOk":  false,
+                                         "orphanRootList":  null,
+                                         "orphanWorktreeList":  [
+
+                                                                ],
+                                         "orphanPrivateRootList":  [
+
+                                                                   ],
+                                         "reconcileLine":  "2026-12-28T21:16:24.595+0800\tINFO\tcore/sandbox_pool_provisioner.go:559\tsandbox pool startup reconcile\t{\"kept\": 0, \"recycled\": 0, \"deleted\": 0}"
+                                     },
+                      "verdict":  "FAIL"
+                  },
+                  {
+                      "round":  4,
+                      "layout":  "project_root",
+                      "ttl":  "30s",
+                      "ttl_seconds":  30,
+                      "evidence":  "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87\\docs\\notes\\sandbox-pool-p0-1-evidence\\20261228-195107-6568\\round-04-project_root-short-30s",
+                      "steps":  {
+                                    "cold-start":  true,
+                                    "restart":  true,
+                                    "expire":  true,
+                                    "provision":  true
+                                },
+                      "assertions":  {
+                                         "poolRows":  0,
+                                         "poolProbeAvailable":  true,
+                                         "reconcileLogReadable":  true,
+                                         "persistentRoots":  6,
+                                         "rootsProbeAvailable":  true,
+                                         "orphanRoots":  0,
+                                         "orphanWorktrees":  0,
+                                         "orphanPrivateRoots":  0,
+                                         "fatalCount":  0,
+                                         "doctorHealthy":  true,
+                                         "doctorChecks":  3,
+                                         "doctorAvailable":  true,
+                                         "fourStepsOk":  true,
+                                         "orphanRootList":  null,
+                                         "orphanWorktreeList":  [
+
+                                                                ],
+                                         "orphanPrivateRootList":  [
+
+                                                                   ],
+                                         "reconcileLine":  "2026-12-28T21:19:25.772+0800\tINFO\tcore/sandbox_pool_provisioner.go:559\tsandbox pool startup reconcile\t{\"kept\": 0, \"recycled\": 0, \"deleted\": 0}"
+                                     },
+                      "verdict":  "PASS"
+                  },
+                  {
+                      "round":  4,
+                      "layout":  "worktree",
+                      "ttl":  "30s",
+                      "ttl_seconds":  30,
+                      "evidence":  "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87\\docs\\notes\\sandbox-pool-p0-1-evidence\\20261228-195107-6568\\round-04-worktree-short-30s",
+                      "steps":  {
+                                    "cold-start":  true,
+                                    "restart":  true,
+                                    "expire":  true,
+                                    "provision":  false
+                                },
+                      "assertions":  {
+                                         "poolRows":  0,
+                                         "poolProbeAvailable":  true,
+                                         "reconcileLogReadable":  true,
+                                         "persistentRoots":  6,
+                                         "rootsProbeAvailable":  true,
+                                         "orphanRoots":  0,
+                                         "orphanWorktrees":  0,
+                                         "orphanPrivateRoots":  0,
+                                         "fatalCount":  0,
+                                         "doctorHealthy":  true,
+                                         "doctorChecks":  3,
+                                         "doctorAvailable":  true,
+                                         "fourStepsOk":  false,
+                                         "orphanRootList":  null,
+                                         "orphanWorktreeList":  [
+
+                                                                ],
+                                         "orphanPrivateRootList":  [
+
+                                                                   ],
+                                         "reconcileLine":  "2026-12-28T21:26:00.491+0800\tINFO\tcore/sandbox_pool_provisioner.go:559\tsandbox pool startup reconcile\t{\"kept\": 0, \"recycled\": 0, \"deleted\": 0}"
+                                     },
+                      "verdict":  "FAIL"
+                  },
+                  {
+                      "round":  5,
+                      "layout":  "project_root",
+                      "ttl":  "30s",
+                      "ttl_seconds":  30,
+                      "evidence":  "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87\\docs\\notes\\sandbox-pool-p0-1-evidence\\20261228-195107-6568\\round-05-project_root-short-30s",
+                      "steps":  {
+                                    "cold-start":  true,
+                                    "restart":  true,
+                                    "expire":  true,
+                                    "provision":  true
+                                },
+                      "assertions":  {
+                                         "poolRows":  0,
+                                         "poolProbeAvailable":  true,
+                                         "reconcileLogReadable":  true,
+                                         "persistentRoots":  6,
+                                         "rootsProbeAvailable":  true,
+                                         "orphanRoots":  0,
+                                         "orphanWorktrees":  0,
+                                         "orphanPrivateRoots":  0,
+                                         "fatalCount":  0,
+                                         "doctorHealthy":  true,
+                                         "doctorChecks":  3,
+                                         "doctorAvailable":  true,
+                                         "fourStepsOk":  true,
+                                         "orphanRootList":  null,
+                                         "orphanWorktreeList":  [
+
+                                                                ],
+                                         "orphanPrivateRootList":  [
+
+                                                                   ],
+                                         "reconcileLine":  "2026-12-28T21:28:08.395+0800\tINFO\tcore/sandbox_pool_provisioner.go:559\tsandbox pool startup reconcile\t{\"kept\": 0, \"recycled\": 0, \"deleted\": 0}"
+                                     },
+                      "verdict":  "PASS"
+                  },
+                  {
+                      "round":  5,
+                      "layout":  "worktree",
+                      "ttl":  "30s",
+                      "ttl_seconds":  30,
+                      "evidence":  "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87\\docs\\notes\\sandbox-pool-p0-1-evidence\\20261228-195107-6568\\round-05-worktree-short-30s",
+                      "steps":  {
+                                    "cold-start":  true,
+                                    "restart":  true,
+                                    "expire":  true,
+                                    "provision":  false
+                                },
+                      "assertions":  {
+                                         "poolRows":  0,
+                                         "poolProbeAvailable":  true,
+                                         "reconcileLogReadable":  true,
+                                         "persistentRoots":  6,
+                                         "rootsProbeAvailable":  true,
+                                         "orphanRoots":  0,
+                                         "orphanWorktrees":  0,
+                                         "orphanPrivateRoots":  0,
+                                         "fatalCount":  0,
+                                         "doctorHealthy":  true,
+                                         "doctorChecks":  3,
+                                         "doctorAvailable":  true,
+                                         "fourStepsOk":  false,
+                                         "orphanRootList":  null,
+                                         "orphanWorktreeList":  [
+
+                                                                ],
+                                         "orphanPrivateRootList":  [
+
+                                                                   ],
+                                         "reconcileLine":  "2026-12-28T21:34:43.202+0800\tINFO\tcore/sandbox_pool_provisioner.go:559\tsandbox pool startup reconcile\t{\"kept\": 0, \"recycled\": 0, \"deleted\": 0}"
+                                     },
+                      "verdict":  "FAIL"
+                  },
+                  {
+                      "round":  6,
+                      "layout":  "project_root",
+                      "ttl":  "30s",
+                      "ttl_seconds":  30,
+                      "evidence":  "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87\\docs\\notes\\sandbox-pool-p0-1-evidence\\20261228-195107-6568\\round-06-project_root-short-30s",
+                      "steps":  {
+                                    "cold-start":  true,
+                                    "restart":  true,
+                                    "expire":  true,
+                                    "provision":  true
+                                },
+                      "assertions":  {
+                                         "poolRows":  0,
+                                         "poolProbeAvailable":  true,
+                                         "reconcileLogReadable":  true,
+                                         "persistentRoots":  6,
+                                         "rootsProbeAvailable":  true,
+                                         "orphanRoots":  0,
+                                         "orphanWorktrees":  0,
+                                         "orphanPrivateRoots":  0,
+                                         "fatalCount":  0,
+                                         "doctorHealthy":  true,
+                                         "doctorChecks":  3,
+                                         "doctorAvailable":  true,
+                                         "fourStepsOk":  true,
+                                         "orphanRootList":  null,
+                                         "orphanWorktreeList":  [
+
+                                                                ],
+                                         "orphanPrivateRootList":  [
+
+                                                                   ],
+                                         "reconcileLine":  "2026-12-28T21:37:45.381+0800\tINFO\tcore/sandbox_pool_provisioner.go:559\tsandbox pool startup reconcile\t{\"kept\": 0, \"recycled\": 0, \"deleted\": 0}"
+                                     },
+                      "verdict":  "PASS"
+                  },
+                  {
+                      "round":  6,
+                      "layout":  "worktree",
+                      "ttl":  "30s",
+                      "ttl_seconds":  30,
+                      "evidence":  "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87\\docs\\notes\\sandbox-pool-p0-1-evidence\\20261228-195107-6568\\round-06-worktree-short-30s",
+                      "steps":  {
+                                    "cold-start":  true,
+                                    "restart":  true,
+                                    "expire":  true,
+                                    "provision":  false
+                                },
+                      "assertions":  {
+                                         "poolRows":  0,
+                                         "poolProbeAvailable":  true,
+                                         "reconcileLogReadable":  true,
+                                         "persistentRoots":  6,
+                                         "rootsProbeAvailable":  true,
+                                         "orphanRoots":  0,
+                                         "orphanWorktrees":  0,
+                                         "orphanPrivateRoots":  0,
+                                         "fatalCount":  0,
+                                         "doctorHealthy":  true,
+                                         "doctorChecks":  3,
+                                         "doctorAvailable":  true,
+                                         "fourStepsOk":  false,
+                                         "orphanRootList":  null,
+                                         "orphanWorktreeList":  [
+
+                                                                ],
+                                         "orphanPrivateRootList":  [
+
+                                                                   ],
+                                         "reconcileLine":  "2026-12-28T21:44:20.543+0800\tINFO\tcore/sandbox_pool_provisioner.go:559\tsandbox pool startup reconcile\t{\"kept\": 0, \"recycled\": 0, \"deleted\": 0}"
+                                     },
+                      "verdict":  "FAIL"
+                  },
+                  {
+                      "round":  7,
+                      "layout":  "project_root",
+                      "ttl":  "30s",
+                      "ttl_seconds":  30,
+                      "evidence":  "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87\\docs\\notes\\sandbox-pool-p0-1-evidence\\20261228-195107-6568\\round-07-project_root-short-30s",
+                      "steps":  {
+                                    "cold-start":  true,
+                                    "restart":  true,
+                                    "expire":  true,
+                                    "provision":  true
+                                },
+                      "assertions":  {
+                                         "poolRows":  0,
+                                         "poolProbeAvailable":  true,
+                                         "reconcileLogReadable":  true,
+                                         "persistentRoots":  6,
+                                         "rootsProbeAvailable":  true,
+                                         "orphanRoots":  0,
+                                         "orphanWorktrees":  0,
+                                         "orphanPrivateRoots":  0,
+                                         "fatalCount":  0,
+                                         "doctorHealthy":  true,
+                                         "doctorChecks":  3,
+                                         "doctorAvailable":  true,
+                                         "fourStepsOk":  true,
+                                         "orphanRootList":  null,
+                                         "orphanWorktreeList":  [
+
+                                                                ],
+                                         "orphanPrivateRootList":  [
+
+                                                                   ],
+                                         "reconcileLine":  "2026-12-28T21:47:06.111+0800\tINFO\tcore/sandbox_pool_provisioner.go:559\tsandbox pool startup reconcile\t{\"kept\": 0, \"recycled\": 0, \"deleted\": 0}"
+                                     },
+                      "verdict":  "PASS"
+                  },
+                  {
+                      "round":  7,
+                      "layout":  "worktree",
+                      "ttl":  "30s",
+                      "ttl_seconds":  30,
+                      "evidence":  "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87\\docs\\notes\\sandbox-pool-p0-1-evidence\\20261228-195107-6568\\round-07-worktree-short-30s",
+                      "steps":  {
+                                    "cold-start":  true,
+                                    "restart":  true,
+                                    "expire":  true,
+                                    "provision":  false
+                                },
+                      "assertions":  {
+                                         "poolRows":  0,
+                                         "poolProbeAvailable":  true,
+                                         "reconcileLogReadable":  true,
+                                         "persistentRoots":  6,
+                                         "rootsProbeAvailable":  true,
+                                         "orphanRoots":  0,
+                                         "orphanWorktrees":  0,
+                                         "orphanPrivateRoots":  0,
+                                         "fatalCount":  0,
+                                         "doctorHealthy":  true,
+                                         "doctorChecks":  3,
+                                         "doctorAvailable":  true,
+                                         "fourStepsOk":  false,
+                                         "orphanRootList":  null,
+                                         "orphanWorktreeList":  [
+
+                                                                ],
+                                         "orphanPrivateRootList":  [
+
+                                                                   ],
+                                         "reconcileLine":  "2026-12-28T21:53:42.172+0800\tINFO\tcore/sandbox_pool_provisioner.go:559\tsandbox pool startup reconcile\t{\"kept\": 0, \"recycled\": 0, \"deleted\": 0}"
+                                     },
+                      "verdict":  "FAIL"
+                  },
+                  {
+                      "round":  8,
+                      "layout":  "project_root",
+                      "ttl":  "30s",
+                      "ttl_seconds":  30,
+                      "evidence":  "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87\\docs\\notes\\sandbox-pool-p0-1-evidence\\20261228-195107-6568\\round-08-project_root-short-30s",
+                      "steps":  {
+                                    "cold-start":  true,
+                                    "restart":  true,
+                                    "expire":  true,
+                                    "provision":  true
+                                },
+                      "assertions":  {
+                                         "poolRows":  0,
+                                         "poolProbeAvailable":  true,
+                                         "reconcileLogReadable":  true,
+                                         "persistentRoots":  6,
+                                         "rootsProbeAvailable":  true,
+                                         "orphanRoots":  0,
+                                         "orphanWorktrees":  0,
+                                         "orphanPrivateRoots":  0,
+                                         "fatalCount":  0,
+                                         "doctorHealthy":  true,
+                                         "doctorChecks":  3,
+                                         "doctorAvailable":  true,
+                                         "fourStepsOk":  true,
+                                         "orphanRootList":  null,
+                                         "orphanWorktreeList":  [
+
+                                                                ],
+                                         "orphanPrivateRootList":  [
+
+                                                                   ],
+                                         "reconcileLine":  "2026-12-28T21:56:30.033+0800\tINFO\tcore/sandbox_pool_provisioner.go:559\tsandbox pool startup reconcile\t{\"kept\": 0, \"recycled\": 0, \"deleted\": 0}"
+                                     },
+                      "verdict":  "PASS"
+                  },
+                  {
+                      "round":  8,
+                      "layout":  "worktree",
+                      "ttl":  "30s",
+                      "ttl_seconds":  30,
+                      "evidence":  "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87\\docs\\notes\\sandbox-pool-p0-1-evidence\\20261228-195107-6568\\round-08-worktree-short-30s",
+                      "steps":  {
+                                    "cold-start":  true,
+                                    "restart":  true,
+                                    "expire":  true,
+                                    "provision":  false
+                                },
+                      "assertions":  {
+                                         "poolRows":  0,
+                                         "poolProbeAvailable":  true,
+                                         "reconcileLogReadable":  true,
+                                         "persistentRoots":  6,
+                                         "rootsProbeAvailable":  true,
+                                         "orphanRoots":  0,
+                                         "orphanWorktrees":  0,
+                                         "orphanPrivateRoots":  0,
+                                         "fatalCount":  0,
+                                         "doctorHealthy":  true,
+                                         "doctorChecks":  3,
+                                         "doctorAvailable":  true,
+                                         "fourStepsOk":  false,
+                                         "orphanRootList":  null,
+                                         "orphanWorktreeList":  [
+
+                                                                ],
+                                         "orphanPrivateRootList":  [
+
+                                                                   ],
+                                         "reconcileLine":  "2026-12-28T22:03:07.689+0800\tINFO\tcore/sandbox_pool_provisioner.go:559\tsandbox pool startup reconcile\t{\"kept\": 0, \"recycled\": 0, \"deleted\": 0}"
+                                     },
+                      "verdict":  "FAIL"
+                  },
+                  {
+                      "round":  9,
+                      "layout":  "project_root",
+                      "ttl":  "30s",
+                      "ttl_seconds":  30,
+                      "evidence":  "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87\\docs\\notes\\sandbox-pool-p0-1-evidence\\20261228-195107-6568\\round-09-project_root-short-30s",
+                      "steps":  {
+                                    "cold-start":  true,
+                                    "restart":  true,
+                                    "expire":  true,
+                                    "provision":  true
+                                },
+                      "assertions":  {
+                                         "poolRows":  0,
+                                         "poolProbeAvailable":  true,
+                                         "reconcileLogReadable":  true,
+                                         "persistentRoots":  6,
+                                         "rootsProbeAvailable":  true,
+                                         "orphanRoots":  0,
+                                         "orphanWorktrees":  0,
+                                         "orphanPrivateRoots":  0,
+                                         "fatalCount":  0,
+                                         "doctorHealthy":  true,
+                                         "doctorChecks":  3,
+                                         "doctorAvailable":  true,
+                                         "fourStepsOk":  true,
+                                         "orphanRootList":  null,
+                                         "orphanWorktreeList":  [
+
+                                                                ],
+                                         "orphanPrivateRootList":  [
+
+                                                                   ],
+                                         "reconcileLine":  "2026-12-28T22:05:55.306+0800\tINFO\tcore/sandbox_pool_provisioner.go:559\tsandbox pool startup reconcile\t{\"kept\": 0, \"recycled\": 0, \"deleted\": 0}"
+                                     },
+                      "verdict":  "PASS"
+                  },
+                  {
+                      "round":  9,
+                      "layout":  "worktree",
+                      "ttl":  "30s",
+                      "ttl_seconds":  30,
+                      "evidence":  "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87\\docs\\notes\\sandbox-pool-p0-1-evidence\\20261228-195107-6568\\round-09-worktree-short-30s",
+                      "steps":  {
+                                    "cold-start":  true,
+                                    "restart":  true,
+                                    "expire":  true,
+                                    "provision":  false
+                                },
+                      "assertions":  {
+                                         "poolRows":  0,
+                                         "poolProbeAvailable":  true,
+                                         "reconcileLogReadable":  true,
+                                         "persistentRoots":  6,
+                                         "rootsProbeAvailable":  true,
+                                         "orphanRoots":  0,
+                                         "orphanWorktrees":  0,
+                                         "orphanPrivateRoots":  0,
+                                         "fatalCount":  0,
+                                         "doctorHealthy":  true,
+                                         "doctorChecks":  3,
+                                         "doctorAvailable":  true,
+                                         "fourStepsOk":  false,
+                                         "orphanRootList":  null,
+                                         "orphanWorktreeList":  [
+
+                                                                ],
+                                         "orphanPrivateRootList":  [
+
+                                                                   ],
+                                         "reconcileLine":  "2026-12-28T22:12:29.269+0800\tINFO\tcore/sandbox_pool_provisioner.go:559\tsandbox pool startup reconcile\t{\"kept\": 0, \"recycled\": 0, \"deleted\": 0}"
+                                     },
+                      "verdict":  "FAIL"
+                  },
+                  {
+                      "round":  10,
+                      "layout":  "project_root",
+                      "ttl":  "30s",
+                      "ttl_seconds":  30,
+                      "evidence":  "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87\\docs\\notes\\sandbox-pool-p0-1-evidence\\20261228-195107-6568\\round-10-project_root-short-30s",
+                      "steps":  {
+                                    "cold-start":  true,
+                                    "restart":  true,
+                                    "expire":  true,
+                                    "provision":  true
+                                },
+                      "assertions":  {
+                                         "poolRows":  0,
+                                         "poolProbeAvailable":  true,
+                                         "reconcileLogReadable":  true,
+                                         "persistentRoots":  6,
+                                         "rootsProbeAvailable":  true,
+                                         "orphanRoots":  0,
+                                         "orphanWorktrees":  0,
+                                         "orphanPrivateRoots":  0,
+                                         "fatalCount":  0,
+                                         "doctorHealthy":  true,
+                                         "doctorChecks":  3,
+                                         "doctorAvailable":  true,
+                                         "fourStepsOk":  true,
+                                         "orphanRootList":  null,
+                                         "orphanWorktreeList":  [
+
+                                                                ],
+                                         "orphanPrivateRootList":  [
+
+                                                                   ],
+                                         "reconcileLine":  "2026-12-28T22:15:14.712+0800\tINFO\tcore/sandbox_pool_provisioner.go:559\tsandbox pool startup reconcile\t{\"kept\": 0, \"recycled\": 0, \"deleted\": 0}"
+                                     },
+                      "verdict":  "PASS"
+                  },
+                  {
+                      "round":  10,
+                      "layout":  "worktree",
+                      "ttl":  "30s",
+                      "ttl_seconds":  30,
+                      "evidence":  "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87\\docs\\notes\\sandbox-pool-p0-1-evidence\\20261228-195107-6568\\round-10-worktree-short-30s",
+                      "steps":  {
+                                    "cold-start":  true,
+                                    "restart":  true,
+                                    "expire":  true,
+                                    "provision":  false
+                                },
+                      "assertions":  {
+                                         "poolRows":  0,
+                                         "poolProbeAvailable":  true,
+                                         "reconcileLogReadable":  true,
+                                         "persistentRoots":  6,
+                                         "rootsProbeAvailable":  true,
+                                         "orphanRoots":  0,
+                                         "orphanWorktrees":  0,
+                                         "orphanPrivateRoots":  0,
+                                         "fatalCount":  0,
+                                         "doctorHealthy":  true,
+                                         "doctorChecks":  3,
+                                         "doctorAvailable":  true,
+                                         "fourStepsOk":  false,
+                                         "orphanRootList":  null,
+                                         "orphanWorktreeList":  [
+
+                                                                ],
+                                         "orphanPrivateRootList":  [
+
+                                                                   ],
+                                         "reconcileLine":  "2026-12-28T22:21:51.554+0800\tINFO\tcore/sandbox_pool_provisioner.go:559\tsandbox pool startup reconcile\t{\"kept\": 0, \"recycled\": 0, \"deleted\": 0}"
+                                     },
+                      "verdict":  "FAIL"
+                  }
+              ]
+}

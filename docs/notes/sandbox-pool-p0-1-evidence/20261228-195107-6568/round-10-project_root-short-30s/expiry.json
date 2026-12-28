@@ -1,0 +1,24 @@
+{
+    "ok":  true,
+    "step":  "expire",
+    "waited_seconds":  75,
+    "pool":  {
+                 "available":  true,
+                 "total":  1,
+                 "states":  {
+                                "recycling":  1
+                            },
+                 "rows":  [
+                              {
+                                  "lease_id":  "8ef88d72-5508-49b1-a2f4-a1587dd28da5",
+                                  "state":  "recycling",
+                                  "pool_key":  "{\"project_path\":\"D:\\\\code\\\\go\\\\pieqi.worktrees\\\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87\",\"layout\":\"project_root\",\"agent\":\"codebuddy\",\"model\":\"\",\"mode\":\"\",\"base_commit\":\"0cc4cf8bd406f3952f0950586de40ec9aa5aa9c5\",\"policy_fingerprint\":\"56973f30b38d5691\"}",
+                                  "worktree_path":  "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87",
+                                  "private_root":  "C:\\Users\\13631\\verify-n4\\home-cb-final\\sandbox\\tasks\\8ef88d72-5508-49b1-a2f4-a1587dd28da5\\attempt-1",
+                                  "created_at":  "2026-12-28T14:14:02.7968849Z",
+                                  "expires_at":  "2026-12-28T14:14:45.2056551Z"
+                              }
+                          ],
+                 "db":  "C:\\Users\\13631\\verify-n4\\home-cb-final\\tasks\\pieqi.db"
+             }
+}

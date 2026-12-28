@@ -1,0 +1,23 @@
+{
+    "poolRows":  0,
+    "poolProbeAvailable":  true,
+    "reconcileLogReadable":  true,
+    "persistentRoots":  6,
+    "rootsProbeAvailable":  true,
+    "orphanRoots":  0,
+    "orphanWorktrees":  0,
+    "orphanPrivateRoots":  0,
+    "fatalCount":  0,
+    "doctorHealthy":  true,
+    "doctorChecks":  3,
+    "doctorAvailable":  true,
+    "fourStepsOk":  true,
+    "orphanRootList":  null,
+    "orphanWorktreeList":  [
+
+                           ],
+    "orphanPrivateRootList":  [
+
+                              ],
+    "reconcileLine":  "2026-12-28T20:12:57.725+0800\tINFO\tcore/sandbox_pool_provisioner.go:559\tsandbox pool startup reconcile\t{\"kept\": 0, \"recycled\": 0, \"deleted\": 0}"
+}
