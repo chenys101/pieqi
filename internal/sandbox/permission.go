@@ -76,7 +76,67 @@ type ForbiddenPolicy struct{}
 
 var (
 	patchWordRe = regexp.MustCompile(`(?i)\bpatch\b`)
+	// hostPortRe 识别 URL 里的 host:port（如 127.0.0.1:3000/api/...）；用于把
+	// 「真在调管理端点」与「只是读源码文件 internal/api/admin.go」区分开。
+	hostPortRe = regexp.MustCompile(`(?i)[a-z0-9._\-]+:\d+/`)
 )
+
+// containsEndpointCapability 判断文本里是否真的出现了某个管理端点能力。
+//
+// 不能简单 strings.Contains：源码路径 internal/api/admin.go 也含 "/api/admin"，
+// 2026-12-28 就因此把 `sed -n ... internal/api/admin.go` 这种纯读源码命令判成
+// forbidden_capability 整票 failed。端点必须出现在 URL 语境里才算能力申请：
+//   - 带 scheme（http://…/api/admin/…）或 host:port（127.0.0.1:3000/api/admin/…）；
+//   - 或以该端点开头的绝对路径词（/api/admin/restart，如 curl 参数）；
+//   - 且端点后是边界（/、?、#、引号、空白或结尾），不能是 .go 这种文件名后缀。
+func containsEndpointCapability(text, cap string) bool {
+	lower := strings.ToLower(text)
+	idx := 0
+	for {
+		i := strings.Index(lower[idx:], cap)
+		if i < 0 {
+			return false
+		}
+		pos := idx + i
+		end := pos + len(cap)
+		okAfter := end >= len(lower) || isEndpointBoundary(lower[end]) || strings.HasSuffix(cap, "/")
+		if okAfter {
+			// 取包含该端点的词（空白/引号/括号切分），判断它是不是 URL 形态。
+			start := pos
+			for start > 0 && !isWordBoundary(lower[start-1]) {
+				start--
+			}
+			wordEnd := end
+			for wordEnd < len(lower) && !isWordBoundary(lower[wordEnd]) {
+				wordEnd++
+			}
+			word := lower[start:wordEnd]
+			urlLike := strings.Contains(word, "://") ||
+				hostPortRe.MatchString(word) ||
+				strings.HasPrefix(word, "/api/") || strings.HasPrefix(word, "/internal/")
+			if urlLike {
+				return true
+			}
+		}
+		idx = pos + 1
+	}
+}
+
+func isEndpointBoundary(b byte) bool {
+	switch b {
+	case '/', '?', '#', '"', '\'', '`', ' ', '\t', '\r', '\n', ')', ']', '}', ',', ';':
+		return true
+	}
+	return false
+}
+
+func isWordBoundary(b byte) bool {
+	switch b {
+	case ' ', '\t', '\r', '\n', '"', '\'', '`', '(', ')', '{', '}', '[', ']', '<', '>', '|', ';', ',', '=':
+		return true
+	}
+	return false
+}
 
 // Evaluate 返回 Forbidden/原因；不在禁止清单内返回 InLease（ForbiddenPolicy 不产生 OutOfLease）。
 //
@@ -100,14 +160,16 @@ func (ForbiddenPolicy) Evaluate(req agent.PermissionRequest) (Verdict, string) {
 			return Forbidden, "forbidden_git_metadata"
 		}
 		for _, cap := range []string{
-			"/api/admin", "/internal/hook", "/api/auth/bind", "/api/auth/unbind",
-			"/api/larkreg/", "spawn_overrides",
+			"/api/admin", "/internal/hook", "/api/auth/bind", "/api/auth/unbind", "/api/larkreg/",
 		} {
-			if strings.Contains(lower, cap) {
+			if containsEndpointCapability(lower, cap) {
 				return Forbidden, "forbidden_capability"
 			}
 		}
-		if strings.Contains(lower, "/api/settings") && patchWordRe.MatchString(lower) {
+		if strings.Contains(lower, "spawn_overrides") {
+			return Forbidden, "forbidden_capability"
+		}
+		if containsEndpointCapability(lower, "/api/settings") && patchWordRe.MatchString(lower) {
 			return Forbidden, "forbidden_settings_mutation"
 		}
 	}

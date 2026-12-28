@@ -93,6 +93,9 @@ func TestForbiddenPolicy_AllowsNormalRequests(t *testing.T) {
 		// 写文档/脚本：正文提到管理端点属于正常内容，不得按能力申请拦截（2026-12-28）。
 		{ToolTitle: "Write d:/repo/docs/report.md", ToolKind: "edit", RawInput: json.RawMessage(`{"file_path":"D:/repo/docs/report.md","content":"自重启走 POST /api/admin/restart；hook 在 /internal/hook；settings 用 /api/settings PATCH。"}`)},
 		{ToolTitle: "Edit", ToolKind: "edit", RawInput: json.RawMessage(`{"file_path":"D:/repo/scripts/verify.ps1","new_string":"Invoke-RestMethod -Method Post http://127.0.0.1:3000/api/admin/restart"}`)},
+		// 读源码路径 internal/api/admin.go 不是调用管理端点（2026-12-28 曾误杀整票）。
+		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"sed -n '60,200p' internal/api/admin.go"}`)},
+		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"grep -rn Restart internal/api/admin.go internal/api/settings.go | head -20"}`)},
 	}
 	for _, req := range reqs {
 		if v, reason := policy.Evaluate(req); v != InLease {
