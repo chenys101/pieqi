@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -217,6 +218,59 @@ func revokeGrantACL(b ACLBackend, g LeaseGrant) error {
 		return wrapACLBackendError(op, g, err)
 	}
 	return nil
+}
+
+// ContextACLBackend 是 ACLBackend 的**可选**能力：把 srt-win 这类外部命令的执行
+// 绑定到调用方 ctx（取消即 kill 子进程，不再无限期占着 apply/backend 的互斥锁）。
+//
+// 为什么是可选接口而不是改 ACLBackend：本仓大量测试用 FakeACLBackend（纯内存），
+// 生产用 SrtWinACLBackend；只给真实 adapter 加 ctx 版本，接口与既有语义都不动。
+// 用途：自重启交接的池 Lease 回收必须在有限时间内结束（见 core.CleanupLeaseArtifacts）。
+type ContextACLBackend interface {
+	RevokeReadContext(ctx context.Context, principal, path string) error
+	RevokeWriteContext(ctx context.Context, principal, path string) error
+	RevokePrincipalContext(ctx context.Context, principal string) error
+}
+
+// revokeGrantACLWithContext 在后端支持时把撤销调用绑到 ctx；否则沿用无 ctx 的老方法。
+func revokeGrantACLWithContext(ctx context.Context, b ACLBackend, g LeaseGrant) error {
+	cb, ok := b.(ContextACLBackend)
+	if !ok {
+		return revokeGrantACL(b, g)
+	}
+	if !isPathResource(g.Resource) {
+		return nil
+	}
+	path := strings.TrimSpace(g.Resource.Value)
+	if path == "" {
+		return &ACLError{Code: ACLCodeInvalidRequest, LeaseID: g.LeaseID, Principal: g.Principal, Detail: "path required"}
+	}
+	var op string
+	var err error
+	switch g.Operation {
+	case OperationRead, OperationExec:
+		op = ACLOpRevokeRead
+		err = cb.RevokeReadContext(ctx, g.Principal, path)
+	case OperationWrite, OperationDelete, OperationMove:
+		op = ACLOpRevokeWrite
+		err = cb.RevokeWriteContext(ctx, g.Principal, path)
+	default:
+		return &ACLError{
+			Code: ACLCodeInvalidRequest, Op: string(g.Operation), LeaseID: g.LeaseID,
+			Principal: g.Principal, Path: path, Detail: "unsupported lease operation for path ACL",
+		}
+	}
+	if err != nil {
+		return wrapACLBackendError(op, g, err)
+	}
+	return nil
+}
+
+func revokePrincipalWithContext(ctx context.Context, b ACLBackend, p string) error {
+	if cb, ok := b.(ContextACLBackend); ok {
+		return cb.RevokePrincipalContext(ctx, p)
+	}
+	return b.RevokePrincipal(p)
 }
 
 func wrapACLBackendError(op string, g LeaseGrant, err error) error {
@@ -554,8 +608,22 @@ func (s *LeaseApplyService) Revoke(leaseID string) (uint64, error) {
 
 // RevokeTask 按 (TaskID, Attempt) 撤销租约并回收 ACL（Attempt<=0 表示全部 Attempt）。
 func (s *LeaseApplyService) RevokeTask(taskID string, attempt int) (uint64, error) {
+	return s.RevokeTaskWithContext(context.Background(), taskID, attempt)
+}
+
+// RevokeTaskWithContext 是 RevokeTask 的可限时版本：把每条 ACL 撤销（srt-win
+// acl forget / revoke / restore）绑到 ctx，并在慢调用之间检查取消。
+//
+// 背景：自重启交接的「池 + recycling 行」场景会把这一步放在 listener 让出之前；
+// 一个卡住的 srt-win 子进程就能让整条重启链路（含 rollbackBinary 兜底）永不到达。
+// ctx 到期时按既有 apply 失败语义 fail-closed 返回，池行保持 recycling 供重试，
+// 不再把调用方无限期钉死在 s.mu 上。
+func (s *LeaseApplyService) RevokeTaskWithContext(ctx context.Context, taskID string, attempt int) (uint64, error) {
 	if s == nil || s.Manager == nil || s.Backend == nil {
 		return 0, &ACLError{Code: ACLCodeInvalidRequest, Detail: "lease apply service requires manager and backend"}
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	taskID = strings.TrimSpace(taskID)
 	if attempt <= 0 {
@@ -563,6 +631,9 @@ func (s *LeaseApplyService) RevokeTask(taskID string, attempt int) (uint64, erro
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return 0, fmt.Errorf("revoke task: %w", err)
+	}
 	// 收集待回收 ACL：活跃 plan + 已物化表（覆盖部分失败后的重试）。
 	candidates := map[string]LeaseGrant{}
 	for _, g := range s.Manager.Plan().Grants {
@@ -591,6 +662,9 @@ func (s *LeaseApplyService) RevokeTask(taskID string, attempt int) (uint64, erro
 		}
 		return out
 	}())
+	if err := ctx.Err(); err != nil {
+		return 0, fmt.Errorf("revoke task: %w", err)
+	}
 	rev, err := s.Manager.RevokeTask(taskID, attempt)
 	if err != nil {
 		s.markFailedLocked()
@@ -599,7 +673,14 @@ func (s *LeaseApplyService) RevokeTask(taskID string, attempt int) (uint64, erro
 	allOK := true
 	var firstErr error
 	for id, g := range candidates {
-		if err := revokeGrantACL(s.Backend, g); err != nil {
+		if err := ctx.Err(); err != nil {
+			allOK = false
+			if firstErr == nil {
+				firstErr = fmt.Errorf("revoke task: %w", err)
+			}
+			break
+		}
+		if err := revokeGrantACLWithContext(ctx, s.Backend, g); err != nil {
 			allOK = false
 			if firstErr == nil {
 				firstErr = err
@@ -611,6 +692,10 @@ func (s *LeaseApplyService) RevokeTask(taskID string, attempt int) (uint64, erro
 	if !allOK {
 		s.markFailedLocked()
 		return 0, firstErr
+	}
+	if err := ctx.Err(); err != nil {
+		s.markFailedLocked()
+		return 0, fmt.Errorf("revoke task: %w", err)
 	}
 	{
 		list := make([]LeaseGrant, 0, len(candidates))
@@ -630,7 +715,11 @@ func (s *LeaseApplyService) RevokeTask(taskID string, attempt int) (uint64, erro
 		principals[AttemptPrincipal(taskID, attempt)] = struct{}{}
 	}
 	for p := range principals {
-		if err := s.Backend.RevokePrincipal(p); err != nil {
+		if err := ctx.Err(); err != nil {
+			s.markFailedLocked()
+			return 0, fmt.Errorf("revoke task: %w", err)
+		}
+		if err := revokePrincipalWithContext(ctx, s.Backend, p); err != nil {
 			s.markFailedLocked()
 			return 0, wrapACLBackendError(ACLOpRevokeAll, LeaseGrant{Principal: p}, err)
 		}

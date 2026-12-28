@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"time"
 )
 
@@ -73,6 +74,20 @@ type SelfRestart struct {
 	rebindAndServe func() error
 	// readyTimeout 允许测试缩短（0 = 用默认 restartReadyTimeout）。
 	readyTimeout time.Duration
+	// handoffTimeout 是"交接准备"（换二进制 → 落单 → beforeSpawn → spawn）的总时限，
+	// 允许测试缩短（0 = 用默认 restartHandoffTimeout）。
+	//
+	// 为什么整段准备都要有硬上限（2026-12-26「池 + recycling 行」卡死根因）：
+	// beforeSpawn 里是 PreparePoolHandoff（池行回收 / apply.RevokeTask / srt-win 慢调用）
+	// 这类**无界的宿主侧慢调用**，且发生在 listener.Close() 与 WaitAfterRelease() 之前。
+	// 它一卡住，restartReadyTimeout 与 rollbackBinary 就都在**尚未被调用的函数里**——
+	// 超时兜底不是失效，而是结构上根本走不到。旧 PID 于是继续占着端口、交接永不完成。
+	// 给准备阶段一个比 restartReadyTimeout 更短的上限，让「让出端口 → 等报到 → 超时回滚」
+	// 这条兜底链必然可达；超时则走 abortHandoff 的明确退路。
+	handoffTimeout time.Duration
+	// handoffMu 保护 swapped / handoffAborted 在准备 goroutine 与决策路径之间的读写。
+	handoffMu      sync.Mutex
+	handoffAborted bool
 	// beforeSpawn 在拉起新实例前调用（spawnAndHandoff 里，写完交接单之后）。
 	// 用途：释放新实例启动装配时需要的独占资源（如沙箱审计库的单写者锁）。
 	// 返回错误则放弃本次 spawn 并撤回交接单（旧实例继续服务）。
@@ -80,6 +95,9 @@ type SelfRestart struct {
 	// afterFailedSpawn 在新实例未报到、本进程将回滚继续服务时调用（恢复
 	// beforeSpawn 释放的资源）。失败只记日志，不阻塞回滚。
 	afterFailedSpawn func() error
+	// spawnFn 是 spawnDetached 的可注入替代（仅回归测试用）：让"池 + recycling 行"
+	// 交接链路能在不起真实进程的前提下被完整测到。nil = 走真实 spawnDetached。
+	spawnFn func() error
 
 	// swapped 记录**本次进程生命周期里是否真的换过二进制**。
 	//
@@ -222,7 +240,7 @@ func (s *SelfRestart) restartWith(stagedPath string, swap bool) error {
 		return fmt.Errorf("self-restart: backup running binary %s: %w", s.execPath, err)
 	}
 	// 从这一刻起，磁盘上确实有过一次替换动作 —— 失败时的回滚才是必要的。
-	s.swapped = true
+	s.setSwapped(true)
 
 	// ② 把新二进制放到原路径。用 copy 而非 rename：staged 文件可能位于
 	// 另一个卷（E:\ 与 C:\ 之间 rename 会失败），copy+删除更稳。
@@ -301,7 +319,16 @@ func (s *SelfRestart) spawnAndHandoff() error {
 			return fmt.Errorf("self-restart: before spawn: %w", err)
 		}
 	}
-	if err := s.spawnDetached(); err != nil {
+	// 准备阶段可能已经超时并走了明确退路（见 abortHandoff）。此时它的慢调用虽已
+	// 返回，也绝不能再拉起一个"迟到的新实例"——那会与继续服务的本进程抢端口。
+	if s.isHandoffAborted() {
+		return errHandoffAborted
+	}
+	spawn := s.spawnDetached
+	if s.spawnFn != nil {
+		spawn = s.spawnFn
+	}
+	if err := spawn(); err != nil {
 		// spawn 失败 ⇒ 这次重启不会发生，旧实例继续服务。此时必须把刚写的
 		// 交接单**撤回**：留着它会让下一次普通启动读到一张"声称有重启、
 		// 但新二进制摘要对不上"的单子，凭空把一批会话判成待接续。
@@ -410,6 +437,78 @@ func (s *SelfRestart) waitForListener(addr string, timeout time.Duration) bool {
 // 正常路径仍在 ~20s 内报到。
 const restartReadyTimeout = 60 * time.Second
 
+// restartHandoffTimeout 是"交接准备"的硬上限，**必须小于 restartReadyTimeout**。
+//
+// 倒过来会让"准备阶段卡住"先耗尽整个重启窗口，restart-ready 的超时回滚依然走不到
+// （2026-12-26 卡死正是这种结构：兜底代码存在，但它在尚未被调用的函数里）。
+// 正常启动装配（doctor 探针 ~16~20s）发生在**新实例**侧，不占这个预算；旧实例侧
+// 的准备只是换文件 + 落单 + 池交接回收，后者已由 poolLeaseCleanupTimeout 逐条隔离。
+const restartHandoffTimeout = 30 * time.Second
+
+// errHandoffAborted 是准备阶段超时时 spawnAndHandoff 的返回值（内部哨兵，不再重复清理）。
+var errHandoffAborted = errors.New("self-restart: handoff preparation timed out; restart aborted")
+
+func (s *SelfRestart) handoffTimeoutOrDefault() time.Duration {
+	if s.handoffTimeout > 0 {
+		return s.handoffTimeout
+	}
+	return restartHandoffTimeout
+}
+
+func (s *SelfRestart) setSwapped(v bool) {
+	s.handoffMu.Lock()
+	s.swapped = v
+	s.handoffMu.Unlock()
+}
+
+func (s *SelfRestart) wasSwapped() bool {
+	s.handoffMu.Lock()
+	defer s.handoffMu.Unlock()
+	return s.swapped
+}
+
+func (s *SelfRestart) markHandoffAborted() {
+	s.handoffMu.Lock()
+	s.handoffAborted = true
+	s.handoffMu.Unlock()
+}
+
+func (s *SelfRestart) isHandoffAborted() bool {
+	s.handoffMu.Lock()
+	defer s.handoffMu.Unlock()
+	return s.handoffAborted
+}
+
+// abortHandoff 是准备阶段超时的**明确退路**：放弃本次重启、撤回交接单、恢复
+// beforeSpawn 释放的资源、必要时回滚二进制，然后保持本进程继续服务（端口不让出）。
+//
+// 与 restart-ready 超时兜底的区别：那条路发生在端口已让出、新实例已 spawn 之后，
+// 由 WaitAfterRelease 抢回端口；这里新实例还没被拉起，所以连端口都不必让。
+func (s *SelfRestart) abortHandoff(timeout time.Duration) {
+	s.markHandoffAborted()
+	s.logf("self-restart: handoff preparation timed out; aborting restart and keeping the current process serving",
+		"timeout", timeout.String())
+	if err := clearRestartJournal(s.dataRoot); err != nil {
+		s.logf("self-restart: abort could not clear the handoff journal", "err", err.Error())
+	}
+	if s.wasSwapped() {
+		if err := s.rollbackBinary(); err != nil {
+			s.logf("self-restart: handoff aborted AND rollback failed", "err", err.Error(),
+				"hint", "需人工恢复 "+s.execPath+".old")
+		} else {
+			s.logf("self-restart: handoff aborted; rolled back to previous binary", "timeout", timeout.String())
+		}
+	} else {
+		s.logf("self-restart: handoff aborted; nothing to roll back (binary was not replaced)", "timeout", timeout.String())
+	}
+	// 最后恢复 beforeSpawn 释放的资源：调用方（含回归测试）可据此判定整条退路已走完。
+	if s.afterFailedSpawn != nil {
+		if err := s.afterFailedSpawn(); err != nil {
+			s.logf("self-restart: abort could not restore resources released before spawn", "err", err.Error())
+		}
+	}
+}
+
 // SetListener 注入当前正在服务的 listener（main 在 r.RunListener 之前调用）。
 //
 // 为什么要把 listener 交给 SelfRestart：让位端口是自重启的必要动作
@@ -491,11 +590,29 @@ func (s *SelfRestart) restartAndExit(addr string, exit func(int), swap bool) {
 	}
 	time.Sleep(500 * time.Millisecond) // 给响应留出 flush 时间
 
+	// 交接准备放到后台 + 硬超时：关键路径上的无界慢调用（池行回收 /
+	// apply.RevokeTask / srt-win acl forget）不得把后面的「让出端口 → 等报到 →
+	// 超时回滚」整条兜底链挡在门外。12-26「池 + recycling 行」卡死就卡在这里。
+	prepDone := make(chan error, 1)
+	go func() {
+		if swap {
+			prepDone <- s.Restart("")
+		} else {
+			prepDone <- s.ReloadJustRestart()
+		}
+	}()
+
+	timeout := s.handoffTimeoutOrDefault()
 	var err error
-	if swap {
-		err = s.Restart("")
-	} else {
-		err = s.ReloadJustRestart()
+	select {
+	case err = <-prepDone:
+	case <-time.After(timeout):
+		s.abortHandoff(timeout)
+		return
+	}
+	if errors.Is(err, errHandoffAborted) {
+		// 慢调用在超时后才返回：哨兵只用于阻止迟到 spawn，退路已由 abortHandoff 走完。
+		return
 	}
 	if err != nil {
 		s.logf("self-restart failed, staying on current process", "swap", swap, "err", err.Error())
@@ -580,7 +697,7 @@ func (s *SelfRestart) shouldExitAfterRelease() bool {
 		s.logf("self-restart: new instance reported ready, exiting old process")
 		return true
 	}
-	if !s.swapped {
+	if !s.wasSwapped() {
 		// 只重启：这次没有换过二进制，磁盘上也就没有 .old 可回滚。
 		// 这里绝不能走 rollbackBinary —— 它会报 "backup ... not available" 并把
 		// pieqi.exe.failed 清掉，日志把人引向"回滚坏了"，而真正的问题是
