@@ -824,18 +824,21 @@ func dirEntries(dir string) []string {
 	return out
 }
 
-func restartReadyTestLogger() (func(string, ...any), func() []string) {
-	var mu sync.Mutex
-	var logs []string
-	return func(msg string, kv ...any) {
-		mu.Lock()
-		logs = append(logs, fmt.Sprintf("%s %v", msg, kv))
-		mu.Unlock()
-	}, func() []string {
-		mu.Lock()
-		defer mu.Unlock()
-		return append([]string(nil), logs...)
-	}
+type restartReadyLog struct {
+	mu   sync.Mutex
+	logs []string
+}
+
+func (l *restartReadyLog) logf(msg string, kv ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.logs = append(l.logs, fmt.Sprintf("%s %v", msg, kv))
+}
+
+func (l *restartReadyLog) snapshot() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.logs...)
 }
 
 // 改前现象的可复现用例：交接准备卡住时，旧 PID 一直占端口、交接单不撤、
@@ -858,8 +861,8 @@ func TestRestartReady_HandoffPrepTimeoutAbortsAndKeepsServing(t *testing.T) {
 	defer ln.Close()
 	addr := ln.Addr().String()
 
-	logf, logs := restartReadyTestLogger()
-	sr := NewSelfRestart(execPath, dir, dir, logf)
+	logs := &restartReadyLog{}
+	sr := NewSelfRestart(execPath, dir, dir, logs.logf)
 	sr.SetListener(ln)
 	sr.handoffTimeout = 200 * time.Millisecond
 	sr.readyTimeout = 200 * time.Millisecond
@@ -905,10 +908,10 @@ func TestRestartReady_HandoffPrepTimeoutAbortsAndKeepsServing(t *testing.T) {
 	// 换过二进制就必须回滚，否则磁盘上是"没起来的新版本"。
 	got, gerr := os.ReadFile(execPath)
 	if gerr != nil || string(got) != "old-binary" {
-		t.Fatalf("超时退路未回滚二进制: content=%q err=%v; logs=%v; dir=%v", got, gerr, logs(), dirEntries(dir))
+		t.Fatalf("超时退路未回滚二进制: content=%q err=%v; logs=%v; dir=%v", got, gerr, logs.snapshot(), dirEntries(dir))
 	}
-	if !strings.Contains(strings.Join(logs(), "\n"), "aborting restart and keeping the current process serving") {
-		t.Fatalf("缺少明确退路日志: %v", logs())
+	if !strings.Contains(strings.Join(logs.snapshot(), "\n"), "aborting restart and keeping the current process serving") {
+		t.Fatalf("缺少明确退路日志: %v", logs.snapshot())
 	}
 	close(blocked) // 让准备 goroutine 收尾，验证它不会迟到 spawn
 	select {
@@ -932,8 +935,8 @@ func TestRestartReady_HandoffPrepTimeoutNoSwapHasExplicitFallback(t *testing.T) 
 	}
 	defer ln.Close()
 
-	logf, logs := restartReadyTestLogger()
-	sr := NewSelfRestart(execPath, dir, dir, logf)
+	logs := &restartReadyLog{}
+	sr := NewSelfRestart(execPath, dir, dir, logs.logf)
 	sr.SetListener(ln)
 	sr.handoffTimeout = 200 * time.Millisecond
 	blocked := make(chan struct{})
@@ -957,8 +960,8 @@ func TestRestartReady_HandoffPrepTimeoutNoSwapHasExplicitFallback(t *testing.T) 
 	if _, ferr := os.Stat(execPath + ".failed"); !os.IsNotExist(ferr) {
 		t.Fatal("no-swap 路径不应产生 .failed（说明误走了 rollbackBinary）")
 	}
-	if !strings.Contains(strings.Join(logs(), "\n"), "nothing to roll back") {
-		t.Fatalf("no-swap 退路没有明说无需回滚: %v", logs())
+	if !strings.Contains(strings.Join(logs.snapshot(), "\n"), "nothing to roll back") {
+		t.Fatalf("no-swap 退路没有明说无需回滚: %v", logs.snapshot())
 	}
 	close(blocked)
 }
@@ -985,8 +988,8 @@ func TestRestartReady_TimeoutWithoutReadySignalRollsBackOrExplicitFallback(t *te
 					t.Fatal(err)
 				}
 			}
-			logf, logs := restartReadyTestLogger()
-			sr := NewSelfRestart(execPath, dir, dir, logf)
+			logs := &restartReadyLog{}
+			sr := NewSelfRestart(execPath, dir, dir, logs.logf)
 			sr.swapped = tc.swapped
 			sr.readyTimeout = 200 * time.Millisecond
 			rebound := make(chan struct{}, 1)
@@ -1001,14 +1004,14 @@ func TestRestartReady_TimeoutWithoutReadySignalRollsBackOrExplicitFallback(t *te
 			case code := <-exited:
 				t.Fatalf("ready 超时不该退出（服务会消失），却 exit(%d)", code)
 			case <-time.After(5 * time.Second):
-				t.Fatalf("ready 超时既没抢回也没退出 —— 卡住了；日志=%v", logs())
+				t.Fatalf("ready 超时既没抢回也没退出 —— 卡住了；日志=%v", logs.snapshot())
 			}
 			got, err := os.ReadFile(execPath)
 			if err != nil || string(got) != tc.wantBinary {
 				t.Fatalf("execPath=%q want %q err=%v", got, tc.wantBinary, err)
 			}
-			if !strings.Contains(strings.Join(logs(), "\n"), tc.wantLog) {
-				t.Fatalf("缺少回滚/明确退路日志 %q: %v", tc.wantLog, logs())
+			if !strings.Contains(strings.Join(logs.snapshot(), "\n"), tc.wantLog) {
+				t.Fatalf("缺少回滚/明确退路日志 %q: %v", tc.wantLog, logs.snapshot())
 			}
 		})
 	}
