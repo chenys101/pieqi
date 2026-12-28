@@ -103,6 +103,10 @@ type TaskRunner struct {
 	sandboxAttemptRetired      func(*model.Task) bool
 	sandboxDataRoot            string
 	sandboxHostEnv             []string
+	// sandboxStartupReclaimMu/sandboxStartupReclaimPending 启动对账识别出、但清理失败
+	// （如宿主 git 写门禁被同仓活跃会话占用）的旧进程终态沙箱任务，由 idle reaper tick 重试。
+	sandboxStartupReclaimMu      sync.Mutex
+	sandboxStartupReclaimPending map[string]model.Task
 
 	// poolMetricFirstRequest 记录已打过 first_model_request 的任务（只在首次模型请求打点，
 	// 续问/保活轮次不重打）；显式删任务时摘除。口径见 sandbox_pool_metrics.go。

@@ -371,6 +371,7 @@ func (tr *TaskRunner) ReapIdleSandboxTasks(now time.Time) int {
 	if tr == nil {
 		return 0
 	}
+	tr.retryStartupSandboxReclaim()
 	ttl := tr.sandboxIdleTTLEffective()
 	if ttl <= 0 {
 		return 0

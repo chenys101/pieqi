@@ -9,8 +9,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"pieqi/internal/model"
+	"pieqi/internal/sandbox"
 
 	"go.uber.org/zap"
 )
@@ -149,6 +151,62 @@ func TestWorktreeManager_CleanupIdempotent(t *testing.T) {
 
 	if err := wm.Cleanup(ctx, project, "task-2", wtPath); err != nil {
 		t.Fatalf("double cleanup should be safe, got: %v", err)
+	}
+}
+
+// 缺陷 1：宿主 git 写门禁（同仓活跃沙箱会话）拒绝 worktree remove 时，Cleanup 必须
+// 返回错误而非只 WARN 后返回 nil；锁释放后重试成功，worktree 与分支消失。
+func TestWorktreeManager_CleanupReturnsErrorWhenBlockedByActiveSession(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	dataRoot := t.TempDir()
+	oldHostRoot := hostGitDataRoot()
+	SetHostGitDataRoot(dataRoot)
+	t.Cleanup(func() { SetHostGitDataRoot(oldHostRoot) })
+
+	dir := t.TempDir()
+	repo := initRepo(t, dir, "main")
+	wm := NewWorktreeManager(zap.NewNop(), filepath.Join(dir, "wt"))
+	project := &model.Project{ID: "cb", RepoPath: repo}
+	ctx := context.Background()
+	wtPath, err := wm.Create(ctx, project, "task-blocked")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	locks := sandbox.NewRepoSessionLockSet(dataRoot)
+	lock, err := locks.Acquire(ctx, repo, "active-task", time.Second)
+	if err != nil {
+		t.Fatalf("acquire active repo session lock: %v", err)
+	}
+	defer lock.Release()
+
+	err = wm.Cleanup(ctx, project, "task-blocked", wtPath)
+	if err == nil {
+		t.Fatal("Cleanup returned nil while active sandbox session blocks host git write")
+	}
+	if sandbox.RepoSessionErrorCode(err) != sandbox.RepoSessionCodeHostGitBlocked {
+		t.Fatalf("Cleanup err=%v code=%q want %s", err, sandbox.RepoSessionErrorCode(err), sandbox.RepoSessionCodeHostGitBlocked)
+	}
+	if _, statErr := os.Stat(wtPath); statErr != nil {
+		t.Fatalf("worktree must remain while blocked: %v", statErr)
+	}
+	if !branchExists(t, repo, "task/task-blocked") {
+		t.Fatal("task branch must remain while blocked")
+	}
+
+	if err := lock.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if err := wm.Cleanup(ctx, project, "task-blocked", wtPath); err != nil {
+		t.Fatalf("Cleanup after lock release: %v", err)
+	}
+	if _, statErr := os.Stat(wtPath); !os.IsNotExist(statErr) {
+		t.Fatalf("worktree still present after lock release retry: %v", statErr)
+	}
+	if branchExists(t, repo, "task/task-blocked") {
+		t.Fatal("task branch still present after lock release retry")
 	}
 }
 
