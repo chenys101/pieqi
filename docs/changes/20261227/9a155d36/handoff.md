@@ -144,9 +144,43 @@ ACL/CreateRestrictedToken、`$GIT_DIR' too big` 的 host git、isolated gitconfi
   `git diff --numstat`（空）与 `git ls-files --eol` 为准。
 - `go test ./internal/... -count=1` 约 110s、`./internal/core` 全量约 105s，等完整输出再判绿。
 
+## 阻断项（需用户/宿主放行，本票不绕过）
+
+**合入需求分支未完成**，不属于测试失败、也不属于实现缺失：本任务沙箱（Low 完整性）
+能写自己的 `refs/heads/task/...` 与工作区文件，但**不能更新既有的需求分支 ref**：
+
+```
+git -C <req worktree> merge --ff-only task/efa04e76-fd2e-4daa-bf81-9f1cfbfa54de
+→ Fast-forward（文件/索引已更新）
+  fatal: update_ref failed for ref 'HEAD': cannot update the ref
+  'refs/heads/feature/20261227/9a155d36': unable to append to
+  'D:/code/go/pieqi/.git/logs/refs/heads/feature/20261227/9a155d36': Permission denied
+
+git update-ref refs/heads/feature/20261227/9a155d36 428118c 5e29ffe
+→ 同样卡在 reflog append（`-c core.logAllRefUpdates=false` 也不跳过已存在的 reflog）
+```
+
+`git stash push -u` 与 `git update-ref` 探针同样被拒（见「环境坑」）。已按 AGENTS
+「正解是提权申请」尝试 `dangerouslyDisableSandbox`，仍被同一 OS/sandbox 边界拒绝；
+未用改落点、加白名单或直接写 ref/reflog 文件等方式绕过。
+
+**当前落点**：提交 `428118c` 在任务分支 `task/efa04e76-fd2e-4daa-bf81-9f1cfbfa54de`；
+需求分支 `feature/20261227/9a155d36` 仍在 `5e29ffe`。需求分支 worktree
+`D:/code/go/pieqi.worktrees/20261227/9a155d36` 的文件与索引已 fast-forward 到本票内容
+（暂为 staged，HEAD ref 未动），宿主/用户以正常完整性执行下面一条即可完成合入：
+
+```
+git -c core.trustctime=false -c safe.directory="D:/code/go/pieqi.worktrees/20261227/9a155d36" \
+  -C "D:/code/go/pieqi.worktrees/20261227/9a155d36" \
+  merge --ff-only task/efa04e76-fd2e-4daa-bf81-9f1cfbfa54de
+```
+
+（`core.trustctime=false` 仅为规避本票探针 `touch` 造成的 stat-dirty，不是绕过鉴权。）
+
 ## 票级结论
 
-- **TK-01：完成**。四名口径写在一处并接现有日志出口，四个指标均有实现与定向单测；
-  `go test ./internal/core -run TestPoolMetrics` 通过，全量单测与改前基线失败项一致（无新失败）。
-- **N1：已合入需求分支** `feature/20261227/9a155d36`（不推 main）。沙箱/测试无新增失败，
-  无遗留阻断项；AC-2.5 留 TK-05 真机验收。
+- **TK-01：实现与自测完成**。四名口径写在一处并接现有日志出口，四个指标均有实现与
+  定向单测；`go test ./internal/core -run TestPoolMetrics` 通过，全量单测与改前基线
+  失败项一致（无新失败）。ticket 的「merged to req branch」因上述边界未达成，
+  **不标记 completed**，等待用户/宿主完成合入。
+- AC-2.5 留 TK-05 真机验收；其余 N1 覆盖的 AC 均有本票单测/源码证据。
