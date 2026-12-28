@@ -84,3 +84,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify_pool_long_idl
 四步（每个「轮次, 布局」用例）：① 预置：发同键沙箱任务并等到 `ready` 池行；② 过期：空闲 `pool_ttl + margin` 后等 `ready` 行回收；③ 冷启动：再发同键任务，断言本轮无 `claimed pooled lease`；④ 重启对账：`POST /api/admin/restart-only`，等新 PID 与端口 ready，断言 `sandbox pool startup reconcile` 可读。
 
 退出码：`0` 全 PASS，`1` 有 FAIL/INCONCLUSIVE，`2` preflight/runner 错误。证据目录已存在时脚本报错退出，不覆盖旧证据（对应 UC-1「不静默重跑覆盖」）。
+
+## 5. 本票结论与自检证据（TK-03 / N3）
+
+结论：**TK-03 完成**（AC-1.1、AC-1.6 的脚本与报告/使用说明落笔）。脚本入库且参数含布局/TTL/轮次，`-Help` 可打印用法；报告含逐轮结论、总评、复现方式三节（另含脚本使用说明与结论证据节）。**AC-1.2～AC-1.5 的真机逐轮证据由 TK-04 跑脚本后回填本报告**，本票不起服务、不产出 exe、不改 `config.example.yaml` 默认灰度。
+
+自检证据（组件测，未启动被测系统）：
+
+| 检查 | 命令 / 判据 | 结果 |
+|---|---|---|
+| 语法 | `[System.Management.Automation.Language.Parser]::ParseFile` | `PARSE_OK` |
+| 用法 | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify_pool_long_idle.ps1 -Help` | `EXIT=0`，含 `-Rounds` / `-RealTtl` / `-Layouts` / `reproduction` |
+| 组件自检 | 同脚本 `-SelfTest` | `POOL_LONG_IDLE_SELFTEST_OK`，`SELFTEST_SERVICE_STARTED=false`，10 项全 ok |
+| 参数反向 | `-Rounds 10 -Layouts bogus` | `PARAM_ERROR=unknown layout`，`EXIT=2`，未起服务 |
+| 函数级组件测 | 布局/TTL 解析、参数校验与拒绝、reconcile 日志判读、孤儿差集、SQLite 只读探针（临时 DB）、隔离配置 TTL 改写、报告三节与逐轮表格生成 | 全项 ok；`config.example.yaml` 的 `pool_enabled: false` 未变 |
+
+证据路径：`scripts/verify_pool_long_idle.ps1`、`docs/notes/sandbox-pool-p0-1-long-idle-report.md`（本文件）；TK-04 执行后的逐轮证据落在 `docs/notes/sandbox-pool-p0-1-evidence/<runId>/`。
