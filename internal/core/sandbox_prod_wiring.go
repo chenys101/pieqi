@@ -867,6 +867,7 @@ func (rt *SandboxRuntime) AttachTaskRunner(tr *TaskRunner) {
 			}
 		}
 	})
+	tr.ReconcileTerminalSandboxTasksOnStartup()
 	rt.attachPoolRuntime(tr)
 	rt.startIdleReaper(tr)
 	rt.startDoctorCacheRefresher()

@@ -103,6 +103,10 @@ type TaskRunner struct {
 	sandboxAttemptRetired      func(*model.Task) bool
 	sandboxDataRoot            string
 	sandboxHostEnv             []string
+	// sandboxStartupReclaimMu/sandboxStartupReclaimPending 启动对账识别出、但清理失败
+	// （如宿主 git 写门禁被同仓活跃会话占用）的旧进程终态沙箱任务，由 idle reaper tick 重试。
+	sandboxStartupReclaimMu      sync.Mutex
+	sandboxStartupReclaimPending map[string]model.Task
 
 	// Phase 2 预热租约池（Prepared Lease；flag 默认关闭，sandboxPool==nil = 未接入）：
 	//   sandboxPool 池状态机；sandboxRT 池物化/回收/同仓锁所用运行时（AttachTaskRunner 注入）；

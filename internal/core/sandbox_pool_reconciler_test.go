@@ -13,6 +13,8 @@ import (
 	"pieqi/internal/agent"
 	"pieqi/internal/model"
 	"pieqi/internal/sandbox"
+
+	"go.uber.org/zap"
 )
 
 func newPoolReconcilerTestRuntime(t *testing.T) (*SandboxRuntime, *sandbox.FakeACLBackend, string) {
@@ -357,6 +359,92 @@ func TestReconcilePoolLeasesOnStartup_ClassifiesAndReclaims(t *testing.T) {
 		t.Fatalf("recycled=%v, want lease-ok-wt still processed despite other failure", rep2.Recycled)
 	}
 	_ = backend
+}
+
+// 缺陷 1：同仓活跃沙箱会话持锁时回收 worktree 布局池 Lease，宿主 git 写门禁拒绝
+// worktree remove；lease 必须保持 recycling（不丢行），锁释放后重试成功且
+// worktree/分支消失。
+func TestCleanupLeaseArtifacts_WorktreeBlockedByActiveSessionKeepsRecyclingThenRetries(t *testing.T) {
+	requireGit(t)
+	oldHostRoot := hostGitDataRoot()
+	rt, _, dataRoot := newPoolReconcilerTestRuntime(t)
+	SetHostGitDataRoot(dataRoot)
+	t.Cleanup(func() { SetHostGitDataRoot(oldHostRoot) })
+
+	pool, err := NewPreparedLeasePool(newFakePoolRepo(), 10*time.Minute, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const leaseID = "pool-lease-blocked"
+	repo := initRepo(t, t.TempDir(), "main")
+	wm := NewWorktreeManager(zap.NewNop(), filepath.Join(t.TempDir(), "wt"))
+	project := &model.Project{ID: "p-pool-blocked", RepoPath: repo}
+	ctx := context.Background()
+	worktree, err := wm.Create(ctx, project, leaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateRoot := sandbox.TaskPrivateRoot(dataRoot, leaseID, 1)
+	if err := os.MkdirAll(filepath.Join(privateRoot, "tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lease := provisionAndReady(t, pool, leaseID, repo, worktree, privateRoot, string(sandbox.LayoutWorktree))
+
+	// 同仓活跃沙箱会话（另一任务）持锁 → 宿主 git 写门禁拒绝 worktree remove。
+	active := &model.Task{
+		ID: "active-task", ProjectID: "p-pool-blocked", ProjectPath: repo, WorktreePath: repo,
+		Agent: agent.AgentClaude, SandboxMode: model.SandboxModeSandbox, Attempt: 1,
+	}
+	if _, err := rt.acquireRepoSessionLock(ctx, active); err != nil {
+		t.Fatalf("acquire active repo session lock: %v", err)
+	}
+	t.Cleanup(func() { rt.ReleaseTaskRepoSessionLock(active.ID) })
+
+	deps := PoolReclaimDeps{
+		TerminateProcess: func(context.Context, PoolLeaseArtifacts) error { return nil },
+		RemoveWorktree: func(ctx context.Context, l PoolLeaseArtifacts) error {
+			return wm.Cleanup(ctx, &model.Project{ID: "sandbox-pool", RepoPath: l.ProjectPath}, l.TaskID, l.WorktreePath)
+		},
+	}
+	artifacts := PoolLeaseArtifactsFromLease(lease)
+	err = rt.CleanupLeaseArtifacts(ctx, artifacts, pool, deps)
+	if err == nil {
+		t.Fatal("CleanupLeaseArtifacts returned nil while active session blocks worktree remove")
+	}
+	if sandbox.RepoSessionErrorCode(err) != sandbox.RepoSessionCodeHostGitBlocked {
+		t.Fatalf("CleanupLeaseArtifacts err=%v code=%q want %s", err, sandbox.RepoSessionErrorCode(err), sandbox.RepoSessionCodeHostGitBlocked)
+	}
+	got, ok := pool.Get(leaseID)
+	if !ok || got.State != PoolLeaseStateRecycling {
+		t.Fatalf("lease after blocked cleanup: ok=%v state=%q want recycling (row must not be lost)", ok, got.State)
+	}
+	if _, statErr := os.Stat(worktree); statErr != nil {
+		t.Fatalf("worktree removed despite host git gate: %v", statErr)
+	}
+	if !localBranchRefExists(ctx, repo, TaskWorktreeBranch(leaseID)) {
+		t.Fatal("task branch removed despite host git gate")
+	}
+
+	// 锁释放后重试：worktree 与分支消失，池行 → recycled；再次回收删除审计行。
+	rt.ReleaseTaskRepoSessionLock(active.ID)
+	if err := rt.CleanupLeaseArtifacts(ctx, artifacts, pool, deps); err != nil {
+		t.Fatalf("retry CleanupLeaseArtifacts after lock release: %v", err)
+	}
+	if got, ok := pool.Get(leaseID); !ok || got.State != PoolLeaseStateRecycled {
+		t.Fatalf("lease after retry: ok=%v state=%q want recycled", ok, got.State)
+	}
+	if _, statErr := os.Stat(worktree); !os.IsNotExist(statErr) {
+		t.Fatalf("worktree still present after lock release retry: %v", statErr)
+	}
+	if localBranchRefExists(ctx, repo, TaskWorktreeBranch(leaseID)) {
+		t.Fatal("task branch still present after lock release retry")
+	}
+	if err := rt.CleanupLeaseArtifacts(ctx, artifacts, pool, deps); err != nil {
+		t.Fatalf("repeat cleanup delete recycled row: %v", err)
+	}
+	if _, ok := pool.Get(leaseID); ok {
+		t.Fatal("recycled lease row should be deleted on repeat cleanup")
+	}
 }
 
 func containsString(ss []string, want string) bool {
