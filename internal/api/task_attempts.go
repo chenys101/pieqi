@@ -137,8 +137,16 @@ func (s *Server) createTaskAttempt(c *gin.Context) {
 		}
 		// 默认立即启动（与 POST /api/tasks 的 create→Start 一致）；Start 对 planned 票
 		// 先经 ActivatePlanned 检查依赖（Node completed），依赖未满足则保持 planned。
+		//
+		// 需求票必须走调度门禁（StartReadyInRequirement → startPlannedTasks），不能直接
+		// Start：直起会绕过实现类并行上限与同仓沙箱会话串行，多张沙箱 Attempt+1 同仓
+		// 同时起跑时，后到者等仓库会话锁 30s 后 fail-closed（sandbox_repo_session_busy）。
 		if autoStart && s.runner != nil && res.Task != nil && res.Task.Status == model.TaskPlanned {
-			s.runner.Start(c.Request.Context(), res.Task)
+			if rid := strings.TrimSpace(res.Task.RequirementID); rid != "" {
+				s.runner.StartReadyInRequirement(rid)
+			} else {
+				s.runner.Start(c.Request.Context(), res.Task)
+			}
 			if cur, ok := s.store.Get(res.Task.ID); ok && cur != nil {
 				res.Task = cur
 			}

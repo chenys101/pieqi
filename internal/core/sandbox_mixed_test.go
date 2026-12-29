@@ -229,3 +229,69 @@ func TestSandboxMixedMode_GateNilSafeAndPlainUnaffected(t *testing.T) {
 		t.Fatalf("nil task gate err=%v", err)
 	}
 }
+
+// TestSandboxRepoSessionBusy_PlannedSkippedNotActivated 同仓已有活跃沙箱会话时，计划中的
+// 沙箱票必须被调度器跳过并保持 planned（等活跃沙箱任务终态释放仓库会话锁后补拉再起），
+// 而不是启动后等锁 30s 再 fail-closed（sandbox_repo_session_busy）。异仓同模式不受影响。
+func TestSandboxRepoSessionBusy_PlannedSkippedNotActivated(t *testing.T) {
+	repo := t.TempDir()
+	otherRepo := t.TempDir()
+	tr, store, _, _ := newTestTaskRunner(t)
+	if _, err := store.Create(mixedTask("sb-run", repo, true, model.TaskRunning)); err != nil {
+		t.Fatal(err)
+	}
+	planned, err := store.Create(&model.Task{
+		ID: "sb-planned", Status: model.TaskPlanned, Prompt: "p", Agent: "codebuddy",
+		SandboxMode: model.SandboxModeSandbox,
+		ProjectID:   "p-req", ProjectPath: repo, WorktreePath: repo,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := 0
+	tr.startPlannedFn = func(context.Context, *model.Task) { started++ }
+
+	skips := tr.startPlannedTasks("req-busy", []*model.Task{planned})
+	if len(skips) != 1 || skips[0].TaskID != planned.ID || skips[0].Reason != startSkipSandboxRepoSessionBusy {
+		t.Fatalf("skips=%+v, want %s", skips, startSkipSandboxRepoSessionBusy)
+	}
+	if started != 0 {
+		t.Fatalf("blocked planned task started %d time(s)", started)
+	}
+	got, _ := store.Get(planned.ID)
+	if got == nil || got.Status != model.TaskPlanned {
+		t.Fatalf("blocked planned task status=%v, want planned", got)
+	}
+
+	// 异仓沙箱票不受同仓占用影响。
+	farPlanned, err := store.Create(&model.Task{
+		ID: "sb-far", Status: model.TaskPlanned, Prompt: "p", Agent: "codebuddy",
+		SandboxMode: model.SandboxModeSandbox,
+		ProjectID:   "p-far", ProjectPath: otherRepo, WorktreePath: otherRepo,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	skips = tr.startPlannedTasks("req-busy", []*model.Task{farPlanned})
+	if len(skips) != 0 {
+		t.Fatalf("other repo same mode skips=%+v, want none", skips)
+	}
+	if started != 1 {
+		t.Fatalf("started=%d, want 1 after other-repo candidate", started)
+	}
+
+	// 活跃沙箱任务到终态（释放仓库会话锁）后放行。
+	if _, err := store.Update("sb-run", func(x *model.Task) bool {
+		x.Status = model.TaskCompleted
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	skips = tr.startPlannedTasks("req-busy", []*model.Task{planned})
+	if len(skips) != 0 {
+		t.Fatalf("after active sandbox terminal skips=%+v, want none", skips)
+	}
+	if started != 2 {
+		t.Fatalf("started=%d, want 2 after gate cleared", started)
+	}
+}

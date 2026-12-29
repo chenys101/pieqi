@@ -133,3 +133,54 @@ func (tr *TaskRunner) sandboxMixedModeGate(task *model.Task) error {
 	}
 	return checkSandboxMixedMode(tr.store.List(), task)
 }
+
+// SandboxRepoSessionBusyError 同仓已有活跃沙箱会话时的结构化错误（调度门禁用）。
+type SandboxRepoSessionBusyError struct {
+	RepoPath     string
+	TaskID       string
+	ActiveTaskID string
+	ActiveStatus model.TaskStatus
+}
+
+func (e *SandboxRepoSessionBusyError) Error() string {
+	if e == nil {
+		return "sandbox repo session busy"
+	}
+	return fmt.Sprintf("sandbox repo session busy: repo %s already has active sandbox task %s (status=%s); task %s must wait",
+		e.RepoPath, e.ActiveTaskID, e.ActiveStatus, e.TaskID)
+}
+
+// sandboxRepoSessionBusyGate 检查同仓是否已有活跃沙箱会话（调度门禁，nil-safe）。
+//
+// 沙箱仓库会话锁（sandbox_prod_wiring.acquireRepoSessionLock）按仓库排他：同一仓库同一
+// 时刻只允许一个沙箱会话，后到者等锁 30s 后 fail-closed（sandbox_repo_session_busy）。
+// 调度器在启动前把这类候选跳过（保持 planned，等活跃沙箱任务到终态释放锁后由补拉
+// 唤醒），而不是让它启动后再失败。非沙箱候选直接放行；planned/终态不计入占用
+// （与 mixedModeStatusActive 同口径）。
+func (tr *TaskRunner) sandboxRepoSessionBusyGate(task *model.Task) error {
+	if tr == nil || tr.store == nil || task == nil || !task.IsSandbox() {
+		return nil
+	}
+	repo := mixedModeRepoKey(task)
+	if repo == "" {
+		return nil
+	}
+	for _, other := range tr.store.List() {
+		if other == nil || other.ID == task.ID {
+			continue
+		}
+		if !other.IsSandbox() || !mixedModeStatusActive(other.Status) {
+			continue
+		}
+		if mixedModeRepoKey(other) != repo {
+			continue
+		}
+		return &SandboxRepoSessionBusyError{
+			RepoPath:     repo,
+			TaskID:       task.ID,
+			ActiveTaskID: other.ID,
+			ActiveStatus: other.Status,
+		}
+	}
+	return nil
+}

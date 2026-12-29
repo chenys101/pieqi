@@ -367,3 +367,88 @@ func TestAPI_CreateAttempt_DestroysPreviousSandboxResources(t *testing.T) {
 		t.Fatalf("Attempt+1 did not destroy previous sandbox private root: %v", err)
 	}
 }
+
+// TestAPI_CreateAttempt_AutoStartRoutesRequirementTicketsThroughScheduler 需求票 Attempt+1
+// 的默认自动启动必须走 StartReadyInRequirement 调度门禁（实现并发上限 / 同仓沙箱会话串行），
+// 不能直接 Start —— 直起绕过门禁后，同仓多张沙箱 Attempt 同时起跑会在仓库会话锁上等 30s
+// 再 fail-closed（sandbox_repo_session_busy）。被门禁挡住的票应保持 planned 等补拉。
+func TestAPI_CreateAttempt_AutoStartRoutesRequirementTicketsThroughScheduler(t *testing.T) {
+	env := newG5G6APITestEnv(t, 5*time.Second)
+	admin := env.hostHeader(t)
+	rs := core.NewRequirementStore(env.store.Backend())
+	rs.SetTaskStore(env.store)
+	env.srv.SetRequirementStore(rs)
+	env.srv.runner.SetRequirementStore(rs)
+
+	repo := apiInitGitRepo(t, filepath.Join(env.home, "repo"))
+	req, err := rs.Create(&model.Requirement{
+		Title: "attempt autostart", ProjectPath: repo, SandboxEnabled: true,
+		Acceptance: []model.AcceptanceItem{
+			{ID: "ac1", Text: "impl", Verifiable: true},
+			{ID: "ac2", Text: "impl2", Verifiable: true},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rs.SavePlanDraft(req.ID, &model.PlanDraft{
+		Stage: model.PlanStageEngineering,
+		Nodes: []model.NodeRevision{
+			{NodeID: "N1", Title: "impl", Role: model.RoleBackend, Agent: "codebuddy",
+				Prompt: "impl", CoversAC: []string{"ac1"}, Verify: model.VerifyAuto},
+			{NodeID: "N2", Title: "impl2", Role: model.RoleBackend, Agent: "codebuddy",
+				Prompt: "impl2", CoversAC: []string{"ac2"}, Verify: model.VerifyAuto},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rs.PublishPlan(req.ID, "t"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := rs.MaterializePinnedPlan(req.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byNode := map[string]*model.Task{}
+	for _, tk := range out.Tasks {
+		byNode[tk.NodeID] = tk
+	}
+	n1, n2 := byNode["N1"], byNode["N2"]
+	if n1 == nil || n2 == nil {
+		t.Fatal("materialize missing nodes")
+	}
+	// N1 失败待重试；N2 作为同仓活跃沙箱实现任务占用仓库会话锁与实现并发槽。
+	if _, err := env.store.Update(n1.ID, func(x *model.Task) bool {
+		x.Status = model.TaskFailed
+		x.Error = "n1 failed"
+		x.WorktreePath = filepath.Join(repo, ".worktrees", x.ID)
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.Update(n2.ID, func(x *model.Task) bool {
+		x.Status = model.TaskRunning
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	code, body := env.do(t, "POST", "/api/tasks/"+n1.ID+"/attempts", `{"sandbox_mode":"sandbox"}`, admin)
+	if code != http.StatusCreated {
+		t.Fatalf("create attempt status=%d body=%s", code, body)
+	}
+	var resp attemptRespDTO
+	if err := json.Unmarshal([]byte(body), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Task == nil {
+		t.Fatalf("missing task in response: %s", body)
+	}
+	got, _ := env.store.Get(resp.Task.ID)
+	if got == nil || got.Status != model.TaskPlanned {
+		t.Fatalf("autoStart must be gated and stay planned, got %+v", got)
+	}
+	if got.SandboxMode != model.SandboxModeSandbox || got.SandboxLayout != "worktree" {
+		t.Fatalf("attempt snapshot=%q/%q want sandbox/worktree", got.SandboxMode, got.SandboxLayout)
+	}
+}
