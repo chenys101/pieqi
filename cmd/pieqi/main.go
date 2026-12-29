@@ -325,6 +325,11 @@ func main() {
 	if err != nil {
 		logger.Fatal("init bot store", zap.Error(err))
 	}
+	// 员工记忆（P1-A）：~/.pieqi/bots/<id>/memory/；写入只在宿主完成回调路径发生。
+	memoryStore := core.NewBotMemoryStore(botStore.Dir())
+	memoryExtractor := core.NewBotMemoryExtractor(memoryStore)
+	memoryExtractor.SetLogger(logger)
+	runner.SetBotMemoryExtractor(memoryExtractor)
 
 	// Feedback P2（p2-design.md）：Evidence Push。
 	// （视觉采集——截图/console/network——已于 2026-10-15 整体移除，见 ADR-0012/0013。）
@@ -412,6 +417,7 @@ func main() {
 			TraceGate:  core.NewTraceGate(core.TraceGateMode(cfg.Pieqi.TraceGate)),
 			AppendTurn: convSvc.AppendTurn,
 			NewTopic:   convSvc.NewTopic,
+			Memory:     memoryStore,
 		})
 		// agent 会话 id 回填/清空 → Topic（续接与死 sid 解除）；debug 任务不进会话层。
 		runner.SetSessionBinder(func(taskID, sessionID string) {
@@ -705,6 +711,7 @@ func main() {
 		apiServer.SetPushRegistry(pushRegistry)
 		apiServer.SetLarkReg(larkreg.NewRegistration(), cfg.Channels.Lark.CredentialsFile)
 		apiServer.SetBotStore(botStore)
+		apiServer.SetBotMemoryStore(memoryStore)
 		apiServer.SetSettingsStore(settingsStore)
 		apiServer.SetLogDir(logDir)
 		// 自重启：让服务能换掉自己的二进制并重新起来（远程自迭代的最后一环）。

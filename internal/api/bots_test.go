@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"pieqi/internal/core"
 	"pieqi/internal/model"
@@ -347,5 +348,130 @@ func TestBotExecConfigAllowedUsersDedup(t *testing.T) {
 	want := []string{"ou_a", "ou_b"}
 	if !reflect.DeepEqual(stored.ExecConfig.AllowedUsers, want) {
 		t.Fatalf("AllowedUsers = %v, want %v", stored.ExecConfig.AllowedUsers, want)
+	}
+}
+
+// TestBotPromptScope · B2 / AC-2.1 / AC-2.4 / AC-10.1：
+// prompt-preview 透传 owner_key / identity / conversationId 作用域参数，
+// 无参保持向后兼容并标注作用域来源；同员工两会话可区分且预览=注入。
+func TestBotPromptScope(t *testing.T) {
+	e := newBotMvpTest(t)
+	b := e.seedBot(t, "只答可溯源数字", model.BotExecConfig{})
+	ms := e.srv.memoryStore()
+	if ms == nil {
+		t.Fatal("memory store not derived from bot store")
+	}
+	ownerA := core.NormalizeOwnerKey("lark", "ou_a")
+	ownerB := core.NormalizeOwnerKey("lark", "ou_b")
+	_ = ms.AddEntry(b.ID, "", core.MemoryTierTeam, "团队记忆：口径统一")
+	_ = ms.AddEntry(b.ID, ownerA, core.MemoryTierPersonal, "A 的私有记忆")
+	_ = ms.AddEntry(b.ID, ownerB, core.MemoryTierPersonal, "B 的私有记忆")
+
+	type blockDTO struct {
+		Layer  string `json:"layer"`
+		Source string `json:"source"`
+		Text   string `json:"text"`
+		Chars  int    `json:"chars"`
+		Data   bool   `json:"data"`
+	}
+	type previewResp struct {
+		Blocks []blockDTO `json:"blocks"`
+		Total  int        `json:"total_chars"`
+		Scope  struct {
+			OwnerKey       string `json:"owner_key"`
+			Identity       string `json:"identity"`
+			ConversationID string `json:"conversationId"`
+			Channel        string `json:"channel"`
+			ChatType       string `json:"chat_type"`
+			Source         string `json:"source"`
+		} `json:"scope"`
+	}
+	getPreview := func(path string) previewResp {
+		t.Helper()
+		w := e.do(t, "GET", path, nil, true)
+		if w.Code != 200 {
+			t.Fatalf("preview %s code=%d body=%s", path, w.Code, w.Body.String())
+		}
+		var out previewResp
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatalf("parse preview: %v body=%s", err, w.Body.String())
+		}
+		if out.Total == 0 {
+			for _, blk := range out.Blocks {
+				out.Total += blk.Chars
+			}
+		}
+		return out
+	}
+	// 无参：向后兼容，明确标注作用域来源 default。
+	def := getPreview("/api/bots/" + b.ID + "/prompt-preview")
+	if def.Scope.Source != "default" {
+		t.Errorf("default scope source = %q, want default", def.Scope.Source)
+	}
+	if def.Scope.OwnerKey == "" || def.Scope.Identity == "" {
+		t.Errorf("default scope not explicit: %+v", def.Scope)
+	}
+	if len(def.Blocks) < 4 {
+		t.Errorf("default blocks = %d, want >=4 (incl memory placeholder)", len(def.Blocks))
+	}
+
+	// 带作用域：同员工两会话可区分。
+	p1 := getPreview("/api/bots/" + b.ID + "/prompt-preview?owner_key=" + ownerA + "&identity=ou_a&conversationId=c1")
+	p2 := getPreview("/api/bots/" + b.ID + "/prompt-preview?owner_key=" + ownerA + "&identity=ou_a&conversationId=c2")
+	if p1.Scope.Source != "query" || p1.Scope.OwnerKey != ownerA || p1.Scope.ConversationID != "c1" {
+		t.Errorf("query scope = %+v", p1.Scope)
+	}
+	findBlock := func(blocks []blockDTO, pred func(blockDTO) bool) blockDTO {
+		for _, blk := range blocks {
+			if pred(blk) {
+				return blk
+			}
+		}
+		return blockDTO{}
+	}
+	ctx1 := findBlock(p1.Blocks, func(b blockDTO) bool { return b.Layer == "CTX" })
+	ctx2 := findBlock(p2.Blocks, func(b blockDTO) bool { return b.Layer == "CTX" })
+	if ctx1.Text == ctx2.Text {
+		t.Errorf("same employee two conversations CTX identical: %q", ctx1.Text)
+	}
+	if !strings.Contains(ctx1.Text, "会话：c1") || !strings.Contains(ctx2.Text, "会话：c2") {
+		t.Errorf("CTX missing conversation scope: %q / %q", ctx1.Text, ctx2.Text)
+	}
+	personal1 := findBlock(p1.Blocks, func(b blockDTO) bool {
+		return b.Layer == "MEM" && strings.Contains(b.Source, "个人记忆")
+	})
+	if !strings.Contains(personal1.Text, "A 的私有记忆") || strings.Contains(personal1.Text, "B 的私有记忆") {
+		t.Errorf("personal scoped wrong: %q", personal1.Text)
+	}
+	if !personal1.Data {
+		t.Errorf("memory block not marked data")
+	}
+	// 切回 c1：内容与第一次一致（不串台 / 不回退）。
+	p1Again := getPreview("/api/bots/" + b.ID + "/prompt-preview?owner_key=" + ownerA + "&identity=ou_a&conversationId=c1")
+	if len(p1Again.Blocks) != len(p1.Blocks) {
+		t.Fatalf("switch back block count differs")
+	}
+	for i := range p1.Blocks {
+		if p1.Blocks[i].Text != p1Again.Blocks[i].Text {
+			t.Errorf("switch back block %d differs", i)
+		}
+	}
+	// 预览 = 注入：同一作用域经同一 BotPromptBlocks 构造，记忆块逐字一致。
+	scope := core.BotPromptScope{
+		OwnerKey: ownerA, Identity: "ou_a", ConversationID: "c1",
+		Channel: "lark", ChatType: "p2p", Source: "query", Memory: ms,
+	}
+	ctx := core.BotSenderContext{Channel: "lark", ChatType: "p2p", SenderID: "ou_a", At: time.Now()}
+	injected := core.BotPromptBlocks("全局规则", b, ctx, scope)
+	if len(injected) != len(p1.Blocks) {
+		t.Fatalf("preview/injected block count differs: %d vs %d", len(p1.Blocks), len(injected))
+	}
+	for i := range injected {
+		if injected[i].Layer != p1.Blocks[i].Layer {
+			t.Errorf("block %d layer differs: %s vs %s", i, injected[i].Layer, p1.Blocks[i].Layer)
+		}
+		if injected[i].Layer == "MEM" && injected[i].Text != p1.Blocks[i].Text {
+			t.Errorf("preview != injected memory block %d:\npreview=%q\ninject=%q", i, p1.Blocks[i].Text, injected[i].Text)
+		}
 	}
 }

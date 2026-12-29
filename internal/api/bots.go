@@ -195,7 +195,15 @@ func (s *Server) getBotPrompt(c *gin.Context) {
 }
 
 // getBotPromptPreview 处理 GET /api/bots/:id/prompt-preview —— 提示词组装预览
-// （内网；AC-4.1/5.2）。块构造与建任务注入同源（core.BotPromptBlocks）。
+// （内网；AC-4.1/5.2；B2 AC-2.1/2.4/10.1）。块构造与建任务注入同源（core.BotPromptBlocks）。
+//
+// 作用域参数（均可选）：
+//   - owner_key：已归一 owner（如 lark:ou_x / web:admin）；
+//   - identity：原始身份（缺 owner_key 时按 channel 归一为 owner_key）；
+//   - conversationId（或 conversation_id）：当前会话 id（同员工两会话可区分）；
+//   - channel / chat_type：CTX 渠道与类型（带作用域参数时默认 lark / p2p）。
+//
+// 无参调用保持向后兼容（默认 debug-admin 作用域），响应显式给出 scope.source=default。
 func (s *Server) getBotPromptPreview(c *gin.Context) {
 	if s.bots == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "bot store not configured"})
@@ -210,15 +218,78 @@ func (s *Server) getBotPromptPreview(c *gin.Context) {
 	if s.runner != nil {
 		global = s.runner.GlobalSysPrompt()
 	}
-	blocks := core.BotPromptBlocks(global, b, core.BotSenderContext{
-		Channel: "debug", ChatType: "console",
-		SenderID: "debug-admin", SenderLabel: "管理员", At: time.Now(),
-	})
+	ms := s.memoryStore()
+	qOwner := strings.TrimSpace(c.Query("owner_key"))
+	qIdentity := strings.TrimSpace(c.Query("identity"))
+	convID := strings.TrimSpace(c.Query("conversationId"))
+	if convID == "" {
+		convID = strings.TrimSpace(c.Query("conversation_id"))
+	}
+	qChannel := strings.TrimSpace(c.Query("channel"))
+	qChatType := strings.TrimSpace(c.Query("chat_type"))
+	hasScope := qOwner != "" || qIdentity != "" || convID != "" || qChannel != "" || qChatType != ""
+
+	var ctx core.BotSenderContext
+	var scope core.BotPromptScope
+	if !hasScope {
+		now := time.Now()
+		ctx = core.BotSenderContext{
+			Channel: "debug", ChatType: "console",
+			SenderID: "debug-admin", SenderLabel: "管理员", At: now,
+		}
+		scope = core.BotPromptScope{
+			OwnerKey: "web:debug-admin", Identity: "debug-admin",
+			Source: "default", Memory: ms, At: now,
+		}
+	} else {
+		ch := qChannel
+		if ch == "" {
+			ch = "lark"
+		}
+		ct := qChatType
+		if ct == "" {
+			ct = "p2p"
+		}
+		ownerKey := qOwner
+		if ownerKey != "" {
+			if strings.Contains(ownerKey, ":") {
+				ownerKey = core.NormalizeOwnerKey("", ownerKey)
+			} else {
+				ownerKey = core.NormalizeOwnerKey(ch, ownerKey)
+			}
+		}
+		identity := qIdentity
+		if identity == "" {
+			identity = core.OwnerKeyIdentity(ownerKey)
+		}
+		if ownerKey == "" && identity != "" {
+			ownerKey = core.NormalizeOwnerKey(ch, identity)
+		}
+		now := time.Now()
+		ctx = core.BotSenderContext{Channel: ch, ChatType: ct, SenderID: identity, At: now}
+		scope = core.BotPromptScope{
+			OwnerKey: ownerKey, Identity: identity, ConversationID: convID,
+			Channel: ch, ChatType: ct, Source: "query", Memory: ms, At: now,
+		}
+	}
+	blocks := core.BotPromptBlocks(global, b, ctx, scope)
 	total := 0
 	for _, blk := range blocks {
 		total += blk.Chars
 	}
-	c.JSON(http.StatusOK, gin.H{"blocks": blocks, "total_chars": total})
+	c.JSON(http.StatusOK, gin.H{
+		"blocks":       blocks,
+		"total_chars":  total,
+		"scope_source": scope.Source,
+		"scope": gin.H{
+			"owner_key":      scope.OwnerKey,
+			"identity":       scope.Identity,
+			"conversationId": scope.ConversationID,
+			"channel":        ctx.Channel,
+			"chat_type":      ctx.ChatType,
+			"source":         scope.Source,
+		},
+	})
 }
 
 // postBotDebug 处理 POST /api/bots/:id/debug —— 页面调试台真跑（D7；AC-5.1）。
@@ -252,9 +323,13 @@ func (s *Server) postBotDebug(c *gin.Context) {
 		return
 	}
 	global := s.runner.GlobalSysPrompt()
+	now := time.Now()
 	blocks := core.BotPromptBlocks(global, b, core.BotSenderContext{
 		Channel: "debug", ChatType: "console",
-		SenderID: "debug-admin", SenderLabel: "管理员", At: time.Now(),
+		SenderID: "debug-admin", SenderLabel: "管理员", At: now,
+	}, core.BotPromptScope{
+		OwnerKey: "web:debug-admin", Identity: "debug-admin",
+		Source: "debug", Memory: s.memoryStore(), At: now,
 	})
 	task := &model.Task{
 		Source:         model.SourceIM,

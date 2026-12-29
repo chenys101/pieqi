@@ -41,6 +41,8 @@ type BotFlowConfig struct {
 	// TraceGate 结论闸门（TK-08）；nil = 不校验（默认 off）。
 	// 只在**任务完成**的回执上生效：受理回执 / 审批通知不是结论，不经过闸门。
 	TraceGate *TraceGate
+	// Memory 记忆存储（P1-A）；nil = 不注入记忆（占位说明）。
+	Memory *BotMemoryStore
 }
 
 // botFlow 是 IM「一句话建任务」的唯一新增入口。
@@ -48,14 +50,15 @@ type BotFlowConfig struct {
 // 只做编排：准入 → 预检 → 幂等 → 建任务 → 启动。它**不**解析隧道命令
 // （那一步在 Bridge.handlePieqiMessage 里先做，隧道命令优先级不变）。
 type botFlow struct {
-	bridge *Bridge
-	bots   BotResolver
-	start  func(ctx context.Context, task *model.Task)
-	turn   BotTurnHook
+	bridge     *Bridge
+	bots       BotResolver
+	start      func(ctx context.Context, task *model.Task)
+	turn       BotTurnHook
 	appendTurn func(AppendTurnInput) (AppendTurnResult, error)
 	newTopic   func(botID, chatID, userID string) error
-	gate   *TraceGate
-	seen   *botMessageSeen
+	gate       *TraceGate
+	memory     *BotMemoryStore
+	seen       *botMessageSeen
 }
 
 // EnableBotFlow 打开 bot 对话入口。
@@ -66,14 +69,15 @@ func (b *Bridge) EnableBotFlow(cfg BotFlowConfig) {
 	}
 	b.bots = cfg.Bots
 	b.botFlow = &botFlow{
-		bridge: b,
-		bots:   cfg.Bots,
-		start:  cfg.StartTask,
-		turn:   cfg.Turn,
+		bridge:     b,
+		bots:       cfg.Bots,
+		start:      cfg.StartTask,
+		turn:       cfg.Turn,
 		appendTurn: cfg.AppendTurn,
 		newTopic:   cfg.NewTopic,
-		gate:   cfg.TraceGate,
-		seen:   newBotMessageSeen(),
+		gate:       cfg.TraceGate,
+		memory:     cfg.Memory,
+		seen:       newBotMessageSeen(),
 	}
 }
 
@@ -229,6 +233,7 @@ func (f *botFlow) handle(msg model.Message, content string) {
 	// 会话续接入口：优先会话层 AppendTurn（记 turn + 选 Topic + 幂等），
 	// 未接线时回落旧 Turn hook（每条消息新会话）。
 	sessionID := ""
+	conversationID := ""
 	if f.appendTurn != nil {
 		res, err := f.appendTurn(AppendTurnInput{
 			BotID: bot.ID, ChatID: msg.ChatID, UserID: msg.UserID,
@@ -243,15 +248,23 @@ func (f *botFlow) handle(msg model.Message, content string) {
 				return // 会话层幂等：同 message_id 不重复建任务
 			}
 			sessionID = res.ResumeSessionID
+			if res.Conversation != nil {
+				conversationID = res.Conversation.ID
+			}
 		}
 	} else if f.turn != nil {
 		sessionID = f.turn(bot.ID, msg.ChatID, msg.UserID)
 	}
 
-	// 提示词三块注入（L1 全局 + L3 员工 + CTX 发送者），与预览 API 同源（AC-4.1）。
+	// 提示词块注入（L1 全局 + L3 员工 + CTX 发送者 + 记忆数据），与预览 API 同源（AC-4.1 / AC-10.1 / B2）。
+	ownerKey := NormalizeOwnerKey(string(msg.Channel), msg.UserID)
 	blocks := BotPromptBlocks(f.globalSysPrompt(), bot, BotSenderContext{
 		Channel: string(msg.Channel), ChatType: msg.ChatType,
 		SenderID: msg.UserID, At: time.Now(),
+	}, BotPromptScope{
+		OwnerKey: ownerKey, Identity: msg.UserID, ConversationID: conversationID,
+		Channel: string(msg.Channel), ChatType: msg.ChatType,
+		Source: "bot_flow", Memory: f.memory,
 	})
 
 	task := &model.Task{

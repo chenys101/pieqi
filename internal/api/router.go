@@ -55,6 +55,8 @@ type Server struct {
 	// 机器人绑定记录（复数，D1 定案）。wired by SetBotStore; nil-safe
 	// （未接线时 /api/bots 返回空列表 / 503）。
 	bots *core.BotStore
+	// 员工记忆存储（P1-A）。wired by SetBotMemoryStore；nil 时从 bots.Dir() 派生。
+	memory *core.BotMemoryStore
 
 	// botChanged 在机器人记录增删后回调，让渠道控制器重建运行中的实例
 	// （否则删掉一台机器人，它的适配器还活着、还在收发消息）。
@@ -395,6 +397,19 @@ func (s *Server) Register(r gin.IRouter) {
 			botsWrite.GET("/:id/prompt", s.getBotPrompt)
 			botsWrite.GET("/:id/prompt-preview", s.getBotPromptPreview)
 			botsWrite.POST("/:id/debug", s.postBotDebug)
+			// 员工 P1-A 记忆（AC-12.2 / AC-12.3 / AC-23.2 / AC-23.3）—— 全部仅内网（外网 403）。
+			botsWrite.GET("/:id/memory", s.listBotMemory)
+			botsWrite.GET("/:id/memory/file", s.getBotMemoryFile)
+			botsWrite.PUT("/:id/memory/section", s.editBotMemorySection)
+			botsWrite.POST("/:id/memory/section", s.editBotMemorySection)
+			botsWrite.GET("/:id/memory/search", s.searchBotMemory)
+			botsWrite.POST("/:id/memory/search", s.searchBotMemory)
+			botsWrite.GET("/:id/memory/export", s.exportBotMemory)
+			botsWrite.POST("/:id/memory/import/preview", s.previewBotMemoryImport)
+			botsWrite.POST("/:id/memory/import-preview", s.previewBotMemoryImport)
+			botsWrite.POST("/:id/memory/import/apply", s.applyBotMemoryImport)
+			botsWrite.POST("/:id/memory/import", s.applyBotMemoryImport)
+			botsWrite.POST("/:id/memory/entries", s.addBotMemoryEntry)
 		}
 	}
 
@@ -458,4 +473,3 @@ func (s *Server) listCommands(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{"commands": s.commands.Scan()})
 }
-
