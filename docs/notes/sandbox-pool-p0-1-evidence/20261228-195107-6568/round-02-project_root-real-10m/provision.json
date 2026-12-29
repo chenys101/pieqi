@@ -1,0 +1,25 @@
+{
+    "ok":  true,
+    "step":  "provision",
+    "task_id":  "a24dfdba-0d1d-4880-b09b-357b2ac8c4bd",
+    "task_state":  "failed",
+    "pool":  {
+                 "available":  true,
+                 "total":  1,
+                 "states":  {
+                                "ready":  1
+                            },
+                 "rows":  [
+                              {
+                                  "lease_id":  "26c43e14-5d52-4a1a-bcf1-1fe436218048",
+                                  "state":  "ready",
+                                  "pool_key":  "{\"project_path\":\"D:\\\\code\\\\go\\\\pieqi.worktrees\\\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87\",\"layout\":\"project_root\",\"agent\":\"codebuddy\",\"model\":\"\",\"mode\":\"\",\"base_commit\":\"0cc4cf8bd406f3952f0950586de40ec9aa5aa9c5\",\"policy_fingerprint\":\"56973f30b38d5691\"}",
+                                  "worktree_path":  "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87",
+                                  "private_root":  "C:\\Users\\13631\\verify-n4\\home-cb-final\\sandbox\\tasks\\26c43e14-5d52-4a1a-bcf1-1fe436218048\\attempt-1",
+                                  "created_at":  "2026-12-28T12:29:32.7886263Z",
+                                  "expires_at":  "2026-12-28T12:39:43.9430631Z"
+                              }
+                          ],
+                 "db":  "C:\\Users\\13631\\verify-n4\\home-cb-final\\tasks\\pieqi.db"
+             }
+}

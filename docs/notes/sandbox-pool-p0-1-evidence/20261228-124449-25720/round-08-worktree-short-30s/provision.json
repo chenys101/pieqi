@@ -1,0 +1,17 @@
+{
+    "ok":  false,
+    "step":  "provision",
+    "task_id":  "d6f75e2a-1a85-4547-9bb0-d2c7636a8300",
+    "task_state":  "failed",
+    "pool":  {
+                 "available":  true,
+                 "total":  0,
+                 "states":  {
+
+                            },
+                 "rows":  [
+
+                          ],
+                 "db":  "C:\\Users\\13631\\.pieqi\\verify-n4\\home-3100-final\\tasks\\pieqi.db"
+             }
+}

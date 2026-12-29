@@ -13,6 +13,8 @@ import (
 	"pieqi/internal/agent"
 	"pieqi/internal/model"
 	"pieqi/internal/sandbox"
+
+	"go.uber.org/zap"
 )
 
 func newPoolReconcilerTestRuntime(t *testing.T) (*SandboxRuntime, *sandbox.FakeACLBackend, string) {
@@ -359,6 +361,92 @@ func TestReconcilePoolLeasesOnStartup_ClassifiesAndReclaims(t *testing.T) {
 	_ = backend
 }
 
+// 缺陷 1：同仓活跃沙箱会话持锁时回收 worktree 布局池 Lease，宿主 git 写门禁拒绝
+// worktree remove；lease 必须保持 recycling（不丢行），锁释放后重试成功且
+// worktree/分支消失。
+func TestCleanupLeaseArtifacts_WorktreeBlockedByActiveSessionKeepsRecyclingThenRetries(t *testing.T) {
+	requireGit(t)
+	oldHostRoot := hostGitDataRoot()
+	rt, _, dataRoot := newPoolReconcilerTestRuntime(t)
+	SetHostGitDataRoot(dataRoot)
+	t.Cleanup(func() { SetHostGitDataRoot(oldHostRoot) })
+
+	pool, err := NewPreparedLeasePool(newFakePoolRepo(), 10*time.Minute, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const leaseID = "pool-lease-blocked"
+	repo := initRepo(t, t.TempDir(), "main")
+	wm := NewWorktreeManager(zap.NewNop(), filepath.Join(t.TempDir(), "wt"))
+	project := &model.Project{ID: "p-pool-blocked", RepoPath: repo}
+	ctx := context.Background()
+	worktree, err := wm.Create(ctx, project, leaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateRoot := sandbox.TaskPrivateRoot(dataRoot, leaseID, 1)
+	if err := os.MkdirAll(filepath.Join(privateRoot, "tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lease := provisionAndReady(t, pool, leaseID, repo, worktree, privateRoot, string(sandbox.LayoutWorktree))
+
+	// 同仓活跃沙箱会话（另一任务）持锁 → 宿主 git 写门禁拒绝 worktree remove。
+	active := &model.Task{
+		ID: "active-task", ProjectID: "p-pool-blocked", ProjectPath: repo, WorktreePath: repo,
+		Agent: agent.AgentClaude, SandboxMode: model.SandboxModeSandbox, Attempt: 1,
+	}
+	if _, err := rt.acquireRepoSessionLock(ctx, active); err != nil {
+		t.Fatalf("acquire active repo session lock: %v", err)
+	}
+	t.Cleanup(func() { rt.ReleaseTaskRepoSessionLock(active.ID) })
+
+	deps := PoolReclaimDeps{
+		TerminateProcess: func(context.Context, PoolLeaseArtifacts) error { return nil },
+		RemoveWorktree: func(ctx context.Context, l PoolLeaseArtifacts) error {
+			return wm.Cleanup(ctx, &model.Project{ID: "sandbox-pool", RepoPath: l.ProjectPath}, l.TaskID, l.WorktreePath)
+		},
+	}
+	artifacts := PoolLeaseArtifactsFromLease(lease)
+	err = rt.CleanupLeaseArtifacts(ctx, artifacts, pool, deps)
+	if err == nil {
+		t.Fatal("CleanupLeaseArtifacts returned nil while active session blocks worktree remove")
+	}
+	if sandbox.RepoSessionErrorCode(err) != sandbox.RepoSessionCodeHostGitBlocked {
+		t.Fatalf("CleanupLeaseArtifacts err=%v code=%q want %s", err, sandbox.RepoSessionErrorCode(err), sandbox.RepoSessionCodeHostGitBlocked)
+	}
+	got, ok := pool.Get(leaseID)
+	if !ok || got.State != PoolLeaseStateRecycling {
+		t.Fatalf("lease after blocked cleanup: ok=%v state=%q want recycling (row must not be lost)", ok, got.State)
+	}
+	if _, statErr := os.Stat(worktree); statErr != nil {
+		t.Fatalf("worktree removed despite host git gate: %v", statErr)
+	}
+	if !localBranchRefExists(ctx, repo, TaskWorktreeBranch(leaseID)) {
+		t.Fatal("task branch removed despite host git gate")
+	}
+
+	// 锁释放后重试：worktree 与分支消失，池行 → recycled；再次回收删除审计行。
+	rt.ReleaseTaskRepoSessionLock(active.ID)
+	if err := rt.CleanupLeaseArtifacts(ctx, artifacts, pool, deps); err != nil {
+		t.Fatalf("retry CleanupLeaseArtifacts after lock release: %v", err)
+	}
+	if got, ok := pool.Get(leaseID); !ok || got.State != PoolLeaseStateRecycled {
+		t.Fatalf("lease after retry: ok=%v state=%q want recycled", ok, got.State)
+	}
+	if _, statErr := os.Stat(worktree); !os.IsNotExist(statErr) {
+		t.Fatalf("worktree still present after lock release retry: %v", statErr)
+	}
+	if localBranchRefExists(ctx, repo, TaskWorktreeBranch(leaseID)) {
+		t.Fatal("task branch still present after lock release retry")
+	}
+	if err := rt.CleanupLeaseArtifacts(ctx, artifacts, pool, deps); err != nil {
+		t.Fatalf("repeat cleanup delete recycled row: %v", err)
+	}
+	if _, ok := pool.Get(leaseID); ok {
+		t.Fatal("recycled lease row should be deleted on repeat cleanup")
+	}
+}
+
 func containsString(ss []string, want string) bool {
 	for _, s := range ss {
 		if s == want {
@@ -445,4 +533,83 @@ func TestMaterializePoolLease_ReleasesRepoSessionLockAfterMaterialize(t *testing
 		t.Fatal("MaterializeTaskLease must keep repo session lock held until terminal (existing semantics)")
 	}
 	rt.releaseAllRepoSessionLocks()
+}
+
+// P0-3「池 + recycling 行」交接回归：一条卡住的回收行必须在有限预算内返回（超时
+// 隔离），保持 recycling 供对账重试，且启动对账整体不被它挂死。
+//
+// 改前：PreparePoolHandoff 用 context.Background() 同步跑这条链，卡住就永远不让出
+// 端口，restart-ready 超时回滚也走不到；改后每层都有 deadline，超时是明确失败而非挂死。
+func TestPoolReconcile_RecyclingRowHandoffBoundedThenRetries(t *testing.T) {
+	rt, backend, dataRoot := newPoolReconcilerTestRuntime(t)
+	pool, err := NewPreparedLeasePool(newFakePoolRepo(), 10*time.Minute, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const leaseID = "pool-lease-recycling-handoff"
+	project := t.TempDir()
+	privateRoot := sandbox.TaskPrivateRoot(dataRoot, leaseID, 1)
+	if err := os.MkdirAll(privateRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lease := provisionAndReady(t, pool, leaseID, project, project, privateRoot, string(sandbox.LayoutProjectRoot))
+	// 12-26 卡死场景的触发条件：池行已处于 recycling。
+	if _, err := pool.Recycle(leaseID, "pool_handoff_repro"); err != nil {
+		t.Fatalf("mark recycling: %v", err)
+	}
+	artifacts := PoolLeaseArtifactsFromLease(lease)
+	principal := sandbox.AttemptPrincipal(leaseID, 1)
+	if err := backend.GrantWrite(principal, project); err != nil {
+		t.Fatal(err)
+	}
+
+	blocked := PoolReclaimDeps{
+		TerminateProcess: func(ctx context.Context, _ PoolLeaseArtifacts) error {
+			<-ctx.Done() // 模拟不退出池化 ACP 进程 / srt-win 慢调用
+			return ctx.Err()
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	cerr := rt.CleanupLeaseArtifacts(ctx, artifacts, pool, blocked)
+	if cerr == nil {
+		t.Fatal("卡住的回收行应超时报错（fail-closed），不能静默成功")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("回收未被 ctx 限时: elapsed=%v", elapsed)
+	}
+	if !strings.Contains(cerr.Error(), "timed out") {
+		t.Fatalf("超时错误未标注明确退路: %v", cerr)
+	}
+	if got, ok := pool.Get(leaseID); !ok || got.State != PoolLeaseStateRecycling {
+		t.Fatalf("超时后池行应留在 recycling 供重试: ok=%v state=%q", ok, got.State)
+	}
+	if !backend.HasEntry(principal, project, sandbox.ACLAccessWrite) {
+		t.Fatal("超时后不得在进程未确认退出时撤掉 ACL")
+	}
+
+	// 启动对账整体也不被这条卡住的行挂死：ctx 到期即汇总失败返回。
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel2()
+	start = time.Now()
+	report, rerr := rt.ReconcilePoolLeasesOnStartup(ctx2, pool, nil, blocked)
+	if rerr == nil {
+		t.Fatal("启动对账应把超时回收记为失败")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("启动对账被卡住的 recycling 行挂死: elapsed=%v", elapsed)
+	}
+	if len(report.Failed) != 1 || report.Failed[0].LeaseID != leaseID {
+		t.Fatalf("超时行未记入 Failed: %+v", report.Failed)
+	}
+
+	// 退路可达：慢调用恢复后重试，同一次回收链能走完。
+	okDeps := PoolReclaimDeps{TerminateProcess: func(context.Context, PoolLeaseArtifacts) error { return nil }}
+	if err := rt.CleanupLeaseArtifacts(context.Background(), artifacts, pool, okDeps); err != nil {
+		t.Fatalf("retry CleanupLeaseArtifacts: %v", err)
+	}
+	if got, _ := pool.Get(leaseID); got.State != PoolLeaseStateRecycled {
+		t.Fatalf("retry 后 state=%q, want recycled", got.State)
+	}
 }

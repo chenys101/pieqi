@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -140,6 +141,9 @@ func (tr *TaskRunner) TryClaimPooledSandboxTask(ctx context.Context, in PoolClai
 	}
 	// miss：未命中/门禁不过 → 登记该键让后台补池（下次同组合命中），返回未命中走冷启动。
 	miss := func() (SandboxPoolLease, bool) {
+		// pool_claim_overhead 的缺失值语义：冷启动无 ready lease → 不打点并标注。
+		tr.skipPoolMetric(MetricPoolClaimOverhead, "", PoolMetricMissingNoReadyLease,
+			zap.String("project", key.ProjectPath))
 		tr.noteSandboxPoolDemand(key)
 		return SandboxPoolLease{}, false
 	}
@@ -177,6 +181,10 @@ func (tr *TaskRunner) TryClaimPooledSandboxTask(ctx context.Context, in PoolClai
 	if err != nil || !ok {
 		return miss()
 	}
+	// pool_claim_overhead：起点 = ready lease 池行 created_at，终点 = claim 完成
+	// （ready→claiming CAS 成功）；leaseID 即池命中任务的 taskID，数值可从日志读出。
+	tr.logPoolMetric(MetricPoolClaimOverhead, lease.LeaseID, lease.CreatedAt, time.Now(),
+		zap.String("lease", lease.LeaseID), zap.String("project", key.ProjectPath))
 	claimTask := poolLeaseTaskForClaim(lease)
 	// 认领后门禁（Lease 侧）：目录/布局仍成立、git 卫生仍通过；失败回收 Lease 按未命中处理。
 	if err := tr.verifyPooledClaimGates(ctx, lease, claimTask); err != nil {
@@ -330,11 +338,23 @@ func (tr *TaskRunner) takePoolClaim(taskID string) (SandboxPoolLease, bool) {
 // poolReclaimDeps 构造池 Lease 回收所需的外部动作（停池化 ACP 进程、删该 Lease 的 worktree）。
 func (tr *TaskRunner) poolReclaimDeps() PoolReclaimDeps {
 	return PoolReclaimDeps{
-		TerminateProcess: func(_ context.Context, l PoolLeaseArtifacts) error {
+		TerminateProcess: func(ctx context.Context, l PoolLeaseArtifacts) error {
 			if tr.agentMgr == nil {
 				return nil
 			}
-			return tr.agentMgr.CloseWithReason(l.TaskID, agent.SessionClosePooled)
+			// adapter.Close 内部用 context.Background()，可能等一个不退出进程。
+			// 交接回收不能无限期挂在这上面：ctx 到期即返回明确错误，池行保持
+			// recycling 由后续对账重试；CloseWithReason 幂等，迟到完成也安全。
+			done := make(chan error, 1)
+			go func() {
+				done <- tr.agentMgr.CloseWithReason(l.TaskID, agent.SessionClosePooled)
+			}()
+			select {
+			case err := <-done:
+				return err
+			case <-ctx.Done():
+				return fmt.Errorf("sandbox pool cleanup: terminate lease process timed out: %w", ctx.Err())
+			}
 		},
 		RemoveWorktree: func(ctx context.Context, l PoolLeaseArtifacts) error {
 			if tr.wm == nil {

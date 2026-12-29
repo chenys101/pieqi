@@ -86,6 +86,11 @@ type AgentManager struct {
 	// 在 Close 的 closeOnce 内触发，恰好一次；reason 区分 reaper / cancel / delete / close。
 	onSessionClosed func(taskID, reason string)
 
+	// slotWaitObserver 观察一次「开始等项目并发槽 → 拿到槽」的窗口（可选）。
+	// 只在槽满排队时触发（未等待不打点）；指标口径见
+	// internal/core/sandbox_pool_metrics.go 的 project_slot_wait。
+	slotWaitObserver func(taskID, projectID string, start, end time.Time)
+
 	mu       sync.Mutex
 	sessions map[string]*managedSession // taskID -> session
 	projSems sync.Map                   // projectID -> *semaphore
@@ -179,6 +184,24 @@ func (m *AgentManager) SetOnSessionClosed(fn func(taskID, reason string)) {
 	m.onSessionClosed = fn
 }
 
+// SetSlotWaitObserver 注入「项目并发槽等待」观测（可选；nil = 关闭）。
+// 只在 sem 已满、本次 acquire 确实排队时触发，start/end 是排队前后时刻。
+// core.TaskRunner 借此输出 project_slot_wait；本包不定义单位与缺失值口径。
+func (m *AgentManager) SetSlotWaitObserver(fn func(taskID, projectID string, start, end time.Time)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.slotWaitObserver = fn
+}
+
+func (m *AgentManager) notifySlotWait(taskID, projectID string, start, end time.Time) {
+	m.mu.Lock()
+	fn := m.slotWaitObserver
+	m.mu.Unlock()
+	if fn != nil {
+		fn(taskID, projectID, start, end)
+	}
+}
+
 // Open 为 task 创建 agent 会话：取项目并发槽 → 调 primary 工厂创建 adapter 并 NewSession
 // （失败时按 4.3 透明回退到 fallback）→ 登记会话。返回的 adapter 由调用方注册回调。
 //
@@ -228,8 +251,13 @@ func (m *AgentManager) open(ctx context.Context, taskID, projectID string, cfg S
 				case <-done:
 				}
 			}()
+			start := time.Now()
+			contended := len(sem.ch) == cap(sem.ch) // 槽满：本次 acquire 会排队
 			sem.acquire()
 			close(done)
+			if contended {
+				m.notifySlotWait(taskID, projectID, start, time.Now())
+			}
 		}
 		m.logger.Debug("open: sem acquired", zap.String("task", taskID), zap.String("project", projectID))
 	}
@@ -295,7 +323,12 @@ func (m *AgentManager) ClaimPooledSession(ctx context.Context, taskID, projectID
 		return err
 	}
 	sem := m.projectSem(projectID)
-	sem.acquire() // 可能排队：槽满由调用方/超时控制；池化不承诺无条件 ≤1s
+	start := time.Now()
+	contended := sem != nil && len(sem.ch) == cap(sem.ch) // 槽满：本次 acquire 会排队
+	sem.acquire()                                         // 可能排队：槽满由调用方/超时控制；池化不承诺无条件 ≤1s
+	if contended {
+		m.notifySlotWait(taskID, projectID, start, time.Now())
+	}
 
 	m.mu.Lock()
 	if sess.closed || m.sessions[taskID] != sess {

@@ -103,6 +103,14 @@ type TaskRunner struct {
 	sandboxAttemptRetired      func(*model.Task) bool
 	sandboxDataRoot            string
 	sandboxHostEnv             []string
+	// sandboxStartupReclaimMu/sandboxStartupReclaimPending 启动对账识别出、但清理失败
+	// （如宿主 git 写门禁被同仓活跃会话占用）的旧进程终态沙箱任务，由 idle reaper tick 重试。
+	sandboxStartupReclaimMu      sync.Mutex
+	sandboxStartupReclaimPending map[string]model.Task
+
+	// poolMetricFirstRequest 记录已打过 first_model_request 的任务（只在首次模型请求打点，
+	// 续问/保活轮次不重打）；显式删任务时摘除。口径见 sandbox_pool_metrics.go。
+	poolMetricFirstRequest sync.Map // taskID -> struct{}
 
 	// Phase 2 预热租约池（Prepared Lease；flag 默认关闭，sandboxPool==nil = 未接入）：
 	//   sandboxPool 池状态机；sandboxRT 池物化/回收/同仓锁所用运行时（AttachTaskRunner 注入）；
@@ -279,6 +287,8 @@ func NewTaskRunner(logger *zap.Logger, store *TaskStore, wm *WorktreeManager, bu
 		turns:            make(map[string]*turnQueue),
 		titleInflight:    NewTitleInFlight(),
 	}
+	// 四指标埋点：OS 层等锁窗口接到 core 的指标出口（口径只在 sandbox_pool_metrics.go）。
+	tr.installPoolMetricsHooks()
 	// hook 触发时置 waiting_input（hook 是 waiting_input 的权威信号，见 plan A.6）
 	if hooks != nil {
 		hooks.SetOnPending(func(taskID, toolUseID, toolName, summary string) {
@@ -625,6 +635,10 @@ func (tr *TaskRunner) SetAgentManager(mgr agentRunner, useACP bool, permTimeout 
 	// 会话关闭（含 reaper 空闲回收/Cancel/删任务/关停）时清理本侧 wires + 延迟 worktree 清理
 	if mgr != nil {
 		mgr.SetOnSessionClosed(tr.onAgentSessionClosed)
+		// project_slot_wait 的等待起止点由会话层在槽满排队时上报（可选接口）。
+		if setter, ok := mgr.(slotWaitObserverSetter); ok {
+			setter.SetSlotWaitObserver(tr.onProjectSlotWait)
+		}
 	}
 }
 
@@ -1410,6 +1424,8 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 		stderrBuf := newConcurrentBuffer()
 		cmd.Stderr = stderrBuf
 
+		// claude -p 路径的首次模型请求：进程启动即发出首个 prompt（同上，只打一次）。
+		tr.logFirstModelRequest(task.ID)
 		if err := cmd.Start(); err != nil {
 			return fmt.Errorf("start claude: %w", err), "", 0, 0
 		}
@@ -2008,6 +2024,8 @@ const (
 // model 是本轮要用的模型（空 = 沿用会话当前路由）；images 是本轮随附的图片（空 = 纯文本）。
 func (tr *TaskRunner) runAgentTurn(ctx context.Context, taskID, prompt, turnModel string, images []agent.ImageInput) error {
 	for attempt := 0; ; attempt++ {
+		// first_model_request 的终点：首次模型请求发出（RunRich → session/prompt → 模型 API）。
+		tr.logFirstModelRequest(taskID)
 		err := tr.agentMgr.RunRich(ctx, taskID, prompt, turnModel, images)
 		if !errors.Is(err, agent.ErrSessionBusy) {
 			return err
@@ -2196,6 +2214,7 @@ func (tr *TaskRunner) onAgentSessionClosed(taskID, reason string) {
 
 // CloseAgentSession 关闭 task 的 agent 会话（删除任务时调用，避免保活会话残留为孤儿）。
 func (tr *TaskRunner) CloseAgentSession(taskID string) {
+	tr.poolMetricFirstRequest.Delete(taskID)
 	if t, ok := tr.store.Get(taskID); ok && t != nil && t.IsSandbox() {
 		// 2.4：显式删除是销毁触发点（Close/确认退出 → 释放锁 → Cleanup → 私有配置/worktree）。
 		_ = tr.DestroySandboxTask(taskID, SandboxDestroyReasonDelete)

@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -255,6 +256,10 @@ func GitRefExists(ctx context.Context, repoPath, ref string) bool {
 // Cleanup 删除 worktree 及其分支。对已删除的 worktree 幂等（吞 not found）。
 // 硬边界：path 不得等于或落在「会删掉整个 RepoPath」——拒绝清理项目根。
 // 分支：删 task/<id>，并兼容旧 pieqi/<id>。
+//
+// 失败不静默：git worktree remove / branch -D 被拒（如宿主 git 写门禁
+// sandbox_repo_session_active：同仓仍有活跃沙箱会话）或目录仍存在时返回错误，
+// 由调用方决定保持 recycling 并重试；绝不把未删干净的 worktree 当成功。
 func (wm *WorktreeManager) Cleanup(ctx context.Context, project *model.Project, taskID, worktreePath string) error {
 	baseBranch, _, err := taskWorktreeRef(taskID)
 	if err != nil {
@@ -278,11 +283,34 @@ func (wm *WorktreeManager) Cleanup(ctx context.Context, project *model.Project, 
 		}
 	}
 
+	var errs []error
 	// 先删 worktree（即使路径已不存在也继续）
 	if worktreePath != "" {
 		out, err := runGit(ctx, project.RepoPath, "worktree", "remove", "--force", worktreePath)
 		if err != nil && !isNotFound(out, err) {
 			wm.logger.Warn("git worktree remove", zap.Error(err), zap.String("out", out))
+			errs = append(errs, fmt.Errorf("git worktree remove %s: %w", worktreePath, err))
+		} else if st, statErr := os.Stat(worktreePath); statErr == nil {
+			// git 已注销 worktree（或返回成功），但 Windows 上顶层目录偶发残留
+			// （git 删完内容后 rmdir 被短暂占用/拒绝，只剩空目录）。此时 git
+			// 后续重试只会报 not found，若把「路径存在」一律当失败会永久卡死
+			// recycling；这里只清理确实是空目录的残留并视为成功。
+			// 非空目录（仍有文件/被锁）不静默删除，继续返回错误保持 fail-closed。
+			if st.IsDir() {
+				if rmErr := os.Remove(worktreePath); rmErr != nil {
+					wm.logger.Warn("worktree residual directory still present after git worktree remove",
+						zap.String("path", worktreePath), zap.Error(rmErr))
+					errs = append(errs, fmt.Errorf("worktree residual directory could not be removed: %s: %w", worktreePath, rmErr))
+				}
+			} else {
+				wm.logger.Warn("worktree path still present after git worktree remove",
+					zap.String("path", worktreePath))
+				errs = append(errs, fmt.Errorf("worktree still present after cleanup: %s", worktreePath))
+			}
+		} else if statErr != nil && !os.IsNotExist(statErr) {
+			wm.logger.Warn("worktree residual path stat failed after cleanup",
+				zap.String("path", worktreePath), zap.Error(statErr))
+			errs = append(errs, fmt.Errorf("stat worktree path after cleanup %s: %w", worktreePath, statErr))
 		}
 	}
 	for _, branch := range branches {
@@ -296,7 +324,11 @@ func (wm *WorktreeManager) Cleanup(ctx context.Context, project *model.Project, 
 		out, err := runGit(ctx, project.RepoPath, "branch", "-D", branch)
 		if err != nil && !isNotFound(out, err) {
 			wm.logger.Warn("git branch delete", zap.Error(err), zap.String("out", out))
+			errs = append(errs, fmt.Errorf("git branch delete %s: %w", branch, err))
 		}
+	}
+	if len(errs) > 0 {
+		return errors.Join(errs...)
 	}
 	return nil
 }

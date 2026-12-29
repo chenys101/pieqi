@@ -354,6 +354,9 @@ func (s *RepoSessionLockSet) Acquire(ctx context.Context, path, taskID string, t
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
 	}
+	// repo_lock_wait 的起点：首次发现争用的时刻。未等待（一次成功）时保持零值，
+	// 不打点；口径与毫秒换算都在 core 侧（sandbox_pool_metrics.go）。
+	waitStart := time.Time{}
 	for {
 		if cerr := ctx.Err(); cerr != nil {
 			_ = f.Close()
@@ -366,6 +369,9 @@ func (s *RepoSessionLockSet) Acquire(ctx context.Context, path, taskID string, t
 			claimed = true
 		}
 		repoSessionRegistryMu.Unlock()
+		if !claimed && waitStart.IsZero() {
+			waitStart = time.Now() // 进程内已有别的会话登记：开始等仓库会话锁
+		}
 		if claimed {
 			lerr := lockRepoSessionFile(f)
 			if lerr == nil {
@@ -376,12 +382,18 @@ func (s *RepoSessionLockSet) Acquire(ctx context.Context, path, taskID string, t
 					releaseRepoSessionToken(lockPath, token)
 					return nil, fmt.Errorf("sandbox repo session lock: write holder metadata: %w", werr)
 				}
+				if !waitStart.IsZero() {
+					notifyRepoSessionLockWait(taskID, waitStart, time.Now()) // 终点：拿到锁
+				}
 				return l, nil
 			}
 			releaseRepoSessionToken(lockPath, token)
 			if !isRepoSessionLockBusy(lerr) {
 				_ = f.Close()
 				return nil, fmt.Errorf("sandbox repo session lock: %w", lerr)
+			}
+			if waitStart.IsZero() {
+				waitStart = time.Now() // OS 锁被别的进程持有：开始等仓库会话锁
 			}
 		}
 		if !time.Now().Before(deadline) {

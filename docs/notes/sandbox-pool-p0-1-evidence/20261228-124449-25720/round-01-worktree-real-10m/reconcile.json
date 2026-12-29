@@ -1,0 +1,18 @@
+{
+    "pid_after":  26692,
+    "step":  "restart",
+    "ok":  true,
+    "pid_before":  26692,
+    "next_ttl":  "10m",
+    "restart_response":  {
+                             "mode":  "restart-only",
+                             "ok":  true,
+                             "restarting":  true,
+                             "swapped":  false
+                         },
+    "reconcile":  {
+                      "found":  true,
+                      "readable":  true,
+                      "line":  "2026-12-28T13:16:24.157+0800\tINFO\tcore/sandbox_pool_provisioner.go:559\tsandbox pool startup reconcile\t{\"kept\": 0, \"recycled\": 0, \"deleted\": 0}"
+                  }
+}

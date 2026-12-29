@@ -697,7 +697,7 @@ func (s *SrtWinACLBackend) revokeSession(ctx context.Context, op, path string) e
 	return nil
 }
 
-func (s *SrtWinACLBackend) restampReadsLocked(st *srtWinGrantState, op string) error {
+func (s *SrtWinACLBackend) restampReadsLocked(ctx context.Context, st *srtWinGrantState, op string) error {
 	if len(st.read) == 0 {
 		return nil
 	}
@@ -710,7 +710,7 @@ func (s *SrtWinACLBackend) restampReadsLocked(st *srtWinGrantState, op string) e
 	for _, k := range keys {
 		paths = append(paths, st.read[k].path)
 	}
-	return s.grantPaths(context.Background(), op, "read", paths)
+	return s.grantPaths(ctx, op, "read", paths)
 }
 
 // GrantRead 授予读权限（stdin JSON read）。
@@ -732,6 +732,20 @@ func (s *SrtWinACLBackend) GrantRead(principal, path string) error {
 // RevokeRead 撤销读权限。read 为 session claim，srt-win 只能按 holder 整体 revoke；
 // 因此撤销单路径后重授其余仍被追踪的 read 路径（失败 fail-closed）。
 func (s *SrtWinACLBackend) RevokeRead(principal, path string) error {
+	return s.revokeRead(context.Background(), principal, path)
+}
+
+// RevokeReadContext 是 RevokeRead 的可限时版本：srt-win acl revoke/regrant 子进程
+// 由 ctx 约束（exec.CommandContext），交接回收时不会被一个卡住的外部命令拖死。
+// 见 lease_apply.go 的 ContextACLBackend。
+func (s *SrtWinACLBackend) RevokeReadContext(ctx context.Context, principal, path string) error {
+	return s.revokeRead(ctx, principal, path)
+}
+
+func (s *SrtWinACLBackend) revokeRead(ctx context.Context, principal, path string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return &ACLError{Code: ACLCodeInvalidRequest, Op: ACLOpRevokeRead, Detail: "path required"}
@@ -761,14 +775,14 @@ func (s *SrtWinACLBackend) RevokeRead(principal, path string) error {
 	if !removedPath && !st.readDirty {
 		return nil
 	}
-	if err := s.revokeSession(context.Background(), ACLOpRevokeRead, path); err != nil {
+	if err := s.revokeSession(ctx, ACLOpRevokeRead, path); err != nil {
 		if removedPath {
 			cs.principals[p] = struct{}{}
 			st.read[key] = cs
 		}
 		return err
 	}
-	if err := s.restampReadsLocked(st, ACLOpRevokeRead); err != nil {
+	if err := s.restampReadsLocked(ctx, st, ACLOpRevokeRead); err != nil {
 		st.readDirty = true
 		return err
 	}
@@ -824,6 +838,19 @@ func (s *SrtWinACLBackend) GrantWrite(principal, path string) error {
 // RevokeWrite 撤销写权限。write 是 persistent root；acl revoke 不触碰它，
 // 最后一个 principal claim 释放时调用 acl forget --json <path> 真正移除 ACE/root。
 func (s *SrtWinACLBackend) RevokeWrite(principal, path string) error {
+	return s.revokeWrite(context.Background(), principal, path)
+}
+
+// RevokeWriteContext 是 RevokeWrite 的可限时版本：acl forget --json 会 walk tree，
+// 是交接回收里最典型的 srt-win 慢调用；ctx 取消时子进程被 kill，不残留持锁调用。
+func (s *SrtWinACLBackend) RevokeWriteContext(ctx context.Context, principal, path string) error {
+	return s.revokeWrite(ctx, principal, path)
+}
+
+func (s *SrtWinACLBackend) revokeWrite(ctx context.Context, principal, path string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return &ACLError{Code: ACLCodeInvalidRequest, Op: ACLOpRevokeWrite, Detail: "path required"}
@@ -851,7 +878,7 @@ func (s *SrtWinACLBackend) RevokeWrite(principal, path string) error {
 		return nil
 	}
 	delete(st.write, key)
-	if err := s.forgetPath(context.Background(), ACLOpRevokeWrite, cs.path); err != nil {
+	if err := s.forgetPath(ctx, ACLOpRevokeWrite, cs.path); err != nil {
 		cs.principals[p] = struct{}{}
 		st.write[key] = cs
 		return err
@@ -1183,6 +1210,18 @@ func (s *SrtWinACLBackend) ListPrincipals(prefix string) ([]string, error) {
 // RevokePrincipal 回收 principal 的全部 allow claim：read 走 session revoke + 重授其余 read，
 // write 在最后一个 principal 释放时 forget persistent root；失败保留对应 claim 供重试（fail-closed）。
 func (s *SrtWinACLBackend) RevokePrincipal(principal string) error {
+	return s.revokePrincipal(context.Background(), principal)
+}
+
+// RevokePrincipalContext 是 RevokePrincipal 的可限时版本（见 ContextACLBackend）。
+func (s *SrtWinACLBackend) RevokePrincipalContext(ctx context.Context, principal string) error {
+	return s.revokePrincipal(ctx, principal)
+}
+
+func (s *SrtWinACLBackend) revokePrincipal(ctx context.Context, principal string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := s.validate(); err != nil {
 		return err
 	}
@@ -1208,13 +1247,13 @@ func (s *SrtWinACLBackend) RevokePrincipal(principal string) error {
 		}
 	}
 	if readTouched || st.readDirty {
-		if err := s.revokeSession(context.Background(), ACLOpRevokeAll, ""); err != nil {
+		if err := s.revokeSession(ctx, ACLOpRevokeAll, ""); err != nil {
 			for key, cs := range oldRead {
 				st.read[key] = cs
 			}
 			return err
 		}
-		if err := s.restampReadsLocked(st, ACLOpRevokeAll); err != nil {
+		if err := s.restampReadsLocked(ctx, st, ACLOpRevokeAll); err != nil {
 			st.readDirty = true
 			firstErr = err
 		} else {
@@ -1236,7 +1275,7 @@ func (s *SrtWinACLBackend) RevokePrincipal(principal string) error {
 			continue
 		}
 		delete(st.write, key)
-		if err := s.forgetPath(context.Background(), ACLOpRevokeAll, cs.path); err != nil {
+		if err := s.forgetPath(ctx, ACLOpRevokeAll, cs.path); err != nil {
 			cs.principals[p] = struct{}{}
 			st.write[key] = cs
 			if firstErr == nil {

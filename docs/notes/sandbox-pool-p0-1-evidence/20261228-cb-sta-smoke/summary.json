@@ -1,0 +1,50 @@
+{
+    "runId":  "20261228-222336-26464",
+    "note":  "",
+    "rounds":  1,
+    "realTtl":  "10m",
+    "shortTtl":  "30s",
+    "layouts":  "worktree",
+    "port":  3100,
+    "realTtlRounds":  0,
+    "cases":  [
+                  {
+                      "round":  1,
+                      "layout":  "worktree",
+                      "ttl":  "30s",
+                      "ttl_seconds":  30,
+                      "evidence":  "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87\\build\\verify_pool_long_idle\\smoke\\evidence-cb-sta\\round-01-worktree-short-30s",
+                      "steps":  {
+                                    "cold-start":  true,
+                                    "restart":  true,
+                                    "expire":  true,
+                                    "provision":  true
+                                },
+                      "assertions":  {
+                                         "poolRows":  0,
+                                         "poolProbeAvailable":  true,
+                                         "reconcileLogReadable":  true,
+                                         "persistentRoots":  6,
+                                         "rootsProbeAvailable":  true,
+                                         "orphanRoots":  0,
+                                         "orphanWorktrees":  2,
+                                         "orphanPrivateRoots":  0,
+                                         "fatalCount":  0,
+                                         "doctorHealthy":  true,
+                                         "doctorChecks":  3,
+                                         "doctorAvailable":  true,
+                                         "fourStepsOk":  true,
+                                         "orphanRootList":  null,
+                                         "orphanWorktreeList":  [
+                                                                    "D:/code/go/sta.worktrees/9334b9db-8d27-4f33-b8b5-a7e19117c62d",
+                                                                    "D:/code/go/sta.worktrees/a9d24dff-9e63-4798-b016-b232459d0af4"
+                                                                ],
+                                         "orphanPrivateRootList":  [
+
+                                                                   ],
+                                         "reconcileLine":  "2026-12-28T22:25:47.578+0800\tINFO\tcore/sandbox_pool_provisioner.go:559\tsandbox pool startup reconcile\t{\"kept\": 0, \"recycled\": 0, \"deleted\": 0}"
+                                     },
+                      "verdict":  "FAIL"
+                  }
+              ]
+}

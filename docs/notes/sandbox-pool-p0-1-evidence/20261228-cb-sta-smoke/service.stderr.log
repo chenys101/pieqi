@@ -1,0 +1,164 @@
+2026-12-28T22:23:40.637+0800	[34mINFO[0m	pieqi/main.go:240	default project path resolved	{"default_project_path": "C:\\Users\\13631\\verify-n4\\home-cb-sta\\workspace"}
+2026-12-28T22:23:40.663+0800	[34mINFO[0m	pieqi/sandbox_wiring.go:596	sandbox srt-win resolved	{"source": "registry", "version": "0.0.1"}
+2026-12-28T22:23:40.712+0800	[35mDEBUG[0m	pieqi/sandbox_wiring.go:633	sandbox deny holder will be wired to an independent long-lived holder process
+2026-12-28T22:23:40.720+0800	[34mINFO[0m	pieqi/sandbox_wiring.go:763	sandbox deny holder wired	{"pid": 28856}
+2026-12-28T22:23:41.958+0800	[34mINFO[0m	core/sandbox_prod_wiring.go:668	sandbox runtime assembled	{"doctor_health": "healthy", "lease_revision": 0, "checks": 9, "sandbox_idle_ttl": "30s", "pool_enabled": true, "pool_size": 1, "highest_warning": "warning"}
+2026-12-28T22:23:41.958+0800	[34mINFO[0m	core/sandbox_pool_provisioner.go:559	sandbox pool startup reconcile	{"kept": 0, "recycled": 0, "deleted": 0}
+2026-12-28T22:23:41.958+0800	[34mINFO[0m	pieqi/main.go:299	sandbox enabled: doctor/audit/leases/reaper wired
+2026-12-28T22:23:41.959+0800	[34mINFO[0m	pieqi/main.go:368	agent session manager enabled	{"agents": ["codebuddy", "qoder", "dsh"], "default_agent": "codebuddy", "claude_transport": "sdk-bridge"}
+2026-12-28T22:23:41.960+0800	[34mINFO[0m	pieqi/main.go:446	claude sdk-bridge ensured	{"base_url": "http://127.0.0.1:18790"}
+2026-12-28T22:23:41.961+0800	[34mINFO[0m	pieqi/main.go:470	acp agent providers configured	{"agents": ["codebuddy", "qoder", "dsh"]}
+2026-12-28T22:23:41.963+0800	[34mINFO[0m	pieqi/main.go:607	quick tunnel mode (trycloudflare 临时域名)
+2026-12-28T22:23:41.964+0800	[34mINFO[0m	pieqi/main.go:690	reconcile enabled	{"interval": "30s", "min_wait": "30s"}
+2026-12-28T22:23:41.964+0800	[34mINFO[0m	core/reconcile.go:80	reconcile loop started	{"interval": "30s", "min_wait": "30s"}
+2026-12-28T22:23:41.964+0800	[34mINFO[0m	pieqi/main.go:747	self-restart staging dir resolved	{"dir": "C:\\Users\\13631\\verify-n4\\home-cb-sta\\bin", "source": "convention:dataRoot/bin"}
+2026-12-28T22:23:41.973+0800	[34mINFO[0m	pieqi/main.go:788	api enabled
+2026-12-28T22:23:41.973+0800	[34mINFO[0m	pieqi/main.go:823	pieqi starting	{"addr": ":3100", "mode": "debug"}
+2026-12-28T22:23:42.012+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T22:23:45.407+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T22:23:45.470+0800	[35mDEBUG[0m	core/task_runner.go:1511	runACP: enter	{"task": "9470ca41-2f13-437b-9942-d412d04d3f5b", "agent": "codebuddy", "worktree": "", "use_acp": true, "has_mgr": true}
+2026-12-28T22:23:45.473+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1598	sandbox EnsureTaskReady: doctor	{"doctor": "2.939ms", "restamp": "0s", "cache_status": "hit", "health": "healthy"}
+2026-12-28T22:23:45.476+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1637	sandbox EnsureTaskReady: repoSessionLock	{"elapsed": "3.4244ms"}
+2026-12-28T22:23:45.476+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1659	sandbox EnsureTaskReady: activate	{"elapsed": "0s"}
+2026-12-28T22:23:45.477+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "9470ca41-2f13-437b-9942-d412d04d3f5b", "phase": "preStartGate", "elapsed": "7.0749ms", "total": "7.0749ms"}
+2026-12-28T22:23:45.477+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "9470ca41-2f13-437b-9942-d412d04d3f5b", "phase": "providerConfiguredGate", "elapsed": "0s", "total": "7.0749ms"}
+2026-12-28T22:23:45.486+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T22:23:45.788+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "9470ca41-2f13-437b-9942-d412d04d3f5b", "phase": "gitHygienePreWorktree", "elapsed": "310.9882ms", "total": "318.0631ms"}
+2026-12-28T22:23:46.355+0800	[34mINFO[0m	core/worktree.go:148	worktree created	{"project": "sta", "branch": "task/9470ca41-2f13-437b-9942-d412d04d3f5b", "base": "main", "path": "D:\\code\\go\\sta.worktrees\\9470ca41-2f13-437b-9942-d412d04d3f5b"}
+2026-12-28T22:23:46.358+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "9470ca41-2f13-437b-9942-d412d04d3f5b", "phase": "ensureTaskWorktree", "elapsed": "569.7805ms", "total": "887.8436ms"}
+2026-12-28T22:23:46.358+0800	[35mDEBUG[0m	core/task_runner.go:1561	runACP: before captureBaseline	{"task": "9470ca41-2f13-437b-9942-d412d04d3f5b"}
+2026-12-28T22:23:46.358+0800	[35mDEBUG[0m	core/task_runner.go:554	captureBaseline: before store.Get	{"task": "9470ca41-2f13-437b-9942-d412d04d3f5b"}
+2026-12-28T22:23:46.358+0800	[35mDEBUG[0m	core/task_runner.go:556	captureBaseline: after store.Get	{"task": "9470ca41-2f13-437b-9942-d412d04d3f5b", "ok": true}
+2026-12-28T22:23:46.358+0800	[35mDEBUG[0m	core/task_runner.go:560	captureBaseline: calling feedback.CaptureBaseline	{"task": "9470ca41-2f13-437b-9942-d412d04d3f5b"}
+2026-12-28T22:23:46.585+0800	[35mDEBUG[0m	core/task_runner.go:562	captureBaseline: feedback done	{"task": "9470ca41-2f13-437b-9942-d412d04d3f5b", "nil": false}
+2026-12-28T22:23:46.586+0800	[35mDEBUG[0m	core/task_runner.go:573	captureBaseline: store update done	{"task": "9470ca41-2f13-437b-9942-d412d04d3f5b"}
+2026-12-28T22:23:46.587+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "9470ca41-2f13-437b-9942-d412d04d3f5b", "phase": "captureBaseline", "elapsed": "229.032ms", "total": "1.1168756s"}
+2026-12-28T22:23:46.823+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "9470ca41-2f13-437b-9942-d412d04d3f5b", "phase": "gitHygiene", "elapsed": "236.3911ms", "total": "1.3532667s"}
+2026-12-28T22:23:46.824+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1446	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "0s", "specs": 11}
+2026-12-28T22:23:47.500+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T22:23:49.536+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T22:23:49.590+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1494	sandbox MaterializeTaskLease: planAndMaterialize	{"elapsed": "2.7655472s"}
+2026-12-28T22:23:49.843+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1501	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "252.3641ms"}
+2026-12-28T22:23:49.843+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "9470ca41-2f13-437b-9942-d412d04d3f5b", "phase": "leaseMaterialize", "elapsed": "3.0197771s", "total": "4.3730438s"}
+2026-12-28T22:23:49.852+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "9470ca41-2f13-437b-9942-d412d04d3f5b", "phase": "sandboxInitGate", "elapsed": "9.5364ms", "total": "4.3825802s"}
+2026-12-28T22:23:50.010+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "9470ca41-2f13-437b-9942-d412d04d3f5b", "phase": "w2AttemptSnapshot", "elapsed": "157.3392ms", "total": "4.5399194s"}
+2026-12-28T22:23:50.010+0800	[35mDEBUG[0m	core/task_runner.go:1594	runACP: after captureBaseline	{"task": "9470ca41-2f13-437b-9942-d412d04d3f5b"}
+2026-12-28T22:23:50.010+0800	[35mDEBUG[0m	core/task_runner.go:1595	runACP: store.Get done	{"task": "9470ca41-2f13-437b-9942-d412d04d3f5b"}
+2026-12-28T22:23:50.289+0800	[35mDEBUG[0m	agent/manager.go:215	open: before sem acquire	{"task": "9470ca41-2f13-437b-9942-d412d04d3f5b", "project": "sta"}
+2026-12-28T22:23:50.290+0800	[35mDEBUG[0m	agent/manager.go:234	open: sem acquired	{"task": "9470ca41-2f13-437b-9942-d412d04d3f5b", "project": "sta"}
+2026-12-28T22:23:50.290+0800	[35mDEBUG[0m	agent/manager.go:330	fallback: before primaryFor	{"agent": "codebuddy", "task": "9470ca41-2f13-437b-9942-d412d04d3f5b"}
+2026-12-28T22:23:50.290+0800	[35mDEBUG[0m	agent/manager.go:339	fallback: after primaryFor	{"agent": "codebuddy", "factory_ok": true}
+2026-12-28T22:23:50.290+0800	[35mDEBUG[0m	agent/manager.go:349	fallback: before NewSession	{"task": "9470ca41-2f13-437b-9942-d412d04d3f5b", "cwd": "D:\\code\\go\\sta.worktrees\\9470ca41-2f13-437b-9942-d412d04d3f5b", "model": ""}
+2026-12-28T22:23:50.296+0800	[34mINFO[0m	agent/acp.go:572	acp spawn command resolved	{"configured": "node", "resolved": "D:\\program_dev\\others\\node\\node.v26\\node.exe"}
+2026-12-28T22:23:51.543+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T22:23:52.512+0800	[35mDEBUG[0m	agent/acp.go:661	acp initialized	{"protocol_version": 1, "agent_info": null, "load_session": true, "prompt_image": true}
+2026-12-28T22:23:52.512+0800	[35mDEBUG[0m	agent/acp_cursor.go:179	acp authenticate: no env_var auth method with present env; skip	{"agent": "codebuddy", "auth_methods": 4}
+2026-12-28T22:23:53.381+0800	[35mDEBUG[0m	agent/acp.go:2056	acp usage update	{"used": 0, "size": 960000}
+2026-12-28T22:23:53.385+0800	[35mDEBUG[0m	agent/manager.go:351	fallback: after NewSession	{"task": "9470ca41-2f13-437b-9942-d412d04d3f5b", "sid": "01a2bd09-4af2-719c-81ab-3ed603a9cb03", "ok": true}
+2026-12-28T22:23:53.389+0800	[35mDEBUG[0m	core/task_runner.go:1625	runACP: ensureACPSession done	{"task": "9470ca41-2f13-437b-9942-d412d04d3f5b", "fell_back": false, "history_ok": false, "adapter": true}
+2026-12-28T22:23:53.389+0800	[35mDEBUG[0m	agent/acp_cursor.go:311	acp extension method	{"method": "_codebuddy.ai/command", "toolCallId": "", "request": true, "agent": "codebuddy"}
+2026-12-28T22:23:53.389+0800	[33mWARN[0m	agent/acp_cursor.go:351	acp unknown extension method	{"method": "_codebuddy.ai/command"}
+2026-12-28T22:23:53.427+0800	[35mDEBUG[0m	agent/acp.go:2056	acp usage update	{"used": 0, "size": 960000}
+2026-12-28T22:23:53.438+0800	[35mDEBUG[0m	agent/acp.go:2056	acp usage update	{"used": 57290, "size": 960000}
+2026-12-28T22:23:53.481+0800	[35mDEBUG[0m	agent/acp_cursor.go:311	acp extension method	{"method": "_codebuddy.ai/modResidentInvalidate", "toolCallId": "", "request": true, "agent": "codebuddy"}
+2026-12-28T22:23:53.481+0800	[33mWARN[0m	agent/acp_cursor.go:351	acp unknown extension method	{"method": "_codebuddy.ai/modResidentInvalidate"}
+2026-12-28T22:23:53.553+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T22:23:55.321+0800	[31mERROR[0m	core/task_runner.go:2962	task failed	{"task": "9470ca41-2f13-437b-9942-d412d04d3f5b", "err": "agent run: acp: prompt: code -32003: Quota exceeded: 429 额度已用尽，请访问以下链接，购买加量包以获取更多额度：https://www.codebuddy.cn/profile/usage  (01a2bd094f4873698a03e97e3f1fb9a9/01a2bd09-4af2-719c-81ab-3ed603a9cb03)（429 额度已用尽，请访问以下链接，购买加量包以获取更多额度：https://www.codebuddy.cn/profile/usage  (01a2bd094f4873698a03e97e3f1fb9a9/01a2bd09-4af2-719c-81ab-3ed603a9cb03)）"}
+2026-12-28T22:23:55.563+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T22:24:02.261+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1598	sandbox EnsureTaskReady: doctor	{"doctor": "2.8104ms", "restamp": "0s", "cache_status": "hit", "health": "healthy"}
+2026-12-28T22:24:02.603+0800	[34mINFO[0m	core/worktree.go:148	worktree created	{"project": "sta", "branch": "task/983e2cfc-60fa-4719-a052-ef2081f33dc4", "base": "main", "path": "D:\\code\\go\\sta.worktrees\\983e2cfc-60fa-4719-a052-ef2081f33dc4"}
+2026-12-28T22:24:02.604+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1446	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "1.1276ms", "specs": 11}
+2026-12-28T22:24:04.186+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1494	sandbox MaterializeTaskLease: planAndMaterialize	{"elapsed": "1.5820488s"}
+2026-12-28T22:24:04.188+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1501	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "607.2µs"}
+2026-12-28T22:24:04.297+0800	[35mDEBUG[0m	agent/manager.go:330	fallback: before primaryFor	{"agent": "codebuddy", "task": "983e2cfc-60fa-4719-a052-ef2081f33dc4"}
+2026-12-28T22:24:04.297+0800	[35mDEBUG[0m	agent/manager.go:339	fallback: after primaryFor	{"agent": "codebuddy", "factory_ok": true}
+2026-12-28T22:24:04.297+0800	[35mDEBUG[0m	agent/manager.go:349	fallback: before NewSession	{"task": "983e2cfc-60fa-4719-a052-ef2081f33dc4", "cwd": "D:\\code\\go\\sta.worktrees\\983e2cfc-60fa-4719-a052-ef2081f33dc4", "model": ""}
+2026-12-28T22:24:04.301+0800	[34mINFO[0m	agent/acp.go:572	acp spawn command resolved	{"configured": "node", "resolved": "D:\\program_dev\\others\\node\\node.v26\\node.exe"}
+2026-12-28T22:24:06.127+0800	[35mDEBUG[0m	agent/acp.go:661	acp initialized	{"protocol_version": 1, "agent_info": null, "load_session": true, "prompt_image": true}
+2026-12-28T22:24:06.127+0800	[35mDEBUG[0m	agent/acp_cursor.go:179	acp authenticate: no env_var auth method with present env; skip	{"agent": "codebuddy", "auth_methods": 4}
+2026-12-28T22:24:06.931+0800	[35mDEBUG[0m	agent/acp.go:2056	acp usage update	{"used": 0, "size": 960000}
+2026-12-28T22:24:06.934+0800	[35mDEBUG[0m	agent/manager.go:351	fallback: after NewSession	{"task": "983e2cfc-60fa-4719-a052-ef2081f33dc4", "sid": "01a2bd09-800e-7bf7-bcb4-0aeed7c2bf6b", "ok": true}
+2026-12-28T22:24:06.935+0800	[34mINFO[0m	core/sandbox_pool_provisioner.go:468	sandbox pool lease ready	{"lease": "983e2cfc-60fa-4719-a052-ef2081f33dc4", "project": "D:\\code\\go\\sta", "layout": "worktree", "agent": "codebuddy", "model": "", "ttl": "30s", "expires_at": "2026-12-28T14:24:36.934Z"}
+2026-12-28T22:24:06.936+0800	[35mDEBUG[0m	agent/acp_cursor.go:311	acp extension method	{"method": "_codebuddy.ai/command", "toolCallId": "", "request": true, "agent": "codebuddy"}
+2026-12-28T22:24:06.936+0800	[33mWARN[0m	agent/acp_cursor.go:351	acp unknown extension method	{"method": "_codebuddy.ai/command"}
+2026-12-28T22:24:06.992+0800	[35mDEBUG[0m	agent/acp_cursor.go:311	acp extension method	{"method": "_codebuddy.ai/modResidentInvalidate", "toolCallId": "", "request": true, "agent": "codebuddy"}
+2026-12-28T22:24:06.992+0800	[33mWARN[0m	agent/acp_cursor.go:351	acp unknown extension method	{"method": "_codebuddy.ai/modResidentInvalidate"}
+2026-12-28T22:24:54.602+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1598	sandbox EnsureTaskReady: doctor	{"doctor": "4.2807ms", "restamp": "0s", "cache_status": "hit", "health": "healthy"}
+2026-12-28T22:24:54.977+0800	[34mINFO[0m	core/worktree.go:148	worktree created	{"project": "sta", "branch": "task/9334b9db-8d27-4f33-b8b5-a7e19117c62d", "base": "main", "path": "D:\\code\\go\\sta.worktrees\\9334b9db-8d27-4f33-b8b5-a7e19117c62d"}
+2026-12-28T22:24:54.981+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1446	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "0s", "specs": 11}
+2026-12-28T22:24:57.208+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1494	sandbox MaterializeTaskLease: planAndMaterialize	{"elapsed": "2.2274703s"}
+2026-12-28T22:24:57.281+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1501	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "72.8053ms"}
+2026-12-28T22:24:57.422+0800	[35mDEBUG[0m	agent/manager.go:330	fallback: before primaryFor	{"agent": "codebuddy", "task": "9334b9db-8d27-4f33-b8b5-a7e19117c62d"}
+2026-12-28T22:24:57.422+0800	[35mDEBUG[0m	agent/manager.go:339	fallback: after primaryFor	{"agent": "codebuddy", "factory_ok": true}
+2026-12-28T22:24:57.422+0800	[35mDEBUG[0m	agent/manager.go:349	fallback: before NewSession	{"task": "9334b9db-8d27-4f33-b8b5-a7e19117c62d", "cwd": "D:\\code\\go\\sta.worktrees\\9334b9db-8d27-4f33-b8b5-a7e19117c62d", "model": ""}
+2026-12-28T22:24:57.425+0800	[34mINFO[0m	agent/acp.go:572	acp spawn command resolved	{"configured": "node", "resolved": "D:\\program_dev\\others\\node\\node.v26\\node.exe"}
+2026-12-28T22:24:59.471+0800	[35mDEBUG[0m	agent/acp.go:661	acp initialized	{"protocol_version": 1, "agent_info": null, "load_session": true, "prompt_image": true}
+2026-12-28T22:24:59.473+0800	[35mDEBUG[0m	agent/acp_cursor.go:179	acp authenticate: no env_var auth method with present env; skip	{"agent": "codebuddy", "auth_methods": 4}
+2026-12-28T22:25:00.717+0800	[35mDEBUG[0m	agent/acp.go:2056	acp usage update	{"used": 0, "size": 960000}
+2026-12-28T22:25:00.728+0800	[35mDEBUG[0m	agent/manager.go:351	fallback: after NewSession	{"task": "9334b9db-8d27-4f33-b8b5-a7e19117c62d", "sid": "01a2bd0a-5072-7a56-8068-e5d5dc56cd29", "ok": true}
+2026-12-28T22:25:00.729+0800	[34mINFO[0m	core/sandbox_pool_provisioner.go:468	sandbox pool lease ready	{"lease": "9334b9db-8d27-4f33-b8b5-a7e19117c62d", "project": "D:\\code\\go\\sta", "layout": "worktree", "agent": "codebuddy", "model": "", "ttl": "30s", "expires_at": "2026-12-28T14:25:30.728Z"}
+2026-12-28T22:25:00.731+0800	[35mDEBUG[0m	agent/acp_cursor.go:311	acp extension method	{"method": "_codebuddy.ai/command", "toolCallId": "", "request": true, "agent": "codebuddy"}
+2026-12-28T22:25:00.731+0800	[33mWARN[0m	agent/acp_cursor.go:351	acp unknown extension method	{"method": "_codebuddy.ai/command"}
+2026-12-28T22:25:00.783+0800	[35mDEBUG[0m	agent/acp_cursor.go:311	acp extension method	{"method": "_codebuddy.ai/modResidentInvalidate", "toolCallId": "", "request": true, "agent": "codebuddy"}
+2026-12-28T22:25:00.783+0800	[33mWARN[0m	agent/acp_cursor.go:351	acp unknown extension method	{"method": "_codebuddy.ai/modResidentInvalidate"}
+2026-12-28T22:25:33.156+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T22:25:33.276+0800	[35mDEBUG[0m	core/task_runner.go:1511	runACP: enter	{"task": "a9d24dff-9e63-4798-b016-b232459d0af4", "agent": "codebuddy", "worktree": "", "use_acp": true, "has_mgr": true}
+2026-12-28T22:25:33.282+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T22:25:33.287+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1598	sandbox EnsureTaskReady: doctor	{"doctor": "9.3305ms", "restamp": "626.1µs", "cache_status": "hit", "health": "healthy"}
+2026-12-28T22:25:33.292+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1637	sandbox EnsureTaskReady: repoSessionLock	{"elapsed": "4.6921ms"}
+2026-12-28T22:25:33.292+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1659	sandbox EnsureTaskReady: activate	{"elapsed": "0s"}
+2026-12-28T22:25:33.292+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "a9d24dff-9e63-4798-b016-b232459d0af4", "phase": "preStartGate", "elapsed": "15.2247ms", "total": "15.2247ms"}
+2026-12-28T22:25:33.293+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "a9d24dff-9e63-4798-b016-b232459d0af4", "phase": "providerConfiguredGate", "elapsed": "585.1µs", "total": "15.8098ms"}
+2026-12-28T22:25:33.714+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "a9d24dff-9e63-4798-b016-b232459d0af4", "phase": "gitHygienePreWorktree", "elapsed": "421.2466ms", "total": "437.0564ms"}
+2026-12-28T22:25:34.137+0800	[34mINFO[0m	core/worktree.go:148	worktree created	{"project": "sta", "branch": "task/a9d24dff-9e63-4798-b016-b232459d0af4", "base": "main", "path": "D:\\code\\go\\sta.worktrees\\a9d24dff-9e63-4798-b016-b232459d0af4"}
+2026-12-28T22:25:34.139+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "a9d24dff-9e63-4798-b016-b232459d0af4", "phase": "ensureTaskWorktree", "elapsed": "425.4612ms", "total": "862.5176ms"}
+2026-12-28T22:25:34.140+0800	[35mDEBUG[0m	core/task_runner.go:1561	runACP: before captureBaseline	{"task": "a9d24dff-9e63-4798-b016-b232459d0af4"}
+2026-12-28T22:25:34.140+0800	[35mDEBUG[0m	core/task_runner.go:554	captureBaseline: before store.Get	{"task": "a9d24dff-9e63-4798-b016-b232459d0af4"}
+2026-12-28T22:25:34.140+0800	[35mDEBUG[0m	core/task_runner.go:556	captureBaseline: after store.Get	{"task": "a9d24dff-9e63-4798-b016-b232459d0af4", "ok": true}
+2026-12-28T22:25:34.140+0800	[35mDEBUG[0m	core/task_runner.go:560	captureBaseline: calling feedback.CaptureBaseline	{"task": "a9d24dff-9e63-4798-b016-b232459d0af4"}
+2026-12-28T22:25:34.431+0800	[35mDEBUG[0m	core/task_runner.go:562	captureBaseline: feedback done	{"task": "a9d24dff-9e63-4798-b016-b232459d0af4", "nil": false}
+2026-12-28T22:25:34.432+0800	[35mDEBUG[0m	core/task_runner.go:573	captureBaseline: store update done	{"task": "a9d24dff-9e63-4798-b016-b232459d0af4"}
+2026-12-28T22:25:34.433+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "a9d24dff-9e63-4798-b016-b232459d0af4", "phase": "captureBaseline", "elapsed": "293.453ms", "total": "1.1559706s"}
+2026-12-28T22:25:34.670+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "a9d24dff-9e63-4798-b016-b232459d0af4", "phase": "gitHygiene", "elapsed": "237.5715ms", "total": "1.3935421s"}
+2026-12-28T22:25:34.671+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1446	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "544.2µs", "specs": 11}
+2026-12-28T22:25:35.347+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T22:25:36.343+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1494	sandbox MaterializeTaskLease: planAndMaterialize	{"elapsed": "1.6717023s"}
+2026-12-28T22:25:36.343+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1501	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "0s"}
+2026-12-28T22:25:36.344+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "a9d24dff-9e63-4798-b016-b232459d0af4", "phase": "leaseMaterialize", "elapsed": "1.6733855s", "total": "3.0669276s"}
+2026-12-28T22:25:36.354+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "a9d24dff-9e63-4798-b016-b232459d0af4", "phase": "sandboxInitGate", "elapsed": "9.7105ms", "total": "3.0766381s"}
+2026-12-28T22:25:36.512+0800	[35mDEBUG[0m	core/task_runner.go:1518	runACP: sandbox phase	{"task": "a9d24dff-9e63-4798-b016-b232459d0af4", "phase": "w2AttemptSnapshot", "elapsed": "158.0064ms", "total": "3.2346445s"}
+2026-12-28T22:25:36.512+0800	[35mDEBUG[0m	core/task_runner.go:1594	runACP: after captureBaseline	{"task": "a9d24dff-9e63-4798-b016-b232459d0af4"}
+2026-12-28T22:25:36.512+0800	[35mDEBUG[0m	core/task_runner.go:1595	runACP: store.Get done	{"task": "a9d24dff-9e63-4798-b016-b232459d0af4"}
+2026-12-28T22:25:36.765+0800	[35mDEBUG[0m	agent/manager.go:215	open: before sem acquire	{"task": "a9d24dff-9e63-4798-b016-b232459d0af4", "project": "sta"}
+2026-12-28T22:25:36.765+0800	[35mDEBUG[0m	agent/manager.go:234	open: sem acquired	{"task": "a9d24dff-9e63-4798-b016-b232459d0af4", "project": "sta"}
+2026-12-28T22:25:36.765+0800	[35mDEBUG[0m	agent/manager.go:330	fallback: before primaryFor	{"agent": "codebuddy", "task": "a9d24dff-9e63-4798-b016-b232459d0af4"}
+2026-12-28T22:25:36.765+0800	[35mDEBUG[0m	agent/manager.go:339	fallback: after primaryFor	{"agent": "codebuddy", "factory_ok": true}
+2026-12-28T22:25:36.765+0800	[35mDEBUG[0m	agent/manager.go:349	fallback: before NewSession	{"task": "a9d24dff-9e63-4798-b016-b232459d0af4", "cwd": "D:\\code\\go\\sta.worktrees\\a9d24dff-9e63-4798-b016-b232459d0af4", "model": ""}
+2026-12-28T22:25:36.769+0800	[34mINFO[0m	agent/acp.go:572	acp spawn command resolved	{"configured": "node", "resolved": "D:\\program_dev\\others\\node\\node.v26\\node.exe"}
+2026-12-28T22:25:37.355+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T22:25:39.035+0800	[33mWARN[0m	core/worktree.go:285	git worktree remove	{"error": "sandbox_repo_session_active: host git write blocked while a sandbox session is active on this repository (active task a9d24dff-9e63-4798-b016-b232459d0af4)", "out": ""}
+2026-12-28T22:25:39.105+0800	[33mWARN[0m	core/worktree.go:298	git branch delete	{"error": "sandbox_repo_session_active: host git write blocked while a sandbox session is active on this repository (active task a9d24dff-9e63-4798-b016-b232459d0af4)", "out": ""}
+2026-12-28T22:25:39.363+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T22:25:39.397+0800	[35mDEBUG[0m	agent/acp.go:661	acp initialized	{"protocol_version": 1, "agent_info": null, "load_session": true, "prompt_image": true}
+2026-12-28T22:25:39.398+0800	[35mDEBUG[0m	agent/acp_cursor.go:179	acp authenticate: no env_var auth method with present env; skip	{"agent": "codebuddy", "auth_methods": 4}
+2026-12-28T22:25:40.296+0800	[35mDEBUG[0m	agent/acp.go:2056	acp usage update	{"used": 0, "size": 960000}
+2026-12-28T22:25:40.299+0800	[35mDEBUG[0m	agent/manager.go:351	fallback: after NewSession	{"task": "a9d24dff-9e63-4798-b016-b232459d0af4", "sid": "01a2bd0a-ec72-78bd-a367-a9a93823e202", "ok": true}
+2026-12-28T22:25:40.301+0800	[35mDEBUG[0m	agent/acp_cursor.go:311	acp extension method	{"method": "_codebuddy.ai/command", "toolCallId": "", "request": true, "agent": "codebuddy"}
+2026-12-28T22:25:40.301+0800	[33mWARN[0m	agent/acp_cursor.go:351	acp unknown extension method	{"method": "_codebuddy.ai/command"}
+2026-12-28T22:25:40.301+0800	[35mDEBUG[0m	core/task_runner.go:1625	runACP: ensureACPSession done	{"task": "a9d24dff-9e63-4798-b016-b232459d0af4", "fell_back": false, "history_ok": false, "adapter": true}
+2026-12-28T22:25:40.309+0800	[35mDEBUG[0m	agent/acp.go:2056	acp usage update	{"used": 0, "size": 960000}
+2026-12-28T22:25:40.341+0800	[35mDEBUG[0m	agent/acp.go:2056	acp usage update	{"used": 57290, "size": 960000}
+2026-12-28T22:25:40.394+0800	[35mDEBUG[0m	agent/acp_cursor.go:311	acp extension method	{"method": "_codebuddy.ai/modResidentInvalidate", "toolCallId": "", "request": true, "agent": "codebuddy"}
+2026-12-28T22:25:40.394+0800	[33mWARN[0m	agent/acp_cursor.go:351	acp unknown extension method	{"method": "_codebuddy.ai/modResidentInvalidate"}
+2026-12-28T22:25:41.376+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T22:25:42.133+0800	[31mERROR[0m	core/task_runner.go:2962	task failed	{"task": "a9d24dff-9e63-4798-b016-b232459d0af4", "err": "agent run: acp: prompt: code -32003: Quota exceeded: 429 额度已用尽，请访问以下链接，购买加量包以获取更多额度：https://www.codebuddy.cn/profile/usage  (01a2bd0af101772c9c6d95b67c7dcb94/01a2bd0a-ec72-78bd-a367-a9a93823e202)（429 额度已用尽，请访问以下链接，购买加量包以获取更多额度：https://www.codebuddy.cn/profile/usage  (01a2bd0af101772c9c6d95b67c7dcb94/01a2bd0a-ec72-78bd-a367-a9a93823e202)）"}
+2026-12-28T22:25:43.320+0800	[35mDEBUG[0m	core/sandbox_prod_wiring.go:1069	doctor background cache refreshed	{"health": "healthy", "cache_status": "force"}
+2026-12-28T22:25:43.400+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T22:25:44.885+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "auth.bind", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T22:25:44.893+0800	[34mINFO[0m	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-28T22:25:45.458+0800	[34mINFO[0m	pieqi/main.go:720	self-restart: handoff written, spawning new instance	{"detail": ["path","C:\\Users\\13631\\verify-n4\\home-cb-sta\\restart-handoff.json","affected",0]}
+2026-12-28T22:25:45.475+0800	[34mINFO[0m	pieqi/main.go:720	self-restart: new instance spawned	{"detail": ["exec","C:\\Users\\13631\\.pieqi\\verify-n4\\bin\\pieqi-n4.exe"]}
+2026-12-28T22:25:45.476+0800	[34mINFO[0m	pieqi/main.go:720	self-restart: releasing listening port so the new instance can bind	{"detail": ["addr",":3100"]}
+[GIN-debug] [ERROR] accept tcp [::]:3100: use of closed network connection
+2026-12-28T22:25:45.477+0800	[34mINFO[0m	pieqi/main.go:909	listener released for self-restart; the outcome is handled in the background
+2026-12-28T22:25:47.689+0800	[34mINFO[0m	pieqi/main.go:720	self-restart: new instance reported ready, exiting old process	{"detail": null}

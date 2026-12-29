@@ -1,0 +1,32 @@
+{
+    "runId":  "20261228-222336-26464",
+    "port":  3100,
+    "pieqiHome":  "C:\\Users\\13631\\verify-n4\\home-cb-sta",
+    "configPath":  "D:\\code\\go\\pieqi.worktrees\\6ebcd534-f6d9-40ad-9294-ff4ad4fedf87\\build\\verify_pool_long_idle\\smoke\\config-cb-sta.yaml",
+    "exePath":  "C:\\Users\\13631\\.pieqi\\verify-n4\\bin\\pieqi-n4.exe",
+    "exeExists":  true,
+    "configExists":  true,
+    "srtWinExists":  true,
+    "poolProbe":  false,
+    "baselineRootCount":  6,
+    "baselineRoots":  [
+                          "\\\\?\\D:\\code\\go\\sta\\.git\\objects",
+                          "\\\\?\\D:\\code\\go\\sta\\.git\\refs\\heads\\task",
+                          "\\\\?\\D:\\code\\go\\sta\\.git\\logs\\refs\\heads\\task",
+                          "\\\\?\\D:\\code\\go\\pieqi\\.git\\objects",
+                          "\\\\?\\D:\\code\\go\\pieqi\\.git\\refs\\heads\\task",
+                          "\\\\?\\D:\\code\\go\\pieqi\\.git\\logs\\refs\\heads\\task"
+                      ],
+    "baselineWorktrees":  [
+                              "D:/code/go/sta",
+                              "D:/code/go/sta/.worktrees/2d9aa97a-7b5d-4d82-926a-2365a0056c43",
+                              "D:/code/go/sta/.worktrees/af999817-6ce4-4f7e-a036-a1bd5b8827aa",
+                              "D:/code/go/sta/.worktrees/c09761d6-0414-441c-8834-536725ac701b",
+                              "D:/code/go/sta/.worktrees/c1a96a75-2fda-4552-a439-9f0fc18b17da",
+                              "D:/code/go/sta/.worktrees/f890dae4-e569-437d-9cfa-1e47b32bed4e"
+                          ],
+    "baselinePrivateRoots":  [
+
+                             ],
+    "baselineRootsOk":  true
+}

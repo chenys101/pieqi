@@ -1,0 +1,7 @@
+{
+    "ok":  true,
+    "step":  "cold-start",
+    "task_id":  "ab01ac2f-e460-4f27-9d19-104c3ca6b7ba",
+    "task_state":  "failed",
+    "pooled_claim_lines":  0
+}
