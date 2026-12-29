@@ -159,6 +159,8 @@ sandbox:
   # pool_enabled=true 且 pool_size>0 才启用；按真实请求组合按需补池（仅同仓空闲时），
   # worktree 与 project_root 布局均可预置；pool_ttl 为待命 Lease
   # 保留期（建议 < acp.idle_timeout）。
+  # 灰度转正/回退判定门见 docs/notes/sandbox-pool-p0-5-promotion-gate.md
+  # （2026-12-29 判定 PASS：运行位保留灰度 pool_enabled=true/size=1/ttl=10m；模板默认仍关闭）。
   pool_enabled: false
   pool_size: 1
   pool_ttl: 10m
