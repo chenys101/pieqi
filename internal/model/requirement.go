@@ -122,7 +122,8 @@ type Requirement struct {
 	PlanChanges   []PlanChange   `json:"plan_changes,omitempty"`
 
 	// SandboxEnabled 需求级沙箱默认值（M1-6 字段冻结，默认 false）。
-	// 只影响之后启动/物化的任务；任务在创建/启动时快照到 SandboxMode。
+	// 物化时快照到 SandboxMode；已物化但仍在 planned 的票在开关变更与启动前按此值
+	// 重算快照（core.SyncPlannedSandboxSnapshots）；已离开 planned 的票不受影响。
 	SandboxEnabled bool `json:"sandbox_enabled,omitempty"`
 
 	// Preflight 建需求时对目标仓库的体检结果（untracked 基线、无提交、脏工作区）。

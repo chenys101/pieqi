@@ -23,7 +23,8 @@ type createRequirementReq struct {
 	// 空 = auto（不传的旧客户端按默认走）。
 	SolutionPreference model.SolutionPreference `json:"solution_preference"`
 	SolutionIdea       string                   `json:"solution_idea"`
-	// SandboxEnabled 需求级沙箱默认值（M1-6 字段冻结，默认 false，只影响之后启动的任务）。
+	// SandboxEnabled 需求级沙箱默认值（M1-6 字段冻结，默认 false）。
+	// 物化时快照到票；已物化未启动（planned）的票在开关变更与启动前重算快照。
 	SandboxEnabled bool `json:"sandbox_enabled,omitempty"`
 }
 
@@ -215,7 +216,8 @@ func (s *Server) patchRequirement(c *gin.Context) {
 		}
 		req.IntegrationBranch = nil
 		if req.Title == nil && req.Body == nil && req.Status == nil &&
-			req.Acceptance == nil && req.Path == nil && req.WorkflowID == nil {
+			req.Acceptance == nil && req.Path == nil && req.WorkflowID == nil &&
+			req.SandboxEnabled == nil {
 			c.JSON(http.StatusOK, branchUpdated)
 			return
 		}
@@ -308,6 +310,15 @@ func (s *Server) patchRequirement(c *gin.Context) {
 		}
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
+	}
+	// 需求级沙箱默认值变了：同步未启动（planned）票的 SandboxMode/SandboxLayout 快照，
+	// 已离开 planned 的票不动（运行中的 Attempt 快照不可漂移，换模式走 Attempt+1）。
+	if req.SandboxEnabled != nil {
+		if res := s.syncPlannedSandboxSnapshots(rid); res != nil {
+			if withEvent := s.recordPlannedSandboxSkipEvent(rid, res); withEvent != nil {
+				updated = withEvent
+			}
+		}
 	}
 	c.JSON(http.StatusOK, updated)
 }

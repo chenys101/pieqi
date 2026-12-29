@@ -202,6 +202,9 @@ func (tr *TaskRunner) StartReadyInRequirement(requirementID string) {
 	if tr.requirements != nil {
 		tr.requirements.RepairReverifyDeps(requirementID)
 	}
+	// 需求级沙箱默认值在启动前重算未启动票的快照（PATCH 改开关只同步当时的 planned
+	// 票；开关早于物化变更、旧流程 confirm 出来的票等路径靠这里兜住）。
+	tr.syncPlannedSandbox(requirementID)
 	tr.startPlannedTasks(requirementID, ReadyPlannedTasks(tr.store, requirementID))
 }
 
@@ -214,6 +217,23 @@ func (tr *TaskRunner) startPlannedTasks(requirementID string, candidates []*mode
 	if tr == nil || len(candidates) == 0 {
 		return nil
 	}
+	// reconcile / 完成回调直接调这里（不经 StartReadyInRequirement），同样要在过门禁前
+	// 重算 planned 票的沙箱快照（幂等，无变化不写库不发事件）。
+	tr.syncPlannedSandbox(requirementID)
+	// 同步可能改了候选的 SandboxMode/SandboxLayout：候选是 List() 的旧快照，必须按 ID
+	// 重取，否则下面的 sandboxGate / 混合模式门禁按旧模式判。
+	refreshed := make([]*model.Task, 0, len(candidates))
+	for _, c := range candidates {
+		if c == nil {
+			continue
+		}
+		if cur, ok := tr.store.Get(c.ID); ok && cur != nil {
+			refreshed = append(refreshed, cur)
+			continue
+		}
+		refreshed = append(refreshed, c)
+	}
+	candidates = refreshed
 	highStakes := CountHighStakesApprovals(tr.store)
 	maxImpl := 1
 	if tr.requirements != nil {

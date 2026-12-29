@@ -205,6 +205,11 @@ func (s *Server) startRequirementPlan(c *gin.Context) {
 	// 幂等前置：这个需求已经有活票（非 cancelled），说明上一次已经真的开始了。
 	// 再走一遍 publish 只会多出一个 revision，再物化一次还得 force 把旧票废弃 —— 都不是用户想要的。
 	if live := s.liveTickets(rid); len(live) > 0 {
+		// 已有活票里可能还夹着 planned 票：需求沙箱开关若在此前改过，先按当前值同步
+		// 未启动票的快照再返回（否则 planned 票仍带旧 off 快照）。
+		if res := s.syncPlannedSandboxSnapshots(rid); res != nil {
+			_ = s.recordPlannedSandboxSkipEvent(rid, res)
+		}
 		steps = append(steps, planStartStep{
 			Key: "materialize", Label: "生成任务", OK: true, Skipped: true,
 			Detail: fmt.Sprintf("已有 %d 张票在执行（未重复生成）", len(live)),
@@ -248,6 +253,13 @@ func (s *Server) startRequirementPlan(c *gin.Context) {
 	filled := s.fillPlannedAgent(rid)
 	steps = append(steps, planStartStep{Key: "assign_agent", Label: "指派执行者", OK: true,
 		Detail: fmt.Sprintf("%d 张票补上默认 agent", filled)})
+
+	// 3.5 沙箱默认值同步：补完 agent 后再按需求当前 sandbox_enabled 重算 planned 票的
+	// 沙箱快照（补 agent 之前 agent 为空的票会被跳过能力校验）。物化本身已按当前值
+	// 固化，这里主要兜住「开关早于物化变更」的旧票；无变化时是 no-op。
+	if res := s.syncPlannedSandboxSnapshots(rid); res != nil {
+		_ = s.recordPlannedSandboxSkipEvent(rid, res)
+	}
 
 	// 4. 启动就绪票：不启动的话 planned 不进首页列表，界面上还是什么都没发生。
 	s.runner.StartReadyInRequirement(rid)
