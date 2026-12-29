@@ -8,6 +8,8 @@ import "errors"
 
 func CapabilitySIDsInDACL(path string) ([]string, error) { return nil, nil }
 
+func ExplicitCapabilitySIDsInDACL(path string) ([]string, error) { return nil, nil }
+
 func AddCapabilityWriteACE(path, sid string) error {
 	return errors.New("sandbox: capability ACE is only supported on Windows")
 }

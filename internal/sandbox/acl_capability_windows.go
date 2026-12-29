@@ -30,9 +30,20 @@ type aclAceHeader struct {
 	AceSize  uint16
 }
 
-// CapabilitySIDsInDACL 返回路径 DACL 中的能力 SID（srt-win 写根 capability SID，形如 S-1-0-…）。
-// 读不到/无能力 SID 返回空。
+// CapabilitySIDsInDACL 返回路径 DACL 中的能力 SID（srt-win 写根 capability SID，形如 S-1-0-…），
+// 含继承来的 ACE。读不到/无能力 SID 返回空。
 func CapabilitySIDsInDACL(path string) ([]string, error) {
+	return capabilitySIDsInDACL(path, true)
+}
+
+// ExplicitCapabilitySIDsInDACL 只返回路径自身显式 ACE 里的能力 SID，忽略从父目录继承来的
+// ACE。用于判断某路径是否「自己」持有持久写根授权：祖先目录（如 project_root 布局的
+// 项目根）上的可继承 capability ACE 会出现在子目录 DACL 中，但不构成该子路径的持久授权。
+func ExplicitCapabilitySIDsInDACL(path string) ([]string, error) {
+	return capabilitySIDsInDACL(path, false)
+}
+
+func capabilitySIDsInDACL(path string, includeInherited bool) ([]string, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return nil, fmt.Errorf("path is empty")
@@ -58,6 +69,10 @@ func CapabilitySIDsInDACL(path string) ([]string, error) {
 		}
 		// ACCESS_ALLOWED_ACE / ACCESS_DENIED_ACE：4 字节头 + 4 字节 mask，之后是 SID。
 		if hdr.AceType == windows.ACCESS_ALLOWED_ACE_TYPE || hdr.AceType == windows.ACCESS_DENIED_ACE_TYPE {
+			if !includeInherited && hdr.AceFlags&windows.INHERITED_ACE != 0 {
+				base += uintptr(hdr.AceSize)
+				continue
+			}
 			sid := (*windows.SID)(unsafe.Pointer(base + 8))
 			if sid.IsValid() {
 				s := sid.String()

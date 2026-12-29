@@ -163,12 +163,15 @@ func (l *SharedRootLedger) EnsureSharedRoots(ctx context.Context, backend ACLBac
 }
 
 // sharedRootGrantIntact 报告已有 ledger 记录的共享根是否仍有效：Windows 上要求路径
-// 存在且 DACL 仍带 srt-win 写根 capability SID（S-1-0-…）；重建的空目录不带该 ACE。
+// 存在且 DACL 仍带**自身显式**的 srt-win 写根 capability SID（S-1-0-…）；重建的空目录
+// 不带该 ACE。只看显式 ACE：祖先目录（project_root 布局的任务租约写根即项目根）上的
+// (OI)(CI) capability ACE 会继承到子目录，但不是该子路径自己的持久授权，srt-win exec
+// --write-root 仍会拒绝。
 func sharedRootGrantIntact(root string) bool {
 	if !runtimeIsWindows() {
 		return true
 	}
-	sids, err := CapabilitySIDsInDACL(root)
+	sids, err := ExplicitCapabilitySIDsInDACL(root)
 	return err == nil && len(sids) > 0
 }
 
