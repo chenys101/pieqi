@@ -1,0 +1,223 @@
+2026-12-29T08:39:50.882+0800	INFO	pieqi/main.go:240	default project path resolved	{"default_project_path": "C:\\Users\\13631\\verify-n5\\home-metrics\\workspace"}
+2026-12-29T08:39:50.899+0800	INFO	pieqi/sandbox_wiring.go:596	sandbox srt-win resolved	{"source": "registry", "version": "0.0.1"}
+2026-12-29T08:39:50.934+0800	DEBUG	pieqi/sandbox_wiring.go:633	sandbox deny holder will be wired to an independent long-lived holder process
+2026-12-29T08:39:50.946+0800	INFO	pieqi/sandbox_wiring.go:763	sandbox deny holder wired	{"pid": 19400}
+2026-12-29T08:39:52.485+0800	INFO	core/sandbox_prod_wiring.go:668	sandbox runtime assembled	{"doctor_health": "healthy", "lease_revision": 0, "checks": 9, "sandbox_idle_ttl": "30s", "pool_enabled": true, "pool_size": 1, "highest_warning": "warning"}
+2026-12-29T08:39:52.486+0800	INFO	core/sandbox_pool_provisioner.go:559	sandbox pool startup reconcile	{"kept": 0, "recycled": 0, "deleted": 0}
+2026-12-29T08:39:52.486+0800	INFO	pieqi/main.go:299	sandbox enabled: doctor/audit/leases/reaper wired
+2026-12-29T08:39:52.487+0800	INFO	pieqi/main.go:368	agent session manager enabled	{"agents": ["codebuddy", "qoder", "dsh"], "default_agent": "codebuddy", "claude_transport": "sdk-bridge"}
+2026-12-29T08:39:52.491+0800	INFO	pieqi/main.go:446	claude sdk-bridge ensured	{"base_url": "http://127.0.0.1:18790"}
+2026-12-29T08:39:52.491+0800	INFO	pieqi/main.go:470	acp agent providers configured	{"agents": ["codebuddy", "qoder", "dsh"]}
+2026-12-29T08:39:52.493+0800	INFO	pieqi/main.go:607	quick tunnel mode (trycloudflare 临时域名)
+2026-12-29T08:39:52.494+0800	INFO	pieqi/main.go:690	reconcile enabled	{"interval": "30s", "min_wait": "30s"}
+2026-12-29T08:39:52.494+0800	INFO	core/reconcile.go:80	reconcile loop started	{"interval": "30s", "min_wait": "30s"}
+2026-12-29T08:39:52.494+0800	INFO	pieqi/main.go:747	self-restart staging dir resolved	{"dir": "C:\\Users\\13631\\verify-n5\\home-metrics\\bin", "source": "convention:dataRoot/bin"}
+2026-12-29T08:39:52.515+0800	INFO	pieqi/main.go:788	api enabled
+2026-12-29T08:39:52.515+0800	INFO	pieqi/main.go:823	pieqi starting	{"addr": ":3100", "mode": "debug"}
+2026-12-29T08:39:52.834+0800	INFO	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.26100.10248", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-29T08:40:45.731+0800	INFO	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Python-urllib/3.15", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-29T08:40:45.814+0800	DEBUG	core/sandbox_pool_metrics.go:141	sandbox pool metric skipped	{"metric": "pool_claim_overhead", "task": "", "reason": "cold start: no ready lease", "project": "C:\\Users\\13631\\verify-n5\\proj"}
+2026-12-29T08:40:45.818+0800	DEBUG	core/task_runner.go:1527	runACP: enter	{"task": "7e8d806a-c152-47e5-bfbd-65a6f34fa87d", "agent": "codebuddy", "worktree": "C:\\Users\\13631\\verify-n5\\proj", "use_acp": true, "has_mgr": true}
+2026-12-29T08:40:45.820+0800	INFO	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Python-urllib/3.15", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-29T08:40:45.822+0800	DEBUG	core/sandbox_prod_wiring.go:1599	sandbox EnsureTaskReady: doctor	{"doctor": "3.8313ms", "restamp": "533.8µs", "cache_status": "hit", "health": "healthy"}
+2026-12-29T08:40:45.826+0800	DEBUG	core/sandbox_prod_wiring.go:1599	sandbox EnsureTaskReady: doctor	{"doctor": "7.0454ms", "restamp": "0s", "cache_status": "hit", "health": "healthy"}
+2026-12-29T08:40:45.830+0800	DEBUG	core/sandbox_prod_wiring.go:1638	sandbox EnsureTaskReady: repoSessionLock	{"elapsed": "3.9162ms"}
+2026-12-29T08:40:45.830+0800	DEBUG	core/sandbox_prod_wiring.go:1660	sandbox EnsureTaskReady: activate	{"elapsed": "0s"}
+2026-12-29T08:40:45.833+0800	DEBUG	core/sandbox_prod_wiring.go:1447	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "2.1673ms", "specs": 15}
+2026-12-29T08:40:46.824+0800	INFO	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Python-urllib/3.15", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-29T08:40:47.828+0800	INFO	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Python-urllib/3.15", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-29T08:40:48.358+0800	DEBUG	core/sandbox_prod_wiring.go:1495	sandbox MaterializeTaskLease: planAndMaterialize	{"elapsed": "2.5243684s"}
+2026-12-29T08:40:48.639+0800	DEBUG	core/sandbox_prod_wiring.go:1502	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "280.2037ms"}
+2026-12-29T08:40:48.639+0800	DEBUG	core/sandbox_prod_wiring.go:1681	sandbox EnsureTaskReady: materialize	{"elapsed": "2.8079561s"}
+2026-12-29T08:40:48.639+0800	DEBUG	core/task_runner.go:1534	runACP: sandbox phase	{"task": "7e8d806a-c152-47e5-bfbd-65a6f34fa87d", "phase": "preStartGate", "elapsed": "2.8207212s", "total": "2.8207212s"}
+2026-12-29T08:40:48.640+0800	DEBUG	core/task_runner.go:1534	runACP: sandbox phase	{"task": "7e8d806a-c152-47e5-bfbd-65a6f34fa87d", "phase": "providerConfiguredGate", "elapsed": "576.9µs", "total": "2.8212981s"}
+2026-12-29T08:40:48.640+0800	DEBUG	core/task_runner.go:1534	runACP: sandbox phase	{"task": "7e8d806a-c152-47e5-bfbd-65a6f34fa87d", "phase": "gitHygienePreWorktree", "elapsed": "309.2µs", "total": "2.8216073s"}
+2026-12-29T08:40:48.641+0800	DEBUG	core/task_runner.go:1534	runACP: sandbox phase	{"task": "7e8d806a-c152-47e5-bfbd-65a6f34fa87d", "phase": "ensureTaskWorktree", "elapsed": "549.7µs", "total": "2.822157s"}
+2026-12-29T08:40:48.641+0800	DEBUG	core/task_runner.go:1577	runACP: before captureBaseline	{"task": "7e8d806a-c152-47e5-bfbd-65a6f34fa87d"}
+2026-12-29T08:40:48.641+0800	DEBUG	core/task_runner.go:564	captureBaseline: before store.Get	{"task": "7e8d806a-c152-47e5-bfbd-65a6f34fa87d"}
+2026-12-29T08:40:48.642+0800	DEBUG	core/task_runner.go:566	captureBaseline: after store.Get	{"task": "7e8d806a-c152-47e5-bfbd-65a6f34fa87d", "ok": true}
+2026-12-29T08:40:48.642+0800	DEBUG	core/task_runner.go:570	captureBaseline: calling feedback.CaptureBaseline	{"task": "7e8d806a-c152-47e5-bfbd-65a6f34fa87d"}
+2026-12-29T08:40:48.835+0800	DEBUG	core/task_runner.go:572	captureBaseline: feedback done	{"task": "7e8d806a-c152-47e5-bfbd-65a6f34fa87d", "nil": false}
+2026-12-29T08:40:48.835+0800	INFO	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Python-urllib/3.15", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-29T08:40:48.838+0800	DEBUG	core/task_runner.go:583	captureBaseline: store update done	{"task": "7e8d806a-c152-47e5-bfbd-65a6f34fa87d"}
+2026-12-29T08:40:48.838+0800	DEBUG	core/task_runner.go:1534	runACP: sandbox phase	{"task": "7e8d806a-c152-47e5-bfbd-65a6f34fa87d", "phase": "captureBaseline", "elapsed": "197.4423ms", "total": "3.0195993s"}
+2026-12-29T08:40:49.222+0800	DEBUG	core/task_runner.go:1534	runACP: sandbox phase	{"task": "7e8d806a-c152-47e5-bfbd-65a6f34fa87d", "phase": "gitHygiene", "elapsed": "383.6235ms", "total": "3.4032228s"}
+2026-12-29T08:40:49.222+0800	DEBUG	core/sandbox_prod_wiring.go:1447	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "0s", "specs": 15}
+2026-12-29T08:40:49.227+0800	DEBUG	core/sandbox_prod_wiring.go:1480	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "575.9µs"}
+2026-12-29T08:40:49.227+0800	DEBUG	core/task_runner.go:1534	runACP: sandbox phase	{"task": "7e8d806a-c152-47e5-bfbd-65a6f34fa87d", "phase": "leaseMaterialize", "elapsed": "5.7433ms", "total": "3.4089661s"}
+2026-12-29T08:40:49.233+0800	DEBUG	core/task_runner.go:1534	runACP: sandbox phase	{"task": "7e8d806a-c152-47e5-bfbd-65a6f34fa87d", "phase": "sandboxInitGate", "elapsed": "5.2864ms", "total": "3.4142525s"}
+2026-12-29T08:40:49.383+0800	DEBUG	core/task_runner.go:1534	runACP: sandbox phase	{"task": "7e8d806a-c152-47e5-bfbd-65a6f34fa87d", "phase": "w2AttemptSnapshot", "elapsed": "150.2497ms", "total": "3.5645022s"}
+2026-12-29T08:40:49.383+0800	DEBUG	core/task_runner.go:1610	runACP: after captureBaseline	{"task": "7e8d806a-c152-47e5-bfbd-65a6f34fa87d"}
+2026-12-29T08:40:49.383+0800	DEBUG	core/task_runner.go:1611	runACP: store.Get done	{"task": "7e8d806a-c152-47e5-bfbd-65a6f34fa87d"}
+2026-12-29T08:40:49.846+0800	DEBUG	agent/manager.go:238	open: before sem acquire	{"task": "7e8d806a-c152-47e5-bfbd-65a6f34fa87d", "project": "proj"}
+2026-12-29T08:40:49.847+0800	DEBUG	agent/manager.go:262	open: sem acquired	{"task": "7e8d806a-c152-47e5-bfbd-65a6f34fa87d", "project": "proj"}
+2026-12-29T08:40:49.847+0800	DEBUG	agent/manager.go:363	fallback: before primaryFor	{"agent": "codebuddy", "task": "7e8d806a-c152-47e5-bfbd-65a6f34fa87d"}
+2026-12-29T08:40:49.848+0800	DEBUG	agent/manager.go:372	fallback: after primaryFor	{"agent": "codebuddy", "factory_ok": true}
+2026-12-29T08:40:49.848+0800	DEBUG	agent/manager.go:382	fallback: before NewSession	{"task": "7e8d806a-c152-47e5-bfbd-65a6f34fa87d", "cwd": "C:\\Users\\13631\\verify-n5\\proj", "model": ""}
+2026-12-29T08:40:49.865+0800	INFO	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Python-urllib/3.15", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-29T08:40:49.866+0800	INFO	agent/acp.go:572	acp spawn command resolved	{"configured": "node", "resolved": "D:\\program_dev\\others\\node\\node.v26\\node.exe"}
+2026-12-29T08:40:50.889+0800	INFO	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Python-urllib/3.15", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-29T08:40:51.892+0800	INFO	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Python-urllib/3.15", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-29T08:40:52.070+0800	DEBUG	agent/acp.go:661	acp initialized	{"protocol_version": 1, "agent_info": null, "load_session": true, "prompt_image": true}
+2026-12-29T08:40:52.071+0800	DEBUG	agent/acp_cursor.go:179	acp authenticate: no env_var auth method with present env; skip	{"agent": "codebuddy", "auth_methods": 4}
+2026-12-29T08:40:52.895+0800	INFO	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Python-urllib/3.15", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-29T08:40:52.993+0800	DEBUG	agent/acp.go:2056	acp usage update	{"used": 0, "size": 960000}
+2026-12-29T08:40:53.000+0800	DEBUG	agent/manager.go:384	fallback: after NewSession	{"task": "7e8d806a-c152-47e5-bfbd-65a6f34fa87d", "sid": "01a2bf3e-2a87-7135-932a-1ee9fb832a3f", "ok": true}
+2026-12-29T08:40:53.001+0800	DEBUG	core/task_runner.go:1641	runACP: ensureACPSession done	{"task": "7e8d806a-c152-47e5-bfbd-65a6f34fa87d", "fell_back": false, "history_ok": false, "adapter": true}
+2026-12-29T08:40:53.002+0800	DEBUG	agent/acp_cursor.go:311	acp extension method	{"method": "_codebuddy.ai/command", "toolCallId": "", "request": true, "agent": "codebuddy"}
+2026-12-29T08:40:53.003+0800	WARN	agent/acp_cursor.go:351	acp unknown extension method	{"method": "_codebuddy.ai/command"}
+2026-12-29T08:40:53.005+0800	INFO	core/sandbox_pool_metrics.go:127	sandbox pool metric	{"metric": "first_model_request", "task": "7e8d806a-c152-47e5-bfbd-65a6f34fa87d", "unit": "ms", "first_model_request": 7189}
+2026-12-29T08:40:53.014+0800	DEBUG	agent/acp.go:2056	acp usage update	{"used": 0, "size": 960000}
+2026-12-29T08:40:53.068+0800	DEBUG	agent/acp.go:2056	acp usage update	{"used": 57283, "size": 960000}
+2026-12-29T08:40:53.139+0800	DEBUG	agent/acp_cursor.go:311	acp extension method	{"method": "_codebuddy.ai/modResidentInvalidate", "toolCallId": "", "request": true, "agent": "codebuddy"}
+2026-12-29T08:40:53.141+0800	WARN	agent/acp_cursor.go:351	acp unknown extension method	{"method": "_codebuddy.ai/modResidentInvalidate"}
+2026-12-29T08:40:53.899+0800	INFO	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Python-urllib/3.15", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-29T08:40:54.915+0800	INFO	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Python-urllib/3.15", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-29T08:40:55.185+0800	ERROR	core/task_runner.go:2981	task failed	{"task": "7e8d806a-c152-47e5-bfbd-65a6f34fa87d", "err": "agent run: acp: prompt: code -32003: Quota exceeded: 429 额度已用尽，请访问以下链接，购买加量包以获取更多额度：https://www.codebuddy.cn/profile/usage  (01a2bf3e2f777e0f9d289bfadb393691/01a2bf3e-2a87-7135-932a-1ee9fb832a3f)（429 额度已用尽，请访问以下链接，购买加量包以获取更多额度：https://www.codebuddy.cn/profile/usage  (01a2bf3e2f777e0f9d289bfadb393691/01a2bf3e-2a87-7135-932a-1ee9fb832a3f)）"}
+2026-12-29T08:40:55.191+0800	INFO	core/sandbox_pool_metrics.go:127	sandbox pool metric	{"metric": "repo_lock_wait", "task": "83283507-a9dc-464e-a058-13c0d0f565da", "unit": "ms", "repo_lock_wait": 9362}
+2026-12-29T08:40:55.191+0800	DEBUG	core/sandbox_prod_wiring.go:1447	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "681.4µs", "specs": 15}
+2026-12-29T08:40:55.921+0800	INFO	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Python-urllib/3.15", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-29T08:40:56.113+0800	DEBUG	core/sandbox_prod_wiring.go:1495	sandbox MaterializeTaskLease: planAndMaterialize	{"elapsed": "922.0891ms"}
+2026-12-29T08:40:56.115+0800	DEBUG	core/sandbox_prod_wiring.go:1502	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "572.3µs"}
+2026-12-29T08:40:56.345+0800	DEBUG	agent/manager.go:363	fallback: before primaryFor	{"agent": "codebuddy", "task": "83283507-a9dc-464e-a058-13c0d0f565da"}
+2026-12-29T08:40:56.345+0800	DEBUG	agent/manager.go:372	fallback: after primaryFor	{"agent": "codebuddy", "factory_ok": true}
+2026-12-29T08:40:56.346+0800	DEBUG	agent/manager.go:382	fallback: before NewSession	{"task": "83283507-a9dc-464e-a058-13c0d0f565da", "cwd": "C:\\Users\\13631\\verify-n5\\proj", "model": ""}
+2026-12-29T08:40:56.353+0800	INFO	agent/acp.go:572	acp spawn command resolved	{"configured": "node", "resolved": "D:\\program_dev\\others\\node\\node.v26\\node.exe"}
+2026-12-29T08:40:58.566+0800	DEBUG	agent/acp.go:661	acp initialized	{"protocol_version": 1, "agent_info": null, "load_session": true, "prompt_image": true}
+2026-12-29T08:40:58.566+0800	DEBUG	agent/acp_cursor.go:179	acp authenticate: no env_var auth method with present env; skip	{"agent": "codebuddy", "auth_methods": 4}
+2026-12-29T08:40:59.975+0800	DEBUG	agent/acp.go:2056	acp usage update	{"used": 0, "size": 960000}
+2026-12-29T08:40:59.981+0800	DEBUG	agent/manager.go:384	fallback: after NewSession	{"task": "83283507-a9dc-464e-a058-13c0d0f565da", "sid": "01a2bf3e-43ec-7a7e-8fba-2227ff618479", "ok": true}
+2026-12-29T08:40:59.983+0800	INFO	core/sandbox_pool_provisioner.go:468	sandbox pool lease ready	{"lease": "83283507-a9dc-464e-a058-13c0d0f565da", "project": "C:\\Users\\13631\\verify-n5\\proj", "layout": "project_root", "agent": "codebuddy", "model": "", "ttl": "2m0s", "expires_at": "2026-12-29T00:42:59.982Z"}
+2026-12-29T08:40:59.991+0800	DEBUG	agent/acp_cursor.go:311	acp extension method	{"method": "_codebuddy.ai/command", "toolCallId": "", "request": true, "agent": "codebuddy"}
+2026-12-29T08:40:59.991+0800	WARN	agent/acp_cursor.go:351	acp unknown extension method	{"method": "_codebuddy.ai/command"}
+2026-12-29T08:41:00.073+0800	DEBUG	agent/acp_cursor.go:311	acp extension method	{"method": "_codebuddy.ai/modResidentInvalidate", "toolCallId": "", "request": true, "agent": "codebuddy"}
+2026-12-29T08:41:00.073+0800	WARN	agent/acp_cursor.go:351	acp unknown extension method	{"method": "_codebuddy.ai/modResidentInvalidate"}
+2026-12-29T08:41:17.498+0800	INFO	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Python-urllib/3.15", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-29T08:41:17.842+0800	DEBUG	core/sandbox_prod_wiring.go:1599	sandbox EnsureTaskReady: doctor	{"doctor": "2.8951ms", "restamp": "0s", "cache_status": "hit", "health": "healthy"}
+2026-12-29T08:41:17.844+0800	INFO	core/sandbox_pool_metrics.go:127	sandbox pool metric	{"metric": "pool_claim_overhead", "task": "83283507-a9dc-464e-a058-13c0d0f565da", "unit": "ms", "pool_claim_overhead": 32021, "lease": "83283507-a9dc-464e-a058-13c0d0f565da", "project": "C:\\Users\\13631\\verify-n5\\proj"}
+2026-12-29T08:41:18.207+0800	DEBUG	core/sandbox_pool_claim.go:385	runACP: claimed pooled lease	{"task": "83283507-a9dc-464e-a058-13c0d0f565da", "lease": "83283507-a9dc-464e-a058-13c0d0f565da", "generation": 3}
+2026-12-29T08:41:18.212+0800	DEBUG	core/sandbox_prod_wiring.go:1599	sandbox EnsureTaskReady: doctor	{"doctor": "4.5214ms", "restamp": "568.8µs", "cache_status": "hit", "health": "healthy"}
+2026-12-29T08:41:18.229+0800	INFO	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Python-urllib/3.15", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-29T08:41:18.499+0800	DEBUG	core/task_runner.go:564	captureBaseline: before store.Get	{"task": "83283507-a9dc-464e-a058-13c0d0f565da"}
+2026-12-29T08:41:18.499+0800	DEBUG	core/task_runner.go:566	captureBaseline: after store.Get	{"task": "83283507-a9dc-464e-a058-13c0d0f565da", "ok": true}
+2026-12-29T08:41:18.499+0800	DEBUG	core/task_runner.go:570	captureBaseline: calling feedback.CaptureBaseline	{"task": "83283507-a9dc-464e-a058-13c0d0f565da"}
+2026-12-29T08:41:18.649+0800	DEBUG	core/task_runner.go:572	captureBaseline: feedback done	{"task": "83283507-a9dc-464e-a058-13c0d0f565da", "nil": false}
+2026-12-29T08:41:18.652+0800	DEBUG	core/task_runner.go:583	captureBaseline: store update done	{"task": "83283507-a9dc-464e-a058-13c0d0f565da"}
+2026-12-29T08:41:18.653+0800	INFO	core/sandbox_pool_metrics.go:127	sandbox pool metric	{"metric": "first_model_request", "task": "83283507-a9dc-464e-a058-13c0d0f565da", "unit": "ms", "first_model_request": 448}
+2026-12-29T08:41:18.703+0800	DEBUG	agent/acp.go:2056	acp usage update	{"used": 57283, "size": 960000}
+2026-12-29T08:41:19.194+0800	ERROR	core/task_runner.go:2981	task failed	{"task": "83283507-a9dc-464e-a058-13c0d0f565da", "err": "agent run: acp: prompt: code -32003: Quota exceeded: 429 额度已用尽，请访问以下链接，购买加量包以获取更多额度：https://www.codebuddy.cn/profile/usage  (01a2bf3e93487f65ab109028235a3e4c/01a2bf3e-43ec-7a7e-8fba-2227ff618479)（429 额度已用尽，请访问以下链接，购买加量包以获取更多额度：https://www.codebuddy.cn/profile/usage  (01a2bf3e93487f65ab109028235a3e4c/01a2bf3e-43ec-7a7e-8fba-2227ff618479)）"}
+2026-12-29T08:41:19.255+0800	INFO	auth/audit.go:42	audit	{"op": "biz.api", "ip": "127.0.0.1", "ip_source": "peer", "auth_method": "internal", "access_email": "", "ua": "Python-urllib/3.15", "openid": "", "token_ok": true, "identity_ok": true, "debug": false}
+2026-12-29T08:41:22.492+0800	DEBUG	core/sandbox_prod_wiring.go:1599	sandbox EnsureTaskReady: doctor	{"doctor": "4.9187ms", "restamp": "529.9µs", "cache_status": "hit", "health": "healthy"}
+2026-12-29T08:41:22.495+0800	DEBUG	core/sandbox_prod_wiring.go:1447	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "0s", "specs": 15}
+2026-12-29T08:41:23.920+0800	DEBUG	core/sandbox_prod_wiring.go:1495	sandbox MaterializeTaskLease: planAndMaterialize	{"elapsed": "1.424236s"}
+2026-12-29T08:41:23.921+0800	DEBUG	core/sandbox_prod_wiring.go:1502	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "573.8µs"}
+2026-12-29T08:41:24.099+0800	DEBUG	agent/manager.go:363	fallback: before primaryFor	{"agent": "codebuddy", "task": "714166f1-2d97-48e4-90b4-18274419ab71"}
+2026-12-29T08:41:24.100+0800	DEBUG	agent/manager.go:372	fallback: after primaryFor	{"agent": "codebuddy", "factory_ok": true}
+2026-12-29T08:41:24.100+0800	DEBUG	agent/manager.go:382	fallback: before NewSession	{"task": "714166f1-2d97-48e4-90b4-18274419ab71", "cwd": "C:\\Users\\13631\\verify-n5\\proj", "model": ""}
+2026-12-29T08:41:24.103+0800	INFO	agent/acp.go:572	acp spawn command resolved	{"configured": "node", "resolved": "D:\\program_dev\\others\\node\\node.v26\\node.exe"}
+2026-12-29T08:41:26.154+0800	DEBUG	agent/acp.go:661	acp initialized	{"protocol_version": 1, "agent_info": null, "load_session": true, "prompt_image": true}
+2026-12-29T08:41:26.155+0800	DEBUG	agent/acp_cursor.go:179	acp authenticate: no env_var auth method with present env; skip	{"agent": "codebuddy", "auth_methods": 4}
+2026-12-29T08:41:26.930+0800	DEBUG	agent/acp.go:2056	acp usage update	{"used": 0, "size": 960000}
+2026-12-29T08:41:26.936+0800	DEBUG	agent/manager.go:384	fallback: after NewSession	{"task": "714166f1-2d97-48e4-90b4-18274419ab71", "sid": "01a2bf3e-afad-7876-acba-b8a571dada06", "ok": true}
+2026-12-29T08:41:26.937+0800	INFO	core/sandbox_pool_provisioner.go:468	sandbox pool lease ready	{"lease": "714166f1-2d97-48e4-90b4-18274419ab71", "project": "C:\\Users\\13631\\verify-n5\\proj", "layout": "project_root", "agent": "codebuddy", "model": "", "ttl": "2m0s", "expires_at": "2026-12-29T00:43:26.936Z"}
+2026-12-29T08:41:26.939+0800	DEBUG	agent/acp_cursor.go:311	acp extension method	{"method": "_codebuddy.ai/command", "toolCallId": "", "request": true, "agent": "codebuddy"}
+2026-12-29T08:41:26.940+0800	WARN	agent/acp_cursor.go:351	acp unknown extension method	{"method": "_codebuddy.ai/command"}
+2026-12-29T08:41:27.001+0800	DEBUG	agent/acp_cursor.go:311	acp extension method	{"method": "_codebuddy.ai/modResidentInvalidate", "toolCallId": "", "request": true, "agent": "codebuddy"}
+2026-12-29T08:41:27.006+0800	WARN	agent/acp_cursor.go:351	acp unknown extension method	{"method": "_codebuddy.ai/modResidentInvalidate"}
+2026-12-29T08:41:53.866+0800	DEBUG	core/sandbox_prod_wiring.go:1070	doctor background cache refreshed	{"health": "healthy", "cache_status": "force"}
+2026-12-29T08:43:53.985+0800	DEBUG	core/sandbox_prod_wiring.go:1070	doctor background cache refreshed	{"health": "healthy", "cache_status": "force"}
+2026-12-29T08:44:04.340+0800	WARN	core/sandbox_pool_provisioner.go:277	sandbox pool recycle failed; keep recycling for retry	{"lease": "714166f1-2d97-48e4-90b4-18274419ab71", "error": "sandbox wiring failed [sandbox_cleanup_failed]: sandbox pool cleanup: revoke lease artifacts failed: reap acl/secret: [REDACTED] deadline exceeded"}
+2026-12-29T08:44:04.343+0800	DEBUG	core/sandbox_prod_wiring.go:1599	sandbox EnsureTaskReady: doctor	{"doctor": "2.3243ms", "restamp": "0s", "cache_status": "hit", "health": "healthy"}
+2026-12-29T08:44:04.347+0800	DEBUG	core/sandbox_prod_wiring.go:1447	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "0s", "specs": 15}
+2026-12-29T08:44:06.139+0800	DEBUG	core/sandbox_prod_wiring.go:1495	sandbox MaterializeTaskLease: planAndMaterialize	{"elapsed": "1.7905535s"}
+2026-12-29T08:44:06.140+0800	DEBUG	core/sandbox_prod_wiring.go:1502	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "573.8µs"}
+2026-12-29T08:44:06.275+0800	DEBUG	agent/manager.go:363	fallback: before primaryFor	{"agent": "codebuddy", "task": "ffb9d9eb-9efc-4d64-9771-036068480abf"}
+2026-12-29T08:44:06.275+0800	DEBUG	agent/manager.go:372	fallback: after primaryFor	{"agent": "codebuddy", "factory_ok": true}
+2026-12-29T08:44:06.276+0800	DEBUG	agent/manager.go:382	fallback: before NewSession	{"task": "ffb9d9eb-9efc-4d64-9771-036068480abf", "cwd": "C:\\Users\\13631\\verify-n5\\proj", "model": ""}
+2026-12-29T08:44:06.279+0800	INFO	agent/acp.go:572	acp spawn command resolved	{"configured": "node", "resolved": "D:\\program_dev\\others\\node\\node.v26\\node.exe"}
+2026-12-29T08:44:08.542+0800	DEBUG	agent/acp.go:661	acp initialized	{"protocol_version": 1, "agent_info": null, "load_session": true, "prompt_image": true}
+2026-12-29T08:44:08.544+0800	DEBUG	agent/acp_cursor.go:179	acp authenticate: no env_var auth method with present env; skip	{"agent": "codebuddy", "auth_methods": 4}
+2026-12-29T08:44:09.492+0800	DEBUG	agent/acp.go:2056	acp usage update	{"used": 0, "size": 960000}
+2026-12-29T08:44:09.498+0800	DEBUG	agent/manager.go:384	fallback: after NewSession	{"task": "ffb9d9eb-9efc-4d64-9771-036068480abf", "sid": "01a2bf41-2a08-7091-939b-6b230a75c99e", "ok": true}
+2026-12-29T08:44:09.499+0800	INFO	core/sandbox_pool_provisioner.go:468	sandbox pool lease ready	{"lease": "ffb9d9eb-9efc-4d64-9771-036068480abf", "project": "C:\\Users\\13631\\verify-n5\\proj", "layout": "project_root", "agent": "codebuddy", "model": "", "ttl": "2m0s", "expires_at": "2026-12-29T00:46:09.498Z"}
+2026-12-29T08:44:09.500+0800	DEBUG	agent/acp_cursor.go:311	acp extension method	{"method": "_codebuddy.ai/command", "toolCallId": "", "request": true, "agent": "codebuddy"}
+2026-12-29T08:44:09.500+0800	WARN	agent/acp_cursor.go:351	acp unknown extension method	{"method": "_codebuddy.ai/command"}
+2026-12-29T08:44:09.557+0800	DEBUG	agent/acp_cursor.go:311	acp extension method	{"method": "_codebuddy.ai/modResidentInvalidate", "toolCallId": "", "request": true, "agent": "codebuddy"}
+2026-12-29T08:44:09.557+0800	WARN	agent/acp_cursor.go:351	acp unknown extension method	{"method": "_codebuddy.ai/modResidentInvalidate"}
+2026-12-29T08:45:53.887+0800	DEBUG	core/sandbox_prod_wiring.go:1070	doctor background cache refreshed	{"health": "healthy", "cache_status": "force"}
+2026-12-29T08:46:34.036+0800	WARN	core/sandbox_pool_provisioner.go:277	sandbox pool recycle failed; keep recycling for retry	{"lease": "ffb9d9eb-9efc-4d64-9771-036068480abf", "error": "sandbox wiring failed [sandbox_cleanup_failed]: sandbox pool cleanup: revoke lease artifacts failed: reap acl/secret: [REDACTED] deadline exceeded"}
+2026-12-29T08:46:34.041+0800	DEBUG	core/sandbox_prod_wiring.go:1599	sandbox EnsureTaskReady: doctor	{"doctor": "4.4843ms", "restamp": "0s", "cache_status": "hit", "health": "healthy"}
+2026-12-29T08:46:34.046+0800	DEBUG	core/sandbox_prod_wiring.go:1447	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "591.8µs", "specs": 15}
+2026-12-29T08:46:35.891+0800	DEBUG	core/sandbox_prod_wiring.go:1495	sandbox MaterializeTaskLease: planAndMaterialize	{"elapsed": "1.8438741s"}
+2026-12-29T08:46:35.892+0800	DEBUG	core/sandbox_prod_wiring.go:1502	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "1.1777ms"}
+2026-12-29T08:46:36.008+0800	DEBUG	agent/manager.go:363	fallback: before primaryFor	{"agent": "codebuddy", "task": "8eef0926-2f5b-4334-b80a-f9c231b665e7"}
+2026-12-29T08:46:36.008+0800	DEBUG	agent/manager.go:372	fallback: after primaryFor	{"agent": "codebuddy", "factory_ok": true}
+2026-12-29T08:46:36.009+0800	DEBUG	agent/manager.go:382	fallback: before NewSession	{"task": "8eef0926-2f5b-4334-b80a-f9c231b665e7", "cwd": "C:\\Users\\13631\\verify-n5\\proj", "model": ""}
+2026-12-29T08:46:36.012+0800	INFO	agent/acp.go:572	acp spawn command resolved	{"configured": "node", "resolved": "D:\\program_dev\\others\\node\\node.v26\\node.exe"}
+2026-12-29T08:46:37.889+0800	DEBUG	agent/acp.go:661	acp initialized	{"protocol_version": 1, "agent_info": null, "load_session": true, "prompt_image": true}
+2026-12-29T08:46:37.890+0800	DEBUG	agent/acp_cursor.go:179	acp authenticate: no env_var auth method with present env; skip	{"agent": "codebuddy", "auth_methods": 4}
+2026-12-29T08:46:38.772+0800	DEBUG	agent/acp.go:2056	acp usage update	{"used": 0, "size": 960000}
+2026-12-29T08:46:38.778+0800	DEBUG	agent/manager.go:384	fallback: after NewSession	{"task": "8eef0926-2f5b-4334-b80a-f9c231b665e7", "sid": "01a2bf43-7162-7217-b4c4-fed4d661f000", "ok": true}
+2026-12-29T08:46:38.780+0800	INFO	core/sandbox_pool_provisioner.go:468	sandbox pool lease ready	{"lease": "8eef0926-2f5b-4334-b80a-f9c231b665e7", "project": "C:\\Users\\13631\\verify-n5\\proj", "layout": "project_root", "agent": "codebuddy", "model": "", "ttl": "2m0s", "expires_at": "2026-12-29T00:48:38.779Z"}
+2026-12-29T08:46:38.781+0800	DEBUG	agent/acp_cursor.go:311	acp extension method	{"method": "_codebuddy.ai/command", "toolCallId": "", "request": true, "agent": "codebuddy"}
+2026-12-29T08:46:38.782+0800	WARN	agent/acp_cursor.go:351	acp unknown extension method	{"method": "_codebuddy.ai/command"}
+2026-12-29T08:46:38.861+0800	DEBUG	agent/acp_cursor.go:311	acp extension method	{"method": "_codebuddy.ai/modResidentInvalidate", "toolCallId": "", "request": true, "agent": "codebuddy"}
+2026-12-29T08:46:38.861+0800	WARN	agent/acp_cursor.go:351	acp unknown extension method	{"method": "_codebuddy.ai/modResidentInvalidate"}
+2026-12-29T08:47:54.015+0800	DEBUG	core/sandbox_prod_wiring.go:1070	doctor background cache refreshed	{"health": "healthy", "cache_status": "force"}
+2026-12-29T08:49:04.254+0800	WARN	core/sandbox_pool_provisioner.go:277	sandbox pool recycle failed; keep recycling for retry	{"lease": "8eef0926-2f5b-4334-b80a-f9c231b665e7", "error": "sandbox wiring failed [sandbox_cleanup_failed]: sandbox pool cleanup: revoke lease artifacts failed: reap acl/secret: [REDACTED] deadline exceeded"}
+2026-12-29T08:49:04.257+0800	DEBUG	core/sandbox_prod_wiring.go:1599	sandbox EnsureTaskReady: doctor	{"doctor": "2.804ms", "restamp": "0s", "cache_status": "hit", "health": "healthy"}
+2026-12-29T08:49:04.261+0800	DEBUG	core/sandbox_prod_wiring.go:1447	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "0s", "specs": 15}
+2026-12-29T08:49:06.066+0800	DEBUG	core/sandbox_prod_wiring.go:1495	sandbox MaterializeTaskLease: planAndMaterialize	{"elapsed": "1.8048423s"}
+2026-12-29T08:49:06.067+0800	DEBUG	core/sandbox_prod_wiring.go:1502	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "1.3311ms"}
+2026-12-29T08:49:06.218+0800	DEBUG	agent/manager.go:363	fallback: before primaryFor	{"agent": "codebuddy", "task": "a546ac5a-bd14-4929-97e4-86933074cbd5"}
+2026-12-29T08:49:06.219+0800	DEBUG	agent/manager.go:372	fallback: after primaryFor	{"agent": "codebuddy", "factory_ok": true}
+2026-12-29T08:49:06.219+0800	DEBUG	agent/manager.go:382	fallback: before NewSession	{"task": "a546ac5a-bd14-4929-97e4-86933074cbd5", "cwd": "C:\\Users\\13631\\verify-n5\\proj", "model": ""}
+2026-12-29T08:49:06.223+0800	INFO	agent/acp.go:572	acp spawn command resolved	{"configured": "node", "resolved": "D:\\program_dev\\others\\node\\node.v26\\node.exe"}
+2026-12-29T08:49:08.356+0800	DEBUG	agent/acp.go:661	acp initialized	{"protocol_version": 1, "agent_info": null, "load_session": true, "prompt_image": true}
+2026-12-29T08:49:08.357+0800	DEBUG	agent/acp_cursor.go:179	acp authenticate: no env_var auth method with present env; skip	{"agent": "codebuddy", "auth_methods": 4}
+2026-12-29T08:49:09.363+0800	DEBUG	agent/acp.go:2056	acp usage update	{"used": 0, "size": 960000}
+2026-12-29T08:49:09.375+0800	DEBUG	agent/manager.go:384	fallback: after NewSession	{"task": "a546ac5a-bd14-4929-97e4-86933074cbd5", "sid": "01a2bf45-bd24-7877-b5b3-08189f922d7f", "ok": true}
+2026-12-29T08:49:09.377+0800	INFO	core/sandbox_pool_provisioner.go:468	sandbox pool lease ready	{"lease": "a546ac5a-bd14-4929-97e4-86933074cbd5", "project": "C:\\Users\\13631\\verify-n5\\proj", "layout": "project_root", "agent": "codebuddy", "model": "", "ttl": "2m0s", "expires_at": "2026-12-29T00:51:09.375Z"}
+2026-12-29T08:49:09.380+0800	DEBUG	agent/acp_cursor.go:311	acp extension method	{"method": "_codebuddy.ai/command", "toolCallId": "", "request": true, "agent": "codebuddy"}
+2026-12-29T08:49:09.380+0800	WARN	agent/acp_cursor.go:351	acp unknown extension method	{"method": "_codebuddy.ai/command"}
+2026-12-29T08:49:09.457+0800	DEBUG	agent/acp_cursor.go:311	acp extension method	{"method": "_codebuddy.ai/modResidentInvalidate", "toolCallId": "", "request": true, "agent": "codebuddy"}
+2026-12-29T08:49:09.458+0800	WARN	agent/acp_cursor.go:351	acp unknown extension method	{"method": "_codebuddy.ai/modResidentInvalidate"}
+2026-12-29T08:49:53.819+0800	DEBUG	core/sandbox_prod_wiring.go:1070	doctor background cache refreshed	{"health": "healthy", "cache_status": "force"}
+2026-12-29T08:51:35.288+0800	WARN	core/sandbox_pool_provisioner.go:277	sandbox pool recycle failed; keep recycling for retry	{"lease": "a546ac5a-bd14-4929-97e4-86933074cbd5", "error": "sandbox wiring failed [sandbox_cleanup_failed]: sandbox pool cleanup: revoke lease artifacts failed: reap acl/secret: [REDACTED] deadline exceeded"}
+2026-12-29T08:51:35.293+0800	DEBUG	core/sandbox_prod_wiring.go:1599	sandbox EnsureTaskReady: doctor	{"doctor": "2.9778ms", "restamp": "0s", "cache_status": "hit", "health": "healthy"}
+2026-12-29T08:51:35.298+0800	DEBUG	core/sandbox_prod_wiring.go:1447	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "770.1µs", "specs": 15}
+2026-12-29T08:51:37.117+0800	DEBUG	core/sandbox_prod_wiring.go:1495	sandbox MaterializeTaskLease: planAndMaterialize	{"elapsed": "1.818799s"}
+2026-12-29T08:51:37.118+0800	DEBUG	core/sandbox_prod_wiring.go:1502	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "531.2µs"}
+2026-12-29T08:51:37.240+0800	DEBUG	agent/manager.go:363	fallback: before primaryFor	{"agent": "codebuddy", "task": "3a698434-8998-4659-85f9-b833363a0a35"}
+2026-12-29T08:51:37.241+0800	DEBUG	agent/manager.go:372	fallback: after primaryFor	{"agent": "codebuddy", "factory_ok": true}
+2026-12-29T08:51:37.241+0800	DEBUG	agent/manager.go:382	fallback: before NewSession	{"task": "3a698434-8998-4659-85f9-b833363a0a35", "cwd": "C:\\Users\\13631\\verify-n5\\proj", "model": ""}
+2026-12-29T08:51:37.244+0800	INFO	agent/acp.go:572	acp spawn command resolved	{"configured": "node", "resolved": "D:\\program_dev\\others\\node\\node.v26\\node.exe"}
+2026-12-29T08:51:39.259+0800	DEBUG	agent/acp.go:661	acp initialized	{"protocol_version": 1, "agent_info": null, "load_session": true, "prompt_image": true}
+2026-12-29T08:51:39.260+0800	DEBUG	agent/acp_cursor.go:179	acp authenticate: no env_var auth method with present env; skip	{"agent": "codebuddy", "auth_methods": 4}
+2026-12-29T08:51:40.180+0800	DEBUG	agent/acp.go:2056	acp usage update	{"used": 0, "size": 960000}
+2026-12-29T08:51:40.182+0800	DEBUG	agent/manager.go:384	fallback: after NewSession	{"task": "3a698434-8998-4659-85f9-b833363a0a35", "sid": "01a2bf48-0aa0-741c-a078-4cb7eeaab5cd", "ok": true}
+2026-12-29T08:51:40.183+0800	INFO	core/sandbox_pool_provisioner.go:468	sandbox pool lease ready	{"lease": "3a698434-8998-4659-85f9-b833363a0a35", "project": "C:\\Users\\13631\\verify-n5\\proj", "layout": "project_root", "agent": "codebuddy", "model": "", "ttl": "2m0s", "expires_at": "2026-12-29T00:53:40.183Z"}
+2026-12-29T08:51:40.185+0800	DEBUG	agent/acp_cursor.go:311	acp extension method	{"method": "_codebuddy.ai/command", "toolCallId": "", "request": true, "agent": "codebuddy"}
+2026-12-29T08:51:40.186+0800	WARN	agent/acp_cursor.go:351	acp unknown extension method	{"method": "_codebuddy.ai/command"}
+2026-12-29T08:51:40.237+0800	DEBUG	agent/acp_cursor.go:311	acp extension method	{"method": "_codebuddy.ai/modResidentInvalidate", "toolCallId": "", "request": true, "agent": "codebuddy"}
+2026-12-29T08:51:40.237+0800	WARN	agent/acp_cursor.go:351	acp unknown extension method	{"method": "_codebuddy.ai/modResidentInvalidate"}
+2026-12-29T08:51:53.858+0800	DEBUG	core/sandbox_prod_wiring.go:1070	doctor background cache refreshed	{"health": "healthy", "cache_status": "force"}
+2026-12-29T08:53:53.753+0800	DEBUG	core/sandbox_prod_wiring.go:1070	doctor background cache refreshed	{"health": "healthy", "cache_status": "force"}
+2026-12-29T08:54:03.945+0800	WARN	core/sandbox_pool_provisioner.go:277	sandbox pool recycle failed; keep recycling for retry	{"lease": "3a698434-8998-4659-85f9-b833363a0a35", "error": "sandbox wiring failed [sandbox_cleanup_failed]: sandbox pool cleanup: revoke lease artifacts failed: reap acl/secret: [REDACTED] deadline exceeded"}
+2026-12-29T08:54:03.950+0800	DEBUG	core/sandbox_prod_wiring.go:1599	sandbox EnsureTaskReady: doctor	{"doctor": "4.0319ms", "restamp": "0s", "cache_status": "hit", "health": "healthy"}
+2026-12-29T08:54:03.955+0800	DEBUG	core/sandbox_prod_wiring.go:1447	sandbox MaterializeTaskLease: resolveDenySpecs	{"elapsed": "616.5µs", "specs": 15}
+2026-12-29T08:54:05.939+0800	DEBUG	core/sandbox_prod_wiring.go:1495	sandbox MaterializeTaskLease: planAndMaterialize	{"elapsed": "1.984029s"}
+2026-12-29T08:54:05.940+0800	DEBUG	core/sandbox_prod_wiring.go:1502	sandbox MaterializeTaskLease: ensureSharedRoots	{"elapsed": "0s"}
+2026-12-29T08:54:06.110+0800	DEBUG	agent/manager.go:363	fallback: before primaryFor	{"agent": "codebuddy", "task": "6f557446-67d9-4d60-825c-32ee3d912a9c"}
+2026-12-29T08:54:06.110+0800	DEBUG	agent/manager.go:372	fallback: after primaryFor	{"agent": "codebuddy", "factory_ok": true}
+2026-12-29T08:54:06.111+0800	DEBUG	agent/manager.go:382	fallback: before NewSession	{"task": "6f557446-67d9-4d60-825c-32ee3d912a9c", "cwd": "C:\\Users\\13631\\verify-n5\\proj", "model": ""}
+2026-12-29T08:54:06.117+0800	INFO	agent/acp.go:572	acp spawn command resolved	{"configured": "node", "resolved": "D:\\program_dev\\others\\node\\node.v26\\node.exe"}
+2026-12-29T08:54:08.134+0800	DEBUG	agent/acp.go:661	acp initialized	{"protocol_version": 1, "agent_info": null, "load_session": true, "prompt_image": true}
+2026-12-29T08:54:08.134+0800	DEBUG	agent/acp_cursor.go:179	acp authenticate: no env_var auth method with present env; skip	{"agent": "codebuddy", "auth_methods": 4}
+2026-12-29T08:54:08.976+0800	DEBUG	agent/acp.go:2056	acp usage update	{"used": 0, "size": 960000}
+2026-12-29T08:54:08.980+0800	DEBUG	agent/manager.go:384	fallback: after NewSession	{"task": "6f557446-67d9-4d60-825c-32ee3d912a9c", "sid": "01a2bf4a-502c-77c0-896c-8b7fbd3eece4", "ok": true}
+2026-12-29T08:54:08.981+0800	INFO	core/sandbox_pool_provisioner.go:468	sandbox pool lease ready	{"lease": "6f557446-67d9-4d60-825c-32ee3d912a9c", "project": "C:\\Users\\13631\\verify-n5\\proj", "layout": "project_root", "agent": "codebuddy", "model": "", "ttl": "2m0s", "expires_at": "2026-12-29T00:56:08.980Z"}
+2026-12-29T08:54:08.987+0800	DEBUG	agent/acp_cursor.go:311	acp extension method	{"method": "_codebuddy.ai/command", "toolCallId": "", "request": true, "agent": "codebuddy"}
+2026-12-29T08:54:08.988+0800	WARN	agent/acp_cursor.go:351	acp unknown extension method	{"method": "_codebuddy.ai/command"}
+2026-12-29T08:54:09.059+0800	DEBUG	agent/acp_cursor.go:311	acp extension method	{"method": "_codebuddy.ai/modResidentInvalidate", "toolCallId": "", "request": true, "agent": "codebuddy"}
+2026-12-29T08:54:09.060+0800	WARN	agent/acp_cursor.go:351	acp unknown extension method	{"method": "_codebuddy.ai/modResidentInvalidate"}

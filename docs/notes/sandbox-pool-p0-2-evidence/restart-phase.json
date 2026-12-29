@@ -1,0 +1,135 @@
+{
+  "started_at": "2026-12-29 09:06:32",
+  "steps": [
+    {
+      "step": "two_concurrent_tasks_created",
+      "at": "2026-12-29 09:06:32",
+      "status1": 201,
+      "task1": "40a8e5b3-6307-484b-9879-98c88d55f976",
+      "status2": 201,
+      "task2": "4ebc6937-2663-4c73-b2c3-f578c52fcaf6"
+    },
+    {
+      "step": "concurrent_tasks_terminal",
+      "at": "2026-12-29 09:07:33",
+      "terminal": {
+        "40a8e5b3-6307-484b-9879-98c88d55f976": "failed",
+        "4ebc6937-2663-4c73-b2c3-f578c52fcaf6": "failed"
+      }
+    },
+    {
+      "step": "slot_wait_metric_lines",
+      "at": "2026-12-29 09:07:33",
+      "lines": [
+        "2026-12-29T09:07:24.279+0800\tINFO\tcore/sandbox_pool_metrics.go:127\tsandbox pool metric\t{\"metric\": \"project_slot_wait\", \"task\": \"4ebc6937-2663-4c73-b2c3-f578c52fcaf6\", \"unit\": \"ms\", \"project_slot_wait\": 42109, \"project\": \"proj\"}"
+      ]
+    },
+    {
+      "step": "pool_lease_ready_seen",
+      "at": "2026-12-29 09:07:41",
+      "attempt": 1,
+      "lease_id": "6f5aaaa0-b7b8-4e87-995f-8efe77718070",
+      "created_at": "2026-12-29T01:07:35.8898815Z",
+      "expires_at": "2026-12-29T01:08:00.7940382Z",
+      "private_root": "C:\\Users\\13631\\verify-n5\\home-restart\\sandbox\\tasks\\6f5aaaa0-b7b8-4e87-995f-8efe77718070\\attempt-1"
+    },
+    {
+      "step": "private_root_locked",
+      "at": "2026-12-29 09:07:41",
+      "attempt": 1,
+      "lock_path": "C:\\Users\\13631\\verify-n5\\home-restart\\sandbox\\tasks\\6f5aaaa0-b7b8-4e87-995f-8efe77718070\\attempt-1\\n5-lock.bin",
+      "lock_kind": "file"
+    },
+    {
+      "step": "pool_recycling_row_observed",
+      "at": "2026-12-29 09:08:02",
+      "lease_id": "6f5aaaa0-b7b8-4e87-995f-8efe77718070",
+      "state": "recycling"
+    },
+    {
+      "step": "admin_status_before_restart",
+      "at": "2026-12-29 09:08:02",
+      "status": 200,
+      "body": {
+        "available": true,
+        "staged": true
+      }
+    },
+    {
+      "step": "before_restart_pid",
+      "at": "2026-12-29 09:08:03",
+      "pid": 25528,
+      "alive": true
+    },
+    {
+      "step": "restart_posted",
+      "at": "2026-12-29 09:08:03",
+      "status": 202,
+      "body": "{\"mode\":\"swap-and-restart\",\"ok\":true,\"restarting\":true,\"swapped\":true}",
+      "elapsed_ms": 20
+    },
+    {
+      "step": "new_instance_ready",
+      "at": "2026-12-29 09:08:15",
+      "new_pid": 26520,
+      "old_pid": 25528,
+      "old_pid_alive_after": false,
+      "ready_elapsed_ms": 11755,
+      "listen_owner": 26520
+    },
+    {
+      "step": "admin_status_after_restart",
+      "at": "2026-12-29 09:08:15",
+      "status": 200,
+      "body": {
+        "available": true,
+        "staged": false
+      }
+    },
+    {
+      "step": "port_3100_listeners",
+      "at": "2026-12-29 09:08:15",
+      "owners": [
+        26520
+      ],
+      "old_pid_present": false
+    },
+    {
+      "step": "private_root_lock_released",
+      "at": "2026-12-29 09:08:15",
+      "lock_path": "C:\\Users\\13631\\verify-n5\\home-restart\\sandbox\\tasks\\6f5aaaa0-b7b8-4e87-995f-8efe77718070\\attempt-1\\n5-lock.bin"
+    },
+    {
+      "step": "pool_rows_after_lock_release",
+      "at": "2026-12-29 09:08:21",
+      "rows": []
+    }
+  ],
+  "initial_pid": 25528,
+  "log_path": "C:\\Users\\13631\\verify-n5\\home-restart\\logs\\pieqi-2026-12-29.log",
+  "metric_lines": [
+    "2026-12-29T09:06:32.799+0800\tDEBUG\tcore/sandbox_pool_metrics.go:141\tsandbox pool metric skipped\t{\"metric\": \"pool_claim_overhead\", \"task\": \"\", \"reason\": \"cold start: no ready lease\", \"project\": \"C:\\\\Users\\\\13631\\\\verify-n5\\\\proj\"}",
+    "2026-12-29T09:06:32.888+0800\tDEBUG\tcore/sandbox_pool_metrics.go:141\tsandbox pool metric skipped\t{\"metric\": \"pool_claim_overhead\", \"task\": \"\", \"reason\": \"cold start: no ready lease\", \"project\": \"C:\\\\Users\\\\13631\\\\verify-n5\\\\proj\"}",
+    "2026-12-29T09:06:38.602+0800\tINFO\tcore/sandbox_pool_metrics.go:127\tsandbox pool metric\t{\"metric\": \"first_model_request\", \"task\": \"40a8e5b3-6307-484b-9879-98c88d55f976\", \"unit\": \"ms\", \"first_model_request\": 5802}",
+    "2026-12-29T09:06:40.652+0800\tINFO\tcore/sandbox_pool_metrics.go:127\tsandbox pool metric\t{\"metric\": \"repo_lock_wait\", \"task\": \"4ebc6937-2663-4c73-b2c3-f578c52fcaf6\", \"unit\": \"ms\", \"repo_lock_wait\": 5879}",
+    "2026-12-29T09:07:24.279+0800\tINFO\tcore/sandbox_pool_metrics.go:127\tsandbox pool metric\t{\"metric\": \"project_slot_wait\", \"task\": \"4ebc6937-2663-4c73-b2c3-f578c52fcaf6\", \"unit\": \"ms\", \"project_slot_wait\": 42109, \"project\": \"proj\"}"
+  ],
+  "restart_log_lines": [
+    "2026-12-29T09:02:49.214+0800\tINFO\tcore/sandbox_pool_provisioner.go:559\tsandbox pool startup reconcile\t{\"kept\": 0, \"recycled\": 0, \"deleted\": 0}",
+    "2026-12-29T09:02:49.220+0800\tINFO\tpieqi/main.go:747\tself-restart staging dir resolved\t{\"dir\": \"C:\\\\Users\\\\13631\\\\verify-n5\\\\home-restart\\\\bin\", \"source\": \"convention:dataRoot/bin\"}",
+    "2026-12-29T09:08:03.696+0800\tINFO\tpieqi/main.go:720\tself-restart: binary swapped\t{\"detail\": [\"exec\",\"C:\\\\Users\\\\13631\\\\verify-n5\\\\bin\\\\pieqi-n5.exe\",\"backup\",\"C:\\\\Users\\\\13631\\\\verify-n5\\\\bin\\\\pieqi-n5.exe.old\"]}",
+    "2026-12-29T09:08:03.916+0800\tINFO\tpieqi/main.go:720\tself-restart: removed consumed staged file\t{\"detail\": [\"staged\",\"C:\\\\Users\\\\13631\\\\verify-n5\\\\home-restart\\\\bin\\\\pieqi.new.exe\"]}",
+    "2026-12-29T09:08:03.954+0800\tINFO\tpieqi/main.go:720\tself-restart: handoff written, spawning new instance\t{\"detail\": [\"path\",\"C:\\\\Users\\\\13631\\\\verify-n5\\\\home-restart\\\\restart-handoff.json\",\"affected\",0]}",
+    "2026-12-29T09:08:03.954+0800\tWARN\tcore/sandbox_pool_provisioner.go:277\tsandbox pool recycle failed; keep recycling for retry\t{\"lease\": \"6f5aaaa0-b7b8-4e87-995f-8efe77718070\", \"error\": \"sandbox wiring failed [sandbox_cleanup_failed]: sandbox pool cleanup timed out (terminate lease process); lease kept in recycling for retry: context canceled\"}",
+    "2026-12-29T09:08:12.863+0800\tWARN\tcore/sandbox_pool_provisioner.go:668\tsandbox pool shutdown cleanup failed\t{\"lease\": \"6f5aaaa0-b7b8-4e87-995f-8efe77718070\", \"state\": \"recycling\", \"error\": \"sandbox wiring failed [sandbox_cleanup_failed]: sandbox pool cleanup: revoke lease artifacts failed: reap acl/secret: [REDACTED] deadline exceeded\"}",
+    "2026-12-29T09:08:13.043+0800\tINFO\tpieqi/main.go:720\tself-restart: new instance spawned\t{\"detail\": [\"exec\",\"C:\\\\Users\\\\13631\\\\verify-n5\\\\bin\\\\pieqi-n5.exe\"]}",
+    "2026-12-29T09:08:13.048+0800\tINFO\tpieqi/main.go:720\tself-restart: releasing listening port so the new instance can bind\t{\"detail\": [\"addr\",\":3100\"]}",
+    "2026-12-29T09:08:13.049+0800\tINFO\tpieqi/main.go:909\tlistener released for self-restart; the outcome is handled in the background",
+    "2026-12-29T09:08:13.120+0800\tINFO\tpieqi/main.go:160\tself-restart handoff found\t{\"succeeded\": true, \"reason\": \"二进制摘要一致（3cebc3d4a0f1），自重启成功\"}",
+    "2026-12-29T09:08:13.120+0800\tINFO\tpieqi/main.go:166\tself-restart succeeded; tasks to auto-resume\t{\"count\": 0}",
+    "2026-12-29T09:08:14.564+0800\tWARN\tcore/sandbox_pool_provisioner.go:555\tsandbox pool startup reconcile finished with failures\t{\"kept\": 0, \"recycled\": 0, \"deleted\": 0, \"failed\": 1, \"error\": \"pool lease 6f5aaaa0-b7b8-4e87-995f-8efe77718070: sandbox wiring failed [sandbox_cleanup_failed]: sandbox pool cleanup: remove private root failed: sandbox env: remove private root C:\\\\Users\\\\13631\\\\verify-n5\\\\home-restart\\\\sandbox\\\\tasks\\\\6f5aaaa0-b7b8-4e87-995f-8efe77718070\\\\attempt-1: unlinkat C:\\\\Users\\\\13631\\\\verify-n5\\\\home-restart\\\\sandbox\\\\tasks\\\\6f5aaaa0-b7b8-4e87-995f-8efe77718070\\\\attempt-1\\\\n5-lock.bin: The process cannot access the file because it is being used by another process.\"}",
+    "2026-12-29T09:08:14.569+0800\tINFO\tpieqi/main.go:747\tself-restart staging dir resolved\t{\"dir\": \"C:\\\\Users\\\\13631\\\\verify-n5\\\\home-restart\\\\bin\", \"source\": \"convention:dataRoot/bin\"}",
+    "2026-12-29T09:08:14.659+0800\tINFO\tpieqi/main.go:720\tself-restart: new instance reported ready, exiting old process\t{\"detail\": null}"
+  ],
+  "finished_at": "2026-12-29 09:08:21"
+}
