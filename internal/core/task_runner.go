@@ -123,6 +123,9 @@ type TaskRunner struct {
 	// requirements 协作平面回流钩子（Fix→重验→Resolve）；nil = 短路径 / 未接线。
 	requirements *RequirementStore
 
+	// memoryExtractor 员工记忆异步提取器（P1-A / AC-11.1）；nil = 未接线。
+	memoryExtractor *BotMemoryExtractor
+
 	// docValidatorFactory 节点完成判据的校验器构造；nil = 真实 exec（newDocValidator）。
 	// 单测据此注入 fake exec，避免真跑 node 子进程（R3 / TK-04）。
 	docValidatorFactory func(workDir string) docValidator
@@ -306,6 +309,20 @@ func NewTaskRunner(logger *zap.Logger, store *TaskStore, wm *WorktreeManager, bu
 // task 进 waiting_input/完成/失败时回调被触发；notify 可为 nil（无 IM 渠道时）。
 func (tr *TaskRunner) SetNotifier(fn func(task *model.Task, text string)) {
 	tr.notify = fn
+}
+
+// SetBotMemoryExtractor 注入员工记忆异步提取器（P1-A）；nil-safe。
+func (tr *TaskRunner) SetBotMemoryExtractor(e *BotMemoryExtractor) {
+	tr.memoryExtractor = e
+}
+
+// triggerMemoryExtract 在任务终态回调路径异步触发记忆提取（宿主进程执行，
+// 不依赖沙箱对 ~/.pieqi 的读写权限，AC-9.4；异步不阻塞回执，AC-11.1）。
+func (tr *TaskRunner) triggerMemoryExtract(task *model.Task) {
+	if tr == nil || tr.memoryExtractor == nil || task == nil || task.OriginBotID == "" {
+		return
+	}
+	tr.memoryExtractor.OnTaskTerminal(task)
 }
 
 // SetFeedbackStore 注入 FeedbackStore（Feedback P0）。nil-safe：不调用即关闭 Checkpoint 捕获。
@@ -2849,6 +2866,7 @@ func (tr *TaskRunner) completeTask(taskID, output string) {
 		t.FinishedAt = &now
 	})
 	tr.notifyFinished(updated, "✅ 任务完成")
+	tr.triggerMemoryExtract(updated)
 	// R3 / AC-3.1~3.3：任务已合法 completed 之后追加「规划文档产物」判据。
 	// 只写 Task.ArtifactCheck、不改终态；未声明产物的节点原样返回（AC-4.4）。
 	// 放在 notifyFinished 之后，是为了不改变「任务完成」通知本身的语义。
@@ -2980,6 +2998,7 @@ func (tr *TaskRunner) failTaskWithFailureClass(taskID, errMsg, failureClass stri
 		Text: "任务失败：" + truncateErr(errMsg)})
 	tr.logger.Error("task failed", zap.String("task", taskID), zap.String("err", errMsg))
 	tr.notifyFinished(updated, "❌ 任务失败: "+errMsg)
+	tr.triggerMemoryExtract(updated)
 	// 起草 AC 失败也要让出并发槽：失败会话同样挂在 sessions 里等 reaper，
 	// 占满 MaxConcurrentPerProject 之后，下一次「起草 / 拆分」会静默停在 pending。
 	if IsAcceptanceDraftTask(updated) && tr.agentMgr != nil {
@@ -3073,6 +3092,7 @@ func (tr *TaskRunner) forceFailTask(taskID, errMsg string) {
 		tr.finalizeSandboxTaskResources(updated, agent.SessionCloseOther)
 	}
 	tr.notifyFinished(updated, "❌ 任务失败: "+errMsg)
+	tr.triggerMemoryExtract(updated)
 	if tr.requirements != nil {
 		tr.requirements.OnTaskFailed(updated)
 		// 与 failTask 对称：强制失败同样会为 test 票新建 fix，需拉起。

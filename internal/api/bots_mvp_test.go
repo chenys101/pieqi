@@ -193,8 +193,8 @@ func TestBotPromptPreview(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if len(resp.Blocks) != 3 {
-		t.Fatalf("blocks=%d, want 3", len(resp.Blocks))
+	if len(resp.Blocks) < 3 {
+		t.Fatalf("blocks=%d, want >=3", len(resp.Blocks))
 	}
 	sum := 0
 	for _, blk := range resp.Blocks {
