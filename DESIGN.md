@@ -42,6 +42,8 @@
 | 主题 | 浅色优先，默认跟随系统；`data-theme` 是**生效值**，必须始终写在 `<html>` 上 |
 | 间距 | 走 Tailwind 刻度（4px 基数），不写任意 px |
 | 圆角命名 | 与 Tailwind 默认**错位一格**（`--radius-sm`=6px == `rounded-md`）⇒ form 组件显式写 `rounded-[var(--radius-sm)]` |
+| 新视图允许子集 | 字号 `16 / 13 / 11`（`20` 仅统计数字、`10.5` 仅移动底栏例外）；padding `4 / 8 / 12 / 16 / 20`；圆角 `6 / 8 / 999` 胶囊。登记在 `tokens.css` 的「新视图令牌允许子集与例外登记」注释块；`tokens.css:60-64` 现有 5 个 radius token 保留不删 |
+| 证据口径 | **原型实测** = `docs/ui-design/prototype/_verify-employees-p1.mjs`；**真实页面实测** = `web/e2e/employees-tokens.spec.mjs`（隔离端口 + 独立 `PIEQI_HOME` 注入测量）；未真机验证标「未证」 |
 
 改 tokens 是**独立改动**（单独提交 + 写影响面），不要顺手改。
 
