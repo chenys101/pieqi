@@ -34,6 +34,7 @@ import (
 	"pieqi/internal/sandbox"
 	"pieqi/internal/workflow"
 
+	"github.com/chenys101/pieqi/sandboxd/winwinsta"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 )
@@ -45,6 +46,11 @@ func main() {
 	// 详见 internal/core/env_sanitize.go 的文件头注释。
 	strippedNodeOpts := core.SanitizeInheritedNodeOptions()
 
+	// sandbox-winsta-exec 子命令：把 srt-win 等沙箱 broker 放到私有非交互窗口站运行，
+	// 避免其在交互窗口站（WinSta0）创建 srt-sb-* 桌面而触发终端安全软件派生不回收的水印进程。
+	if len(os.Args) > 1 && os.Args[1] == winwinsta.HelperSubcommand {
+		os.Exit(winwinsta.RunHelper(os.Args[2:]))
+	}
 	// pre-tool-use 子命令：Claude Code PreToolUse hook 回连主进程
 	if len(os.Args) > 1 && os.Args[1] == "pre-tool-use" {
 		runPreToolUse(os.Args[2:])

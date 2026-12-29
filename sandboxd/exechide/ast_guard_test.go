@@ -16,9 +16,10 @@ import (
 // 下反复唤起可见控制台窗口。
 func TestSandboxdExecCommandsUseExechide(t *testing.T) {
 	wantSites := map[string]int{
-		"doctor/real.go":          1,
-		"doctor/real_fshelper.go": 1,
-		"trust/sid_discover.go":   1,
+		"doctor/real.go":                1,
+		"doctor/real_fshelper.go":       1,
+		"doctor/winsta_exec_windows.go": 1,
+		"trust/sid_discover.go":         1,
 	}
 	gotSites := map[string]int{}
 	fset := token.NewFileSet()

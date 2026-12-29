@@ -21,6 +21,7 @@ import (
 	"github.com/chenys101/pieqi/sandboxd/daemon"
 	"github.com/chenys101/pieqi/sandboxd/trust"
 	"github.com/chenys101/pieqi/sandboxd/version"
+	"github.com/chenys101/pieqi/sandboxd/winwinsta"
 )
 
 // attachUnifiedDeployment resolves the machine-level srt-win deployment (and
@@ -93,6 +94,8 @@ func main() {
 func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
+		case winwinsta.HelperSubcommand:
+			return winwinsta.RunHelper(args[1:])
 		case "run":
 			return runDaemonCommand(ctx, args[1:], stdout, stderr)
 		case "config":

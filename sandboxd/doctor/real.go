@@ -281,6 +281,15 @@ func (st *realState) run(ctx context.Context, args []string, stdin string, env [
 			return CommandResult{}, errors.New("srt-win trust verification failed (" + code + ")")
 		}
 	}
+	// 默认 runner 下把 srt-win 放到私有非交互窗口站运行：srt-win exec 会在调用方
+	// 窗口站创建 srt-sb-* 桌面，交互窗口站（WinSta0）里的新桌面会被终端安全软件
+	// 派生不回收的水印进程；私有非交互窗口站不触发，且 srt-win 隔离模型不变。
+	// 注入的 fake runner（测试）保持原样直接调用。
+	if _, ok := st.runner.(ExecCommandRunner); ok {
+		if res, err, handled := runInPrivateWindowStation(ctx, st.cfg.SrtWinPath, args, stdin, env, st.cfg.SandboxSID); handled {
+			return res, err
+		}
+	}
 	return st.runner.Run(ctx, st.cfg.SrtWinPath, args, stdin, env)
 }
 

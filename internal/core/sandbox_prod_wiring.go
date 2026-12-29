@@ -53,6 +53,10 @@ const (
 	SandboxWiringCodeRepoSessionTimeout    = "sandbox_repo_session_timeout"
 )
 
+// DefaultDoctorRefreshInterval 显式启用后台 doctor 缓存续期（DoctorRefreshInterval>0）
+// 且未指定周期时的默认值 10m。缓存有效时只续期审计、不拉起真实 srt-win 沙箱子进程。
+const DefaultDoctorRefreshInterval = 10 * time.Minute
+
 // SandboxWiringError 沙箱生产装配的结构化错误（fail-closed）。
 type SandboxWiringError struct {
 	Code   string `json:"code"`
@@ -140,6 +144,13 @@ type SandboxWiringOptions struct {
 	// DoctorCache 覆盖 doctor 结果缓存（生产默认 <DataRoot>/sandbox/doctor-cache.json，
 	// 使热路径 EnsureFresh(ctx,false) 命中缓存，避免每任务 ~6s 全量探针）。
 	DoctorCache doctor.CacheStore
+	// DoctorRefreshInterval 后台 doctor 缓存续期周期；<=0（默认）禁用后台周期刷新，
+	// 避免空闲时周期性执行真实 srt-win 探针（会触发终端安全软件派生不回收的水印进程）。
+	// 显式设为 >0 时启动后台刷新，周期仅检查缓存有效性，缓存有效时不触发真实 srt-win 探针。
+	DoctorRefreshInterval time.Duration
+	// DoctorCacheTTL 可选：doctor 结果缓存 TTL；<=0 使用 doctor 默认值(5m)，
+	// 上限 doctor.MaxCacheTTL(1h)。调大可减少任务热路径触发的真实 srt-win 探针频率。
+	DoctorCacheTTL time.Duration
 	// DoctorAuditSink 覆盖 doctor 审计 sink（默认写 AuditStore）。
 	DoctorAuditSink doctor.AuditSink
 	// Provider 直接注入 fs-helper provider；否则用 ProviderFactory / ProviderBuilder / HelperExe 构造
@@ -460,6 +471,7 @@ func buildSandboxDoctor(ctx context.Context, opts SandboxWiringOptions, auditSin
 		Backend:             string(model.SandboxBackendSrtWin),
 		PolicyVersion:       model.SandboxPolicyVersion,
 		Listeners:           opts.DoctorListeners,
+		CacheTTL:            opts.DoctorCacheTTL,
 		RequiredChecks:      required,
 		DefaultProbeTimeout: opts.DoctorProbeTimeout,
 		Now:                 opts.Now,
@@ -622,6 +634,7 @@ func AssembleSandboxRuntime(ctx context.Context, opts SandboxWiringOptions) (*Sa
 		repoSessionTO:              opts.RepoSessionLockTimeout,
 		idleTTL:                    idleTTL,
 		cancelSettleTO:             settleTO,
+		doctorRefreshInterval:      opts.DoctorRefreshInterval,
 		extraCloser:                opts.ExtraCloser,
 	}
 	if opts.PoolEnabled && opts.PoolSize > 0 {
@@ -870,7 +883,12 @@ func (rt *SandboxRuntime) AttachTaskRunner(tr *TaskRunner) {
 	tr.ReconcileTerminalSandboxTasksOnStartup()
 	rt.attachPoolRuntime(tr)
 	rt.startIdleReaper(tr)
-	rt.startDoctorCacheRefresher()
+	// 后台周期 doctor 缓存刷新默认关闭（DoctorRefreshInterval<=0）：空闲时不再周期性
+	// 执行真实 srt-win 探针，避免终端安全软件（SkyGuard）为每个存活的沙箱会话派生
+	// 不回收的水印进程（EndpointWaterMark.exe）。仅在显式配置 >0 时启用。
+	if rt.doctorRefreshInterval > 0 {
+		rt.startDoctorCacheRefresher()
+	}
 }
 
 // PermissionSandbox 返回审批链用的沙箱判定 backend：Manager=持久租约管理器，
@@ -1002,10 +1020,11 @@ func (rt *SandboxRuntime) stopIdleReaper() {
 	rt.idleReaperWG.Wait()
 }
 
-// startDoctorCacheRefresher 后台续期 doctor 结果缓存，避免热路径在 TTL 到期时
-// 撞上 ~6s 全量探针。刷新失败只令缓存失效（下一个任务 live 重验、fail-closed），
-// 不在此处拒绝任务，符合「过期不拒绝，但要避免过期」的口径。
-// 周期取 doctor.DefaultCacheTTL(5m) 的一半并封顶 2m，留足余量。
+// startDoctorCacheRefresher 按显式配置（DoctorRefreshInterval>0）后台续期 doctor 结果缓存。
+// 默认不启动（见 TaskRunner 装配处）：实测每个存活超过 1~2 秒的 srt-win 沙箱会话都会被
+// 终端安全软件派生一个不回收的水印进程，空闲期周期刷新会持续制造泄漏。
+// 刷新失败只令缓存失效（下一个任务 live 重验、fail-closed），不在此处拒绝任务，
+// 符合「过期不拒绝，但要避免过期」的口径。
 func (rt *SandboxRuntime) startDoctorCacheRefresher() {
 	if rt == nil || rt.doctor == nil {
 		return
@@ -1017,7 +1036,7 @@ func (rt *SandboxRuntime) startDoctorCacheRefresher() {
 	}
 	interval := rt.doctorRefreshInterval
 	if interval <= 0 {
-		interval = 2 * time.Minute
+		interval = DefaultDoctorRefreshInterval
 	}
 	stop := make(chan struct{})
 	rt.doctorRefreshStop = stop
@@ -1050,9 +1069,12 @@ func (rt *SandboxRuntime) refreshDoctorCache() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	rep, docErr := rt.doctor.EnsureFresh(ctx, true)
+	// 非强制：缓存有效时只写审计、不跑真实探针；缓存过期/失效/指纹变化时
+	// EnsureFresh 仍会自动 live 活探并失效缓存，fail-closed 语义不变。
+	rep, docErr := rt.doctor.EnsureFresh(ctx, false)
 	// doctor 探针 cleanupGrant 会执行 `srt-win acl revoke --holder-pid`，
 	// 按 holder 全量清空会话级读授权；与 EnsureTaskReady 同口径，刷新后必须重授。
+	// 缓存命中时本步为幂等重授，不引入额外安全副作用。
 	restampErr := rt.restampReadGrantsAfterDoctor()
 	rt.mu.Lock()
 	rt.lastReport = rep

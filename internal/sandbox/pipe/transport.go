@@ -208,7 +208,10 @@ func StartSandboxTransport(ctx context.Context, cfg SandboxConfig, spec transpor
 	}
 	spawn := cfg.spawnProcess
 	if spawn == nil {
-		spawn = spawnOSProcess
+		sandboxSID := cfg.SandboxSID
+		spawn = func(ctx context.Context, path string, args []string, dir string, env []string) (agentProcess, error) {
+			return spawnOSProcessWinsta(ctx, path, args, dir, env, sandboxSID)
+		}
 	}
 	proc, err := spawn(ctx, cfg.SrtWinPath, args, spec.Dir, os.Environ())
 	if err != nil {
