@@ -3,6 +3,7 @@
 package winwinsta
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -29,6 +30,7 @@ var (
 
 	procCreateWindowStationW    = moduser32.NewProc("CreateWindowStationW")
 	procCloseWindowStation      = moduser32.NewProc("CloseWindowStation")
+	procGetProcessWindowStation = moduser32.NewProc("GetProcessWindowStation")
 	procSetProcessWindowStation = moduser32.NewProc("SetProcessWindowStation")
 	procCreateDesktopW          = moduser32.NewProc("CreateDesktopW")
 	procCloseDesktop            = moduser32.NewProc("CloseDesktop")
@@ -87,11 +89,43 @@ func RunHelper(args []string) int {
 	return code
 }
 
+// isWinstaUnavailable reports whether err means the current process context is
+// not allowed to create a named private window station (e.g. a non-elevated /
+// UAC-filtered token: Windows only lets an effective Administrators member
+// specify a window station name, otherwise CreateWindowStationW fails with
+// ERROR_ACCESS_DENIED).
+func isWinstaUnavailable(err error) bool {
+	return errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_PRIVILEGE_NOT_HELD)
+}
+
 func runOnPrivateWindowStation(sandboxSID, exe string, exeArgs []string) (int, error) {
 	// Window station is per-thread process state; pin this goroutine so the
 	// runtime cannot migrate it to another thread mid-setup.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+
+	desktopPath, cleanup, err := createPrivateDesktop(sandboxSID)
+	if err != nil {
+		if !isWinstaUnavailable(err) {
+			return 0, err
+		}
+		// The private window station is a watermark-leak mitigation, not part
+		// of srt-win's isolation model (SID / restricted token / job / WFP /
+		// desktop isolation are unchanged). Degrade to the inherited window
+		// station and desktop -- the pre-helper behaviour -- instead of
+		// failing every sandbox launch on non-elevated hosts.
+		return launchProcess("", exe, exeArgs)
+	}
+	defer cleanup()
+	return launchProcess(desktopPath, exe, exeArgs)
+}
+
+// createPrivateDesktop creates a private non-interactive window station plus a
+// single desktop inside it, returning the "winsta\desktop" path to hand to
+// CreateProcessW and a cleanup func. On failure the process is restored to its
+// original window station before returning.
+func createPrivateDesktop(sandboxSID string) (desktopPath string, cleanup func(), err error) {
+	origWS, _, _ := procGetProcessWindowStation.Call()
 
 	// Grant full access to elevated admins, SYSTEM, the creator/owner and the
 	// sandbox account (srt-sandbox needs to attach to the desktop srt-win
@@ -99,7 +133,7 @@ func runOnPrivateWindowStation(sandboxSID, exe string, exeArgs []string) (int, e
 	sddl := "D:(A;;GA;;;BA)(A;;GA;;;SY)(A;;GA;;;OW)(A;;GA;;;" + sandboxSID + ")"
 	sd, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
-		return 0, fmt.Errorf("security descriptor: %w", err)
+		return "", nil, fmt.Errorf("security descriptor: %w", err)
 	}
 	// SecurityDescriptorFromString returns a Go-heap copy; do NOT LocalFree it.
 	sa := securityAttributes{
@@ -110,33 +144,53 @@ func runOnPrivateWindowStation(sandboxSID, exe string, exeArgs []string) (int, e
 	wstaName := fmt.Sprintf("pqsrt-wsta-%d-%d", os.Getpid(), time.Now().UnixNano()%1_000_000_000)
 	wstaName16, err := syscall.UTF16PtrFromString(wstaName)
 	if err != nil {
-		return 0, err
+		return "", nil, err
 	}
 	hw, _, callErr := procCreateWindowStationW.Call(
 		uintptr(unsafe.Pointer(wstaName16)), 0, uintptr(winstaAllAccess), uintptr(unsafe.Pointer(&sa)))
 	if hw == 0 {
-		return 0, fmt.Errorf("CreateWindowStationW: %v", callErr)
+		return "", nil, fmt.Errorf("CreateWindowStationW: %w", callErr)
 	}
-	defer procCloseWindowStation.Call(hw)
+	restore := func() {
+		if origWS != 0 {
+			procSetProcessWindowStation.Call(origWS)
+		}
+	}
 	if r, _, callErr := procSetProcessWindowStation.Call(hw); r == 0 {
-		return 0, fmt.Errorf("SetProcessWindowStation: %v", callErr)
+		procCloseWindowStation.Call(hw)
+		return "", nil, fmt.Errorf("SetProcessWindowStation: %w", callErr)
 	}
 
 	deskName16, err := syscall.UTF16PtrFromString("pqsrt-desk")
 	if err != nil {
-		return 0, err
+		restore()
+		procCloseWindowStation.Call(hw)
+		return "", nil, err
 	}
 	hd, _, callErr := procCreateDesktopW.Call(
 		uintptr(unsafe.Pointer(deskName16)), 0, 0, 0, uintptr(desktopAllAccess), uintptr(unsafe.Pointer(&sa)))
 	if hd == 0 {
-		return 0, fmt.Errorf("CreateDesktopW: %v", callErr)
+		restore()
+		procCloseWindowStation.Call(hw)
+		return "", nil, fmt.Errorf("CreateDesktopW: %w", callErr)
 	}
-	defer procCloseDesktop.Call(hd)
+	// The child gets its desktop by explicit "winsta\desktop" path, so the
+	// helper itself can return to its original window station right away.
+	restore()
 
-	desktopPath16, err := syscall.UTF16PtrFromString(wstaName + `\pqsrt-desk`)
-	if err != nil {
-		return 0, err
+	desktopPath = wstaName + `\pqsrt-desk`
+	cleanup = func() {
+		procCloseDesktop.Call(hd)
+		procCloseWindowStation.Call(hw)
 	}
+	return desktopPath, cleanup, nil
+}
+
+// launchProcess starts exe on desktopPath (empty = inherit the helper's current
+// window station/desktop), waits for it and returns its exit code. Stdin/stdout
+// /stderr handles are inherited so the broker keeps talking over the pipes the
+// caller attached.
+func launchProcess(desktopPath, exe string, exeArgs []string) (int, error) {
 	exe16, err := syscall.UTF16FromString(exe)
 	if err != nil {
 		return 0, err
@@ -147,9 +201,16 @@ func runOnPrivateWindowStation(sandboxSID, exe string, exeArgs []string) (int, e
 	}
 
 	si := startupInfoW{
-		cb:        uint32(unsafe.Sizeof(startupInfoW{})),
-		lpDesktop: desktopPath16,
-		dwFlags:   startfUseStdHandles,
+		cb:      uint32(unsafe.Sizeof(startupInfoW{})),
+		dwFlags: startfUseStdHandles,
+	}
+	if desktopPath != "" {
+		desktopPath16, err := syscall.UTF16PtrFromString(desktopPath)
+		if err != nil {
+			return 0, err
+		}
+		si.lpDesktop = desktopPath16
+		defer runtime.KeepAlive(desktopPath16)
 	}
 	si.hStdInput, _ = syscall.GetStdHandle(syscall.STD_INPUT_HANDLE)
 	si.hStdOutput, _ = syscall.GetStdHandle(syscall.STD_OUTPUT_HANDLE)
@@ -167,9 +228,8 @@ func runOnPrivateWindowStation(sandboxSID, exe string, exeArgs []string) (int, e
 	)
 	runtime.KeepAlive(exe16)
 	runtime.KeepAlive(cmd16)
-	runtime.KeepAlive(desktopPath16)
 	if r == 0 {
-		return 0, fmt.Errorf("CreateProcessW: %v", callErr)
+		return 0, fmt.Errorf("CreateProcessW: %w", callErr)
 	}
 	defer syscall.CloseHandle(pi.hThread)
 	defer syscall.CloseHandle(pi.hProcess)
