@@ -1,0 +1,764 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>员工 P1 · 收敛后交互原型（选项 A + B1/B2/B3 + M1～M7）</title>
+<!--
+  ============================================================
+  员工 P1 原型（收敛定稿版）—— 对应 docs/notes/employee-p1-requirement-plan-20261229.md
+  与 docs/notes/employee-p1-ui-changes-20261229.md。
+  同源基线：web/src/components/ui/BottomNav.vue（移动底栏 3 项 / 10.5px / 57h）、
+  web/src/styles/tokens.css（色板唯一来源）、web/src/pages/SettingsPage.vue（原 5 组）。
+
+  收敛要点（design.md §1.3）：
+  · 移动底栏 3 项「首页 / 任务 / 设置」，10.5px，57h，3 列；无第 4 项「员工」。
+  · 批量处置 / 强停 / 回收 / 删除 MCP 统一 confirm-dialog + cfm-ok / cfm-cancel；
+    批量处置先列影响清单（默认软停 / 不直接强停 / 孤儿回收），确认后卡死进入
+    「已请求软停」禁用态、孤儿被回收；取消列表不变。
+  · 无 debug 来源与统计隔离；对话走统一入口，来源徽标只有「Web 对话 / 飞书」。
+  · 上下文检查器绑定「当前员工 + 当前会话 + owner」，预览与注入共用 promptBlocks 逐字一致；
+    同员工两个会话切换不串台。
+  · 选择器与 AC probe 统一（memory-files / mcp-bindings / role-template / chat-msg-ai /
+    chat-prefs / emp-context / chat-panel / chat-conv-list / emp-tool-detail /
+    emp-abnormal-block / emp-abnormal-item / emp-health / emp-activity / session-row /
+    confirm-dialog / cfm-ok / cfm-cancel）。
+  · 设置页按功能分 4 tab，原 5 组全保留 + 新增「MCP 服务」「对话偏好」= 7 组。
+  · 新视图 token 允许子集：字号 16/13/11（20 统计例外，10.5 底栏同源例外）；
+    padding 4/8/12/16/20；圆角 6/8/999；深色对等。
+  ============================================================
+-->
+<style>
+/* ---- tokens：与 web/src/styles/tokens.css 同源（浅色优先） ---- */
+:root, html[data-theme="light"] {
+  --canvas:#F6F7F9; --surface:#FFFFFF; --surface-subtle:#F8F9FB;
+  --surface-muted:#F0F2F5; --surface-inset:#E9ECF1;
+  --border-subtle:#EDEFF3; --border:#E1E4EA; --border-strong:#CDD2DB;
+  --text:#15171C; --text-secondary:#4A5160; --text-tertiary:#6B7280; --text-disabled:#9BA2AF;
+  --accent:#6E41CD; --accent-hover:#5E34B8; --accent-bg:#F4EFFE; --accent-ring:rgba(110,65,205,.22);
+  --success:#1A7F45; --success-bg:#E7F6EC;
+  --warning:#B45309; --warning-bg:#FEF4E6; --warning-line:rgba(180,83,9,.28);
+  --danger:#B42318; --danger-bg:#FEECEA;
+  --info:#175CD3; --info-bg:#E8F1FE;
+  --shadow-xs:0 1px 2px rgba(16,18,27,.05);
+  --shadow-sm:0 1px 3px rgba(16,18,27,.07),0 1px 2px rgba(16,18,27,.04);
+  --shadow-md:0 4px 8px -2px rgba(16,18,27,.09),0 2px 4px -2px rgba(16,18,27,.04);
+  --shadow-lg:0 12px 16px -4px rgba(16,18,27,.10),0 4px 6px -2px rgba(16,18,27,.04);
+  --overlay:rgba(16,18,27,.42);
+}
+html[data-theme="dark"] {
+  --canvas:#0C0D11; --surface:#14161B; --surface-subtle:#1A1D23;
+  --surface-muted:#22262E; --surface-inset:#191C22;
+  --border-subtle:#1F232A; --border:#2A2F38; --border-strong:#3A4049;
+  --text:#F2F3F5; --text-secondary:#A2A9B5; --text-tertiary:#7B8290; --text-disabled:#5B6270;
+  --accent:#9B6DFF; --accent-hover:#A881FF; --accent-bg:rgba(155,109,255,.12); --accent-ring:rgba(155,109,255,.3);
+  --success:#4EC97E; --success-bg:rgba(78,201,126,.12);
+  --warning:#E8A33D; --warning-bg:rgba(232,163,61,.12); --warning-line:rgba(232,163,61,.35);
+  --danger:#F97066; --danger-bg:rgba(249,112,102,.12);
+  --info:#5B9BEF; --info-bg:rgba(91,155,239,.12);
+  --shadow-xs:none; --shadow-sm:none; --shadow-md:none; --shadow-lg:none;
+  --overlay:rgba(0,0,0,.6);
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:var(--canvas);color:var(--text);font:13px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;display:flex;flex-direction:column}
+button{font:inherit;cursor:pointer;color:inherit}
+input,select,textarea{font:inherit;color:inherit}
+[hidden]{display:none !important}
+
+/* ---- 原型工具栏（非产品 UI） ---- */
+.proto-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:8px 16px;background:var(--surface);border-bottom:1px solid var(--border)}
+.proto-brand{font-weight:700;font-size:13px}
+.proto-spacer{flex:1}
+.proto-btn{border:1px solid var(--border);background:var(--surface);border-radius:6px;padding:4px 8px;font-size:11px;color:var(--text-secondary)}
+.proto-btn[aria-pressed="true"]{background:var(--accent-bg);border-color:var(--accent);color:var(--accent);font-weight:700}
+
+/* ---- 应用骨架 ---- */
+.viewport{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center}
+.app{display:grid;grid-template-columns:196px minmax(0,1fr);width:100%;max-width:1366px;flex:1;min-height:0;background:var(--canvas);border-left:1px solid var(--border-subtle);border-right:1px solid var(--border-subtle)}
+.sidebar{display:flex;flex-direction:column;background:var(--surface-subtle);border-right:1px solid var(--border);padding:12px;gap:4px;min-height:0}
+.sb-brand{font-weight:700;font-size:16px;padding:4px 8px 12px}
+.sb-item{border:0;background:none;color:var(--text-secondary);font-size:13px;text-align:left;padding:8px 12px;border-radius:6px}
+.sb-item:hover{background:var(--surface-muted);color:var(--text)}
+.sb-item.on{background:var(--accent-bg);color:var(--accent);font-weight:700}
+.main{min-width:0;overflow-y:auto;padding:20px 20px 20px}
+.page-head{display:flex;align-items:center;gap:12px;margin-bottom:12px;flex-wrap:wrap}
+.page-head h1{font-size:16px;font-weight:700;margin:0}
+.page-head .sp{flex:1}
+.muted{color:var(--text-tertiary);font-size:11px}
+.card{background:var(--surface);border:1px solid var(--border-subtle);border-radius:8px;box-shadow:var(--shadow-xs);padding:16px}
+.panel{display:flex;flex-direction:column;gap:12px}
+.panel > h2{font-size:13px;font-weight:700;margin:0;display:flex;align-items:center;gap:8px}
+.panel > h2 .sp{flex:1}
+.grid2{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:16px;align-items:start}
+.col{display:flex;flex-direction:column;gap:12px;min-width:0}
+.btn{border-radius:6px;padding:8px 12px;font-size:13px;font-weight:700;border:1px solid transparent;background:transparent;display:inline-flex;align-items:center;gap:4px}
+.btn.primary{background:var(--accent);color:#fff}
+.btn.ghost{border-color:var(--border);background:var(--surface);color:var(--text-secondary)}
+.btn.danger{border-color:var(--danger);color:var(--danger);background:var(--surface)}
+.btn.sm{padding:4px 8px;font-size:11px}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.badge{display:inline-flex;align-items:center;font-size:11px;padding:0 8px;border-radius:999px;border:1px solid var(--border);background:var(--surface);color:var(--text-secondary)}
+.badge.ok{color:var(--success);background:var(--success-bg);border-color:transparent}
+.badge.warn{color:var(--warning);background:var(--warning-bg);border-color:transparent}
+.badge.danger{color:var(--danger);background:var(--danger-bg);border-color:transparent}
+.badge.sandbox{color:var(--accent);background:var(--accent-bg);border-color:transparent}
+.field{display:flex;flex-direction:column;gap:4px}
+.field > label{font-size:11px;font-weight:700;color:var(--text-secondary)}
+.inp,select.inp,textarea.inp{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:8px 12px;font-size:13px;width:100%}
+textarea.inp{min-height:96px;resize:vertical}
+.switch{position:relative;width:34px;height:20px;border-radius:999px;border:1px solid var(--border-strong);background:var(--surface-muted);padding:0;flex:none}
+.switch::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:999px;background:var(--surface)}
+.switch[aria-checked="true"]{background:var(--accent);border-color:var(--accent)}
+.switch[aria-checked="true"]::after{left:16px}
+.sw-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 0}
+.sw-row .sw-t{font-size:13px;font-weight:700}
+.sw-row .sw-d{font-size:11px;color:var(--text-tertiary)}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--border);margin-bottom:16px;flex-wrap:wrap}
+.tabs button{border:0;background:none;color:var(--text-tertiary);font-size:13px;padding:8px 12px;border-bottom:2px solid transparent}
+.tabs button[aria-selected="true"]{color:var(--text);font-weight:700;border-bottom-color:var(--accent)}
+.banner{display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:8px;font-size:11px;background:var(--warning-bg);border:1px solid var(--warning-line);color:var(--warning);margin-bottom:12px}
+.emp-row{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:12px 16px;border:0;border-bottom:1px solid var(--border-subtle);background:var(--surface)}
+.emp-row:last-child{border-bottom:0}
+.emp-row:hover{background:var(--surface-subtle)}
+.emp-name{font-size:13px;font-weight:700}
+.avatar{width:32px;height:32px;border-radius:8px;display:grid;place-items:center;font-size:13px;font-weight:700;color:#fff;background:var(--accent)}
+.avatar.a2{background:var(--info)}
+.avatar.a3{background:var(--warning)}
+.tag-list{display:flex;flex-wrap:wrap;gap:8px}
+.tag{display:inline-flex;align-items:center;gap:4px;font-size:11px;padding:4px 8px;border-radius:999px;background:var(--surface-muted)}
+.list{display:flex;flex-direction:column;gap:8px}
+.row{display:flex;align-items:center;gap:8px;padding:8px 12px;border:1px solid var(--border-subtle);border-radius:8px;background:var(--surface)}
+.row .sp{flex:1}
+.row.on{border-color:var(--accent);background:var(--accent-bg)}
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:16px;align-items:start}
+.bubble{border:1px solid var(--border-subtle);border-radius:8px;padding:12px;background:var(--surface);display:flex;flex-direction:column;gap:8px}
+.bubble .meta{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--text-tertiary)}
+.bubble .body{font-size:13px;white-space:pre-wrap}
+.seg{border:1px solid var(--border-subtle);border-radius:8px;padding:8px 12px;background:var(--surface-subtle);font-size:11px;color:var(--text-secondary)}
+.tool-card{display:flex;align-items:center;gap:8px;padding:8px 12px;border:1px solid var(--border-subtle);border-radius:8px;background:var(--surface);font-size:11px}
+.tool-card .sp{flex:1}
+.composer{display:flex;flex-direction:column;gap:8px}
+.composer .row{display:flex;align-items:center;gap:8px}
+.composer textarea{min-height:72px}
+.phase{font-size:11px;color:var(--accent);display:flex;align-items:center;gap:4px}
+.drawer{position:fixed;top:0;right:0;bottom:0;width:420px;max-width:92vw;z-index:50;background:var(--surface);border-left:1px solid var(--border);box-shadow:var(--shadow-lg);padding:20px;overflow-y:auto;display:flex;flex-direction:column;gap:12px}
+.drawer-head{display:flex;align-items:center;gap:8px}
+.drawer-head h2{font-size:16px;font-weight:700;margin:0}
+.drawer-head .sp{flex:1}
+.block{border:1px solid var(--border-subtle);border-radius:8px;overflow:hidden}
+.block .b-bar{display:flex;align-items:center;gap:8px;padding:4px 8px;background:var(--surface-subtle);font-size:11px;color:var(--text-tertiary)}
+.block pre{margin:0;padding:8px 12px;font-size:11px;white-space:pre-wrap;color:var(--text-secondary);background:var(--surface)}
+.modal{position:fixed;inset:0;z-index:60;background:var(--overlay);display:flex;align-items:center;justify-content:center;padding:20px}
+.dlg{background:var(--surface);border-radius:8px;box-shadow:var(--shadow-lg);width:100%;max-width:420px;padding:20px;display:flex;flex-direction:column;gap:12px}
+.dlg h2{margin:0;font-size:16px;font-weight:700}
+.dlg-foot{display:flex;gap:8px;justify-content:flex-end}
+.impact{margin:0;padding-left:20px;font-size:11px;color:var(--text-secondary);display:flex;flex-direction:column;gap:4px}
+#toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);z-index:80;background:var(--text);color:var(--canvas);padding:8px 16px;border-radius:8px;font-size:11px;opacity:0;pointer-events:none}
+#toast.show{opacity:1}
+.kv{display:flex;gap:8px;font-size:11px}
+.kv .k{color:var(--text-tertiary);min-width:72px}
+.stat{font-size:20px;font-weight:700}
+.abnormal{border:1px solid var(--warning-line);background:var(--warning-bg);border-radius:8px;padding:12px 16px;display:flex;flex-direction:column;gap:8px}
+.abnormal .ab-head{display:flex;align-items:center;gap:8px}
+.abnormal .ab-head .sp{flex:1}
+
+/* ---- 移动底栏（与 BottomNav.vue 同源：3 项 / 57h / 10.5px） ---- */
+.m-nav{display:none}
+.viewport.is-mobile{justify-content:center}
+.viewport.is-mobile .app{grid-template-columns:1fr;max-width:390px;border:0}
+.viewport.is-mobile .sidebar{display:none}
+.viewport.is-mobile .main{padding:16px 12px 20px}
+.viewport.is-mobile .grid2,.viewport.is-mobile .split{grid-template-columns:1fr}
+.viewport.is-mobile .m-nav{display:grid;grid-template-columns:repeat(3,1fr);height:57px;width:100%;max-width:390px;background:var(--surface);border-top:1px solid var(--border);flex:none}
+.viewport.is-mobile .m-nav button{border:0;background:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:10.5px;font-weight:700;color:var(--text-tertiary);padding:0}
+.viewport.is-mobile .m-nav button[aria-current="page"]{color:var(--accent)}
+</style>
+</head>
+<body>
+<div class="proto-bar">
+  <span class="proto-brand">员工 P1 · 收敛原型</span>
+  <span class="muted">选项 A + B1/B2/B3 + M1～M7</span>
+  <span class="proto-spacer"></span>
+  <button class="proto-btn" data-act="vp-desktop" aria-pressed="true">桌面</button>
+  <button class="proto-btn" data-act="vp-mobile" aria-pressed="false">移动</button>
+  <button class="proto-btn" data-act="theme" id="themeBtn">深色</button>
+</div>
+
+<div class="viewport" id="viewport">
+  <div class="app">
+    <aside class="sidebar">
+      <div class="sb-brand">pieqi</div>
+      <button class="sb-item" data-act="nav" data-view="dashboard">首页</button>
+      <button class="sb-item" data-act="nav" data-view="sessions">任务</button>
+      <button class="sb-item on" data-act="nav" data-view="list">员工</button>
+      <button class="sb-item" data-act="nav" data-view="settings">设置</button>
+    </aside>
+    <main class="main">
+      <!-- 列表 -->
+      <section id="view-list" data-view="list">
+        <div class="page-head">
+          <h1>员工</h1><span class="muted">3 名</span><span class="sp"></span>
+          <button class="btn primary" data-act="new-emp">新建员工</button>
+        </div>
+        <div class="banner" id="cfgBanner">1 名员工待配置</div>
+        <div class="card" style="padding:0">
+          <button class="emp-row" data-act="open-emp" data-emp="e1">
+            <span class="avatar">派</span>
+            <span class="emp-name">数据问答 · 小派</span><span class="badge ok">就绪</span><span class="sp"></span>
+            <span class="muted">飞书 · 沙箱开</span>
+          </button>
+          <button class="emp-row" data-act="open-emp" data-emp="e2">
+            <span class="avatar a2">钉</span>
+            <span class="emp-name">代码审查 · 小钉</span><span class="badge ok">就绪</span><span class="sp"></span>
+            <span class="muted">Web 对话 · 沙箱开</span>
+          </button>
+          <button class="emp-row" data-act="open-emp" data-emp="e3">
+            <span class="avatar a3">助</span>
+            <span class="emp-name">需求助手 · 小助</span><span class="badge warn">待配置</span><span class="sp"></span>
+            <span class="muted">未绑定渠道</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- 配置 -->
+      <section id="view-config" data-view="config" hidden>
+        <div class="page-head">
+          <button class="btn ghost sm" data-act="nav" data-view="list">返回</button>
+          <h1 id="detName">数据问答 · 小派</h1><span class="badge ok">就绪</span>
+          <span class="badge sandbox">沙箱</span><span class="sp"></span>
+          <button class="btn ghost sm" data-act="open-context">上下文</button>
+          <button class="btn ghost sm" data-act="open-health">健康</button>
+        </div>
+        <div class="tabs">
+          <button data-act="tab" data-tab="config" aria-selected="true">配置</button>
+          <button data-act="tab" data-tab="memory" aria-selected="false">记忆</button>
+          <button data-act="tab" data-tab="chat" aria-selected="false">对话</button>
+        </div>
+        <div data-testid="emp-config-draft">
+          <div class="grid2">
+            <div class="col">
+              <div class="card panel">
+                <h2>角色模板与提示词 <span class="sp"></span><span class="muted" id="draftHint">无未保存改动</span></h2>
+                <div class="field">
+                  <label for="roleTemplate">角色模板</label>
+                  <select class="inp" id="roleTemplate" data-testid="role-template">
+                    <option value="qa">数据问答（人设 / 职责 / 工具引导）</option>
+                    <option value="review">代码审查（人设 / 职责 / 工具引导）</option>
+                    <option value="req">需求助手（人设 / 职责 / 工具引导）</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="promptInp">提示词（≤ 2000 字）</label>
+                  <textarea class="inp" id="promptInp">你是数据问答员工，只依据工具返回的数字回答；无溯源不下结论。</textarea>
+                  <span class="muted" id="promptCounter">48 / 2000</span>
+                </div>
+              </div>
+              <div class="card panel">
+                <h2>工具（MCP） <span class="sp"></span><span class="muted">写工具不可勾为只读</span></h2>
+                <div data-testid="mcp-bindings">
+                  <div class="row"><input type="checkbox" id="mcpSta" checked><label for="mcpSta">sta-stocks（stdio · 只读工具：query_holdings / get_quote）</label><span class="sp"></span><span class="badge ok">只读 2</span></div>
+                  <div class="row" style="margin-top:8px"><input type="checkbox" id="mcpFs"><label for="mcpFs">files-ops（stdio · 写工具：write_file）</label><span class="sp"></span><span class="badge warn">写工具 L2</span></div>
+                </div>
+                <div class="muted" data-testid="mcp-empty" hidden>尚未注册 MCP 服务，请先到设置 → MCP 服务添加。</div>
+              </div>
+            </div>
+            <div class="col">
+              <div class="card panel">
+                <h2>运行与安全</h2>
+                <div class="sw-row">
+                  <div><div class="sw-t">沙箱模式</div><div class="sw-d">仅 stdio MCP 放行，http/sse 过滤记原因码</div></div>
+                  <button class="switch" id="swSandbox" role="switch" aria-checked="true" data-act="toggle-sandbox"></button>
+                </div>
+                <div class="field">
+                  <label>渠道健康</label>
+                  <div class="kv"><span class="k">飞书</span><span>长连接正常 · 最近重连 0 次</span></div>
+                  <div class="kv"><span class="k">Web 对话</span><span>同口径计入统计（无隔离来源）</span></div>
+                </div>
+                <div class="field">
+                  <label>最近活动</label>
+                  <div data-testid="emp-activity">
+                    <div class="kv"><span class="k">成功率</span><span>92%（近 25 条）</span></div>
+                    <div class="tag-list" style="margin-top:4px"><span class="badge">Web 对话 8</span><span class="badge">飞书 17</span></div>
+                    <div class="muted" style="margin-top:4px">Web 对话与飞书同口径计入统计，无隔离来源。</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="page-head" style="margin-top:12px">
+            <span class="sp"></span>
+            <button class="btn ghost" data-act="cfg-cancel" data-testid="emp-config-cancel">取消</button>
+            <button class="btn primary" data-act="cfg-save">保存配置</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 记忆 -->
+      <section id="view-memory" data-view="memory" hidden>
+        <div class="page-head">
+          <button class="btn ghost sm" data-act="tab" data-tab="config">返回配置</button>
+          <h1>记忆</h1><span class="sp"></span>
+          <button class="btn ghost sm" data-act="mem-export">导出 ZIP</button>
+          <button class="btn ghost sm" data-act="mem-import-preview">导入干跑</button>
+        </div>
+        <div class="split">
+          <div class="card panel">
+            <h2>记忆文件</h2>
+            <div data-testid="memory-files" class="list">
+              <button class="row on" data-act="mem-file" data-file="SOUL.md"><span>SOUL.md</span><span class="sp"></span><span class="muted">只由人工/模板写</span></button>
+              <button class="row" data-act="mem-file" data-file="PROFILE.md"><span>PROFILE.md</span><span class="sp"></span><span class="muted">TEAM</span></button>
+              <button class="row" data-act="mem-file" data-file="MEMORY.md"><span>MEMORY.md</span><span class="sp"></span><span class="muted">PERSONAL / TEAM</span></button>
+              <button class="row" data-act="mem-file" data-file="memory/2026-12-29.md"><span>memory/2026-12-29.md</span><span class="sp"></span><span class="muted">每日笔记</span></button>
+            </div>
+            <div class="field">
+              <label for="memSearch">关键词检索</label>
+              <input class="inp" id="memSearch" placeholder="文件名 + 行号 + 80 字片段 + 相关度">
+            </div>
+          </div>
+          <div class="card panel">
+            <h2>章节编辑 <span class="sp"></span><span class="muted" id="memFileLabel">SOUL.md</span></h2>
+            <div class="field">
+              <label>按 ## 标题定位（多匹配/无匹配报歧义并拒绝写入）</label>
+              <select class="inp" id="memSection"><option>## 人设</option><option>## 职责</option></select>
+            </div>
+            <textarea class="inp" id="memEditor">## 人设
+你是数据问答员工，回答必须给出数据来源。</textarea>
+            <div class="page-head" style="margin:0"><span class="sp"></span><button class="btn primary" data-act="mem-save">保存章节</button></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 对话 -->
+      <section id="view-chat" data-view="chat" hidden>
+        <div class="page-head">
+          <button class="btn ghost sm" data-act="tab" data-tab="config">返回配置</button>
+          <h1>对话</h1><span class="sp"></span>
+          <button class="btn ghost sm" data-act="open-context" data-testid="open-context-btn">上下文</button>
+          <button class="btn ghost sm" data-act="export-trajectory">轨迹</button>
+        </div>
+        <div class="split">
+          <div class="card panel" data-testid="chat-conv-list">
+            <h2>会话 <span class="sp"></span><button class="btn ghost sm" data-act="new-conv">新建会话</button></h2>
+            <div class="muted">员工：数据问答 · 小派 · owner：web:admin</div>
+            <div class="list" id="convList">
+              <button class="row on" data-act="conv" data-conv="c1"><span>自选股复盘</span><span class="sp"></span><span class="muted">3 条 · 今天</span></button>
+              <button class="row" data-act="conv" data-conv="c2"><span>年报摘要</span><span class="sp"></span><span class="muted">1 条 · 昨天</span></button>
+            </div>
+            <div class="muted">分组：置顶 / 今天 / 昨天 / 近 7 天</div>
+          </div>
+          <div class="card panel" data-testid="chat-panel">
+            <div class="page-head" style="margin:0">
+              <strong id="chatTitle">自选股复盘</strong>
+              <span class="badge ok">就绪</span><span class="badge sandbox">沙箱</span>
+              <span class="muted" id="chatMeta">会话 c1 · owner web:admin</span>
+              <span class="sp"></span>
+              <select class="inp" id="chatModel" style="width:auto"><option>模型 A</option><option>模型 B</option></select>
+            </div>
+            <div class="phase" data-testid="chat-phase">生成中 · 已用时 2s</div>
+            <div class="bubble" data-testid="chat-msg-ai">
+              <div class="meta"><span class="badge">Web 对话</span><span>思考已折叠（用时 1.2s）</span><span>复制</span><span class="badge ok">完成</span></div>
+              <div class="seg">已深度思考（用时 1.2s）· 点击展开</div>
+              <div class="tool-card" data-testid="chat-tool-card">
+                <span>query_holdings</span><span class="muted">参数：{account:"self"}</span><span class="sp"></span>
+                <button class="btn ghost sm" data-act="open-tool-detail">查看详情</button>
+                <span class="badge ok">完成</span>
+              </div>
+              <div class="body" id="chatBody">你的自选股共 3 只：红利ETF、沪深300、纳指ETF。</div>
+              <div class="muted">每段耗时 1.2s · 状态徽标：完成</div>
+            </div>
+            <div class="composer">
+              <textarea class="inp" id="chatInp" placeholder="Enter 发送 · Shift+Enter 换行"></textarea>
+              <div class="row">
+                <button class="btn ghost sm" data-act="suggest" data-testid="chat-suggest">设为员工记忆</button>
+                <span class="muted" id="charCount">0 / 2000</span>
+                <span class="sp"></span>
+                <button class="btn primary sm" id="chatSend" data-act="chat-send">发送</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 会话管理（/tasks） -->
+      <section id="view-sessions" data-view="sessions" hidden>
+        <div class="page-head">
+          <h1>任务与会话</h1><span class="sp"></span>
+          <span class="muted">来源徽标：Web 对话 / 飞书（同口径统计）</span>
+        </div>
+        <div class="card panel">
+          <div class="row">
+            <select class="inp" style="width:auto"><option>全部员工</option><option>数据问答 · 小派</option></select>
+            <select class="inp" style="width:auto"><option>全部渠道</option><option>飞书</option></select>
+            <select class="inp" style="width:auto"><option>全部来源</option><option>Web 对话</option><option>飞书</option></select>
+            <input class="inp" placeholder="搜索标题 / ID">
+            <span class="sp"></span>
+            <span class="muted">服务端分页 · 第 1 页</span>
+          </div>
+          <div class="list">
+            <div class="row" data-testid="session-row">
+              <span>自选股复盘</span><span class="muted">s-c1</span>
+              <span class="badge">Web 对话</span>
+              <span class="sp"></span>
+              <select class="inp" style="width:auto" aria-label="默认模型"><option>模型 A</option><option>模型 B</option></select>
+              <button class="btn ghost sm" data-act="open-session">打开会话</button>
+            </div>
+            <div class="row" data-testid="session-row">
+              <span>代码审查</span><span class="muted">s-c3</span>
+              <span class="badge">飞书</span>
+              <span class="sp"></span>
+              <select class="inp" style="width:auto" aria-label="默认模型"><option>模型 A</option><option>模型 B</option></select>
+              <button class="btn ghost sm" data-act="open-session">打开会话</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 设置（4 tab，原 5 组 + 新增 2 组 = 7 组） -->
+      <section id="view-settings" data-view="settings" hidden>
+        <div class="page-head"><h1>设置</h1><span class="sp"></span><span class="muted">原 5 组 + 新增 2 组 = 7 组</span></div>
+        <div class="tabs">
+          <button aria-selected="true" data-act="set-tab" data-tab="auto">审批与自动化</button>
+          <button aria-selected="false" data-act="set-tab" data-tab="flow">流程包</button>
+          <button aria-selected="false" data-act="set-tab" data-tab="conn">连接与账号</button>
+          <button aria-selected="false" data-act="set-tab" data-tab="pref">外观与对话</button>
+        </div>
+        <div class="col">
+          <div class="card panel"><h2>审批与自动化</h2><div class="muted">免审 L0/L1 · 审批幂等</div></div>
+          <div class="card panel"><h2>流程包</h2><div class="muted">拆分文案 / 并行 knobs</div></div>
+          <div class="card panel"><h2>连接与账号</h2><div class="muted">机器人 · 工作区 · 隧道</div></div>
+          <div class="card panel"><h2>外观与偏好</h2><div class="muted">主题 · 动效</div></div>
+          <div class="card panel"><h2>数据与关于</h2><div class="muted">保留 · 导出 · 版本</div></div>
+          <div class="card panel" id="setMcp">
+            <h2>MCP 服务 <span class="sp"></span><button class="btn ghost sm" data-act="mcp-add">新增 MCP</button></h2>
+            <div class="row"><span>sta-stocks</span><span class="badge ok">启用</span><span class="muted">stdio</span><span class="sp"></span><button class="btn ghost sm" data-act="mcp-test">测试连接</button><button class="btn danger sm" data-act="mcp-delete" data-name="sta-stocks">删除</button></div>
+            <div class="row"><span>files-ops</span><span class="badge ok">启用</span><span class="muted">stdio</span><span class="sp"></span><button class="btn ghost sm" data-act="mcp-test">测试连接</button><button class="btn danger sm" data-act="mcp-delete" data-name="files-ops">删除</button></div>
+          </div>
+          <div class="card panel" data-testid="chat-prefs">
+            <h2>对话偏好</h2>
+            <div class="sw-row"><div><div class="sw-t">显示思考</div><div class="sw-d">只影响渲染，不影响落库</div></div><button class="switch" role="switch" aria-checked="true" data-act="pref-think"></button></div>
+            <div class="sw-row"><div><div class="sw-t">显示全部轮次</div><div class="sw-d">默认开，只影响渲染</div></div><button class="switch" role="switch" aria-checked="true" data-act="pref-turns"></button></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 仪表盘 -->
+      <section id="view-dashboard" data-view="dashboard" hidden>
+        <div class="page-head"><h1>仪表盘</h1><span class="sp"></span><span class="muted">唯一「需要你做决定」的地方</span></div>
+        <div class="col">
+          <div class="card panel"><h2>待审批</h2><div class="muted">2 项待决策</div></div>
+          <div class="card panel"><h2>本周概览</h2><div class="stat">128</div><div class="muted">完成任务</div></div>
+          <div class="abnormal" data-testid="emp-abnormal-block">
+            <div class="ab-head">
+              <h2 style="font-size:13px;margin:0">异常任务（卡死 / 孤儿）</h2>
+              <span class="badge warn" id="abCount">2 项待处置</span>
+              <span class="sp"></span>
+              <button class="btn danger sm" data-act="batch-dispose">批量处置…</button>
+            </div>
+            <div class="list" id="abList">
+              <div class="row" data-testid="emp-abnormal-item" data-ab="t-101">
+                <span class="badge danger">卡死</span><span>任务 t-101 · 空窗 42min</span><span class="sp"></span>
+                <span class="badge" data-state>running</span>
+                <button class="btn ghost sm" data-act="soft-stop" data-id="t-101">软停</button>
+                <button class="btn danger sm" data-act="hard-stop" data-id="t-101">强停</button>
+              </div>
+              <div class="row" data-testid="emp-abnormal-item" data-ab="t-102">
+                <span class="badge danger">孤儿</span><span>任务 t-102 · 无活跃轮次</span><span class="sp"></span>
+                <span class="badge" data-state>running</span>
+                <button class="btn danger sm" data-act="recycle" data-id="t-102">回收</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <nav class="m-nav" data-testid="bottom-nav" aria-label="主导航">
+    <button data-nav="首页" aria-current="page">首页</button>
+    <button data-nav="任务">任务</button>
+    <button data-nav="设置">设置</button>
+  </nav>
+</div>
+
+<!-- 上下文检查器抽屉（只读聚合，绑定当前员工 + 会话 + owner） -->
+<aside class="drawer" data-testid="emp-context" hidden>
+  <div class="drawer-head">
+    <h2>上下文检查器</h2><span class="sp"></span>
+    <button class="btn ghost sm" data-act="close-context">关闭</button>
+  </div>
+  <div class="muted" id="ctxScope">员工 e1 · 会话 c1 · owner web:admin</div>
+  <div class="muted">只读聚合 · 预览与注入逐字一致</div>
+  <div id="ctxBlocks" class="list"></div>
+  <div class="card panel">
+    <h2>生效工具 / MCP</h2>
+    <div class="muted" id="ctxTools">sta-stocks（只读：query_holdings / get_quote）；files-ops（写工具 L2）</div>
+    <div class="muted">沙箱：开 · 渠道：飞书 + Web 对话（同口径）</div>
+    <div class="muted">最近活动：92% · 来源徽标 Web 对话 / 飞书</div>
+  </div>
+  <button class="btn ghost sm" data-act="jump-memory">去记忆 tab</button>
+</aside>
+
+<!-- 健康抽屉 -->
+<aside class="drawer" data-testid="emp-health" hidden>
+  <div class="drawer-head">
+    <h2>健康诊断</h2><span class="sp"></span>
+    <button class="btn ghost sm" data-act="health-refresh">刷新</button>
+    <button class="btn ghost sm" data-act="close-health">关闭</button>
+  </div>
+  <div class="list" id="healthList">
+    <div class="row"><span class="badge ok">healthy</span><span>员工配置完整</span><span class="sp"></span><button class="btn ghost sm">查看</button></div>
+    <div class="row"><span class="badge warn">warning</span><span>MCP 连接：files-ops 未测试</span><span class="sp"></span><button class="btn ghost sm">去测试</button></div>
+    <div class="row"><span class="badge ok">healthy</span><span>渠道：飞书长连接正常</span><span class="sp"></span><button class="btn ghost sm">查看</button></div>
+    <div class="row"><span class="badge ok">healthy</span><span>沙箱 doctor 正常</span><span class="sp"></span><button class="btn ghost sm">查看</button></div>
+  </div>
+  <div class="muted">每项含 status / message / action；打开或刷新实时请求。</div>
+</aside>
+
+<!-- 工具详情弹窗 -->
+<div class="modal" data-testid="emp-tool-detail" hidden>
+  <div class="dlg">
+    <h2>工具调用详情</h2>
+    <div class="muted">名称：query_holdings</div>
+    <pre style="margin:0;font-size:11px;white-space:pre-wrap">请求参数：{"account":"self"}
+响应输出：{"holdings":["红利ETF","沪深300","纳指ETF"]}</pre>
+    <div class="dlg-foot">
+      <button class="btn ghost sm" data-act="copy-tool">复制</button>
+      <button class="btn primary sm" data-act="close-tool">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 统一确认弹层（强停 / 回收 / 批量处置 / 删除 MCP） -->
+<div class="modal" data-testid="confirm-dialog" hidden>
+  <div class="dlg">
+    <h2 id="cfmTitle">确认处置</h2>
+    <div id="cfmBody" class="muted"></div>
+    <ul class="impact" id="cfmImpact"></ul>
+    <div class="dlg-foot">
+      <button class="btn ghost" data-act="cfm-cancel" data-testid="cfm-cancel">取消</button>
+      <button class="btn danger" data-act="cfm-ok" data-testid="cfm-ok">确认</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script id="p1-logic">
+/* 纯逻辑：上下文作用域 + 批量处置状态机（原型脚本与校验脚本共用同一份实现） */
+const P1Logic = (() => {
+  const SESSIONS = {
+    c1: { id: 'c1', botId: 'e1', owner: 'web:admin', title: '自选股复盘' },
+    c2: { id: 'c2', botId: 'e1', owner: 'web:admin', title: '年报摘要' },
+    c3: { id: 'c3', botId: 'e2', owner: 'lark:ou_1', title: '代码审查' }
+  }
+  const MEMORY = {
+    c1: 'PERSONAL(web:admin): 用户关注红利ETF 与沪深300',
+    c2: 'PERSONAL(web:admin): 用户关注年报毛利率与现金流',
+    c3: 'PERSONAL(lark:ou_1): 用户偏好简洁代码审查'
+  }
+  function promptBlocks(convId, owner) {
+    const s = SESSIONS[convId]
+    if (!s) return []
+    const who = owner || s.owner
+    const personal = who === s.owner ? MEMORY[convId] : 'PERSONAL: （无 owner 匹配，不注入）'
+    return [
+      { layer: 'L1', text: '你是数据问答员工，只依据工具返回的数字回答。' },
+      { layer: 'L3', text: '工具：sta-stocks（只读 query_holdings / get_quote）；写工具默认 L2。' },
+      { layer: 'CTX', text: '会话 ' + s.id + ' · ' + s.title + ' · owner ' + who },
+      { layer: 'MEM', text: personal }
+    ]
+  }
+  function previewFor(convId, owner) { return promptBlocks(convId, owner) }
+  function injectedFor(convId, owner) { return promptBlocks(convId, owner) }
+  function abnormalSeed() {
+    return [
+      { id: 't-101', kind: 'stuck', status: 'running', disabled: false },
+      { id: 't-102', kind: 'orphan', status: 'running', disabled: false }
+    ]
+  }
+  function batchDispose(items, action) {
+    if (action !== 'confirm') return { list: items.map(x => Object.assign({}, x)), recycled: [] }
+    const recycled = []
+    const list = []
+    for (const x of items) {
+      if (x.kind === 'stuck') {
+        list.push(Object.assign({}, x, { status: 'soft_stop_requested', disabled: true }))
+      } else {
+        recycled.push(x.id)
+      }
+    }
+    return { list, recycled }
+  }
+  return { SESSIONS, promptBlocks, previewFor, injectedFor, abnormalSeed, batchDispose }
+})()
+if (typeof window !== 'undefined') window.P1Logic = P1Logic
+</script>
+<script>
+/* DOM 接线：视图切换 / 主题 / 抽屉 / 确认流（不重复实现逻辑） */
+(function () {
+  const L = window.P1Logic
+  const $ = (s, r) => (r || document).querySelector(s)
+  const $$ = (s, r) => Array.from((r || document).querySelectorAll(s))
+  const toast = (t) => { const el = $('#toast'); el.textContent = t; el.classList.add('show'); setTimeout(() => el.classList.remove('show'), 1400) }
+  let currentConv = 'c1'
+  let abItems = L.abnormalSeed()
+  let pending = null
+
+  function showView(name) {
+    $$('[data-view]').forEach((el) => { if (el.tagName === 'SECTION') el.hidden = el.dataset.view !== name })
+    $$('.sb-item').forEach((b) => b.classList.toggle('on', b.dataset.view === name))
+  }
+  function showTab(tab) {
+    const map = { config: 'view-config', memory: 'view-memory', chat: 'view-chat' }
+    showView('list')
+    $$('[data-view]').forEach((el) => { if (el.tagName === 'SECTION') el.hidden = el.id !== map[tab] })
+    $$('[data-act="tab"]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === tab)))
+  }
+  function openConfirm(opts) {
+    pending = opts
+    $('#cfmTitle').textContent = opts.title
+    $('#cfmBody').textContent = opts.body || ''
+    const ul = $('#cfmImpact'); ul.innerHTML = ''
+    for (const line of (opts.impact || [])) { const li = document.createElement('li'); li.textContent = line; ul.appendChild(li) }
+    $('[data-testid="confirm-dialog"]').hidden = false
+  }
+  function closeConfirm() { pending = null; $('[data-testid="confirm-dialog"]').hidden = true }
+  function renderAb() {
+    const list = $('#abList'); list.innerHTML = ''
+    const block = $('[data-testid="emp-abnormal-block"]')
+    if (!abItems.length) { block.hidden = true; return }
+    block.hidden = false
+    $('#abCount').textContent = abItems.length + ' 项待处置'
+    for (const it of abItems) {
+      const row = document.createElement('div')
+      row.className = 'row'; row.dataset.testid = 'emp-abnormal-item'; row.dataset.ab = it.id
+      const kind = it.kind === 'stuck' ? '卡死' : '孤儿'
+      const state = it.status === 'soft_stop_requested' ? '已请求软停' : it.status
+      row.innerHTML = '<span class="badge danger">' + kind + '</span><span>任务 ' + it.id + '</span><span class="sp"></span><span class="badge" data-state>' + state + '</span>'
+      if (it.kind === 'stuck') {
+        const soft = document.createElement('button'); soft.className = 'btn ghost sm'; soft.textContent = '软停'; soft.dataset.act = 'soft-stop'; soft.disabled = !!it.disabled
+        const hard = document.createElement('button'); hard.className = 'btn danger sm'; hard.textContent = '强停'; hard.dataset.act = 'hard-stop'; hard.disabled = !!it.disabled
+        row.appendChild(soft); row.appendChild(hard)
+      } else {
+        const rec = document.createElement('button'); rec.className = 'btn danger sm'; rec.textContent = '回收'; rec.dataset.act = 'recycle'
+        row.appendChild(rec)
+      }
+      list.appendChild(row)
+    }
+  }
+  function renderContext() {
+    const blocks = L.previewFor(currentConv, 'web:admin')
+    const s = L.SESSIONS[currentConv]
+    $('#ctxScope').textContent = '员工 ' + s.botId + ' · 会话 ' + s.id + ' · owner ' + s.owner
+    const wrap = $('#ctxBlocks'); wrap.innerHTML = ''
+    for (const b of blocks) {
+      const d = document.createElement('div'); d.className = 'block'
+      d.innerHTML = '<div class="b-bar"><span>' + b.layer + '</span></div><pre>' + b.text + '</pre>'
+      wrap.appendChild(d)
+    }
+  }
+  function openConv(id) {
+    currentConv = id
+    const s = L.SESSIONS[id]
+    $('#chatTitle').textContent = s.title
+    $('#chatMeta').textContent = '会话 ' + s.id + ' · owner ' + s.owner
+    $$('#convList [data-conv]').forEach((b) => b.classList.toggle('on', b.dataset.conv === id))
+    renderContext()
+  }
+
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-act]')
+    if (!btn) return
+    const act = btn.dataset.act
+    if (act === 'nav') { showView(btn.dataset.view); return }
+    if (act === 'tab') { showTab(btn.dataset.tab); return }
+    if (act === 'open-emp') { showTab('config'); return }
+    if (act === 'new-emp') { toast('新建员工（原型）'); return }
+    if (act === 'theme') {
+      const dark = document.documentElement.getAttribute('data-theme') !== 'dark'
+      document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light')
+      $('#themeBtn').textContent = dark ? '浅色' : '深色'
+      return
+    }
+    if (act === 'vp-mobile' || act === 'vp-desktop') {
+      const mobile = act === 'vp-mobile'
+      $('#viewport').classList.toggle('is-mobile', mobile)
+      $('[data-act="vp-mobile"]').setAttribute('aria-pressed', String(mobile))
+      $('[data-act="vp-desktop"]').setAttribute('aria-pressed', String(!mobile))
+      return
+    }
+    if (act === 'toggle-sandbox') { const el = $('#swSandbox'); el.setAttribute('aria-checked', el.getAttribute('aria-checked') === 'true' ? 'false' : 'true'); return }
+    if (act === 'cfg-save') { $('#draftHint').textContent = '已保存'; toast('配置已保存'); return }
+    if (act === 'cfg-cancel') { $('#draftHint').textContent = '已还原为已保存配置'; toast('已还原为已保存配置'); return }
+    if (act === 'open-context') { renderContext(); $('[data-testid="emp-context"]').hidden = false; return }
+    if (act === 'close-context') { $('[data-testid="emp-context"]').hidden = true; return }
+    if (act === 'open-health') { $('[data-testid="emp-health"]').hidden = false; return }
+    if (act === 'close-health') { $('[data-testid="emp-health"]').hidden = true; return }
+    if (act === 'health-refresh') { toast('已刷新健康检查'); return }
+    if (act === 'jump-memory') { $('[data-testid="emp-context"]').hidden = true; showTab('memory'); return }
+    if (act === 'conv') { openConv(btn.dataset.conv); return }
+    if (act === 'open-tool-detail') { $('[data-testid="emp-tool-detail"]').hidden = false; return }
+    if (act === 'close-tool') { $('[data-testid="emp-tool-detail"]').hidden = true; return }
+    if (act === 'copy-tool') { toast('已复制工具详情'); return }
+    if (act === 'chat-send') {
+      const v = $('#chatInp').value.trim()
+      if (!v) { toast('先写一条消息'); return }
+      $('#chatBody').textContent = v
+      toast('已发送（统一入口，Web 对话）')
+      return
+    }
+    if (act === 'suggest') { toast('已写入员工记忆（PERSONAL +1）'); return }
+    if (act === 'export-trajectory') { toast('已导出轨迹纯文本'); return }
+    if (act === 'mem-export') { toast('已导出 ZIP'); return }
+    if (act === 'mem-import-preview') { toast('导入干跑：create 1 / update 0 / skip 0'); return }
+    if (act === 'mem-save') { toast('章节已保存'); return }
+    if (act === 'batch-dispose') {
+      openConfirm({
+        title: '批量处置异常任务',
+        body: '将处置 ' + abItems.length + ' 项异常：卡死默认软停（不直接强停），孤儿回收。',
+        impact: ['卡死 t-101：请求软停（不直接强停）', '孤儿 t-102：回收（清理无活跃轮次任务）'],
+        onOk: () => { const r = L.batchDispose(abItems, 'confirm'); abItems = r.list; renderAb(); toast('已请求软停 1 项，回收 1 项') }
+      })
+      return
+    }
+    if (act === 'hard-stop' || act === 'recycle' || act === 'soft-stop') {
+      const id = btn.dataset.id || btn.closest('[data-ab]').dataset.ab
+      const kind = act === 'recycle' ? '回收' : act === 'hard-stop' ? '强停' : '软停'
+      openConfirm({
+        title: '确认' + kind + '任务 ' + id,
+        body: '确认后将作用于真实运行态。',
+        impact: ['任务 ' + id + '：' + kind],
+        onOk: () => {
+          if (act === 'soft-stop') abItems = abItems.map((x) => x.id === id ? Object.assign({}, x, { status: 'soft_stop_requested', disabled: true }) : x)
+          if (act === 'recycle' || act === 'hard-stop') abItems = abItems.filter((x) => x.id !== id)
+          renderAb(); toast(kind + '已执行')
+        }
+      })
+      return
+    }
+    if (act === 'mcp-delete') {
+      const name = btn.dataset.name
+      openConfirm({
+        title: '删除 MCP 服务',
+        body: '删除后绑定该服务的员工将失去对应工具。',
+        impact: ['删除 MCP：' + name, '关联绑定自动解除'],
+        onOk: () => toast('已删除 MCP：' + name)
+      })
+      return
+    }
+    if (act === 'mcp-add') { toast('新增 MCP（原型）'); return }
+    if (act === 'mcp-test') { toast('测试连接：延迟 42ms，发现 2 个工具'); return }
+    if (act === 'set-tab') { $$('[data-act="set-tab"]').forEach((b) => b.setAttribute('aria-selected', String(b === btn))); return }
+    if (act === 'pref-think' || act === 'pref-turns') { const el = btn; el.setAttribute('aria-checked', el.getAttribute('aria-checked') === 'true' ? 'false' : 'true'); return }
+    if (act === 'cfm-cancel') { closeConfirm(); return }
+    if (act === 'cfm-ok') { const p = pending; closeConfirm(); if (p && p.onOk) p.onOk(); return }
+  })
+  document.addEventListener('input', (e) => {
+    if (e.target.id === 'promptInp') $('#promptCounter').textContent = e.target.value.length + ' / 2000'
+    if (e.target.id === 'chatInp') $('#charCount').textContent = e.target.value.length + ' / 2000'
+  })
+  renderAb(); renderContext()
+})()
+</script>
+</body>
+</html>
