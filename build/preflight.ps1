@@ -109,6 +109,32 @@ if ($alive) {
     } catch { $evidence['inflight_tasks'] = $null }
 }
 
+# --- ⑤ sandboxd 控制面可达性（P0-4；sandbox.enabled=true 时启动 fail-closed 前置） ---
+# 只读检查：不拉起（拉起交给 build\ensure-sandboxd.ps1 / 登录启动项）。
+$cfgPath = Join-Path $RunDir 'config.yaml'
+$sandboxEnabled = $false
+$sandboxPipe = ''
+if (Test-Path -LiteralPath $cfgPath) {
+    $inSandbox = $false
+    foreach ($line in (Get-Content -LiteralPath $cfgPath -Encoding UTF8)) {
+        if ($line -match '^sandbox:\s*(#.*)?$') { $inSandbox = $true; continue }
+        if ($inSandbox -and $line -match '^\S') { break }
+        if (-not $inSandbox) { continue }
+        # 只认 sandbox 直接子键（2 空格缩进）；g3c_audit.enabled 等嵌套键不算。
+        if ($line -match '^  enabled:\s*(true|false)\b') { $sandboxEnabled = ($Matches[1] -eq 'true') }
+        if ($line -match '^  control_plane_pipe:\s*[''"]?([^''"#\s]+)[''"]?') { $sandboxPipe = $Matches[1] }
+    }
+}
+$sandboxdAlive = $false
+if ($sandboxEnabled -and $sandboxPipe) {
+    try { $sandboxdAlive = ([System.IO.Directory]::GetFiles('\\.\pipe\') -contains $sandboxPipe) } catch { $sandboxdAlive = $false }
+}
+$evidence['sandbox_enabled'] = $sandboxEnabled
+$evidence['sandboxd_alive'] = $sandboxdAlive
+if ($sandboxEnabled -and -not $sandboxdAlive) {
+    $reasons.Add('sandboxd 控制面不可达（sandbox.enabled=true 时 pieqi 启动会 fail-closed）⇒ 先运行 build\ensure-sandboxd.ps1 拉起')
+}
+
 Write-Host ''
 Write-Host '=== 发布前分诊 ==='
 foreach ($k in $evidence.Keys) { Write-Host ("  {0,-20} {1}" -f $k, $evidence[$k]) }

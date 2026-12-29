@@ -152,6 +152,20 @@ echo keeping the current runtime binary -- no new artifact to install
 :after_install
 
 REM ---------------------------------------------------------------------------
+REM STEP 3.5 -- ensure sandboxd control plane (P0-4). When sandbox.enabled=true
+REM   pieqi fails closed at startup if sandboxd's named pipe is unreachable.
+REM   ensure-sandboxd.ps1 is idempotent: it only starts sandboxd when missing.
+REM ---------------------------------------------------------------------------
+if not exist "%~dp0ensure-sandboxd.ps1" goto after_sandboxd
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0ensure-sandboxd.ps1"
+if not errorlevel 1 goto after_sandboxd
+echo ERROR: sandboxd is unreachable and could not be started.
+echo        Run build\ensure-sandboxd.ps1 to diagnose, or disable sandbox.enabled.
+pause
+exit /b 1
+:after_sandboxd
+
+REM ---------------------------------------------------------------------------
 REM STEP 3 -- guard: refuse to launch a Low-integrity image. That IS the
 REM failure this script exists to prevent (see the header). icacls prints the
 REM label in ASCII even on a Chinese Windows.

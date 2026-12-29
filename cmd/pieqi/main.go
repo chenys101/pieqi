@@ -284,7 +284,7 @@ func main() {
 	if cfg.Sandbox.Enabled {
 		sandboxRuntime, err = assembleSandboxRuntimeForServer(context.Background(), cfg, dataRoot, logger, store, execPath)
 		if err != nil {
-			logger.Fatal("sandbox startup wiring failed (fail-closed); run `pieqi sandbox doctor` to diagnose or `pieqi sandbox setup` to install/repair",
+			logger.Fatal("sandbox startup wiring failed (fail-closed); run `pieqi sandbox doctor` to diagnose or `pieqi sandbox setup` to install/repair; if doctor reports controlplane.reachable unreachable, start sandboxd first (build\\ensure-sandboxd.ps1 or %USERPROFILE%\\.pieqi\\bin\\sandboxd-detached.cmd)",
 				zap.String("code", core.SandboxWiringErrorCode(err)), zap.Error(err))
 		}
 		if sandboxRuntime == nil {

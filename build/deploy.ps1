@@ -34,6 +34,17 @@ if (-not (Test-Path $artifact) -or (Get-Item $artifact).Length -eq 0) {
     exit 1
 }
 
+# ---- 步骤 1.5：确保 sandboxd 控制面可达（P0-4） ---------------------------
+# sandbox.enabled=true 时新实例启动装配会 fail-closed；sandboxd 没跑的话重启会直接把服务打没。
+$ensure = Join-Path $PSScriptRoot 'ensure-sandboxd.ps1'
+if (Test-Path -LiteralPath $ensure) {
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $ensure
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error 'sandboxd 不可达且拉起失败，终止发布（避免新实例 fail-closed 起不来）'
+        exit 1
+    }
+}
+
 # ---- 步骤 2：投放 ---------------------------------------------------------
 if (-not (Test-Path $RunDir)) { New-Item -ItemType Directory -Force $RunDir | Out-Null }
 $staged = Join-Path $RunDir 'pieqi.new.exe'
