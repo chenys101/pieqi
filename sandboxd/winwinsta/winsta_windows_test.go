@@ -3,26 +3,36 @@
 package winwinsta
 
 import (
+	"errors"
 	"fmt"
+	"syscall"
 	"testing"
 
 	"golang.org/x/sys/windows"
 )
 
-func TestIsWinstaUnavailable(t *testing.T) {
-	cases := []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{"wrapped access denied", fmt.Errorf("CreateWindowStationW: %w", windows.ERROR_ACCESS_DENIED), true},
-		{"wrapped privilege not held", fmt.Errorf("CreateWindowStationW: %w", windows.ERROR_PRIVILEGE_NOT_HELD), true},
-		{"wrapped invalid parameter", fmt.Errorf("CreateDesktopW: %w", windows.ERROR_INVALID_PARAMETER), false},
-		{"nil", nil, false},
+func TestIsWinstaFallbackErr(t *testing.T) {
+	yes := []error{
+		windows.ERROR_ACCESS_DENIED,
+		syscall.Errno(5),
+		windows.ERROR_PRIVILEGE_NOT_HELD,
+		fmt.Errorf("CreateWindowStationW: %w", windows.ERROR_ACCESS_DENIED),
 	}
-	for _, tc := range cases {
-		if got := isWinstaUnavailable(tc.err); got != tc.want {
-			t.Errorf("%s: isWinstaUnavailable(%v)=%v want %v", tc.name, tc.err, got, tc.want)
+	for _, err := range yes {
+		if !isWinstaFallbackErr(err) {
+			t.Errorf("isWinstaFallbackErr(%v)=false want true", err)
+		}
+	}
+	no := []error{
+		nil,
+		errors.New("boom"),
+		windows.ERROR_INVALID_NAME,
+		syscall.Errno(87),
+		syscall.Errno(0),
+	}
+	for _, err := range no {
+		if isWinstaFallbackErr(err) {
+			t.Errorf("isWinstaFallbackErr(%v)=true want false", err)
 		}
 	}
 }
