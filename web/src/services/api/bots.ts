@@ -31,6 +31,7 @@ import type {
   BotMemoryEntryResponseDto,
   BotContextDto,
   McpServerDto,
+  McpServerInput,
   McpTestResultDto,
   TaskGroupDto,
   TaskSummaryDto,
@@ -59,6 +60,7 @@ export type {
   BotChatDecisionResponseDto,
   BotContextDto,
   McpServerDto,
+  McpServerInput,
   McpTestResultDto,
 }
 
@@ -337,6 +339,24 @@ export async function listMcpServers(): Promise<McpServerDto[]> {
 /** POST /api/mcp-servers/:id/test：测试连接（延迟 + 工具清单 + 可读错误） */
 export async function testMcpServer(id: string): Promise<McpTestResultDto> {
   return request<McpTestResultDto>(`/mcp-servers/${encodeURIComponent(id)}/test`, { method: 'POST' })
+}
+
+/** POST /api/mcp-servers：新增 MCP server（secret env 由后端脱敏回显） */
+export async function createMcpServer(input: McpServerInput): Promise<McpServerDto> {
+  const r = await request<{ server: McpServerDto }>('/mcp-servers', {
+    method: 'POST',
+    body: input,
+  })
+  return r.server
+}
+
+/** PUT/PATCH /api/mcp-servers/:id：更新或启停（缺省字段保持原值） */
+export async function updateMcpServer(id: string, input: McpServerInput): Promise<McpServerDto> {
+  const r = await request<{ server: McpServerDto }>(`/mcp-servers/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: input,
+  })
+  return r.server
 }
 
 /** DELETE /api/mcp-servers/:id：删除并解除所有员工绑定 */

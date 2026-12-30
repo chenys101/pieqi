@@ -129,6 +129,7 @@ async function main() {
 
     // ---- AC-6.5 入口 ----
     await page.goto(`${BASE}/settings`, { waitUntil: 'networkidle' })
+    await page.locator('[data-testid="settings-tab-conn"]').click()
     const entry = page.locator('[data-testid="settings-employees-entry"]')
     check('AC-6.5', await entry.count() === 1, '设置页员工管理台入口存在')
     await entry.click()

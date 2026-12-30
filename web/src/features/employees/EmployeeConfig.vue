@@ -286,14 +286,39 @@ function toggleMcp(id: string) {
 }
 
 function mcpReadonlyTools(s: McpServerDto): string[] {
-  const declared = new Set(s.readonly_tools ?? [])
+  const declared = new Set((s.readonly_tools ?? []).map((n) => n.trim().toLowerCase()).filter(Boolean))
   const fromTools = (s.tools ?? []).filter((t) => t.readonly).map((t) => t.name)
   return [...new Set([...declared, ...fromTools])]
 }
 
 function mcpWriteTools(s: McpServerDto): string[] {
-  const ro = new Set(mcpReadonlyTools(s))
-  return (s.tools ?? []).filter((t) => !ro.has(t.name)).map((t) => t.name)
+  const ro = new Set(mcpReadonlyTools(s).map((n) => n.toLowerCase()))
+  return (s.tools ?? []).filter((t) => !ro.has(t.name.trim().toLowerCase())).map((t) => t.name)
+}
+
+interface McpToolRow {
+  name: string
+  kind: 'readonly' | 'write'
+  description?: string
+}
+
+/** 工具清单（只读白名单只读展示；写工具不可勾为只读）。 */
+function mcpToolRows(s: McpServerDto): McpToolRow[] {
+  const ro = new Set(mcpReadonlyTools(s).map((n) => n.toLowerCase()))
+  const rows: McpToolRow[] = []
+  const seen = new Set<string>()
+  for (const t of s.tools ?? []) {
+    const key = t.name.trim().toLowerCase()
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    rows.push({ name: t.name, kind: ro.has(key) ? 'readonly' : 'write', description: t.description })
+  }
+  for (const name of mcpReadonlyTools(s)) {
+    if (seen.has(name)) continue
+    seen.add(name)
+    rows.push({ name, kind: 'readonly' })
+  }
+  return rows
 }
 
 function openConfirm(opts: { title: string; body: string; impact?: string[]; onOk: () => void }) {
@@ -525,26 +550,87 @@ function sourceCount(name: string, a: BotActivityStatsDto): number {
         <div class="flex flex-col gap-2.5 rounded-lg border border-border-subtle bg-surface p-4 shadow-xs">
           <h2 class="text-[13px] font-bold text-text">工具（MCP）</h2>
           <div v-if="mcpServers.length" class="flex flex-col gap-2" data-testid="mcp-bindings">
-            <label
+            <div
               v-for="s in mcpServers"
               :key="s.id"
-              class="flex items-start gap-2 rounded-md border border-border-subtle bg-surface-subtle px-3 py-2 text-[13px] text-text"
+              class="rounded-md border border-border-subtle bg-surface-subtle px-3 py-2"
+              :data-server-id="s.id"
+              :data-server-name="s.name"
             >
-              <input
-                type="checkbox"
-                class="mt-0.5"
-                :checked="draft.mcp.includes(s.id)"
-                :aria-label="`绑定 MCP ${s.name}`"
-                @change="toggleMcp(s.id)"
-              />
-              <span class="min-w-0 flex-1">
-                <span class="font-medium">{{ s.name }}</span>
-                <span class="text-[11px] text-text-tertiary">
-                  （{{ s.transport }} · 只读工具：{{ mcpReadonlyTools(s).join(' / ') || '无' }}
-                  <template v-if="mcpWriteTools(s).length"> · 写工具 L2：{{ mcpWriteTools(s).join(' / ') }}</template>）
+              <label class="flex items-start gap-2 text-[13px] text-text">
+                <input
+                  type="checkbox"
+                  class="mt-0.5"
+                  :checked="draft.mcp.includes(s.id)"
+                  :aria-label="`绑定 MCP ${s.name}`"
+                  data-testid="mcp-bind"
+                  @change="toggleMcp(s.id)"
+                />
+                <span class="min-w-0 flex-1">
+                  <span class="font-medium">{{ s.name }}</span>
+                  <span class="text-[11px] text-text-tertiary">
+                    （{{ s.transport }} · {{ s.enabled ? '启用' : '停用' }}）
+                  </span>
                 </span>
-              </span>
-            </label>
+              </label>
+
+              <div class="mt-1.5 flex flex-col gap-1 pl-5" data-testid="mcp-tools">
+                <div v-if="mcpReadonlyTools(s).length" data-testid="mcp-readonly-tools">
+                  <div class="text-[11px] text-text-tertiary">只读工具白名单（只读展示，不可编辑）</div>
+                  <ul class="mt-0.5 flex flex-col gap-1">
+                    <li
+                      v-for="t in mcpToolRows(s).filter((x) => x.kind === 'readonly')"
+                      :key="t.name"
+                      class="flex items-center gap-1.5 text-[11px]"
+                      data-testid="mcp-readonly-tool"
+                      :data-tool="t.name"
+                    >
+                      <input
+                        type="checkbox"
+                        :checked="true"
+                        disabled
+                        :aria-label="`只读工具 ${t.name}（只读展示）`"
+                        :data-tool="t.name"
+                        data-kind="readonly"
+                      />
+                      <span class="font-mono text-text">{{ t.name }}</span>
+                      <span class="text-success">只读</span>
+                      <span v-if="t.description" class="text-text-tertiary">{{ t.description }}</span>
+                    </li>
+                  </ul>
+                </div>
+                <div v-if="mcpWriteTools(s).length" data-testid="mcp-write-tools">
+                  <div class="text-[11px] text-text-tertiary">写操作工具（不可勾为只读，默认 L2 审批）</div>
+                  <ul class="mt-0.5 flex flex-col gap-1">
+                    <li
+                      v-for="t in mcpToolRows(s).filter((x) => x.kind === 'write')"
+                      :key="t.name"
+                      class="flex items-center gap-1.5 text-[11px]"
+                      data-testid="mcp-write-tool"
+                      :data-tool="t.name"
+                    >
+                      <input
+                        type="checkbox"
+                        :checked="false"
+                        disabled
+                        :aria-label="`写工具 ${t.name}（不可设为只读）`"
+                        :data-tool="t.name"
+                        data-kind="write"
+                      />
+                      <span class="font-mono text-text">{{ t.name }}</span>
+                      <span class="text-text-tertiary">写工具 · 不可设为只读</span>
+                      <span v-if="t.description" class="text-text-tertiary">{{ t.description }}</span>
+                    </li>
+                  </ul>
+                </div>
+                <div
+                  v-if="mcpReadonlyTools(s).length === 0 && mcpWriteTools(s).length === 0"
+                  class="text-[11px] text-text-tertiary"
+                >
+                  暂无工具声明（只读白名单：无）
+                </div>
+              </div>
+            </div>
           </div>
           <p v-else class="text-[11px] text-text-tertiary" data-testid="mcp-empty">
             尚未注册 MCP 服务，请先到设置 → MCP 服务添加。

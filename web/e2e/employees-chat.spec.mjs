@@ -11,7 +11,7 @@
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { chromium } from '@playwright/test'
+import { launchE2EBrowser } from './lib/isolated-host.mjs'
 import {
   ROOT,
   makeChecker,
@@ -255,7 +255,7 @@ async function main() {
     srv = await startServer({ home: HOME, port: PORT })
     const base = srv.base
 
-    browser = await chromium.launch({ channel: 'chrome', headless: true })
+    browser = await launchE2EBrowser()
     const ctx = await browser.newContext({ viewport: { width: 1366, height: 768 } })
     await ctx.grantPermissions(['clipboard-read', 'clipboard-write'])
     const page = await ctx.newPage()
@@ -682,6 +682,7 @@ async function main() {
 
     // ---- AC-28.1 设置页对话偏好（默认开、仅渲染不影响落库） ----
     await page.goto(`${base}/settings`, { waitUntil: 'networkidle' })
+    await page.locator('[data-testid="settings-tab-pref"]').click()
     await page.locator('[data-testid="chat-prefs"]').waitFor()
     const prefThink = page.locator('[data-testid="chat-pref-thinking"]')
     const prefTurns = page.locator('[data-testid="chat-pref-turns"]')
@@ -719,6 +720,7 @@ async function main() {
 
     // 打开回默认，便于后续/手工查看
     await page.goto(`${base}/settings`, { waitUntil: 'networkidle' })
+    await page.locator('[data-testid="settings-tab-pref"]').click()
     await page.locator('[data-testid="chat-pref-thinking"]').click()
     await page.waitForFunction(
       () => document.querySelector('[data-testid="chat-pref-thinking"]')?.getAttribute('aria-checked') === 'true',

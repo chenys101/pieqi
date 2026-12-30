@@ -96,11 +96,11 @@ async function main() {
     await page.waitForFunction(
       () => document.querySelectorAll('[data-testid="role-template"] option').length >= 4,
     )
-    await page.locator('[data-testid="mcp-bindings"] input[type="checkbox"]').waitFor()
+    await page.locator('[data-testid="mcp-bindings"] [data-testid="mcp-bind"]').first().waitFor()
 
     const promptEl = page.locator('[data-testid="emp-prompt"]')
     const sandboxEl = page.locator('[data-testid="emp-sandbox"]')
-    const mcpBox = page.locator('[data-testid="mcp-bindings"] input[type="checkbox"]').first()
+    const mcpBox = page.locator('[data-testid="mcp-bindings"] [data-testid="mcp-bind"]').first()
 
     // ---- AC-4.1 草稿：只改草稿、显示未保存态、未保存前不落盘 ----
     check('AC-4.1', (await promptEl.inputValue()) === PROMPT_SAVED, '初始提示词来自已保存配置')
@@ -200,7 +200,7 @@ async function main() {
       'AC-4.4',
       (await sandboxEl.getAttribute('aria-checked')) === 'false' &&
         (await page.locator('[data-testid="emp-wl"]').textContent()).includes('ou_saved') &&
-        (await page.locator('[data-testid="mcp-bindings"] input[type="checkbox"]').first().isChecked()),
+        (await page.locator('[data-testid="mcp-bindings"] [data-testid="mcp-bind"]').first().isChecked()),
       '刷新后回显保存配置（提示词 / 沙箱 / 白名单 / MCP）',
     )
 

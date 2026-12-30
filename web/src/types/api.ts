@@ -639,6 +639,13 @@ export interface SessionsResponseDto {
   next_page?: number
 }
 
+/** MCP 工具声明（工具清单 / 测试连接返回；P1-B） */
+export interface McpToolDto {
+  name: string
+  description?: string
+  readonly?: boolean
+}
+
 /** GET /api/mcp-servers 单个 MCP server（secret 已脱敏；P1-B） */
 export interface McpServerDto {
   id: string
@@ -646,10 +653,27 @@ export interface McpServerDto {
   transport: string
   command?: string
   args?: string[]
+  /** secret 类 env 值响应脱敏为 ******；提交原样占位时后端保留旧真实值 */
+  env?: Record<string, string>
   url?: string
   enabled: boolean
   readonly_tools?: string[]
-  tools?: { name: string; description?: string; readonly?: boolean }[]
+  tools?: McpToolDto[]
+  created_at?: string
+  updated_at?: string
+}
+
+/** POST/PUT/PATCH /api/mcp-servers 输入（缺省字段保持原值；create 时 enabled 缺省 true） */
+export interface McpServerInput {
+  name?: string
+  transport?: string
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+  url?: string
+  enabled?: boolean
+  readonly_tools?: string[]
+  tools?: McpToolDto[]
 }
 
 /** 员工记忆文件（GET /api/bots/:id/memory；P1-A / AC-12.1） */
