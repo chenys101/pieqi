@@ -30,6 +30,7 @@ import type {
   BotChatDecisionResponseDto,
   BotMemoryEntryResponseDto,
   BotContextDto,
+  BotTrajectoryExportDto,
   McpServerDto,
   McpServerInput,
   McpTestResultDto,
@@ -59,6 +60,7 @@ export type {
   BotChatResponseDto,
   BotChatDecisionResponseDto,
   BotContextDto,
+  BotTrajectoryExportDto,
   McpServerDto,
   McpServerInput,
   McpTestResultDto,
@@ -126,8 +128,17 @@ export async function getBotPrompt(id: string): Promise<string> {
 }
 
 /** GET /api/bots/:id/prompt-preview：提示词组装预览（内网；与建任务注入同源） */
-export async function getBotPromptPreview(id: string): Promise<BotPromptPreviewDto> {
-  return request<BotPromptPreviewDto>(`/bots/${encodeURIComponent(id)}/prompt-preview`)
+export async function getBotPromptPreview(
+  id: string,
+  scope?: { conversationId?: string; ownerKey?: string; channel?: string; chatType?: string },
+): Promise<BotPromptPreviewDto> {
+  const params = new URLSearchParams()
+  if (scope?.conversationId) params.set('conversationId', scope.conversationId)
+  if (scope?.ownerKey) params.set('owner_key', scope.ownerKey)
+  if (scope?.channel) params.set('channel', scope.channel)
+  if (scope?.chatType) params.set('chat_type', scope.chatType)
+  const q = params.toString()
+  return request<BotPromptPreviewDto>(`/bots/${encodeURIComponent(id)}/prompt-preview${q ? `?${q}` : ''}`)
 }
 
 /** POST /api/bots/:id/debug：页面调试真跑（D7；OriginChannel=debug，不进会话统计） */
@@ -204,6 +215,18 @@ export async function getBotContext(
   if (scope?.ownerKey) params.set('owner_key', scope.ownerKey)
   const q = params.toString()
   return request<BotContextDto>(`/bots/${encodeURIComponent(id)}/context${q ? `?${q}` : ''}`)
+}
+
+/** GET /api/bots/:id/trajectory?format=json：结构化轨迹（含每段耗时；只读） */
+export async function getBotTrajectory(
+  id: string,
+  selector: { taskId?: string; conversationId?: string },
+): Promise<BotTrajectoryExportDto> {
+  const params = new URLSearchParams()
+  if (selector.taskId) params.set('task_id', selector.taskId)
+  if (selector.conversationId) params.set('conversation_id', selector.conversationId)
+  params.set('format', 'json')
+  return request<BotTrajectoryExportDto>(`/bots/${encodeURIComponent(id)}/trajectory?${params.toString()}`)
 }
 
 /** GET /api/bots/:id/trajectory：轨迹导出（纯文本附件；只读） */

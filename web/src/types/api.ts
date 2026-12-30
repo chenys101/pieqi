@@ -451,6 +451,17 @@ export interface BotPromptBlockDto {
 export interface BotPromptPreviewDto {
   blocks: BotPromptBlockDto[]
   total_chars: number
+  /** 完整拼装预览（与注入同源，逐字一致） */
+  prompt?: string
+  scope_source?: string
+  scope?: {
+    owner_key?: string
+    identity?: string
+    conversationId?: string
+    channel?: string
+    chat_type?: string
+    source?: string
+  }
 }
 
 /** GET /api/bots/role-templates 单个预置角色模板（P1-C / AC-20.1） */
@@ -1318,6 +1329,37 @@ export interface BotContextActivityItemDto {
   created_at: string
   updated_at: string
   finished_at?: string
+}
+
+/** GET /api/bots/:id/trajectory?format=json 单段轨迹（按执行顺序） */
+export interface BotTrajectorySegmentDto {
+  index: number
+  task_id?: string
+  kind: string
+  title: string
+  text: string
+  /** 该段到下一段的耗时（毫秒） */
+  duration_ms: number
+  seq?: number
+  at?: string
+  superseded?: boolean
+  superseded_by_task_id?: string
+  attempt?: number
+}
+
+/** GET /api/bots/:id/trajectory?format=json 轨迹导出（只读） */
+export interface BotTrajectoryExportDto {
+  bot_id?: string
+  task_id?: string
+  conversation_id?: string
+  generated_at?: string
+  segments: BotTrajectorySegmentDto[]
+  total: number
+  offset: number
+  limit: number
+  has_more: boolean
+  next_offset?: number
+  read_only: boolean
 }
 
 export interface BotContextDto {

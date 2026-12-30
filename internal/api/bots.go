@@ -385,6 +385,7 @@ func (s *Server) getBotPromptPreview(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"blocks":       blocks,
 		"total_chars":  total,
+		"prompt":       core.AssembleBotPrompt(blocks, ""),
 		"scope_source": scope.Source,
 		"scope": gin.H{
 			"owner_key":      scope.OwnerKey,

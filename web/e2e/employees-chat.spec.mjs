@@ -457,6 +457,8 @@ async function main() {
     )
 
     // ---- AC-22.3 分段渲染 ----
+    // 等待已落盘消息替换「生成中…」占位，避免首条占位气泡竞态
+    await page.locator('[data-testid="chat-msg-ai"]').filter({ hasText: '你的自选股共 3 只' }).first().waitFor()
     const aiText = (await page.locator('[data-testid="chat-msg-ai"]').first().textContent()).replace(/\s+/g, ' ')
     check(
       'AC-22.3',
