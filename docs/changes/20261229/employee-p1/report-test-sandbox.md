@@ -98,6 +98,30 @@
 
 §3 的真实隔离环境断言仍未获证；需按 §6 在具备 HKLM/HKCU ACL 写权限与 `\\.\pipe\pieqi-sandboxd-mvp-3001` 可达的宿主侧环境复验后方可改判 PASS。
 
+## 6.2 Re-verify 轮（Fix 合入后复验，Issue `d14ab357`）
+
+本 Attempt 以 `ed1be19`（含 Fix 提交 `e0a93ce`）为基线复验，未改产品代码；`git status --short` 干净、`git diff --ignore-cr-at-eol` 为空。所有命令在 `GOMODCACHE="$PWD/build/.modcache" GOPROXY=https://goproxy.cn,direct` 下执行，`GOTMPDIR="$PWD/build/.gotmp"` 只给 Go 构建。
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| 前端构建 | `cd web && npm install`（`npm_config_cache` 落 `build/.npm-cache`）→ `npm run build` | exit 0，`[guard-dist] OK assets=41 bytes=976350 sha256=7ee0c8bd86e0bc182d3e747973b8b560ae9d8daee57b6515eb7ef8b0ef372da1` |
+| Go 构建 | `GOTMPDIR="$PWD/build/.gotmp" ... go build -o build/pieqi.new.exe ./cmd/pieqi` | exit 0，52901376 bytes，`sha256=a3328f30283acaffac22a51451db43de041a92fbd86b70c241d3fa53a7bece40` |
+| 定向逻辑全套 | `go test ./internal/core ./internal/sandbox ./internal/agent -run '<§5 全集 + TestClaimPooledSandbox_|TestSandboxPoolProvisioner_|TestSandboxPool_HandoffPreparesAndResumesOnRollback|TestBuildSandboxTaskEnv_UsesInjectedHostEnvSnapshot>' -count=1 -v` | **exit 0，42 PASS / 1 SKIP**（顶层 `--- PASS:` 42 条，日志 `build/.n22-reverify-targeted.log`）；含 `TestClaimPooledSandbox_CommitBindingAndPrompt`、`TestBuildSandboxTaskEnv_UsesInjectedHostEnvSnapshot` |
+| 改前红 | `python build/.n22-reverify-evidence/pre-red.py` | **exit 0，7/7 RED_OK + RESTORED**（6 条 AC 缺陷 + 1 条 Fix `HostEnv` 透传回退，逐字节还原并核对 SHA-256；`build/.n22-reverify-evidence/pre-red-results.txt`） |
+| 全量基线 | `go test ./internal/core ./internal/sandbox -count=1` | **exit 1，13 项 FAIL**（与 Fix 轮 13 项完全一致、无新失败，日志 `build/.n22-reverify-full.log`）：`TestWirePermission_ForbiddenAlwaysRunsInLegacyChain`、`TestHostGitIsolatedMergeConfig`、`TestSandboxLifecycle_ExplicitDeleteDestroysResourcesWorktreeAndPrivateRoot`、`TestSandboxWiring_*`（3）、`TestSandboxFSProvider_DefaultRestrictedTokenLaunch`、`TestSandboxRepoSessionLock_*`（2）、`TestCapabilityACE_AddInheritRemove`、`TestExplicitCapabilitySIDs_IgnoresInheritedACE`、`TestRestrictedAttemptToken_CreateAndClose`、`TestFsHelperProcess_RestrictedTokenLaunchAndPrivileges` |
+| AC-30.2 窗口站 | `cd sandboxd && go test ./winwinsta -count=1` | exit 0，`ok github.com/chenys101/pieqi/sandboxd/winwinsta 1.623s` |
+| AC-30.3 能力 ACE | `go test ./internal/sandbox -run 'TestCapabilityACE_AddInheritRemove\|TestExplicitCapabilitySIDs_IgnoresInheritedACE' -count=1` | exit 1，`acl_capability_windows_test.go:27/78 AddCapabilityWriteACE: Access is denied` |
+| AC-31.3 失败分类 | `go test ./internal/sandbox -run 'TestClassifyToolDenialText_G3B2ToolBestEffort\|TestClassifyG3CCoverage_Mapping\|TestToolBestEffort_NeverWFP5157ByDefault' -count=1` | exit 0，3/3 PASS |
+
+**真实隔离环境复跑（仍然 fail-closed，与 §3 同因）**：
+
+1. `PIEQI_HOME="$PWD/build/.n22-reverify-home" PIEQI_CONFIG="$PWD/build/.n22-reverify-evidence/config.yaml" PIEQI_SERVER_PORT=3222 PIEQI_SANDBOX_USER_SID=S-1-5-21-516428644-1466633620-1238176749-1006 PIEQI_SANDBOX_FSHELPER_PATH=E:/appData/AICache/.pieqi/bin/pieqi.exe PIEQI_SANDBOX_DOCTOR_PROBE_TIMEOUT=30s ./build/pieqi.new.exe` → exit 1，`pieqi/main.go:293 FATAL sandbox startup wiring failed (fail-closed)`，`code=sandbox_doctor_unhealthy`、`required probe backend.available status=fail reason=acl_grant_failed`（`build/.n22-reverify-evidence/service.log`）。
+2. 隔离审计库 `build/.n22-reverify-home/sandbox/audit/sandbox_audit.db` `doctor_check`：`9` 项中仅 `fshelper.reachable=pass`；`backend.available`、`acl.work_read_allowed`、`acl.secret_read_denied`、`acl.outside_write_denied`、`credential.host_secret_read_denied`、`isolation.management_api_denied`、`env.no_host_credentials` 均 `fail/acl_grant_failed`，`controlplane.reachable=fail/controlplane_unreachable`。
+3. `C:/ProgramData/pqsrt/srt-win.exe status` → exit 1 `RegOpenKeyExW(HKLM\SOFTWARE\sandbox-runtime\Ca): WIN32_ERROR(5)`；把 `LOCALAPPDATA` 指向工作区可写目录后 `srt-win acl grant --persistent --holder-pid <pid> --sandbox-user-sid S-1-5-21-...-1006` ← `{"read":[],"write":[".../grant-probe"]}` → exit 1 `SetNamedSecurityInfoW('\\?\D:\...\grant-probe'): WIN32_ERROR=0x00000005`。
+4. `Test-Path '\\.\pipe\pieqi-sandboxd-mvp-3001'` → `False` + `拒绝访问`（exit 1）。
+
+结论：**Fix 消除了逻辑层假失败（定向 42 PASS/1 SKIP、改前红 7/7、全量 19→13 无新失败），但未解除 srt-win HKLM/DACL 写权限与控制面管道不可达的 OS 身份边界**。AC-29.1～AC-31.2 的真实隔离环境断言仍无证据，维持 FAIL；AC-31.3 维持 PASS；不伪造 doctor、不缩短审批超时、不 auto-approve。需按 §6 在具备 HKLM/HKCU ACL 写权限与 `\\.\pipe\pieqi-sandboxd-mvp-3001` 可达的宿主侧环境复验后方可改判 PASS。
+
 ## 7. 总评
 
-总评：FAIL
+总评：FAIL（Fix 后逻辑层全绿；AC-29.1～AC-31.2 真实隔离环境断言仍受 srt-win ACL / 控制面管道环境阻塞，未获证；AC-31.3 PASS）

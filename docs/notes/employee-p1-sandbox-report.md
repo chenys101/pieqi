@@ -3,7 +3,8 @@
 > 需求：`2bff5a27` · 需求分支：`feature/20261229/2bff5a27` · 完整证据与改前红明细见 `docs/changes/20261229/employee-p1/report-test-sandbox.md`。
 > 隔离环境：`PIEQI_SERVER_PORT=3222`、`PIEQI_HOME=build/.e2e-n22-home`、`sandbox.enabled=true, pool_enabled=true, pool_size=1, pool_ttl=10m`、Go 构建 `build/pieqi.new.exe`（52901376 bytes，`sha256=ecd7e1a2bed83d5302e27d64ed777534b97d84135d184f92d66b917fcca76ba4`）。
 > 环境硬阻塞：隔离服务启动 `FATAL sandbox_doctor_unhealthy`（`backend.available=acl_grant_failed`、`controlplane.reachable=controlplane_unreachable`）；`C:/ProgramData/pqsrt/srt-win.exe acl grant` -> exit 1 `SetNamedSecurityInfoW ... WIN32_ERROR=0x00000005`；`srt-win status` -> exit 1 `RegOpenKeyExW(HKLM\SOFTWARE\sandbox-runtime\Ca): WIN32_ERROR(5)`。
-> Fix 轮（本 Attempt）：修复 `internal/core/task_runner.go` 未把 `tr.sandboxHostEnv` 传给 `sandbox.BuildTaskEnv` 的接线缺口（新增回归 `TestBuildSandboxTaskEnv_UsesInjectedHostEnvSnapshot`），并使接线测试宿主路径/受限令牌依赖隔离（`sandbox_prod_wiring_test.go`、`sandbox_pool_claim_test.go`）。逻辑层定向（含 `TestClaimPooledSandbox_CommitBindingAndPrompt`）exit 0，32/32 PASS；改前红 6/6 RED_OK + 6/6 RESTORED；全量 `go test ./internal/core ./internal/sandbox -count=1` 失败由 19 项降至 13 项（无新增失败），剩余为宿主 ACL/受限令牌、超长 `TMPDIR` 致 `$GIT_DIR` 过大与既有 GET restart 用例漂移。真实隔离环境阻塞未解除，不伪造 doctor、不放宽门禁。
+> Fix 轮（`e0a93ce`）：修复 `internal/core/task_runner.go` 未把 `tr.sandboxHostEnv` 传给 `sandbox.BuildTaskEnv` 的接线缺口（新增回归 `TestBuildSandboxTaskEnv_UsesInjectedHostEnvSnapshot`），并使接线测试宿主路径/受限令牌依赖隔离（`sandbox_prod_wiring_test.go`、`sandbox_pool_claim_test.go`）。逻辑层定向（含 `TestClaimPooledSandbox_CommitBindingAndPrompt`）exit 0，32/32 PASS；改前红 6/6 RED_OK + 6/6 RESTORED；全量 `go test ./internal/core ./internal/sandbox -count=1` 失败由 19 项降至 13 项（无新增失败），剩余为宿主 ACL/受限令牌、超长 `TMPDIR` 致 `$GIT_DIR` 过大与既有 GET restart 用例漂移。
+> Re-verify 轮（Issue `d14ab357`，基线 `ed1be19`）：重建前端与 `build/pieqi.new.exe`（`sha256=a3328f30283acaffac22a51451db43de041a92fbd86b70c241d3fa53a7bece40`），定向逻辑 exit 0 42 PASS/1 SKIP、改前红 7/7 RED_OK + RESTORED（含 `HostEnv` 透传回退）、全量仍 13 项 FAIL（无新失败）；隔离端口 3222 启动仍 `FATAL sandbox_doctor_unhealthy`（`backend.available=acl_grant_failed`、`controlplane.reachable=controlplane_unreachable`），`srt-win acl grant` 仍 `WIN32_ERROR=0x00000005`、管道 `拒绝访问`。真实隔离环境断言未获证，不伪造 doctor、不放宽门禁。
 
 ## 逐条 AC 结论（证据表）
 
@@ -19,4 +20,4 @@
 | AC-31.2 | FAIL | `go test ./internal/core ./internal/sandbox ./internal/agent -run 'TestMCPPlanSandboxFilterAndReasons\|TestMCPReadonlyRiskBoundaries\|TestMCPInjectionAndIdentityPassthrough\|TestMCPMissingProvenanceWarnOnly\|TestMCPReadonlyTaskScopedAllowlist\|TestMCPServersACPMappingAndFilter' -count=1` -> exit 0 6/6 PASS；改前红改 HTTP 原因码 -> exit 1；真实沙箱 stdio MCP 实跑需 srt-win，隔离实例 exit 1 fail-closed，未获证据 |
 | AC-31.3 | PASS | `go test ./internal/sandbox -run 'TestClassifyToolDenialText_G3B2ToolBestEffort\|TestClassifyG3CCoverage_Mapping\|TestToolBestEffort_NeverWFP5157ByDefault' -count=1` -> exit 0 3/3 PASS；8 条 FAIL 逐条写明环境阻塞原因与命令/退出码，未 fake green、未缩短审批超时、未 auto-approve |
 
-总评：FAIL
+总评：FAIL（Fix 后逻辑层全绿；AC-29.1～AC-31.2 真实隔离环境断言仍受 srt-win ACL / 控制面管道阻塞未获证；AC-31.3 PASS）
