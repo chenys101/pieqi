@@ -52,9 +52,11 @@ type BotExecConfig struct {
 	ConversationEnabled bool     `json:"conversation_enabled"` // 是否按 Conversation 续接多轮
 	AllowedUsers        []string `json:"allowed_users"`        // 允许触发的飞书用户身份（默认拒绝，intent U-1）
 	Sandbox             bool     `json:"sandbox"`              // 沙箱模式开关（D2 默认关；true 时 bot 任务写 SandboxMode）
+	// MCPServers 绑定的 MCP server 列表（按 id 或 name 引用；显式下发，默认 []）。
+	MCPServers []string `json:"mcp_servers"`
 }
 
-// MarshalJSON 保证 allowed_users 永远是数组（nil → []）而非 null。
+// MarshalJSON 保证 allowed_users / mcp_servers 永远是数组（nil → []）而非 null。
 // 否则新建 / 存量 Bot 的 exec_config.allowed_users 会是 null，
 // AC-1.1 的 `Array.isArray(...)` 判据不成立。值类型方法使 Bot 内嵌时同样生效。
 func (c BotExecConfig) MarshalJSON() ([]byte, error) {
@@ -63,5 +65,23 @@ func (c BotExecConfig) MarshalJSON() ([]byte, error) {
 	if a.AllowedUsers == nil {
 		a.AllowedUsers = []string{}
 	}
+	if a.MCPServers == nil {
+		a.MCPServers = []string{}
+	}
 	return json.Marshal(a)
+}
+
+// UnmarshalJSON 把空 mcp_servers 归一为 nil，保持存量记录（无该键）与
+// 「显式空数组」在内存里等价（零回归：既有 reflect.DeepEqual 断言不受影响）。
+func (c *BotExecConfig) UnmarshalJSON(data []byte) error {
+	type alias BotExecConfig
+	var a alias
+	if err := json.Unmarshal(data, &a); err != nil {
+		return err
+	}
+	if len(a.MCPServers) == 0 {
+		a.MCPServers = nil
+	}
+	*c = BotExecConfig(a)
+	return nil
 }

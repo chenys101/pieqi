@@ -68,6 +68,7 @@ type fakeOpenCall struct {
 	sandbox                bool
 	sandboxEnv             []string
 	sandboxFS              agent.SandboxFileSystem
+	mcp                    []agent.MCPServer
 }
 
 func newFakeAgentRunner(script fakeScript, fellBack bool) *fakeAgentRunner {
@@ -84,7 +85,8 @@ func (f *fakeAgentRunner) Open(ctx context.Context, taskID, projectID string, cf
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.openCalls = append(f.openCalls, fakeOpenCall{taskID: taskID, projectID: projectID, cwd: cfg.Cwd, resumeFrom: cfg.ResumeFrom,
-		sandbox: cfg.Sandbox, sandboxEnv: append([]string(nil), cfg.SandboxEnv...), sandboxFS: cfg.SandboxFS})
+		sandbox: cfg.Sandbox, sandboxEnv: append([]string(nil), cfg.SandboxEnv...), sandboxFS: cfg.SandboxFS,
+		mcp: append([]agent.MCPServer(nil), cfg.MCP...)})
 	if f.openErr != nil && (!f.openErrOnlyResume || cfg.ResumeFrom != "") {
 		return nil, false, f.openErr
 	}

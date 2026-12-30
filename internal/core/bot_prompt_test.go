@@ -102,3 +102,97 @@ func TestBotPromptScope(t *testing.T) {
 		}
 	}
 }
+
+// TestBotPromptMCPGuide · AC-15.2 / AC-15.3 / AC-17.2：
+// 渐进披露只注入绑定工具（工具名/用途/数字必须来自工具）；无绑定不注入；
+// 预览与注入同源逐字一致；含「无溯源不下结论」与缺溯源只告警。
+func TestBotPromptMCPGuide(t *testing.T) {
+	sta := model.MCPServer{
+		ID: "mcp_sta", Name: "sta-stocks", Transport: "stdio", Command: "sta-mcp",
+		Enabled: true, ReadonlyTools: []string{"query_holdings", "get_quote"},
+		Tools: []model.MCPTool{
+			{Name: "query_holdings", Description: "查询自选股持仓", Readonly: true},
+			{Name: "get_quote", Description: "查询实时行情", Readonly: true},
+			{Name: "group_create", Description: "新建自选股分组", Readonly: false},
+		},
+	}
+	files := model.MCPServer{
+		ID: "mcp_fs", Name: "files-ops", Transport: "stdio", Command: "files-mcp",
+		Enabled: true,
+		Tools:   []model.MCPTool{{Name: "write_file", Description: "写文件", Readonly: false}},
+	}
+	bound := []model.MCPServer{sta, files}
+	unbound := model.MCPServer{
+		Name: "unbound-srv", Transport: "stdio", Command: "x", Enabled: true,
+		Tools: []model.MCPTool{{Name: "secret_unbound_tool", Description: "不应出现", Readonly: true}},
+	}
+	_ = unbound
+
+	bot := model.Bot{ID: "bot_mcp", Name: "股票员工", SysPrompt: "只答可溯源数字"}
+	at := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	ctx := BotSenderContext{Channel: "lark", ChatType: "p2p", SenderID: "ou_a", At: at}
+	scope := BotPromptScope{
+		OwnerKey: NormalizeOwnerKey("lark", "ou_a"), Identity: "ou_a", Channel: "lark", ChatType: "p2p",
+		Source: "query", At: at, MCPServers: bound,
+	}
+	blocks := BotPromptBlocks("全局规则", bot, ctx, scope)
+	var mcpBlock *BotPromptBlock
+	for i := range blocks {
+		if blocks[i].Layer == "MCP" {
+			mcpBlock = &blocks[i]
+		}
+	}
+	if mcpBlock == nil {
+		t.Fatalf("bound MCP servers should produce MCP guide block: %+v", blocks)
+	}
+	text := mcpBlock.Text
+	for _, want := range []string{
+		"sta-stocks", "query_holdings", "查询自选股持仓", "get_quote",
+		"files-ops", "write_file",
+		"数字必须来自工具", "无溯源不下结论", "batch_id", "as_of",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("MCP guide missing %q: %s", want, text)
+		}
+	}
+	if strings.Contains(text, "secret_unbound_tool") || strings.Contains(text, "unbound-srv") {
+		t.Fatalf("unbound tool leaked into MCP guide: %s", text)
+	}
+	if !strings.Contains(text, "写操作") || !strings.Contains(text, "L2") {
+		t.Errorf("write tool should be marked L2 manual: %s", text)
+	}
+
+	// 无绑定：不注入 MCP 块（其他块保持原状）。
+	noBinding := BotPromptBlocks("全局规则", bot, ctx, BotPromptScope{
+		OwnerKey: scope.OwnerKey, Identity: "ou_a", Channel: "lark", ChatType: "p2p",
+		Source: "query", At: at,
+	})
+	for _, blk := range noBinding {
+		if blk.Layer == "MCP" {
+			t.Fatalf("no binding must not emit MCP block: %+v", blk)
+		}
+	}
+
+	// 预览与真实注入同源：同一作用域重复组装 MCP 块逐字一致。
+	again := BotPromptBlocks("全局规则", bot, ctx, scope)
+	var againBlock *BotPromptBlock
+	for i := range again {
+		if again[i].Layer == "MCP" {
+			againBlock = &again[i]
+		}
+	}
+	if againBlock == nil || againBlock.Text != text || againBlock.Source != mcpBlock.Source {
+		t.Fatalf("MCP guide not deterministic / preview != injected")
+	}
+
+	// 缺溯源字段只告警，不伪造：引导块要求无溯源不下结论，检查器不补字段。
+	partial := []byte(`{"batch_id":"b1","result":[]}`)
+	missing := MissingMCPProvenance(partial)
+	if len(missing) != 2 || !strings.Contains(strings.Join(missing, ","), "as_of") ||
+		!strings.Contains(strings.Join(missing, ","), "version") {
+		t.Fatalf("missing provenance=%v, want as_of + version", missing)
+	}
+	if !strings.Contains(text, "无溯源不下结论") {
+		t.Fatal("prompt missing trace guide")
+	}
+}

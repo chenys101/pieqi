@@ -165,6 +165,11 @@ func (s *Server) updateBot(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
+		// P1-B / AC-15.1：绑定的 MCP server 必须存在（未知 server 400 不落盘）。
+		if err := s.mcpServers.ValidateBindings(cfg.MCPServers); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
 		patch.ExecConfig = &cfg
 	}
 	bot, err := s.bots.Update(id, patch)
@@ -272,6 +277,7 @@ func (s *Server) getBotPromptPreview(c *gin.Context) {
 			Channel: ch, ChatType: ct, Source: "query", Memory: ms, At: now,
 		}
 	}
+	scope.MCPServers = s.mcpServers.BoundServers(b)
 	blocks := core.BotPromptBlocks(global, b, ctx, scope)
 	total := 0
 	for _, blk := range blocks {
@@ -330,6 +336,7 @@ func (s *Server) postBotDebug(c *gin.Context) {
 	}, core.BotPromptScope{
 		OwnerKey: "web:debug-admin", Identity: "debug-admin",
 		Source: "debug", Memory: s.memoryStore(), At: now,
+		MCPServers: s.mcpServers.BoundServers(b),
 	})
 	task := &model.Task{
 		Source:         model.SourceIM,
@@ -397,6 +404,12 @@ func (s *Server) notifyBotChanged() {
 // 同时对 AllowedUsers 去空白 / 去空项 / 去重（requirement UC-1「重复项去除」）。
 func validateExecConfig(cfg *model.BotExecConfig, allowedRoot string) error {
 	cfg.AllowedUsers = dedupUsers(cfg.AllowedUsers)
+	if len(cfg.MCPServers) > 0 {
+		cfg.MCPServers = dedupUsers(cfg.MCPServers)
+	}
+	if len(cfg.MCPServers) == 0 {
+		cfg.MCPServers = nil
+	}
 
 	p := cfg.ProjectPath
 	if strings.TrimSpace(p) == "" {

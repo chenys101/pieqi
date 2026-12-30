@@ -126,6 +126,11 @@ type TaskRunner struct {
 	// memoryExtractor 员工记忆异步提取器（P1-A / AC-11.1）；nil = 未接线。
 	memoryExtractor *BotMemoryExtractor
 
+	// botResolver / mcpRegistry 员工 P1-B：按任务来源 bot 解析 MCP 绑定并注入
+	// SessionConfig.MCP 与任务级只读白名单；nil = 未接线（零回归）。
+	botResolver BotResolver
+	mcpRegistry *MCPRegistry
+
 	// docValidatorFactory 节点完成判据的校验器构造；nil = 真实 exec（newDocValidator）。
 	// 单测据此注入 fake exec，避免真跑 node 子进程（R3 / TK-04）。
 	docValidatorFactory func(workDir string) docValidator
@@ -309,6 +314,20 @@ func NewTaskRunner(logger *zap.Logger, store *TaskStore, wm *WorktreeManager, bu
 // task 进 waiting_input/完成/失败时回调被触发；notify 可为 nil（无 IM 渠道时）。
 func (tr *TaskRunner) SetNotifier(fn func(task *model.Task, text string)) {
 	tr.notify = fn
+}
+
+// SetBotResolver 注入 bot 查询器（MCP 绑定解析 / 任务来源 bot）；nil-safe。
+func (tr *TaskRunner) SetBotResolver(b BotResolver) {
+	if tr != nil {
+		tr.botResolver = b
+	}
+}
+
+// SetMCPRegistry 注入 MCP 注册表（员工 P1-B 生产注入）；nil-safe。
+func (tr *TaskRunner) SetMCPRegistry(r *MCPRegistry) {
+	if tr != nil {
+		tr.mcpRegistry = r
+	}
 }
 
 // SetBotMemoryExtractor 注入员工记忆异步提取器（P1-A）；nil-safe。
@@ -1734,11 +1753,18 @@ func (tr *TaskRunner) ensureACPSession(ctx context.Context, task *model.Task, re
 	// Model 一并带上（task.Model = 建任务时选的模型）：Open/NewSession 时经 ACP 请求
 	// 的 _meta 落到会话上。会话已有历史路由时以历史为准（agent 自己记的更准），
 	// 故这里是"该任务想要的模型"的兜底。按轮换模型走 Run 的参数，不经过这里。
+	// 员工 P1-B：按绑定 bot 的启用 MCP server 组装 SessionConfig.MCP；同时记录
+	// 任务级只读白名单（审计/事件）与沙箱过滤原因码。无绑定 = 空（零回归）。
+	mcpPlan := BuildMCPTaskPlan(task, tr.botResolver, tr.mcpRegistry)
+	tr.recordTaskMCPPolicy(task, mcpPlan)
 	cfg := agent.SessionConfig{
 		Cwd: task.WorktreePath, ResumeFrom: resumeFrom, Agent: task.Agent,
 		TaskID: task.ID, Model: task.Model, Mode: task.Mode,
 		Sandbox: task.IsSandbox(), SandboxEnv: sandboxEnv,
 		Attempt: task.EffectiveAttempt(),
+	}
+	if len(mcpPlan.Servers) > 0 {
+		cfg.MCP = mcpPlan.Servers
 	}
 	// M2-9a/9d：沙箱任务注入 Filesystem Service 适配器；缺 provider 时 nil，
 	// ACP 宿主代写 fail-closed（不回退 M0-5 裸写或宿主 home）。
@@ -1814,10 +1840,12 @@ func (tr *TaskRunner) ensureACPSession(ctx context.Context, task *model.Task, re
 	dh := WireContentDelta(adapter, tr.bus, tr.store, task.ID)
 	ph := WirePermission(adapter, tr.bus, tr.store, task.ID, tr.notify, tr.permTimeout, tr.autoApproveList(), tr.logger)
 	ph.SetAuditSink(tr.auditSinkRef())
+	ph.SetMCPReadonlyAllowlist(mcpPlan.ReadonlyAllowlist)
 	ph.SetTrustedRecipes(tr.trustedRecipesList())
 	ph.SetLocalExecuteAutoApprove(tr.localExecuteAutoApprove())
 	tr.applyPermissionWireDecorator(task, ph)
 	th := WireToolCall(adapter, tr.bus, tr.store, task.ID)
+	th.SetLogger(tr.logger)
 	// 用量可能为 nil（agent 不上报），setWires/Unwire 均容忍 nil。
 	uh := WireUsage(adapter, tr.bus, tr.store, task.ID)
 	// goal 状态（当前仅 claude 桥有该事件；dsh/qoder 的 goal 走工具调用）。

@@ -43,6 +43,8 @@ type BotFlowConfig struct {
 	TraceGate *TraceGate
 	// Memory 记忆存储（P1-A）；nil = 不注入记忆（占位说明）。
 	Memory *BotMemoryStore
+	// MCP MCP 注册表（P1-B）；nil = 不注入 MCP 引导块。
+	MCP *MCPRegistry
 }
 
 // botFlow 是 IM「一句话建任务」的唯一新增入口。
@@ -58,6 +60,7 @@ type botFlow struct {
 	newTopic   func(botID, chatID, userID string) error
 	gate       *TraceGate
 	memory     *BotMemoryStore
+	mcp        *MCPRegistry
 	seen       *botMessageSeen
 }
 
@@ -77,6 +80,7 @@ func (b *Bridge) EnableBotFlow(cfg BotFlowConfig) {
 		newTopic:   cfg.NewTopic,
 		gate:       cfg.TraceGate,
 		memory:     cfg.Memory,
+		mcp:        cfg.MCP,
 		seen:       newBotMessageSeen(),
 	}
 }
@@ -265,6 +269,7 @@ func (f *botFlow) handle(msg model.Message, content string) {
 		OwnerKey: ownerKey, Identity: msg.UserID, ConversationID: conversationID,
 		Channel: string(msg.Channel), ChatType: msg.ChatType,
 		Source: "bot_flow", Memory: f.memory,
+		MCPServers: f.mcp.BoundServers(bot),
 	})
 
 	task := &model.Task{

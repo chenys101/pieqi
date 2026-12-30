@@ -107,6 +107,16 @@ func (h *ToolCallHandle) CloseHung(reason string) {
 	h.wire.closeHung(reason)
 }
 
+// SetLogger 注入日志（MCP 结果缺溯源字段时只告警，不伪造）。
+func (h *ToolCallHandle) SetLogger(l *zap.Logger) {
+	if h == nil || h.wire == nil {
+		return
+	}
+	h.wire.mu.Lock()
+	h.wire.logger = l
+	h.wire.mu.Unlock()
+}
+
 // SetResultTimeout 覆盖批准后看门狗时长（仅测试）；<=0 回退默认。
 func (h *ToolCallHandle) SetResultTimeout(d time.Duration) {
 	if h == nil || h.wire == nil {
@@ -162,6 +172,8 @@ type toolCallWire struct {
 
 	// resultTimeout 批准后等待真实 tool_result 的看门狗时长。
 	resultTimeout time.Duration
+	// logger 用于 MCP 工具结果缺溯源字段时只告警（不伪造字段）。
+	logger *zap.Logger
 
 	// mu 保护下面的待落盘队列与 in-flight 账本。onUpdate 由 agent 适配器的 goroutine 调用，
 	// Flush 可能由任务结束路径（另一个 goroutine）调用，两者会并发。
@@ -806,6 +818,8 @@ func (w *toolCallWire) flushInfos(infos []agent.ToolCallUpdateInfo) {
 	sink := w.store.imageSink()
 	var trackedUse, trackedResult []string
 	var trackedNames []string
+	type mcpResult struct{ name, result string }
+	var mcpResults []mcpResult
 	updated, err := w.store.Update(w.taskID, func(t *model.Task) bool {
 		changed := false
 		for _, info := range infos {
@@ -824,6 +838,15 @@ func (w *toolCallWire) flushInfos(infos []agent.ToolCallUpdateInfo) {
 						if ev.ToolUseID != "" {
 							trackedResult = append(trackedResult, ev.ToolUseID)
 						}
+						if !ev.IsError {
+							name := ev.ToolName
+							if name == "" {
+								name = info.Title
+							}
+							if strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), "mcp__") {
+								mcpResults = append(mcpResults, mcpResult{name: name, result: ev.Result})
+							}
+						}
 					}
 				}
 			}
@@ -841,6 +864,9 @@ func (w *toolCallWire) flushInfos(infos []agent.ToolCallUpdateInfo) {
 		w.clearInFlightLocked(id)
 	}
 	w.mu.Unlock()
+	for _, r := range mcpResults {
+		WarnMCPProvenance(w.logger, r.name, []byte(r.result))
+	}
 	if err != nil || updated == nil {
 		return
 	}
