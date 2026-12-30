@@ -327,6 +327,16 @@ func main() {
 	if err != nil {
 		logger.Fatal("init bot store", zap.Error(err))
 	}
+	// 员工记忆（P1-A）：~/.pieqi/bots/<id>/memory/；写入只在宿主完成回调路径发生。
+	memoryStore := core.NewBotMemoryStore(botStore.Dir())
+	memoryExtractor := core.NewBotMemoryExtractor(memoryStore)
+	memoryExtractor.SetLogger(logger)
+	runner.SetBotMemoryExtractor(memoryExtractor)
+
+	// 员工 P1-B：MCP 注册表（与 Task 同库 pieqi.db）→ 生产注入 / 任务级只读白名单。
+	mcpRegistry := core.NewMCPRegistry(store.Backend())
+	runner.SetBotResolver(botStore)
+	runner.SetMCPRegistry(mcpRegistry)
 
 	// Feedback P2（p2-design.md）：Evidence Push。
 	// （视觉采集——截图/console/network——已于 2026-10-15 整体移除，见 ADR-0012/0013。）
@@ -411,9 +421,13 @@ func main() {
 			Bots:      botStore,
 			StartTask: runner.Start,
 			// 结论文本闸门（pieqi.trace_gate，默认 off → nil）。
-			TraceGate:  core.NewTraceGate(core.TraceGateMode(cfg.Pieqi.TraceGate)),
-			AppendTurn: convSvc.AppendTurn,
-			NewTopic:   convSvc.NewTopic,
+			TraceGate:    core.NewTraceGate(core.TraceGateMode(cfg.Pieqi.TraceGate)),
+			AppendTurn:   convSvc.AppendTurn,
+			NewTopic:     convSvc.NewTopic,
+			ListTopics:   convSvc.ListTopics,
+			BindTurnTask: convSvc.BindTurnTask,
+			Memory:       memoryStore,
+			MCP:          mcpRegistry,
 		})
 		// agent 会话 id 回填/清空 → Topic（续接与死 sid 解除）；debug 任务不进会话层。
 		runner.SetSessionBinder(func(taskID, sessionID string) {
@@ -707,6 +721,15 @@ func main() {
 		apiServer.SetPushRegistry(pushRegistry)
 		apiServer.SetLarkReg(larkreg.NewRegistration(), cfg.Channels.Lark.CredentialsFile)
 		apiServer.SetBotStore(botStore)
+		if sandboxRuntime != nil {
+			apiServer.SetSandboxDoctorRunner(sandboxRuntime.RunDoctorReport)
+		}
+		if larkController != nil {
+			apiServer.SetChannelHealthProvider(larkController)
+		}
+		apiServer.SetBotFlow(bridge.BotFlow())
+		apiServer.SetBotMemoryStore(memoryStore)
+		apiServer.SetMCPServerRegistry(mcpRegistry)
 		apiServer.SetSettingsStore(settingsStore)
 		apiServer.SetLogDir(logDir)
 		// 自重启：让服务能换掉自己的二进制并重新起来（远程自迭代的最后一环）。

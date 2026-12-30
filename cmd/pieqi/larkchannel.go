@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"sync"
+	"time"
 
 	"pieqi/internal/channel/lark"
 	"pieqi/internal/config"
@@ -210,6 +211,10 @@ func (c *larkChannelController) rebuildLocked() error {
 			a = a.WithBotID(sp.botID)
 		}
 		inst := &larkInstance{botID: sp.botID, adapter: a, mode: sp.eventMode, spec: sp}
+		// 同一 bot 的实例因配置变化被重建 = 一次重连，记入最近重连窗口。
+		if _, existed := c.instances[sp.botID]; existed && sp.botID != "" {
+			a.RecordReconnect(time.Now())
+		}
 		next[sp.botID] = inst
 		fresh = append(fresh, inst)
 	}
@@ -257,6 +262,29 @@ func (c *larkChannelController) rebuildLocked() error {
 		c.logger.Info("lark channel enabled but no usable credentials; no instance started")
 	}
 	return nil
+}
+
+// ChannelRuntimeStatus 实现 core.ChannelHealthProvider：按 bot id 上报飞书实例运行态。
+// 未找到实例返回 false（API 层按「已配置未接入运行态」展示）。
+func (c *larkChannelController) ChannelRuntimeStatus(botID string) (core.ChannelRuntimeStatus, bool) {
+	c.mu.Lock()
+	inst := c.instances[botID]
+	c.mu.Unlock()
+	if inst == nil || inst.adapter == nil {
+		return core.ChannelRuntimeStatus{}, false
+	}
+	st := inst.adapter.ConnectionStatus()
+	rt := core.ChannelRuntimeStatus{
+		Channel:         "lark",
+		Mode:            st.Mode,
+		Status:          st.Status,
+		Connected:       st.Connected,
+		Reconnects:      st.Reconnects,
+		LastReconnectAt: st.LastReconnectAt,
+		LastError:       st.LastError,
+		LastErrorAt:     st.LastErrorAt,
+	}
+	return rt, true
 }
 
 // startLongConn 在后台启动长连接 goroutine（调用方须持有 c.mu）。

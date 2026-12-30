@@ -173,3 +173,60 @@ func TestMCPToolNotReadonlyInClassifier(t *testing.T) {
 		t.Fatalf("MCP tool kind=%q, want other (L2 manual)", got.ToolKind)
 	}
 }
+
+// TestMCPServersACPMappingAndFilter · AC-14.3 / AC-17.1：
+// 注册表 server 的 command/args/env（含 OriginIdentity 透传）经 toACPMcpServers
+// 映射为 ACP stdio 配置；沙箱模式仅放行 stdio 并记录 http/sse 原因码，非沙箱全量放行。
+func TestMCPServersACPMappingAndFilter(t *testing.T) {
+	servers := []MCPServer{
+		{
+			Name: "sta-stocks", Transport: "stdio", Command: "sta-mcp", Args: []string{"serve", "--stdio"},
+			Env: map[string]string{"PIEQI_OWNER_IDENTITY": "ou_alice", "STA_TOKEN": "secret"},
+		},
+		{Name: "web-docs", Transport: "http", URL: "http://127.0.0.1:60711/mcp"},
+		{Name: "sse-docs", Transport: "sse", URL: "http://127.0.0.1:60711/sse"},
+	}
+	acpServers := toACPMcpServers(servers)
+	if len(acpServers) != 3 {
+		t.Fatalf("toACPMcpServers=%d, want 3", len(acpServers))
+	}
+	stdio := acpServers[0].Stdio
+	if stdio == nil {
+		t.Fatalf("first server should map to stdio: %+v", acpServers[0])
+	}
+	if stdio.Name != "sta-stocks" || stdio.Command != "sta-mcp" || len(stdio.Args) != 2 || stdio.Args[0] != "serve" {
+		t.Fatalf("stdio mapping command/args wrong: %+v", stdio)
+	}
+	env := map[string]string{}
+	for _, e := range stdio.Env {
+		env[e.Name] = e.Value
+	}
+	if env["PIEQI_OWNER_IDENTITY"] != "ou_alice" || env["STA_TOKEN"] != "secret" {
+		t.Fatalf("stdio env mapping wrong: %+v", stdio.Env)
+	}
+	// 非沙箱保持既有出口形状：全部映射为 stdio（Url 作为命令兼容旧行为）。
+	if acpServers[1].Stdio == nil || acpServers[1].Stdio.Command != "http://127.0.0.1:60711/mcp" {
+		t.Fatalf("http legacy stido mapping wrong: %+v", acpServers[1])
+	}
+	if acpServers[2].Stdio == nil || acpServers[2].Stdio.Command != "http://127.0.0.1:60711/sse" {
+		t.Fatalf("sse legacy stido mapping wrong: %+v", acpServers[2])
+	}
+
+	// 沙箱过滤：仅 stdio 放行，http/sse 记录原因码；任务不因此失败（过滤返回结果而非错误）。
+	filtered := FilterMCPServersForSandbox(servers, true)
+	if len(filtered.Allowed) != 1 || filtered.Allowed[0].Name != "sta-stocks" {
+		t.Fatalf("sandbox allowed=%+v, want only stdio", filtered.Allowed)
+	}
+	reasons := map[string]string{}
+	for _, rj := range filtered.Rejected {
+		reasons[rj.Name] = rj.Reason
+	}
+	if reasons["web-docs"] != MCPRejectReasonHTTPDisabled || reasons["sse-docs"] != MCPRejectReasonSSEDisabled {
+		t.Fatalf("sandbox rejected reasons=%v", reasons)
+	}
+	// 非沙箱：全量放行。
+	all := FilterMCPServersForSandbox(servers, false)
+	if len(all.Allowed) != 3 || len(all.Rejected) != 0 {
+		t.Fatalf("non-sandbox filter=%+v, want all allowed", all)
+	}
+}

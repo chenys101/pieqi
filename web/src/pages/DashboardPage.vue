@@ -11,7 +11,7 @@ import { computed, onMounted } from 'vue'
 import { useTaskStore } from '@/stores/task'
 import { useApprovalStore } from '@/stores/approval'
 import { ApprovalCard } from '@/features/approval'
-import { InsightSection } from '@/features/dashboard'
+import { AbnormalBlock, InsightSection } from '@/features/dashboard'
 import { computeWeeklyInsight } from '@/features/dashboard/insight'
 import { riskOf, riskWeight } from '@/types/approval'
 import { timeAgo } from '@/utils/date'
@@ -97,6 +97,9 @@ const empty = computed(() => !approvalStore.pending.length && !insight.value.has
 
       <!-- ② 本周概览 -->
       <InsightSection :insight="insight" />
+
+      <!-- ③ 异常告警：仅在存在卡死 / 孤儿时出现，无异常隐藏（AC-25.2） -->
+      <AbnormalBlock />
 
       <!-- 整页空态：既没待办也没历史。写清楚"下一步做什么"，
            否则新用户看到的是一个没有出口的空白主区 -->

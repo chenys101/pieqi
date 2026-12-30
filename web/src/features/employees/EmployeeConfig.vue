@@ -1,17 +1,38 @@
 <script setup lang="ts">
-// 员工配置视图（39bcf023 F4.1 / AC-6.2）。
+// 员工配置视图（39bcf023 F4.1 / AC-6.2；员工 P1-C / TK-12）。
 // 主张：这一屏只回答「这名员工怎么干活、配置改没改对」；
 // 执行历史、记忆编辑、渠道凭据详情让路。一屏一个主操作（保存配置）。
-import { ref, watch } from 'vue'
+//
+// 草稿原子性（AC-4.1 / AC-4.2）：
+//   - 所有输入只改本地 draft，不直接改 props.bot / 已保存快照；
+//   - dirty 由 draft 与 saved 深比较派生，未保存前不落盘；
+//   - 取消 = draft 重置为 saved + 「已还原为已保存配置」反馈；
+//   - 保存 = 校验（超长/非法）通过后才 PATCH，成功后用服务端返回重建 saved/draft。
+import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
+import Modal from '@/components/ui/Modal.vue'
 import Select from '@/components/ui/Select.vue'
 import Switch from '@/components/ui/Switch.vue'
 import Textarea from '@/components/ui/Textarea.vue'
 import { useNotificationStore } from '@/stores/notification'
-import { getBotPrompt, updateBot } from '@/services/api/bots'
-import type { BotDto, BotExecConfigDto } from '@/types/api'
+import {
+  getBotActivity,
+  getBotChannelHealth,
+  getBotPrompt,
+  listBotRoleTemplates,
+  listMcpServers,
+  updateBot,
+} from '@/services/api/bots'
+import type {
+  BotActivityStatsDto,
+  BotChannelHealthDto,
+  BotDto,
+  BotExecConfigDto,
+  BotRoleTemplateDto,
+  McpServerDto,
+} from '@/types/api'
 
 const props = defineProps<{ bot: BotDto }>()
 const emit = defineEmits<{ saved: [] }>()
@@ -19,89 +40,391 @@ const router = useRouter()
 const notify = useNotificationStore()
 
 const PROMPT_MAX = 2000
-const prompt = ref('')
-const promptLoading = ref(false)
-const name = ref('')
-const agent = ref('')
-const model = ref('')
-const path = ref('')
-const conv = ref(false)
-const sandbox = ref(false)
-const users = ref<string[]>([])
-const newUser = ref('')
-const pathErr = ref('')
-const saving = ref(false)
-const dirty = ref(false)
-
 const AGENTS = ['dsh', 'codebuddy', 'claude', 'qoder']
 const MODELS = ['', 'group/free-ds-flash', 'group/pro']
 
+interface Draft {
+  name: string
+  prompt: string
+  agent: string
+  model: string
+  path: string
+  conv: boolean
+  sandbox: boolean
+  users: string[]
+  mcp: string[]
+}
+
+function charLen(s: string): number {
+  return [...s].length
+}
+
+function draftFrom(bot: BotDto, prompt: string): Draft {
+  const ec = bot.exec_config
+  return {
+    name: bot.name,
+    prompt,
+    agent: ec.agent,
+    model: ec.model,
+    path: ec.project_path,
+    conv: ec.conversation_enabled,
+    sandbox: ec.sandbox,
+    users: [...(ec.allowed_users ?? [])],
+    mcp: [...(ec.mcp_servers ?? [])],
+  }
+}
+
+function cloneDraft(d: Draft): Draft {
+  return { ...d, users: [...d.users], mcp: [...d.mcp] }
+}
+
+const saved = ref<Draft>(draftFrom(props.bot, ''))
+const draft = ref<Draft>(cloneDraft(saved.value))
+const dirty = computed(() => JSON.stringify(draft.value) !== JSON.stringify(saved.value))
+
+const promptLoading = ref(false)
+const promptEdited = ref(false)
+const newUser = ref('')
+const pathErr = ref('')
+const saveError = ref('')
+const feedback = ref('')
+const saving = ref(false)
+
+const templates = ref<BotRoleTemplateDto[]>([])
+const mcpServers = ref<McpServerDto[]>([])
+
+const health = ref<BotChannelHealthDto | null>(null)
+const healthErr = ref('')
+const healthLoading = ref(false)
+const activity = ref<BotActivityStatsDto | null>(null)
+const activityErr = ref('')
+const activityLoading = ref(false)
+
+const confirmOpen = ref(false)
+const confirmTitle = ref('')
+const confirmBody = ref('')
+const confirmImpact = ref<string[]>([])
+let confirmAction: (() => void) | null = null
+
+let loadSeq = 0
+
+const promptCount = computed(() => charLen(draft.value.prompt))
+const promptOver = computed(() => promptCount.value > PROMPT_MAX)
+
+// 角色模板回显：草稿提示词与哪个模板全文逐字一致就回显哪个；否则是自定义。
+const templateId = computed(() => {
+  const p = draft.value.prompt
+  if (!p) return ''
+  return templates.value.find((t) => t.prompt === p)?.id ?? ''
+})
+
+// 原生 select 的 DOM value 不会因为 computed 值未变化而自动回写（如确认弹层取消后
+// templateId 仍是 '' 但 DOM 已被用户改成 'qa'）→ 用独立选择值驱动回显与回退。
+const templateSelection = ref('')
 watch(
-  () => props.bot.id,
-  (id) => {
-    const b = props.bot
-    name.value = b.name
-    agent.value = b.exec_config.agent
-    model.value = b.exec_config.model
-    path.value = b.exec_config.project_path
-    conv.value = b.exec_config.conversation_enabled
-    sandbox.value = b.exec_config.sandbox
-    users.value = [...b.exec_config.allowed_users]
-    pathErr.value = ''
-    dirty.value = false
-    promptLoading.value = true
-    getBotPrompt(id)
-      .then((p) => {
-        prompt.value = p
-      })
-      .catch(() => {
-        prompt.value = ''
-        notify.error('提示词回显需内网访问；当前网络不可编辑提示词。')
-      })
-      .finally(() => {
-        promptLoading.value = false
-      })
+  [templateId, templates],
+  () => {
+    if (!confirmOpen.value) templateSelection.value = templateId.value
   },
   { immediate: true },
 )
 
-function markDirty() {
-  dirty.value = true
+const healthTone = computed<'success' | 'error' | 'warning' | 'neutral'>(() => {
+  switch (health.value?.status) {
+    case 'connected':
+      return 'success'
+    case 'disconnected':
+      return 'error'
+    case 'unbound':
+    case 'unknown':
+    case 'connecting':
+      return 'warning'
+    default:
+      return 'neutral'
+  }
+})
+
+const healthStatusText = computed(() => {
+  switch (health.value?.status) {
+    case 'connected':
+      return '在线'
+    case 'connecting':
+      return '连接中'
+    case 'disconnected':
+      return '断线'
+    case 'unbound':
+      return '未绑定渠道'
+    case 'unknown':
+      return '未接入运行态'
+    default:
+      return health.value?.status || '加载中'
+  }
+})
+
+const healthModeText = computed(() => {
+  const m = health.value?.mode
+  if (m === 'longconn') return '长连接'
+  if (m === 'webhook') return 'webhook'
+  return m || '—'
+})
+
+function templateLabel(t: BotRoleTemplateDto): string {
+  return `${t.name}（人设 / 职责 / 工具引导）`
 }
+
+async function loadTemplates() {
+  try {
+    templates.value = await listBotRoleTemplates()
+  } catch {
+    templates.value = []
+  }
+}
+
+async function loadMcpServers() {
+  try {
+    mcpServers.value = await listMcpServers()
+  } catch {
+    mcpServers.value = []
+  }
+}
+
+async function loadHealth(id: string, seq: number) {
+  healthLoading.value = true
+  healthErr.value = ''
+  try {
+    const h = await getBotChannelHealth(id)
+    if (seq !== loadSeq) return
+    health.value = h
+  } catch (e) {
+    if (seq !== loadSeq) return
+    health.value = null
+    healthErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    if (seq === loadSeq) healthLoading.value = false
+  }
+}
+
+async function loadActivity(id: string, seq: number) {
+  activityLoading.value = true
+  activityErr.value = ''
+  try {
+    const a = await getBotActivity(id)
+    if (seq !== loadSeq) return
+    activity.value = a
+  } catch (e) {
+    if (seq !== loadSeq) return
+    activity.value = null
+    activityErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    if (seq === loadSeq) activityLoading.value = false
+  }
+}
+
+function initBot(id: string) {
+  const seq = ++loadSeq
+  promptEdited.value = false
+  pathErr.value = ''
+  saveError.value = ''
+  feedback.value = ''
+  newUser.value = ''
+  health.value = null
+  healthErr.value = ''
+  activity.value = null
+  activityErr.value = ''
+  const base = draftFrom(props.bot, '')
+  saved.value = base
+  draft.value = cloneDraft(base)
+
+  void loadTemplates()
+  void loadMcpServers()
+  void loadHealth(id, seq)
+  void loadActivity(id, seq)
+
+  promptLoading.value = true
+  getBotPrompt(id)
+    .then((p) => {
+      if (seq !== loadSeq) return
+      saved.value = { ...saved.value, prompt: p }
+      if (!promptEdited.value) draft.value = { ...draft.value, prompt: p }
+    })
+    .catch(() => {
+      if (seq !== loadSeq) return
+      notify.error('提示词回显需内网访问；当前网络不可编辑提示词。')
+    })
+    .finally(() => {
+      if (seq === loadSeq) promptLoading.value = false
+    })
+}
+
+watch(() => props.bot.id, (id) => initBot(id), { immediate: true })
+
+function onPromptInput(v: string) {
+  promptEdited.value = true
+  draft.value.prompt = v
+  feedback.value = ''
+}
+
 function addUser() {
   const u = newUser.value.trim()
-  if (!u || users.value.includes(u)) return
-  users.value.push(u)
+  if (!u || draft.value.users.includes(u)) return
+  draft.value.users.push(u)
   newUser.value = ''
-  markDirty()
+  feedback.value = ''
 }
+
 function delUser(u: string) {
-  users.value = users.value.filter((x) => x !== u)
-  markDirty()
+  draft.value.users = draft.value.users.filter((x) => x !== u)
+  feedback.value = ''
+}
+
+function toggleMcp(id: string) {
+  const arr = draft.value.mcp
+  const i = arr.indexOf(id)
+  if (i >= 0) arr.splice(i, 1)
+  else arr.push(id)
+  feedback.value = ''
+}
+
+function mcpReadonlyTools(s: McpServerDto): string[] {
+  const declared = new Set((s.readonly_tools ?? []).map((n) => n.trim().toLowerCase()).filter(Boolean))
+  const fromTools = (s.tools ?? []).filter((t) => t.readonly).map((t) => t.name)
+  return [...new Set([...declared, ...fromTools])]
+}
+
+function mcpWriteTools(s: McpServerDto): string[] {
+  const ro = new Set(mcpReadonlyTools(s).map((n) => n.toLowerCase()))
+  return (s.tools ?? []).filter((t) => !ro.has(t.name.trim().toLowerCase())).map((t) => t.name)
+}
+
+interface McpToolRow {
+  name: string
+  kind: 'readonly' | 'write'
+  description?: string
+}
+
+/** 工具清单（只读白名单只读展示；写工具不可勾为只读）。 */
+function mcpToolRows(s: McpServerDto): McpToolRow[] {
+  const ro = new Set(mcpReadonlyTools(s).map((n) => n.toLowerCase()))
+  const rows: McpToolRow[] = []
+  const seen = new Set<string>()
+  for (const t of s.tools ?? []) {
+    const key = t.name.trim().toLowerCase()
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    rows.push({ name: t.name, kind: ro.has(key) ? 'readonly' : 'write', description: t.description })
+  }
+  for (const name of mcpReadonlyTools(s)) {
+    if (seen.has(name)) continue
+    seen.add(name)
+    rows.push({ name, kind: 'readonly' })
+  }
+  return rows
+}
+
+function openConfirm(opts: { title: string; body: string; impact?: string[]; onOk: () => void }) {
+  confirmTitle.value = opts.title
+  confirmBody.value = opts.body
+  confirmImpact.value = opts.impact ?? []
+  confirmAction = opts.onOk
+  confirmOpen.value = true
+}
+
+function cancelConfirm() {
+  confirmOpen.value = false
+  confirmAction = null
+  templateSelection.value = templateId.value
+}
+
+function okConfirm() {
+  const fn = confirmAction
+  confirmAction = null
+  confirmOpen.value = false
+  fn?.()
+}
+
+function applyTemplate(tpl: BotRoleTemplateDto) {
+  draft.value.prompt = tpl.prompt
+  promptEdited.value = true
+  feedback.value = ''
+}
+
+function onPickTemplate(id: string) {
+  templateSelection.value = id
+  const tpl = templates.value.find((t) => t.id === id)
+  if (!tpl) return
+  const cur = draft.value.prompt
+  if (cur === tpl.prompt) return
+  if (cur.trim() === '') {
+    applyTemplate(tpl)
+    return
+  }
+  openConfirm({
+    title: '覆盖当前提示词？',
+    body: `选用「${tpl.name}」模板会覆盖当前提示词草稿。`,
+    impact: [
+      `当前提示词（${charLen(cur)} 字）将被模板「${tpl.name}」全文替换`,
+      '点击取消保留当前提示词；取消配置会回滚为已保存配置',
+    ],
+    onOk: () => applyTemplate(tpl),
+  })
+}
+
+function cancelDraft() {
+  cancelConfirm()
+  draft.value = cloneDraft(saved.value)
+  newUser.value = ''
+  pathErr.value = ''
+  saveError.value = ''
+  promptEdited.value = false
+  feedback.value = '已还原为已保存配置'
+  notify.success('已还原为已保存配置')
 }
 
 async function save() {
   pathErr.value = ''
-  if (agent.value && !path.value.trim()) {
-    pathErr.value = '引擎已配置时项目路径不能为空。'
+  saveError.value = ''
+  feedback.value = ''
+
+  const len = charLen(draft.value.prompt)
+  if (len > PROMPT_MAX) {
+    saveError.value = `提示词超长：${len} 字 > 上限 ${PROMPT_MAX} 字，未保存。`
+    notify.error(saveError.value)
     return
   }
+  if (draft.value.agent && !draft.value.path.trim()) {
+    pathErr.value = '引擎已配置时项目路径不能为空。'
+    saveError.value = pathErr.value
+    notify.error('保存失败：' + pathErr.value)
+    return
+  }
+
   const exec: BotExecConfigDto = {
-    agent: agent.value,
-    model: model.value,
-    project_path: path.value.trim(),
-    conversation_enabled: conv.value,
-    allowed_users: users.value,
-    sandbox: sandbox.value,
+    agent: draft.value.agent.trim(),
+    model: draft.value.model.trim(),
+    project_path: draft.value.path.trim(),
+    conversation_enabled: draft.value.conv,
+    allowed_users: [...draft.value.users],
+    sandbox: draft.value.sandbox,
+    mcp_servers: [...draft.value.mcp],
   }
   saving.value = true
   try {
-    await updateBot(props.bot.id, { name: name.value, sysPrompt: prompt.value, execConfig: exec })
-    dirty.value = false
+    const next = await updateBot(props.bot.id, {
+      name: draft.value.name,
+      sysPrompt: draft.value.prompt,
+      execConfig: exec,
+    })
+    const nextSaved = draftFrom(next, draft.value.prompt)
+    saved.value = nextSaved
+    draft.value = cloneDraft(nextSaved)
+    promptEdited.value = false
+    feedback.value = '配置已保存，下一条消息按新配置生效。'
     notify.success('配置已保存，下一条消息按新配置生效。')
     emit('saved')
   } catch (e) {
-    notify.error('保存失败：' + (e instanceof Error ? e.message : String(e)))
+    const msg = e instanceof Error ? e.message : String(e)
+    saveError.value = '保存失败：' + msg
+    notify.error(saveError.value)
   } finally {
     saving.value = false
   }
@@ -120,68 +443,199 @@ async function fetchDisable(disabled: boolean) {
   await request(`/bots/${encodeURIComponent(props.bot.id)}`, { method: 'PATCH', body: { disabled } })
   notify.success(disabled ? '已停用：飞书消息将收到停用提示。' : '已启用。')
 }
+
+function formatRate(n: number): string {
+  return String(Math.round(n * 10) / 10)
+}
+
+function sourceCount(name: string, a: BotActivityStatsDto): number {
+  if (name === 'Web 对话') return a.web_count
+  if (name === '飞书') return a.feishu_count
+  return a.sources?.[name] ?? a.sources?.[name.toLowerCase()] ?? 0
+}
 </script>
 
 <template>
-  <div>
+  <div data-testid="emp-config-draft" :data-dirty="dirty ? 'true' : 'false'">
     <div class="grid items-start gap-4 min-[821px]:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
       <div class="flex min-w-0 flex-col gap-3.5">
         <div class="flex flex-col gap-3 rounded-lg border border-border-subtle bg-surface p-4 shadow-xs">
           <h2 class="flex items-center text-[13px] font-bold text-text">
-            角色提示词
+            角色模板与提示词
             <span class="flex-1" />
-            <span class="text-[11px] font-normal" :class="prompt.length > PROMPT_MAX ? 'text-error' : 'text-text-tertiary'" data-testid="emp-prompt-counter">
-              {{ prompt.length }} / {{ PROMPT_MAX }}
+            <span
+              class="text-[11px] font-normal"
+              :class="promptOver ? 'text-error' : 'text-text-tertiary'"
+              data-testid="emp-prompt-counter"
+            >
+              {{ promptCount }} / {{ PROMPT_MAX }}
             </span>
           </h2>
+          <label class="flex flex-col gap-1 text-[11px] font-semibold text-text-secondary">
+            角色模板
+            <Select
+              :model-value="templateSelection"
+              aria-label="角色模板"
+              data-testid="role-template"
+              :disabled="promptLoading || templates.length === 0"
+              @update:model-value="onPickTemplate"
+            >
+              <option value="">自定义（未选用模板）</option>
+              <option v-for="t in templates" :key="t.id" :value="t.id">{{ templateLabel(t) }}</option>
+            </Select>
+            <span class="font-normal text-text-tertiary">
+              预置 3 个模板（人设 / 职责 / 工具引导）。选用只改草稿，保存后才生效，取消配置会回滚。
+            </span>
+          </label>
           <Textarea
-            v-model="prompt"
+            :model-value="draft.prompt"
             :rows="6"
             :disabled="promptLoading"
+            :invalid="promptOver"
             aria-label="角色提示词"
             data-testid="emp-prompt"
-            @update:model-value="markDirty"
+            @update:model-value="onPromptInput"
           />
-          <p class="text-[11.5px] text-text-tertiary">
+          <p v-if="promptOver" class="text-[11px] text-error" data-testid="emp-prompt-err">
+            提示词超长：{{ promptCount }} 字 > 上限 {{ PROMPT_MAX }} 字，保存会被拒绝。
+          </p>
+          <p class="text-[11px] text-text-tertiary">
             L3 员工层：注入到该员工的每次任务。全局规则（L1）与项目 AGENTS.md（L2）不在此编辑。上限 2000 字。
           </p>
         </div>
 
         <div class="flex flex-col gap-3 rounded-lg border border-border-subtle bg-surface p-4 shadow-xs">
           <h2 class="text-[13px] font-bold text-text">执行配置</h2>
-          <label class="flex flex-col gap-1 text-xs font-semibold text-text-secondary">
+          <label class="flex flex-col gap-1 text-[11px] font-semibold text-text-secondary">
             执行引擎
-            <Select v-model="agent" aria-label="执行引擎" data-testid="emp-agent" @update:model-value="markDirty">
+            <Select v-model="draft.agent" aria-label="执行引擎" data-testid="emp-agent">
               <option value="">未配置</option>
               <option v-for="a in AGENTS" :key="a" :value="a">{{ a }}</option>
             </Select>
           </label>
-          <label class="flex flex-col gap-1 text-xs font-semibold text-text-secondary">
+          <label class="flex flex-col gap-1 text-[11px] font-semibold text-text-secondary">
             模型
-            <Select v-model="model" aria-label="模型" @update:model-value="markDirty">
+            <Select v-model="draft.model" aria-label="模型">
               <option v-for="m in MODELS" :key="m" :value="m">{{ m || '继承引擎默认' }}</option>
             </Select>
           </label>
-          <label class="flex flex-col gap-1 text-xs font-semibold text-text-secondary">
+          <label class="flex flex-col gap-1 text-[11px] font-semibold text-text-secondary">
             项目路径
-            <Input v-model="path" :invalid="!!pathErr" placeholder="绝对路径，如 D:\code\go\sta" aria-label="项目路径" data-testid="emp-path" @update:model-value="markDirty" />
-            <span v-if="pathErr" class="text-[11.5px] font-normal text-error" data-testid="emp-path-err">{{ pathErr }}</span>
+            <Input
+              v-model="draft.path"
+              :invalid="!!pathErr"
+              placeholder="绝对路径，如 D:\code\go\sta"
+              aria-label="项目路径"
+              data-testid="emp-path"
+            />
+            <span v-if="pathErr" class="text-[11px] font-normal text-error" data-testid="emp-path-err">{{ pathErr }}</span>
             <span class="font-normal text-text-tertiary">员工在此目录内干活（bot 任务不建 worktree）。为空 = 未配置，入口拒绝建任务。</span>
           </label>
           <div class="flex items-center justify-between gap-2.5">
             <div>
               <div class="text-[13px] font-medium text-text">多轮续接</div>
-              <div class="text-[11.5px] text-text-tertiary">按 会话 → 话题 续接，失败不终结话题</div>
+              <div class="text-[11px] text-text-tertiary">按 会话 → 话题 续接，失败不终结话题</div>
             </div>
-            <Switch v-model="conv" label="多轮续接" @update:model-value="markDirty" />
+            <Switch v-model="draft.conv" label="多轮续接" />
           </div>
           <div class="flex items-center justify-between gap-2.5">
             <div>
               <div class="text-[13px] font-medium text-text">沙箱模式</div>
-              <div class="text-[11.5px] text-text-tertiary">租约内免审直跑；越界走文字审批。项目根首次 ACL 较慢，默认关。</div>
+              <div class="text-[11px] text-text-tertiary">租约内免审直跑；越界走文字审批。项目根首次 ACL 较慢，默认关。</div>
             </div>
-            <Switch v-model="sandbox" label="沙箱模式" data-testid="emp-sandbox" @update:model-value="markDirty" />
+            <Switch v-model="draft.sandbox" label="沙箱模式" data-testid="emp-sandbox" />
           </div>
+        </div>
+
+        <div class="flex flex-col gap-2.5 rounded-lg border border-border-subtle bg-surface p-4 shadow-xs">
+          <h2 class="text-[13px] font-bold text-text">工具（MCP）</h2>
+          <div v-if="mcpServers.length" class="flex flex-col gap-2" data-testid="mcp-bindings">
+            <div
+              v-for="s in mcpServers"
+              :key="s.id"
+              class="rounded-md border border-border-subtle bg-surface-subtle px-3 py-2"
+              :data-server-id="s.id"
+              :data-server-name="s.name"
+            >
+              <label class="flex items-start gap-2 text-[13px] text-text">
+                <input
+                  type="checkbox"
+                  class="mt-0.5"
+                  :checked="draft.mcp.includes(s.id)"
+                  :aria-label="`绑定 MCP ${s.name}`"
+                  data-testid="mcp-bind"
+                  @change="toggleMcp(s.id)"
+                />
+                <span class="min-w-0 flex-1">
+                  <span class="font-medium">{{ s.name }}</span>
+                  <span class="text-[11px] text-text-tertiary">
+                    （{{ s.transport }} · {{ s.enabled ? '启用' : '停用' }}）
+                  </span>
+                </span>
+              </label>
+
+              <div class="mt-1.5 flex flex-col gap-1 pl-5" data-testid="mcp-tools">
+                <div v-if="mcpReadonlyTools(s).length" data-testid="mcp-readonly-tools">
+                  <div class="text-[11px] text-text-tertiary">只读工具白名单（只读展示，不可编辑）</div>
+                  <ul class="mt-0.5 flex flex-col gap-1">
+                    <li
+                      v-for="t in mcpToolRows(s).filter((x) => x.kind === 'readonly')"
+                      :key="t.name"
+                      class="flex items-center gap-1.5 text-[11px]"
+                      data-testid="mcp-readonly-tool"
+                      :data-tool="t.name"
+                    >
+                      <input
+                        type="checkbox"
+                        :checked="true"
+                        disabled
+                        :aria-label="`只读工具 ${t.name}（只读展示）`"
+                        :data-tool="t.name"
+                        data-kind="readonly"
+                      />
+                      <span class="font-mono text-text">{{ t.name }}</span>
+                      <span class="text-success">只读</span>
+                      <span v-if="t.description" class="text-text-tertiary">{{ t.description }}</span>
+                    </li>
+                  </ul>
+                </div>
+                <div v-if="mcpWriteTools(s).length" data-testid="mcp-write-tools">
+                  <div class="text-[11px] text-text-tertiary">写操作工具（不可勾为只读，默认 L2 审批）</div>
+                  <ul class="mt-0.5 flex flex-col gap-1">
+                    <li
+                      v-for="t in mcpToolRows(s).filter((x) => x.kind === 'write')"
+                      :key="t.name"
+                      class="flex items-center gap-1.5 text-[11px]"
+                      data-testid="mcp-write-tool"
+                      :data-tool="t.name"
+                    >
+                      <input
+                        type="checkbox"
+                        :checked="false"
+                        disabled
+                        :aria-label="`写工具 ${t.name}（不可设为只读）`"
+                        :data-tool="t.name"
+                        data-kind="write"
+                      />
+                      <span class="font-mono text-text">{{ t.name }}</span>
+                      <span class="text-text-tertiary">写工具 · 不可设为只读</span>
+                      <span v-if="t.description" class="text-text-tertiary">{{ t.description }}</span>
+                    </li>
+                  </ul>
+                </div>
+                <div
+                  v-if="mcpReadonlyTools(s).length === 0 && mcpWriteTools(s).length === 0"
+                  class="text-[11px] text-text-tertiary"
+                >
+                  暂无工具声明（只读白名单：无）
+                </div>
+              </div>
+            </div>
+          </div>
+          <p v-else class="text-[11px] text-text-tertiary" data-testid="mcp-empty">
+            尚未注册 MCP 服务，请先到设置 → MCP 服务添加。
+          </p>
+          <p class="text-[11px] text-text-tertiary">绑定改动只入草稿；写工具不可自动免审（默认 L2）。</p>
         </div>
       </div>
 
@@ -190,8 +644,8 @@ async function fetchDisable(disabled: boolean) {
           <h2 class="text-[13px] font-bold text-text">渠道绑定</h2>
           <div class="flex items-center gap-2.5 rounded-md border border-border-subtle bg-surface-subtle px-3 py-2.5">
             <div class="min-w-0 flex-1">
-              <div class="text-[12.5px] font-semibold text-text">{{ bot.app_id ? '飞书 · 已绑定' : '未绑定渠道' }}</div>
-              <div class="text-[11.5px] text-text-tertiary">
+              <div class="text-[13px] font-semibold text-text">{{ bot.app_id ? '飞书 · 已绑定' : '未绑定渠道' }}</div>
+              <div class="text-[11px] text-text-tertiary">
                 {{ bot.app_id ? `app_id: ${bot.app_id}（secret 不回显）` : '绑定前飞书消息不会建任务' }}
               </div>
             </div>
@@ -199,43 +653,108 @@ async function fetchDisable(disabled: boolean) {
               {{ bot.app_id ? '重新绑定' : '扫码绑定' }}
             </Button>
           </div>
-          <p class="text-[11.5px] text-text-tertiary">凭证只存本机凭据文件，永不进 API 响应与本页。绑定流程在设置页。</p>
+          <p class="text-[11px] text-text-tertiary">凭证只存本机凭据文件，永不进 API 响应与本页。绑定流程在设置页。</p>
+        </div>
+
+        <div class="flex flex-col gap-2 rounded-lg border border-border-subtle bg-surface p-4 shadow-xs" data-testid="emp-channel-health">
+          <h2 class="flex items-center text-[13px] font-bold text-text">
+            渠道健康
+            <span class="flex-1" />
+            <span
+              class="rounded-full border px-2 py-0.5 text-[11px] font-medium"
+              :class="{
+                'border-success/30 bg-success/10 text-success': healthTone === 'success',
+                'border-error/30 bg-error/10 text-error': healthTone === 'error',
+                'border-warning/30 bg-warning/10 text-warning': healthTone === 'warning',
+                'border-border bg-surface-muted text-text-tertiary': healthTone === 'neutral',
+              }"
+              data-testid="emp-health-status"
+            >
+              {{ healthLoading ? '读取中' : healthStatusText }}
+            </span>
+          </h2>
+          <p v-if="healthErr" class="text-[11px] text-error">渠道健康加载失败：{{ healthErr }}</p>
+          <template v-else-if="health">
+            <div class="text-[13px] text-text">{{ health.message }}</div>
+            <div class="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-text-tertiary">
+              <span>模式：{{ healthModeText }}</span>
+              <span>重连窗口：{{ health.reconnect_window_label || '—' }}</span>
+              <span>窗口内重连：{{ health.recent_reconnects }} 次</span>
+            </div>
+          </template>
+          <p v-else-if="!healthLoading" class="text-[11px] text-text-tertiary">暂无渠道健康数据。</p>
         </div>
 
         <div class="flex flex-col gap-2.5 rounded-lg border border-border-subtle bg-surface p-4 shadow-xs">
           <h2 class="text-[13px] font-bold text-text">准入白名单</h2>
           <div class="flex flex-wrap gap-1.5" data-testid="emp-wl">
-            <span v-for="u in users" :key="u" class="flex items-center gap-1 rounded-full bg-surface-muted py-0.5 pl-2.5 pr-1 text-xs text-text">
+            <span v-for="u in draft.users" :key="u" class="flex items-center gap-1 rounded-full bg-surface-muted py-0.5 pl-2.5 pr-1 text-[11px] text-text">
               {{ u }}
               <button class="px-0.5 text-text-tertiary hover:text-error" :aria-label="`移除 ${u}`" @click="delUser(u)">×</button>
             </span>
-            <span v-if="users.length === 0" class="text-xs text-text-tertiary">名单为空 = 无人可用（管理员豁免）。</span>
+            <span v-if="draft.users.length === 0" class="text-[11px] text-text-tertiary">名单为空 = 无人可用（管理员豁免）。</span>
           </div>
           <div class="flex gap-1.5">
             <Input v-model="newUser" placeholder="飞书 open_id，回车添加" aria-label="添加白名单 open_id" @keyup.enter="addUser" />
             <Button size="sm" @click="addUser">添加</Button>
           </div>
-          <p class="text-[11.5px] text-text-tertiary">默认拒绝：名单为空 = 无人可用（绑定管理员豁免）。</p>
+          <p class="text-[11px] text-text-tertiary">默认拒绝：名单为空 = 无人可用（绑定管理员豁免）。</p>
         </div>
 
-        <div class="flex flex-col gap-2 rounded-lg border border-border-subtle bg-surface p-4 shadow-xs">
-          <h2 class="text-[13px] font-bold text-text">工具（MCP · P1）</h2>
-          <p class="text-xs text-text-tertiary" data-static title="MCP 绑定是 P1 功能（F2）；MVP 不含">
-            尚未绑定 MCP 服务。P1 将在此勾选 sta 只读查询等工具，并自动生成提示词引导段。
-          </p>
+        <div class="flex flex-col gap-2 rounded-lg border border-border-subtle bg-surface p-4 shadow-xs" data-testid="emp-activity">
+          <h2 class="text-[13px] font-bold text-text">最近活动</h2>
+          <p v-if="activityErr" class="text-[11px] text-error">最近活动加载失败：{{ activityErr }}</p>
+          <template v-else-if="activity">
+            <div class="flex flex-wrap items-baseline gap-2">
+              <span class="text-[16px] font-bold text-text" data-testid="emp-activity-rate">{{ formatRate(activity.success_rate) }}%</span>
+              <span class="text-[11px] text-text-tertiary" data-testid="emp-activity-window">
+                成功率 · 近 {{ activity.window }} 条（成功 {{ activity.success }} / 共 {{ activity.total }}）
+              </span>
+            </div>
+            <div class="flex flex-wrap gap-1.5" data-testid="emp-activity-badges">
+              <span
+                v-for="b in activity.source_badges"
+                :key="b"
+                class="rounded-full border border-border bg-surface-muted px-2 py-0.5 text-[11px] text-text-secondary"
+              >
+                {{ b }} {{ sourceCount(b, activity) }}
+              </span>
+              <span v-if="activity.source_badges.length === 0" class="text-[11px] text-text-tertiary">暂无来源</span>
+            </div>
+            <p class="text-[11px] text-text-tertiary" data-testid="emp-activity-no-debug">
+              Web 对话与飞书同口径计入统计，无 debug 隔离。
+            </p>
+          </template>
+          <p v-else-if="!activityLoading" class="text-[11px] text-text-tertiary">暂无最近活动。</p>
         </div>
       </div>
     </div>
 
-    <div class="mt-4 flex items-center gap-2.5">
-      <span class="text-[11.5px] text-text-tertiary" data-testid="emp-save-hint">
-        {{ dirty ? '有未保存的修改。' : '修改后需保存才生效。' }}
+    <div class="mt-4 flex flex-wrap items-center gap-2.5">
+      <span class="text-[11px] text-text-tertiary" data-testid="emp-save-hint">
+        {{ dirty ? '有未保存的修改。' : feedback || '无未保存改动。' }}
       </span>
+      <span v-if="saveError" class="text-[11px] text-error" data-testid="emp-save-err">{{ saveError }}</span>
       <div class="flex-1" />
       <Button size="sm" variant="ghost" data-testid="emp-disable" @click="toggleDisabled">
         {{ bot.disabled ? '启用' : '停用' }}
       </Button>
+      <Button variant="ghost" data-testid="emp-config-cancel" @click="cancelDraft">取消</Button>
       <Button variant="primary" :loading="saving" data-testid="emp-save" @click="save">保存配置</Button>
     </div>
+
+    <Modal :open="confirmOpen" @close="cancelConfirm">
+      <div data-testid="confirm-dialog" class="flex flex-col gap-3">
+        <h2 class="text-[16px] font-bold text-text">{{ confirmTitle }}</h2>
+        <p class="text-[13px] text-text-secondary">{{ confirmBody }}</p>
+        <ul v-if="confirmImpact.length" class="list-disc pl-5 text-[13px] text-text-secondary">
+          <li v-for="(line, i) in confirmImpact" :key="i">{{ line }}</li>
+        </ul>
+        <div class="flex justify-end gap-2">
+          <Button variant="ghost" data-testid="cfm-cancel" @click="cancelConfirm">取消</Button>
+          <Button variant="danger" data-testid="cfm-ok" @click="okConfirm">确认</Button>
+        </div>
+      </div>
+    </Modal>
   </div>
 </template>

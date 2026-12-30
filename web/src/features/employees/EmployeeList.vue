@@ -2,11 +2,12 @@
 // 员工列表视图（39bcf023 F4.1 / AC-6.1）。
 // 主张：这一屏只回答「有哪些员工、谁能干活、谁需要配置」；
 // 头像装饰、能力雷达图、运行统计图表让路（原型 employees.html 同口径）。
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import Modal from '@/components/ui/Modal.vue'
 import Select from '@/components/ui/Select.vue'
+import { listBotRoleTemplates, type BotRoleTemplateDto } from '@/services/api/bots'
 import type { BotDto } from '@/types/api'
 
 const props = defineProps<{ bots: BotDto[] }>()
@@ -43,12 +44,15 @@ const FILTERS: { key: 'all' | Status; label: string }[] = [
 const showNew = ref(false)
 const newName = ref('')
 const newTpl = ref('')
-const TPLS = [
-  { value: '', label: '空白（自定义提示词）' },
-  { value: 'qa', label: '数据问答' },
-  { value: 'review', label: '代码审查' },
-  { value: 'plan', label: '需求助手' },
-]
+const templates = ref<BotRoleTemplateDto[]>([])
+async function loadTemplates() {
+  try {
+    templates.value = await listBotRoleTemplates()
+  } catch {
+    templates.value = []
+  }
+}
+onMounted(loadTemplates)
 function submitNew() {
   if (!newName.value.trim()) return
   emit('create', { name: newName.value.trim(), tpl: newTpl.value })
@@ -151,8 +155,11 @@ function submitNew() {
         </label>
         <label class="flex flex-col gap-1 text-xs font-semibold text-text-secondary">
           角色模板
-          <Select v-model="newTpl" aria-label="角色模板">
-            <option v-for="t in TPLS" :key="t.value" :value="t.value">{{ t.label }}</option>
+          <Select v-model="newTpl" aria-label="角色模板" data-testid="role-template">
+            <option value="">空白（自定义提示词）</option>
+            <option v-for="t in templates" :key="t.id" :value="t.id">
+              {{ t.name }}（人设 / 职责 / 工具引导）
+            </option>
           </Select>
           <span class="font-normal text-text-tertiary">模板预填提示词，创建后可改。渠道与执行配置创建后补齐。</span>
         </label>

@@ -63,6 +63,23 @@
   --radius-lg: 12px;
   --radius-xl: 16px;
 
+  /* ---- 新视图令牌允许子集与例外登记（员工 P1 / AC-6.3，2026-12-29） ----
+     仅约束新视图（员工管理台 P1 及之后新增视图）；存量页面不追溯。
+     允许子集：
+       字号：16 / 13 / 11
+       例外：20（统计数字，仪表盘「本周概览」）
+             10.5（移动底栏，与 BottomNav.vue:93 同源）
+       padding：4 / 8 / 12 / 16 / 20
+       圆角：6 / 8 / 999（胶囊）
+     例外登记：
+       | 例外 | 值 | 位置 | 原因 |
+       | 移动底栏字号 | 10.5px | BottomNav.vue:93 / 原型 .m-nav button | 与真实底栏同源 |
+       | 统计数字 | 20px | 仪表盘「本周概览」 | 统计数字层级 |
+       | 现有 radius token | 4/6/8/12/16px | tokens.css:60-64 | 保留不删，仅新视图收敛到子集 |
+     证据口径：原型实测 = docs/ui-design/prototype/_verify-employees-p1.mjs；
+     真实页面实测 = web/e2e/employees-tokens.spec.mjs；空间账见
+     docs/notes/employee-p1-ui-changes-20261229.md §2.1。 */
+
   /* ---- 阴影：浅色的层次全靠它（SPEC §3.5） ---- */
   --shadow-xs: 0 1px 2px rgba(16, 18, 27, .04);
   --shadow-sm: 0 1px 3px rgba(16, 18, 27, .06), 0 1px 2px rgba(16, 18, 27, .04);

@@ -1,23 +1,31 @@
 <script setup lang="ts">
 // 员工管理台（39bcf023 F4.1 / F4.2，路由 /employees）。
-// 三视图：列表 / 配置 / 调试。术语口径 D6：产品称「员工」，代码名 Bot。
-import { computed, onMounted, ref } from 'vue'
+// 三视图：列表 / 配置 / 对话。术语口径 D6：产品称「员工」，代码名 Bot；旧「调试」入口已统一为「对话」。
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import Button from '@/components/ui/Button.vue'
 import EmployeeList from '@/features/employees/EmployeeList.vue'
 import EmployeeConfig from '@/features/employees/EmployeeConfig.vue'
-import EmployeeDebug from '@/features/employees/EmployeeDebug.vue'
+import EmployeeChat from '@/features/employees/EmployeeChat.vue'
+import EmployeeHealthDrawer from '@/features/employees/EmployeeHealthDrawer.vue'
+import EmployeeMemory from '@/features/employees/EmployeeMemory.vue'
 import { useNotificationStore } from '@/stores/notification'
 import { createBot, listBots } from '@/services/api/bots'
 import type { BotDto } from '@/types/api'
 
 const notify = useNotificationStore()
+const route = useRoute()
 const bots = ref<BotDto[]>([])
 const loading = ref(true)
 const loadError = ref('')
 const selectedId = ref<string | null>(null)
-const tab = ref<'config' | 'debug'>('config')
+const tab = ref<'config' | 'memory' | 'chat'>('config')
+const healthOpen = ref(false)
 
 const selected = computed(() => bots.value.find((b) => b.id === selectedId.value) ?? null)
+watch(selectedId, () => {
+  healthOpen.value = false
+})
 
 async function reload() {
   try {
@@ -30,12 +38,18 @@ async function reload() {
     loading.value = false
   }
 }
-onMounted(reload)
+onMounted(async () => {
+  await reload()
+  applyRouteQuery()
+})
+watch(() => route.query, applyRouteQuery)
 
-const TPL_PROMPT: Record<string, string> = {
-  qa: '你是「{name}」，sta 项目的数据问答助手。只回答可溯源的数字：必须经 datahub 查询工具取数，输出带 batch_id 与 as_of；查不到就说查不到，不编数字。',
-  review: '你是「{name}」，代码审查助手。只读分析，不改文件；结论必须指向具体文件与行号；风险按 L0–L3 标注。',
-  plan: '你是「{name}」，需求规划助手。按 Intent → Requirement → Design → Split 四章推进；不确定先按默认值起草并写进未定问题。',
+/** 深链（错误卡修复入口 / 侧栏跳转）：?bot=<id>&tab=config|memory|chat */
+function applyRouteQuery() {
+  const qbot = typeof route.query.bot === 'string' ? route.query.bot : ''
+  if (qbot && bots.value.some((b) => b.id === qbot)) selectedId.value = qbot
+  const qtab = route.query.tab
+  if (qtab === 'config' || qtab === 'memory' || qtab === 'chat') tab.value = qtab
 }
 
 async function onCreate(payload: { name: string; tpl: string }) {
@@ -43,7 +57,7 @@ async function onCreate(payload: { name: string; tpl: string }) {
     const b = await createBot({
       channel: 'lark',
       name: payload.name,
-      sysPrompt: payload.tpl ? TPL_PROMPT[payload.tpl].replace('{name}', payload.name) : '',
+      roleTemplate: payload.tpl || undefined,
     })
     notify.success(`已创建「${payload.name}」，请补齐渠道与执行配置`)
     await reload()
@@ -78,6 +92,8 @@ function statusLabel(b: BotDto): { text: string; cls: string } {
             {{ statusLabel(selected).text }}
           </span>
         </h1>
+        <span class="flex-1" />
+        <Button size="sm" variant="ghost" data-testid="emp-health-open" @click="healthOpen = true">健康</Button>
       </div>
       <div class="mb-4 flex gap-0.5 border-b border-border" role="tablist">
         <button
@@ -93,16 +109,28 @@ function statusLabel(b: BotDto): { text: string; cls: string } {
         <button
           role="tab"
           class="flex items-center gap-1.5 border-b-2 px-3 py-2 text-[13px]"
-          :class="tab === 'debug' ? 'border-accent font-semibold text-text' : 'border-transparent text-text-tertiary hover:text-text'"
-          :aria-selected="tab === 'debug'"
-          data-testid="emp-tab-debug"
-          @click="tab = 'debug'"
+          :class="tab === 'memory' ? 'border-accent font-semibold text-text' : 'border-transparent text-text-tertiary hover:text-text'"
+          :aria-selected="tab === 'memory'"
+          data-testid="emp-tab-memory"
+          @click="tab = 'memory'"
         >
-          调试
+          记忆
+        </button>
+        <button
+          role="tab"
+          class="flex items-center gap-1.5 border-b-2 px-3 py-2 text-[13px]"
+          :class="tab === 'chat' ? 'border-accent font-semibold text-text' : 'border-transparent text-text-tertiary hover:text-text'"
+          :aria-selected="tab === 'chat'"
+          data-testid="emp-tab-chat"
+          @click="tab = 'chat'"
+        >
+          对话
         </button>
       </div>
       <EmployeeConfig v-if="tab === 'config'" :bot="selected" @saved="reload" />
-      <EmployeeDebug v-else :bot="selected" />
+      <EmployeeMemory v-else-if="tab === 'memory'" :bot="selected" />
+      <EmployeeChat v-else :bot="selected" @go-memory="tab = 'memory'" />
+      <EmployeeHealthDrawer v-if="selected" :open="healthOpen" :bot="selected" @close="healthOpen = false" />
     </section>
   </div>
 </template>

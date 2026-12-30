@@ -119,7 +119,7 @@ async function main() {
       const b = await r.json()
       const sum = (b.blocks ?? []).reduce((s, x) => s + x.chars, 0)
       previewTotal = b.total_chars
-      check('AC-5.2', r.status === 200 && b.blocks.length === 3 && sum === b.total_chars, `预览 3 块且字数自洽 total=${b.total_chars}`)
+      check('AC-5.2', r.status === 200 && b.blocks.length === 5 && sum === b.total_chars, `预览 5 块（含常驻/个人记忆）且字数自洽 total=${b.total_chars}`)
     }
 
     browser = await launchE2EBrowser()
@@ -128,9 +128,12 @@ async function main() {
     const pageErrors = []
     page.on('pageerror', (e) => pageErrors.push(String(e)))
     page.on('console', (m) => { if (m.type() === 'error') pageErrors.push(m.text()) })
+    // 夹具引擎名不存在：模型清单探测按空清单 200 响应，避免无害 400 污染 JS-0。
+    await page.route('**/api/agents/no-such-agent/models', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ agent: 'no-such-agent', models: [], modes: [] }) }))
 
     // ---- AC-6.5 入口 ----
     await page.goto(`${BASE}/settings`, { waitUntil: 'networkidle' })
+    await page.locator('[data-testid="settings-tab-conn"]').click()
     const entry = page.locator('[data-testid="settings-employees-entry"]')
     check('AC-6.5', await entry.count() === 1, '设置页员工管理台入口存在')
     await entry.click()
@@ -177,33 +180,57 @@ async function main() {
     ov = await overflow(page)
     check('AC-6.4', ov.doc <= 0 && ov.body <= 0, `1366 配置横向溢出=${JSON.stringify(ov)}`)
 
-    // ---- AC-6.3 调试 ----
-    await page.locator('[data-testid="emp-tab-debug"]').click()
-    await page.locator('[data-testid="emp-pv-block"]').first().waitFor()
-    const blockCount = await page.locator('[data-testid="emp-pv-block"]').count()
-    const totalText = (await page.locator('[data-testid="emp-pv-total"]').textContent()).trim()
-    check('AC-6.3', blockCount === 3 && totalText.includes(`共 ${previewTotal} 字`), `预览块=${blockCount} 总字与API一致=${totalText}`)
-    await page.locator('[data-testid="emp-dbg-send"]').click()
-    await page.waitForFunction(() => document.body.innerText.includes('先写一条测试消息'))
-    check('AC-6.3', await page.locator('[data-testid="emp-run"]').count() === 0, '空消息不建任务')
-    await page.locator('[data-testid="emp-dbg-input"]').fill('我的自选股有哪些？')
+    // ---- AC-6.3 对话（原调试 tab 统一为「对话」；上下文检查器仍展示注入 prompt 块） ----
+    await page.locator('[data-testid="emp-tab-chat"]').click()
+    await page.locator('[data-testid="chat-panel"]').waitFor()
+    await page.locator('[data-testid="open-context-btn"]').click()
+    await page.locator('[data-testid="emp-context-block"]').first().waitFor()
+    const blockCount = await page.locator('[data-testid="emp-context-block"]').count()
+    const ctxText = (await page.locator('[data-testid="emp-context"]').textContent()).replace(/\s+/g, ' ')
+    const ctxApi = await (await fetch(`${BASE}/api/bots/e2e-qa/context`)).json()
+    const ctxTotal = ctxApi?.prompt?.total_chars ?? ctxApi?.total_chars ?? 0
+    check('AC-6.3', blockCount === 5 && ctxTotal > 0 && ctxText.includes(`${ctxTotal} 字`), `上下文 prompt 块=${blockCount} 总字与API一致=${ctxText.slice(0, 80)} (api=${ctxTotal})`)
+    await page.keyboard.press('Escape')
     const flatTasks = (b) => (b.projects ?? []).flatMap((p) => p.tasks ?? [])
+    const flatTaskCount = (b) => flatTasks(b).length
+    const beforeEmptyChat = flatTaskCount(await (await fetch(`${BASE}/api/tasks`)).json())
+    await page.locator('#chatSend').click()
+    await page.locator('[data-testid="chat-input-err"]').waitFor()
+    const emptyChatMsg = (await page.locator('[data-testid="chat-input-err"]').textContent()).trim()
+    check('AC-6.3', emptyChatMsg.includes('不能为空') && flatTaskCount(await (await fetch(`${BASE}/api/tasks`)).json()) === beforeEmptyChat, `空消息不建任务=${emptyChatMsg}`)
     const idsBefore = new Set(flatTasks(await (await fetch(`${BASE}/api/tasks`)).json()).map((t) => t.id))
-    await page.locator('[data-testid="emp-dbg-send"]').click()
-    await page.locator('[data-testid="emp-run"]').first().waitFor()
-    check('AC-6.3', await page.locator('[data-testid="emp-run-debug"]').count() === 1, '运行卡带 debug 标记')
+    // 真实入口：Web 对话与飞书同走 bot_flow（OriginChannel=web），不再有 debug 入口/来源标记。
+    const chatRes = await fetch(`${BASE}/api/bots/e2e-qa/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: '我的自选股有哪些？' }),
+    })
+    const chatBody = await chatRes.json()
+    const chatTaskId = chatBody?.task?.id
+    check('AC-22.1', chatRes.status === 201 && !!chatTaskId, `Web 对话入口建任务 status=${chatRes.status} task=${chatTaskId} code=${chatBody?.code}`)
     const tasksBodyAfter = await (await fetch(`${BASE}/api/tasks`)).json()
     const tasksAfter = flatTasks(tasksBodyAfter)
-    const newTask = tasksAfter.find((t) => !idsBefore.has(t.id))
+    const newTask = tasksAfter.find((t) => t.id === chatTaskId)
     const full = newTask ? await (await fetch(`${BASE}/api/tasks/${newTask.id}`)).json() : null
-    const dbgTask = full?.task ?? full
-    check('AC-5.1', !!dbgTask && dbgTask.origin_channel === 'debug' && dbgTask.origin_bot_id === 'e2e-qa', `debug 任务 origin=${dbgTask?.origin_channel}/${dbgTask?.origin_bot_id} keys=${Object.keys(tasksBodyAfter).join(',')} before=${idsBefore.size} after=${tasksAfter.length} new=${newTask?.id}`)
-    await page.locator('[data-testid="emp-run-open"]').first().click()
-    await page.waitForURL('**/sessions/**')
+    const webTask = full?.task ?? full
+    check('AC-8.1', !!webTask && webTask.origin_channel === 'web' && webTask.origin_bot_id === 'e2e-qa' && webTask.origin_channel !== 'debug', `真实入口任务 origin=${webTask?.origin_channel}/${webTask?.origin_bot_id} keys=${Object.keys(tasksBodyAfter).join(',')} before=${idsBefore.size} after=${tasksAfter.length} new=${newTask?.id}`)
+    const legacyDebug = await fetch(`${BASE}/api/bots/e2e-qa/debug`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: '我的自选股有哪些？' }),
+    })
+    const legacyBody = await legacyDebug.json()
+    check('AC-8.1', legacyDebug.status === 410 && legacyBody.code === 'debug_deprecated', `旧 debug 入口已废弃 status=${legacyDebug.status} code=${legacyBody.code}`)
+    if (chatTaskId) {
+      // no-such-agent 是隔离夹具（不起真实 agent）；模型下拉查询按空清单 200 响应，避免无害 400 污染 JS-0。
+      await page.route('**/api/agents/no-such-agent/models', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ agent: 'no-such-agent', models: [], modes: [] }) }))
+      await page.goto(`${BASE}/sessions/${chatTaskId}`, { waitUntil: 'networkidle' })
+    }
     check('AC-6.3', page.url().includes('/sessions/'), '打开会话页跳转 /sessions/:id')
     await page.goto(`${BASE}/employees`, { waitUntil: 'networkidle' })
     await page.locator('[data-testid="emp-row-e2e-qa"]').click()
-    await page.locator('[data-testid="emp-tab-debug"]').click()
+    await page.locator('[data-testid="emp-tab-chat"]').click()
+    await page.locator('[data-testid="chat-panel"]').waitFor()
 
     // ---- AC-6.4 移动 390×844 ----
     await page.setViewportSize({ width: 390, height: 844 })
@@ -224,9 +251,9 @@ async function main() {
     check('AC-6.4', cols === 1, `390 配置单列=${cols}`)
     ov = await overflow(page)
     check('AC-6.4', ov.doc <= 0 && ov.body <= 0, `390 配置横向溢出=${JSON.stringify(ov)}`)
-    await page.locator('[data-testid="emp-tab-debug"]').click()
-    await page.locator('[data-testid="emp-pv-block"]').first().waitFor()
-    const sendBox = await page.locator('[data-testid="emp-dbg-send"]').boundingBox()
+    await page.locator('[data-testid="emp-tab-chat"]').click()
+    await page.locator('[data-testid="chat-panel"]').waitFor()
+    const sendBox = await page.locator('#chatSend').boundingBox()
     check('AC-6.4', !!sendBox && sendBox.x + sendBox.width <= 390, '390 发送按钮在视口内')
     ov = await overflow(page)
     check('AC-6.4', ov.doc <= 0 && ov.body <= 0, `390 调试横向溢出=${JSON.stringify(ov)}`)

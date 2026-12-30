@@ -103,6 +103,9 @@ type PermissionWire struct {
 
 	// sandboxEngine 沙箱判定 backend（M1-1）。默认 NoSandbox：Check 恒 InLease。
 	sandboxEngine sandbox.Sandbox
+	// taskResolver 任务级权限解析器（员工 P1-B：带任务级 MCP 只读白名单的副本；
+	// nil = 用 sandbox.DefaultResolver()）。只读本字段，不改全局 Resolver。
+	taskResolver *sandbox.Resolver
 	// legacyChain 仅作回退开关（默认 false：走新链路 Classify→ForbiddenPolicy→LeaseCheck→autoApprove）。
 	// 即使为 true，ForbiddenPolicy 仍恒执行（不得默认关闭 Forbidden）。
 	legacyChain bool
@@ -433,6 +436,30 @@ func (pw *PermissionWire) SetLocalExecuteAutoApprove(ok bool) {
 }
 
 // SetSandbox 注入沙箱判定 backend（M1-1）。nil 恢复 NoSandbox（Check 恒 InLease）。
+// SetMCPReadonlyAllowlist 注入任务级 MCP 只读白名单（基于默认全局白名单的副本，
+// 不修改全局 Resolver / sandbox.mcp_readonly_tools）。
+func (pw *PermissionWire) SetMCPReadonlyAllowlist(tools []string) {
+	if pw == nil {
+		return
+	}
+	pw.mu.Lock()
+	if len(tools) == 0 {
+		pw.taskResolver = nil
+	} else {
+		pw.taskResolver = sandbox.DefaultResolver().WithMCPReadonlyTools(tools)
+	}
+	pw.mu.Unlock()
+}
+
+func (pw *PermissionWire) resolverForRequest() *sandbox.Resolver {
+	pw.mu.Lock()
+	defer pw.mu.Unlock()
+	if pw.taskResolver != nil {
+		return pw.taskResolver
+	}
+	return sandbox.DefaultResolver()
+}
+
 func (pw *PermissionWire) SetSandbox(sb sandbox.Sandbox) {
 	pw.mu.Lock()
 	if sb == nil {
@@ -527,7 +554,7 @@ func (pw *PermissionWire) onPermissionRequest(req agent.PermissionRequest) {
 				agentType = t.Agent
 			}
 		}
-		req = sandbox.DefaultResolver().Apply(req, agentType)
+		req = pw.resolverForRequest().Apply(req, agentType)
 	}
 	// M1-4：每次工具调用必产 ToolInvocation（permission 路径兜底，toolcall wire 已有则补全）。
 	// M2-12a：若注入 AuditSink，策略事件在放行/拒绝前同步落库；写失败 fail-closed。

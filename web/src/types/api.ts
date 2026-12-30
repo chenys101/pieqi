@@ -168,6 +168,7 @@ export interface TaskDto {
   origin_channel?: string
   origin_chat_id?: string
   origin_identity?: string
+  origin_bot_id?: string
   created_at: string
   updated_at: string
   started_at?: string
@@ -414,6 +415,8 @@ export interface BotExecConfigDto {
   allowed_users: string[]
   /** 沙箱模式开关（39bcf023 D2 默认关；true 时 bot 任务进沙箱） */
   sandbox: boolean
+  /** 绑定的 MCP server id 列表（P1-B；常量数组，缺省 []） */
+  mcp_servers?: string[]
 }
 
 /** 机器人绑定记录（model.Bot）。**不含 app_secret** —— 它在服务端的 per-bot 凭据文件里。 */
@@ -438,7 +441,7 @@ export interface BotDto {
 
 /** 提示词组装块（39bcf023 AC-4.1：注入与预览同源） */
 export interface BotPromptBlockDto {
-  layer: 'L1' | 'L3' | 'CTX'
+  layer: 'L1' | 'L3' | 'CTX' | 'MCP' | 'MEM' | string
   source: string
   text: string
   chars: number
@@ -448,6 +451,322 @@ export interface BotPromptBlockDto {
 export interface BotPromptPreviewDto {
   blocks: BotPromptBlockDto[]
   total_chars: number
+  /** 完整拼装预览（与注入同源，逐字一致） */
+  prompt?: string
+  scope_source?: string
+  scope?: {
+    owner_key?: string
+    identity?: string
+    conversationId?: string
+    channel?: string
+    chat_type?: string
+    source?: string
+  }
+}
+
+/** GET /api/bots/role-templates 单个预置角色模板（P1-C / AC-20.1） */
+export interface BotRoleTemplateDto {
+  id: string
+  name: string
+  description?: string
+  persona: string
+  duties: string
+  tool_guide: string
+  /** 可直接落到 SysPrompt 的三段全文（## 人设 / ## 职责 / ## 工具引导） */
+  prompt: string
+}
+
+/** GET /api/bots/:id/activity 单条最近活动任务终态 */
+export interface BotActivityItemDto {
+  id: string
+  status: TaskStatusDto
+  channel: string
+  source: string
+  source_name: string
+  title?: string
+  success: boolean
+  updated_at: string
+  finished_at?: string
+}
+
+/** GET /api/bots/:id/activity 最近活动与成功率（P1-C / AC-21.1） */
+export interface BotActivityStatsDto {
+  bot_id: string
+  window: number
+  total: number
+  success: number
+  completed: number
+  failed: number
+  cancelled: number
+  /** 百分比 0..100 */
+  success_rate: number
+  success_rate_ratio: number
+  sources: Record<string, number>
+  web_count: number
+  feishu_count: number
+  im_count: number
+  source_badges: string[]
+  tasks: BotActivityItemDto[]
+  /** Web 对话与飞书同口径计入，无 debug 隔离 */
+  no_debug_isolation: boolean
+  debug_isolated: boolean
+  debug_count: number
+}
+
+/** GET /api/bots/:id/channel-health 渠道健康快照（P1-C / AC-21.1） */
+export interface BotChannelHealthDto {
+  bot_id: string
+  channel: string
+  bound: boolean
+  mode?: string
+  status: 'connected' | 'connecting' | 'disconnected' | 'unbound' | 'unknown' | string
+  connected: boolean
+  reconnect_count: number
+  recent_reconnects: number
+  reconnect_window_seconds: number
+  reconnect_window_label: string
+  last_reconnect_at?: string
+  last_error?: string
+  last_error_at?: string
+  message: string
+  checked_at: string
+}
+
+/** GET /api/bots/:id/health 单项健康检查的可执行动作（P1-D / AC-26.1） */
+export interface BotHealthActionDto {
+  label: string
+  route: string
+}
+
+/** GET /api/bots/:id/health 单项健康检查（status = healthy / warning / error） */
+export interface BotHealthCheckDto {
+  id: string
+  name: string
+  category?: string
+  status: 'healthy' | 'warning' | 'error' | string
+  message: string
+  action?: BotHealthActionDto
+  details?: string[]
+}
+
+/** GET /api/bots/:id/health 聚合健康诊断（打开 / 刷新实时计算） */
+export interface BotHealthResponseDto {
+  bot_id: string
+  status: string
+  overall_status?: string
+  message: string
+  checks: BotHealthCheckDto[]
+  health_checks?: BotHealthCheckDto[]
+  live: boolean
+  checked_at: string
+}
+
+/** POST /api/bots/:id/test-model 模型单项测试结果（延迟 / 可用性） */
+export interface BotModelTestResultDto {
+  ok: boolean
+  status: string
+  latency_ms: number
+  agent: string
+  model?: string
+  message: string
+  error?: string
+  available_models?: string[]
+  checked_at: string
+}
+
+/** POST /api/bots/:id/test-channel 渠道单项测试结果（延迟 / 可用性） */
+export interface BotChannelTestResultDto {
+  ok: boolean
+  status: string
+  latency_ms: number
+  channel: string
+  channel_status: string
+  bound: boolean
+  message: string
+  error?: string
+  checked_at: string
+}
+
+/** GET /api/sessions 单条会话（P1-D / AC-27.1 / AC-6.2） */
+export interface SessionItemDto {
+  id: string
+  title: string
+  bot_id: string
+  bot_name?: string
+  channel: string
+  origin_channel: string
+  source: string
+  source_name: string
+  source_badge: string
+  model: string
+  status: string
+  task_status: TaskStatusDto
+  project_id?: string
+  project_path?: string
+  prompt_preview?: string
+  created_at: string
+  updated_at: string
+  finished_at?: string
+  no_debug_isolation?: boolean
+}
+
+/** GET /api/sessions 来源统计（Web 对话与飞书同口径，无 debug 隔离） */
+export interface SessionStatsDto {
+  total: number
+  window: number
+  web_count: number
+  feishu_count: number
+  lark_count: number
+  im_count: number
+  debug_count: number
+  sources: Record<string, number>
+  source_badges: string[]
+  no_debug_isolation: boolean
+  debug_isolated: boolean
+  stats_isolated: boolean
+  stats_not_isolated: boolean
+  no_debug_source: boolean
+}
+
+/** GET /api/sessions 响应（服务端筛选 / 搜索 / 分页） */
+export interface SessionsResponseDto {
+  sessions: SessionItemDto[]
+  items?: SessionItemDto[]
+  total: number
+  page: number
+  page_size: number
+  offset?: number
+  limit?: number
+  total_pages: number
+  has_more: boolean
+  server_side_pagination?: boolean
+  stats: SessionStatsDto
+  source_badges: string[]
+  no_debug_isolation: boolean
+  debug_isolated: boolean
+  no_debug_source: boolean
+  stats_not_isolated: boolean
+  filters?: { bot_id: string; channel: string; source: string; q: string }
+  next_page?: number
+}
+
+/** MCP 工具声明（工具清单 / 测试连接返回；P1-B） */
+export interface McpToolDto {
+  name: string
+  description?: string
+  readonly?: boolean
+}
+
+/** GET /api/mcp-servers 单个 MCP server（secret 已脱敏；P1-B） */
+export interface McpServerDto {
+  id: string
+  name: string
+  transport: string
+  command?: string
+  args?: string[]
+  /** secret 类 env 值响应脱敏为 ******；提交原样占位时后端保留旧真实值 */
+  env?: Record<string, string>
+  url?: string
+  enabled: boolean
+  readonly_tools?: string[]
+  tools?: McpToolDto[]
+  created_at?: string
+  updated_at?: string
+}
+
+/** POST/PUT/PATCH /api/mcp-servers 输入（缺省字段保持原值；create 时 enabled 缺省 true） */
+export interface McpServerInput {
+  name?: string
+  transport?: string
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+  url?: string
+  enabled?: boolean
+  readonly_tools?: string[]
+  tools?: McpToolDto[]
+}
+
+/** 员工记忆文件（GET /api/bots/:id/memory；P1-A / AC-12.1） */
+export interface BotMemoryFileDto {
+  name: string
+  tier: string
+  daily: boolean
+  chars: number
+  content: string
+  updated_at?: string
+}
+
+export interface BotMemoryListDto {
+  bot_id: string
+  files: BotMemoryFileDto[]
+  empty: boolean
+}
+
+/** `##` 二级章节（ParseMemorySections） */
+export interface BotMemorySectionDto {
+  heading: string
+  level: number
+  start: number
+  end: number
+  text: string
+}
+
+export interface BotMemoryFileDetailDto {
+  bot_id: string
+  name: string
+  content: string
+  chars: number
+  sections: BotMemorySectionDto[]
+  section?: BotMemorySectionDto | null
+}
+
+export interface BotMemorySectionEditDto {
+  ok: boolean
+  bot_id: string
+  file: string
+  content: string
+  chars: number
+  sections: BotMemorySectionDto[]
+}
+
+export interface BotMemorySearchHitDto {
+  file: string
+  line: number
+  snippet: string
+  score: number
+}
+
+export interface BotMemorySearchDto {
+  bot_id: string
+  query: string
+  hits: BotMemorySearchHitDto[]
+  count: number
+}
+
+export interface BotMemoryImportFileInput {
+  name: string
+  content: string
+}
+
+export interface BotMemoryImportItemDto {
+  name: string
+  /** create / update / skip */
+  action: string
+  chars: number
+  reason?: string
+}
+
+export interface BotMemoryImportPreviewDto {
+  bot_id: string
+  files: BotMemoryImportItemDto[]
+  counts: Record<string, number>
+  would_write: number
+}
+
+export interface BotMemoryImportApplyDto extends BotMemoryImportPreviewDto {
+  ok: boolean
+  applied: string[]
 }
 
 /** GET /api/bots 响应 */
@@ -863,4 +1182,230 @@ export interface AgentModelDto {
   /** 分组名（如 dsh 的 magpie / deepseek-official） */
   group?: string
   description?: string
+}
+
+// ---------- 员工 P1-D：异常任务（TK-15 / AC-25.2） ----------
+
+export type AbnormalTaskKind = 'stuck' | 'orphan' | string
+
+export interface AbnormalTaskDto {
+  id: string
+  task_id?: string
+  kind: AbnormalTaskKind
+  kind_label?: string
+  reason?: string
+  reasons?: string[]
+  status: string
+  task_status?: string
+  title?: string
+  prompt?: string
+  quiet_seconds?: number
+  quiet_minutes?: number
+  soft_stop_requested?: boolean
+  disabled?: boolean
+  default_action?: string
+  detected_at?: string
+}
+
+export interface AbnormalTasksResponseDto {
+  abnormal_tasks?: AbnormalTaskDto[]
+  items?: AbnormalTaskDto[]
+  total?: number
+}
+
+export interface AbnormalActionResultDto {
+  ok: boolean
+  action: string
+  task_id: string
+  status?: string
+  removed?: boolean
+  disabled?: boolean
+  soft_stop_requested?: boolean
+  task_status?: string
+  item?: AbnormalTaskDto
+}
+
+export interface AbnormalBatchItemResultDto {
+  id: string
+  kind: string
+  action: string
+  status: string
+  task_status?: string
+  disabled?: boolean
+  removed?: boolean
+  soft_stop_requested?: boolean
+  error?: string
+}
+
+export interface AbnormalBatchDisposeResultDto {
+  ok: boolean
+  action: string
+  results?: AbnormalBatchItemResultDto[]
+  soft_stopped?: string[]
+  recycled?: string[]
+  hard_stopped?: string[]
+  abnormal_tasks?: AbnormalTaskDto[]
+  items?: AbnormalTaskDto[]
+  total?: number
+}
+
+export interface McpTestResultDto {
+  ok: boolean
+  latency_ms?: number
+  tools?: { name: string; description?: string; readonly?: boolean }[]
+  error?: string
+}
+
+// ---------- 员工 P1-D：Web 对话 / 上下文 / 轨迹（TK-13 / TK-14 / TK-18） ----------
+
+/** POST /api/bots/:id/chat 可操作错误卡里的修复入口 */
+export interface BotChatActionDto {
+  label: string
+  route: string
+}
+
+/** POST /api/bots/:id/chat 响应（accepted / replayed；错误由 ApiError.body 携带） */
+export interface BotChatResponseDto {
+  status: string
+  code?: string
+  reply?: string
+  error?: string
+  action?: BotChatActionDto
+  task?: TaskDto
+  chat_id?: string
+  conversation_id?: string
+  topic_id?: string
+  turn_id?: string
+  replayed?: boolean
+}
+
+/** POST /api/bots/:id/chat/decision 请求体（L2 允许一次 / 拒绝；重复幂等） */
+export interface BotChatDecisionRequestDto {
+  task_id?: string
+  decision_id?: string
+  choice: 'approve' | 'deny'
+  conversation_id?: string
+  chat_id?: string
+}
+
+/** POST /api/bots/:id/chat/decision 响应 */
+export interface BotChatDecisionResponseDto {
+  ok: boolean
+  code?: string
+  reply?: string
+  error?: string
+  task_id?: string
+  decision_id?: string
+  already_settled?: boolean
+  action?: BotChatActionDto
+}
+
+/** POST /api/bots/:id/memory/entries 响应（建议芯片「设为员工记忆」） */
+export interface BotMemoryEntryResponseDto {
+  ok: boolean
+  bot_id: string
+  tier: string
+  owner_key?: string
+}
+
+/** GET /api/bots/:id/context 记忆文件清单项（只读，不含正文） */
+export interface BotContextMemoryFileDto {
+  name: string
+  tier: string
+  daily: boolean
+  chars: number
+  updated_at?: string
+}
+
+/** GET /api/bots/:id/context 最近活动项 */
+export interface BotContextActivityItemDto {
+  id: string
+  status: string
+  title?: string
+  summary?: string
+  origin_channel?: string
+  origin_chat_id?: string
+  origin_identity?: string
+  created_at: string
+  updated_at: string
+  finished_at?: string
+}
+
+/** GET /api/bots/:id/trajectory?format=json 单段轨迹（按执行顺序） */
+export interface BotTrajectorySegmentDto {
+  index: number
+  task_id?: string
+  kind: string
+  title: string
+  text: string
+  /** 该段到下一段的耗时（毫秒） */
+  duration_ms: number
+  seq?: number
+  at?: string
+  superseded?: boolean
+  superseded_by_task_id?: string
+  attempt?: number
+}
+
+/** GET /api/bots/:id/trajectory?format=json 轨迹导出（只读） */
+export interface BotTrajectoryExportDto {
+  bot_id?: string
+  task_id?: string
+  conversation_id?: string
+  generated_at?: string
+  segments: BotTrajectorySegmentDto[]
+  total: number
+  offset: number
+  limit: number
+  has_more: boolean
+  next_offset?: number
+  read_only: boolean
+}
+
+export interface BotContextDto {
+  bot_id: string
+  read_only: boolean
+  scope: {
+    owner_key?: string
+    identity?: string
+    conversationId?: string
+    channel?: string
+    chat_type?: string
+    source?: string
+  }
+  prompt: {
+    blocks: BotPromptBlockDto[]
+    total_chars: number
+    prompt: string
+  }
+  blocks?: BotPromptBlockDto[]
+  total_chars?: number
+  tools: {
+    agent?: string
+    model?: string
+    mcp_bindings: McpServerDto[]
+    readonly_mcp_tools: string[]
+  }
+  sandbox: { enabled: boolean; mode: string }
+  channel: {
+    channel: string
+    name: string
+    bound: boolean
+    app_id?: string
+    disabled: boolean
+    role?: string
+    channel_enabled: boolean
+    ready: boolean
+  }
+  memory: {
+    owner_key?: string
+    files: BotContextMemoryFileDto[]
+    count: number
+  }
+  activity: {
+    recent: BotContextActivityItemDto[]
+    count: number
+    total: number
+    limit: number
+  }
 }

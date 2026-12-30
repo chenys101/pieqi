@@ -123,6 +123,14 @@ type TaskRunner struct {
 	// requirements 协作平面回流钩子（Fix→重验→Resolve）；nil = 短路径 / 未接线。
 	requirements *RequirementStore
 
+	// memoryExtractor 员工记忆异步提取器（P1-A / AC-11.1）；nil = 未接线。
+	memoryExtractor *BotMemoryExtractor
+
+	// botResolver / mcpRegistry 员工 P1-B：按任务来源 bot 解析 MCP 绑定并注入
+	// SessionConfig.MCP 与任务级只读白名单；nil = 未接线（零回归）。
+	botResolver BotResolver
+	mcpRegistry *MCPRegistry
+
 	// docValidatorFactory 节点完成判据的校验器构造；nil = 真实 exec（newDocValidator）。
 	// 单测据此注入 fake exec，避免真跑 node 子进程（R3 / TK-04）。
 	docValidatorFactory func(workDir string) docValidator
@@ -327,6 +335,34 @@ func (tr *TaskRunner) SetNotifier(fn func(task *model.Task, text string)) {
 	tr.notify = fn
 }
 
+// SetBotResolver 注入 bot 查询器（MCP 绑定解析 / 任务来源 bot）；nil-safe。
+func (tr *TaskRunner) SetBotResolver(b BotResolver) {
+	if tr != nil {
+		tr.botResolver = b
+	}
+}
+
+// SetMCPRegistry 注入 MCP 注册表（员工 P1-B 生产注入）；nil-safe。
+func (tr *TaskRunner) SetMCPRegistry(r *MCPRegistry) {
+	if tr != nil {
+		tr.mcpRegistry = r
+	}
+}
+
+// SetBotMemoryExtractor 注入员工记忆异步提取器（P1-A）；nil-safe。
+func (tr *TaskRunner) SetBotMemoryExtractor(e *BotMemoryExtractor) {
+	tr.memoryExtractor = e
+}
+
+// triggerMemoryExtract 在任务终态回调路径异步触发记忆提取（宿主进程执行，
+// 不依赖沙箱对 ~/.pieqi 的读写权限，AC-9.4；异步不阻塞回执，AC-11.1）。
+func (tr *TaskRunner) triggerMemoryExtract(task *model.Task) {
+	if tr == nil || tr.memoryExtractor == nil || task == nil || task.OriginBotID == "" {
+		return
+	}
+	tr.memoryExtractor.OnTaskTerminal(task)
+}
+
 // SetFeedbackStore 注入 FeedbackStore（Feedback P0）。nil-safe：不调用即关闭 Checkpoint 捕获。
 func (tr *TaskRunner) SetFeedbackStore(fs *FeedbackStore) {
 	tr.feedback = fs
@@ -381,7 +417,9 @@ func (tr *TaskRunner) acquireTurnLock(task *model.Task) bool {
 		return true
 	}
 
-	handle, err := pl.Acquire(context.Background(), task.ProjectPath, timeout)
+	handle, err := pl.AcquireWithWait(context.Background(), task.ProjectPath, timeout, func() {
+		tr.notifyProjectQueued(task)
+	})
 	if err != nil {
 		msg := "获取项目执行锁失败：" + err.Error()
 		if errors.Is(err, ErrProjectLockTimeout) {
@@ -406,6 +444,65 @@ func (tr *TaskRunner) acquireTurnLock(task *model.Task) bool {
 	tr.turnLocks[task.ID] = handle
 	tr.turnLockMu.Unlock()
 	return true
+}
+
+// notifyProjectQueued 在等待项目锁时回一条「排队中」回执（AC-19.2）。
+// 只由 AcquireWithWait 的首次 busy 回调触发一次；拿到锁开始执行时不再重复刷屏。
+func (tr *TaskRunner) notifyProjectQueued(task *model.Task) {
+	if tr == nil || task == nil || tr.notify == nil {
+		return
+	}
+	blocker := tr.findProjectLockBlocker(task)
+	var text string
+	if blocker != "" {
+		text = fmt.Sprintf("⏳ 排队中：前面还有任务 #%s 在同一个项目里执行，轮到本轮会自动开始。", shortID(blocker))
+	} else {
+		text = "⏳ 排队中：前面还有任务在同一个项目里执行，轮到本轮会自动开始。"
+	}
+	tr.notify(task, text)
+}
+
+// findProjectLockBlocker 找当前占用同一项目锁的前序任务 id。
+// 先查本进程持有的 turnLocks（最准确，含尚未 transition 的任务），
+// 再回落任务库里同项目 running 的最新任务（跨进程场景）。
+func (tr *TaskRunner) findProjectLockBlocker(task *model.Task) string {
+	if tr == nil || task == nil || strings.TrimSpace(task.ProjectPath) == "" {
+		return ""
+	}
+	clean, _ := projectLockKey(task.ProjectPath)
+
+	tr.turnLockMu.Lock()
+	for tid, h := range tr.turnLocks {
+		if tid == task.ID || h == nil {
+			continue
+		}
+		if h.ProjectPath() == clean {
+			tr.turnLockMu.Unlock()
+			return tid
+		}
+	}
+	tr.turnLockMu.Unlock()
+
+	if tr.store == nil {
+		return ""
+	}
+	var hit *model.Task
+	for _, t := range tr.store.List() {
+		if t == nil || t.ID == task.ID || t.Status != model.TaskRunning {
+			continue
+		}
+		c, _ := projectLockKey(t.ProjectPath)
+		if c != clean {
+			continue
+		}
+		if hit == nil || t.UpdatedAt.After(hit.UpdatedAt) {
+			hit = t
+		}
+	}
+	if hit != nil {
+		return hit.ID
+	}
+	return ""
 }
 
 // releaseTurnLock 释放该任务当前 turn 的项目锁（没有则空操作）。
@@ -1711,6 +1808,7 @@ func (tr *TaskRunner) buildSandboxTaskEnv(task *model.Task) ([]string, error) {
 		WorkDir:                task.WorktreePath,
 		DataRoot:               dataRoot,                           // M2-9g：私有根只由宿主按 DataRoot+TaskID+Attempt 派生
 		UseHostCodeBuddyConfig: task.Agent == agent.AgentCodebuddy, // CodeBuddy 沙箱直读宿主三文件并写宿主 projects/<slug>（不复制）
+		HostEnv:                tr.sandboxHostEnv,                  // 宿主 env 快照；nil 时 BuildTaskEnv 退回 os.Environ()
 		Agent:                  task.Agent,
 	})
 	if err != nil {
@@ -1768,11 +1866,18 @@ func (tr *TaskRunner) ensureACPSession(ctx context.Context, task *model.Task, re
 	// Model 一并带上（task.Model = 建任务时选的模型）：Open/NewSession 时经 ACP 请求
 	// 的 _meta 落到会话上。会话已有历史路由时以历史为准（agent 自己记的更准），
 	// 故这里是"该任务想要的模型"的兜底。按轮换模型走 Run 的参数，不经过这里。
+	// 员工 P1-B：按绑定 bot 的启用 MCP server 组装 SessionConfig.MCP；同时记录
+	// 任务级只读白名单（审计/事件）与沙箱过滤原因码。无绑定 = 空（零回归）。
+	mcpPlan := BuildMCPTaskPlan(task, tr.botResolver, tr.mcpRegistry)
+	tr.recordTaskMCPPolicy(task, mcpPlan)
 	cfg := agent.SessionConfig{
 		Cwd: task.WorktreePath, ResumeFrom: resumeFrom, Agent: task.Agent,
 		TaskID: task.ID, Model: task.Model, Mode: task.Mode,
 		Sandbox: task.IsSandbox(), SandboxEnv: sandboxEnv,
 		Attempt: task.EffectiveAttempt(),
+	}
+	if len(mcpPlan.Servers) > 0 {
+		cfg.MCP = mcpPlan.Servers
 	}
 	// M2-9a/9d：沙箱任务注入 Filesystem Service 适配器；缺 provider 时 nil，
 	// ACP 宿主代写 fail-closed（不回退 M0-5 裸写或宿主 home）。
@@ -1848,10 +1953,12 @@ func (tr *TaskRunner) ensureACPSession(ctx context.Context, task *model.Task, re
 	dh := WireContentDelta(adapter, tr.bus, tr.store, task.ID)
 	ph := WirePermission(adapter, tr.bus, tr.store, task.ID, tr.notify, tr.permTimeout, tr.autoApproveList(), tr.logger)
 	ph.SetAuditSink(tr.auditSinkRef())
+	ph.SetMCPReadonlyAllowlist(mcpPlan.ReadonlyAllowlist)
 	ph.SetTrustedRecipes(tr.trustedRecipesList())
 	ph.SetLocalExecuteAutoApprove(tr.localExecuteAutoApprove())
 	tr.applyPermissionWireDecorator(task, ph)
 	th := WireToolCall(adapter, tr.bus, tr.store, task.ID)
+	th.SetLogger(tr.logger)
 	// 用量可能为 nil（agent 不上报），setWires/Unwire 均容忍 nil。
 	uh := WireUsage(adapter, tr.bus, tr.store, task.ID)
 	// goal 状态（当前仅 claude 桥有该事件；dsh/qoder 的 goal 走工具调用）。
@@ -2939,6 +3046,7 @@ func (tr *TaskRunner) completeTask(taskID, output string) {
 		t.FinishedAt = &now
 	})
 	tr.notifyFinished(updated, "✅ 任务完成")
+	tr.triggerMemoryExtract(updated)
 	// R3 / AC-3.1~3.3：任务已合法 completed 之后追加「规划文档产物」判据。
 	// 只写 Task.ArtifactCheck、不改终态；未声明产物的节点原样返回（AC-4.4）。
 	// 放在 notifyFinished 之后，是为了不改变「任务完成」通知本身的语义。
@@ -3070,6 +3178,7 @@ func (tr *TaskRunner) failTaskWithFailureClass(taskID, errMsg, failureClass stri
 		Text: "任务失败：" + truncateErr(errMsg)})
 	tr.logger.Error("task failed", zap.String("task", taskID), zap.String("err", errMsg))
 	tr.notifyFinished(updated, "❌ 任务失败: "+errMsg)
+	tr.triggerMemoryExtract(updated)
 	// 起草 AC 失败也要让出并发槽：失败会话同样挂在 sessions 里等 reaper，
 	// 占满 MaxConcurrentPerProject 之后，下一次「起草 / 拆分」会静默停在 pending。
 	if IsAcceptanceDraftTask(updated) && tr.agentMgr != nil {
@@ -3163,6 +3272,7 @@ func (tr *TaskRunner) forceFailTask(taskID, errMsg string) {
 		tr.finalizeSandboxTaskResources(updated, agent.SessionCloseOther)
 	}
 	tr.notifyFinished(updated, "❌ 任务失败: "+errMsg)
+	tr.triggerMemoryExtract(updated)
 	if tr.requirements != nil {
 		tr.requirements.OnTaskFailed(updated)
 		// 与 failTask 对称：强制失败同样会为 test 票新建 fix，需拉起。

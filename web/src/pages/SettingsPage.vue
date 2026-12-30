@@ -23,7 +23,9 @@ import { useAgentStore } from '@/stores/agent'
 import { useNotificationStore } from '@/stores/notification'
 import { useTheme, type ThemePref } from '@/composables/useTheme'
 import { useReduceMotion } from '@/composables/useReduceMotion'
+import { useChatPrefs } from '@/composables/useChatPrefs'
 import { TunnelPanel, RobotList, AgentEngineList } from '@/features/settings'
+import McpRegistrySection from '@/features/employees/McpRegistrySection.vue'
 import {
   getSettings,
   patchSettings,
@@ -59,11 +61,23 @@ const notify = useNotificationStore()
 // 所以这里不用 v-model 直接绑 —— 赋值必须走 setter，否则不会持久化、也不会 apply。
 const { pref: themePref, setPref: setThemePref } = useTheme()
 const { reduce: reduceMotion, set: setReduceMotion } = useReduceMotion()
+const { showThinking, showAllTurns, setShowThinking, setShowAllTurns } = useChatPrefs()
 
 const themeOptions = [
   { value: 'system', label: '跟随系统' },
   { value: 'light', label: '浅色' },
   { value: 'dark', label: '深色' },
+]
+
+// 设置页按功能分 4 tab（T-B8）：原 5 组全保留 + MCP 服务 + 对话偏好 = 7 组。
+// 顺序按「能减少多少负担」：审批与自动化排最上。
+type SettingsTab = 'auto' | 'flow' | 'conn' | 'pref'
+const settingsTab = ref<SettingsTab>('auto')
+const SETTINGS_TABS: { key: SettingsTab; label: string }[] = [
+  { key: 'auto', label: '审批与自动化' },
+  { key: 'flow', label: '流程包' },
+  { key: 'conn', label: '连接与账号' },
+  { key: 'pref', label: '外观与对话' },
 ]
 
 function onThemeChange(v: string) {
@@ -337,8 +351,31 @@ const appVersion = __APP_VERSION__
 <template>
   <div class="h-full overflow-y-auto">
     <div class="mx-auto flex w-full max-w-[760px] flex-col gap-4 px-5 pt-[18px] pb-10">
-      <h1 class="text-base font-semibold">设置</h1>
+      <div class="flex flex-wrap items-center gap-2">
+        <h1 class="text-base font-semibold">设置</h1>
+        <span class="ml-auto text-[11px] text-text-tertiary">原 5 组 + 新增 2 组 = 7 组</span>
+      </div>
+      <div
+        role="tablist"
+        aria-label="设置分组"
+        class="flex flex-wrap gap-0.5 self-start rounded-md bg-surface-inset p-[3px]"
+      >
+        <button
+          v-for="t in SETTINGS_TABS"
+          :key="t.key"
+          type="button"
+          role="tab"
+          :aria-selected="settingsTab === t.key"
+          :data-testid="`settings-tab-${t.key}`"
+          :data-tab="t.key"
+          class="cursor-pointer rounded px-[11px] py-[5px] text-[12.5px] font-medium whitespace-nowrap text-text-secondary transition-colors hover:text-text aria-selected:bg-surface aria-selected:font-semibold aria-selected:text-text aria-selected:shadow-xs"
+          @click="settingsTab = t.key"
+        >
+          {{ t.label }}
+        </button>
+      </div>
 
+      <template v-if="settingsTab === 'auto'">
       <!-- ============ ① 审批与自动化 ============
            排最上，因为它最能减少你要点的次数。排序依据是「能减多少负担」，
            不是「有多无害」—— 把外观放最上是在给不痛不痒的偏好排序。 -->
@@ -495,8 +532,10 @@ const appVersion = __APP_VERSION__
           </div>
         </SettingRow>
       </SetGroup>
+      </template>
 
       <!-- ============ 流程包（一期：只读 + 设默认 + 扫描） ============ -->
+      <template v-if="settingsTab === 'flow'">
       <SetGroup title="流程包" why="拆分文案 / 并行 knobs · 创建时钉死版本">
         <div class="space-y-3 px-3.5 py-3">
           <div class="rounded-lg border border-accent/30 bg-accent/5 px-3 py-2.5">
@@ -617,8 +656,10 @@ require_ac_evidence_to_done = {{ workflowDetail.gates.require_ac_evidence_to_don
           </div>
         </div>
       </SetGroup>
+      </template>
 
       <!-- ============ ② 连接与账号 ============ -->
+      <template v-if="settingsTab === 'conn'">
       <SetGroup title="连接与账号" why="状态 · 机器人 · 工作区">
         <SettingRow>
           <template #label>实时连接</template>
@@ -761,6 +802,39 @@ require_ac_evidence_to_done = {{ workflowDetail.gates.require_ac_evidence_to_don
         </SettingRow>
       </SetGroup>
 
+      <!-- ============ MCP 服务 ============ -->
+      <SetGroup title="MCP 服务" why="连接外部工具 · 删除会解除员工绑定">
+        <McpRegistrySection />
+      </SetGroup>
+      </template>
+
+      <!-- ============ 对话偏好（原 5 组 + MCP 服务 + 对话偏好 = 7 组） ============ -->
+      <template v-if="settingsTab === 'pref'">
+      <SetGroup title="对话偏好" why="只影响渲染，不影响落库" data-testid="chat-prefs">
+        <SettingRow
+          label="显示思考"
+          desc="在员工对话中展示折叠的思考分段；只影响渲染，不影响落库。"
+        >
+          <Switch
+            :model-value="showThinking"
+            label="显示思考"
+            data-testid="chat-pref-thinking"
+            @update:model-value="setShowThinking"
+          />
+        </SettingRow>
+        <SettingRow
+          label="显示全部轮次"
+          desc="展示会话内全部批次消息；关闭后只渲染最近一轮。只影响渲染，不影响落库。"
+        >
+          <Switch
+            :model-value="showAllTurns"
+            label="显示全部轮次"
+            data-testid="chat-pref-turns"
+            @update:model-value="setShowAllTurns"
+          />
+        </SettingRow>
+      </SetGroup>
+
       <!-- ============ ③ 外观与偏好 ============ -->
       <SetGroup title="外观与偏好" why="主题 · 动效">
         <SettingRow
@@ -823,6 +897,8 @@ require_ac_evidence_to_done = {{ workflowDetail.gates.require_ac_evidence_to_don
           desc="iPhone / iPad：Safari 里点分享 → 添加到主屏幕，之后从主屏图标进入，没有地址栏。Android 会在移动端底部按需提示一次；桌面端不提示（场景弱，且会侵入桌面布局）。"
         />
       </SetGroup>
+
+      </template>
 
       <p class="text-xs leading-[1.65] text-text-tertiary">
         这里只放跨任务、跨项目的全局偏好。属于某个任务或项目的设置，就在那个任务 / 项目上改 ——

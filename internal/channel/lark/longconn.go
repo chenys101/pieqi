@@ -39,6 +39,8 @@ func (a *Adapter) startLongConnection(ctx context.Context, logger *zap.Logger) e
 	// (webhook 模式下分别是 VerificationToken + EncryptKey)
 	dispatcher := dispatcher.NewEventDispatcher("", "").
 		OnP2MessageReceiveV1(func(_ context.Context, event *larkim.P2MessageReceiveV1) error {
+			// 收到事件说明长连接在线：刷新渠道健康状态。
+			a.markConnected()
 			msg := convertP2Message(event)
 			// 标注来源机器人（多机器人下同一渠道有多条长连接，
 			// 不标注则 Bridge 无法区分是哪台收到的）。
@@ -63,16 +65,19 @@ func (a *Adapter) startLongConnection(ctx context.Context, logger *zap.Logger) e
 		)
 	}
 
+	a.markConnecting()
 	if logger != nil {
 		logger.Info("lark long-connection starting", zap.String("app_id", appID))
 	}
 	// 阻塞调用,ctx 取消时返回。SDK 自带重连,通常不会退出。
 	if err := cli.Start(ctx); err != nil {
+		a.markDisconnected(err)
 		if logger != nil {
 			logger.Error("lark long-connection exited", zap.Error(err))
 		}
 		return err
 	}
+	a.markDisconnected(nil)
 	return nil
 }
 

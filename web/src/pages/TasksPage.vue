@@ -1,257 +1,409 @@
 <script setup lang="ts">
-// 任务浏览器页（SPEC §6.1.4 / §6.1.5）。
+// 会话管理（/tasks）· 员工 P1-D / TK-22 / AC-27.1 / AC-6.2。
 //
-// 这一页是**侧栏任务树换了个容器**，不是"任务列表页面" ——
-// 桌面端树常驻在侧栏，移动端侧栏被底栏替代（D5），
-// 于是把同一棵树渲染成整屏页，由底栏「任务」进入。
-// 因此：数据源唯一（`taskStore.groupsByProject`），折叠状态唯一（`stores/taskTree`），
-// 两端不维护两份清单（§6.1.1）。
-//
-// 与旧版 TasksPage（状态 Tab + 卡片网格）的区别不只是排版：
-// 旧版把全部任务平铺在主区，任务一多就无限拉长，
-// 而"浏览要广度、阅读要深度"，两者抢同一块屏幕必然有一方受损（§6.1）。
-import { computed, onMounted, ref } from 'vue'
+// 入口固定为 /tasks（不新建 /sessions 列表页）：按员工 / 渠道 / 来源筛选、
+// 标题 / ID 搜索、服务端分页；每行可原地改默认模型并落盘、可跳转会话页；
+// 来源徽标区分 Web 对话 / 飞书（同口径计入统计，无 debug 来源与统计隔离）。
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { useTaskStore } from '@/stores/task'
-import { useTaskTreeStore } from '@/stores/taskTree'
-import { TaskBrowserGroup } from '@/features/task'
-import { TASKS_PER_PROJECT } from '@/features/task'
-import type { BrowserGroup } from '@/features/task/types'
-import EmptyState from '@/components/ui/EmptyState.vue'
-import Spinner from '@/components/ui/Spinner.vue'
+import { useNotificationStore } from '@/stores/notification'
+import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
-import Select from '@/components/ui/Select.vue'
-import type { TaskStatus } from '@/types/task'
-import { STATUS_LABELS } from '@/utils/format'
+import Spinner from '@/components/ui/Spinner.vue'
+import { listBots, channelLabel } from '@/services/api/bots'
+import { getAgentModels } from '@/services/api/agents'
+import { listSessions, patchSessionModel } from '@/services/api/sessions'
+import type { BotDto, SessionItemDto, SessionStatsDto } from '@/types/api'
 
-const taskStore = useTaskStore()
-const tree = useTaskTreeStore()
+const notify = useNotificationStore()
 const router = useRouter()
 
-const search = ref('')
-const status = ref<TaskStatus | ''>('')
+const PAGE_SIZE = 10
+const FALLBACK_MODELS = ['group/free-ds-flash', 'group/pro']
 
-onMounted(() => void taskStore.loadTasks())
+const sessions = ref<SessionItemDto[]>([])
+const loading = ref(true)
+const error = ref('')
+const total = ref(0)
+const page = ref(1)
+const totalPages = ref(0)
+const hasMore = ref(false)
+const stats = ref<SessionStatsDto | null>(null)
+const sourceBadges = ref<string[]>([])
+const serverPaginated = ref(true)
 
-const filtering = computed(() => !!search.value.trim() || !!status.value)
-const totalTasks = computed(() => taskStore.tasks.length)
+const bots = ref<BotDto[]>([])
+const botId = ref('')
+const channel = ref('')
+const source = ref('')
+const q = ref('')
+const pageSize = ref(PAGE_SIZE)
 
-/** 状态聚合的展示顺序：先说"要你做什么"，再说"跑成什么样" */
-const AGG_ORDER: TaskStatus[] = ['waiting_input', 'running', 'failed', 'pending', 'completed']
+const modelChoices = ref<{ value: string; name: string }[]>([])
+const savingId = ref('')
+let loadSeq = 0
+let qTimer: ReturnType<typeof setTimeout> | null = null
 
-/**
- * 是否展开。
- *
- * 优先级：**手动操作 > 筛选自动 > 默认收起**。
- *
- * 手动 > 自动 是必要的：原型里 `open = filtering ? list.length > 0 : openProjects[name]`，
- * 结果筛选期间点项目头**什么也不会发生**（写入的 openProjects 被 filtering 分支盖掉），
- * 一个能点的开关点了没反应，比不显示更糟。
- */
-function isOpen(key: string, count: number): boolean {
-  const manual = tree.openProjects[key]
-  if (manual !== undefined) return manual
-  return filtering.value && count > 0
-}
+const CHANNEL_OPTIONS = [
+  { value: 'lark', label: '飞书' },
+  { value: 'wecom', label: '企业微信' },
+  { value: 'wechat', label: '微信' },
+  { value: 'web', label: 'Web 对话' },
+]
+const SOURCE_OPTIONS = [
+  { value: 'web', label: 'Web 对话' },
+  { value: 'lark', label: '飞书' },
+]
 
-/**
- * 该项目是否已「加载更多」。
- *
- * 与 isOpen 同一条优先级，且**筛选期间一律视为已展开** ——
- * 见下方 groups 里 hiddenCount 的注释：搜索词命中某个任务却把它留在
- * 「加载更多」后面，等于搜不到。
- */
-function isExpanded(key: string): boolean {
-  if (filtering.value) return true
-  return tree.isProjectExpanded(key)
-}
-
-const groups = computed<BrowserGroup[]>(() => {
-  const q = search.value.trim().toLowerCase()
-  return taskStore.groupsByProject.map((g) => {
-    let list = g.tasks.filter((t) => {
-      if (q && !t.title.toLowerCase().includes(q) && !g.projectId.toLowerCase().includes(q)) return false
-      if (status.value && t.status !== status.value) return false
-      return true
-    })
-    // 搜索词命中**项目名**时展示该项目全部任务 —— 否则"搜到了这个项目"却给一个空列表
-    if (!list.length && q && (g.projectId || '').toLowerCase().includes(q)) list = g.tasks.slice()
-
-    const counts = list.reduce<Partial<Record<TaskStatus, number>>>((m, t) => {
-      m[t.status] = (m[t.status] ?? 0) + 1
-      return m
-    }, {})
-    const agg = AGG_ORDER.filter((k) => counts[k]).map((k) => `${counts[k]} ${STATUS_LABELS[k]}`).join(' · ')
-
-    // 默认只渲染最近 TASKS_PER_PROJECT 个（g.tasks 已按 updatedAt 倒序，
-    // 所以"前 N 个"就是"最近 N 个"），其余收进「加载更多」。
-    // 计数（列表头、状态聚合、项目行的数字）**一律用 list 的全量**，
-    // 否则用户会看到"项目写着 12 个任务、下面只列出 4 个"这种自相矛盾的界面。
-    const expanded = isExpanded(g.key)
-    const visible = expanded ? list : list.slice(0, TASKS_PER_PROJECT)
-
-    return {
-      key: g.key,
-      name: g.projectId || g.projectPath,
-      path: g.projectPath,
-      tasks: list,
-      visible,
-      hiddenCount: list.length - visible.length,
-      open: isOpen(g.key, list.length),
-      dim: filtering.value && !list.length,
-      agg,
-    }
-  })
+const botMap = computed(() => {
+  const m: Record<string, BotDto> = {}
+  for (const b of bots.value) m[b.id] = b
+  return m
 })
 
-const shownTasks = computed(() => groups.value.reduce((n, g) => n + g.tasks.length, 0))
-
-/** 有任何一个项目处于展开态时按钮变「全部收起」（与原型一致） */
-const anyOpen = computed(() => groups.value.some((g) => g.open))
-
-function toggle(key: string) {
-  tree.toggleProject(key)
+function botName(s: SessionItemDto): string {
+  return s.bot_name || botMap.value[s.bot_id]?.name || s.bot_id || '未绑定员工'
 }
 
-/** 「加载更多」：把该项目剩余任务摊开。状态进 store —— 与侧栏树同一份，
- *  在一处点开、切到另一处仍是摊开的（SPEC §6.1.1）。 */
-function expand(key: string) {
-  tree.expandProject(key)
+function channelText(ch: string): string {
+  if (!ch) return '—'
+  if (ch === 'web') return 'Web 对话'
+  if (ch === 'lark' || ch === 'wecom' || ch === 'wechat') return channelLabel(ch)
+  return ch
 }
 
-function toggleAll() {
-  tree.setAllProjects(groups.value.map((g) => g.key), !anyOpen.value)
+function badgeText(s: SessionItemDto): string {
+  if (s.source_badge) return s.source_badge
+  if (s.source_name) return s.source_name
+  if (s.source === 'web') return 'Web 对话'
+  if (s.source === 'lark') return '飞书'
+  return s.source || '未知来源'
 }
 
-/**
- * 删除任务。
- *
- * 移动端原本完全没有删除路径：侧栏有删除（移动端侧栏不存在），
- * 而这一页按原型没有入口 —— 于是"删掉一个任务"在手机上做不到。
- * 补在这里而不是别处，是因为**人在浏览这一页时才想起要删**：
- * 入口离开了这个意图场景，就跟没有一样。
- */
-async function removeTask(id: string) {
+function modelOptionsFor(s: SessionItemDto): { value: string; name: string }[] {
+  const out: { value: string; name: string }[] = []
+  const seen = new Set<string>()
+  const push = (value: string, name?: string) => {
+    if (!value || seen.has(value)) return
+    seen.add(value)
+    out.push({ value, name: name || value })
+  }
+  for (const m of modelChoices.value) push(m.value, m.name)
+  const bot = botMap.value[s.bot_id]
+  if (bot?.exec_config.model) push(bot.exec_config.model)
+  if (s.model) push(s.model)
+  return out
+}
+
+async function loadModels(list: BotDto[]): Promise<void> {
+  const agents = new Set<string>()
+  for (const b of list) {
+    const a = (b.exec_config.agent || '').trim()
+    if (a) agents.add(a)
+  }
+  const out: { value: string; name: string }[] = []
+  const seen = new Set<string>()
+  const push = (value: string, name?: string) => {
+    if (!value || seen.has(value)) return
+    seen.add(value)
+    out.push({ value, name: name || value })
+  }
+  for (const agent of agents) {
+    try {
+      const r = await getAgentModels(agent)
+      for (const m of r.models ?? []) push(m.value, m.name)
+    } catch {
+      /* 模型清单探测失败不拦列表主流程 */
+    }
+  }
+  for (const v of FALLBACK_MODELS) push(v)
+  for (const b of list) {
+    if (b.exec_config.model) push(b.exec_config.model)
+  }
+  for (const s of sessions.value) {
+    if (s.model) push(s.model)
+  }
+  modelChoices.value = out
+}
+
+async function loadBots(): Promise<void> {
   try {
-    await taskStore.deleteTask(id)
-  } catch (err) {
-    // 失败要留在这一页如实告知 —— 静默失败会让用户以为删掉了，下次回来它还在
-    taskStore.error = err instanceof Error ? err.message : '删除失败'
+    const r = await listBots()
+    bots.value = r.bots ?? []
+    await loadModels(bots.value)
+  } catch {
+    bots.value = []
   }
 }
 
-function clearFilter() {
-  search.value = ''
-  status.value = ''
+async function load(): Promise<void> {
+  const seq = ++loadSeq
+  loading.value = true
+  error.value = ''
+  try {
+    const r = await listSessions({
+      botId: botId.value,
+      channel: channel.value,
+      source: source.value,
+      q: q.value,
+      page: page.value,
+      pageSize: pageSize.value,
+    })
+    if (seq !== loadSeq) return
+    sessions.value = r.sessions ?? r.items ?? []
+    total.value = typeof r.total === 'number' ? r.total : sessions.value.length
+    totalPages.value = typeof r.total_pages === 'number' ? r.total_pages : Math.ceil(total.value / pageSize.value)
+    hasMore.value = r.has_more === true
+    serverPaginated.value = r.server_side_pagination !== false
+    stats.value = r.stats ?? null
+    sourceBadges.value = r.source_badges ?? r.stats?.source_badges ?? []
+    if (r.page && r.page !== page.value) page.value = r.page
+    if (r.page_size && r.page_size !== pageSize.value) pageSize.value = r.page_size
+    for (const s of sessions.value) {
+      if (s.model && !modelChoices.value.some((m) => m.value === s.model)) {
+        modelChoices.value = [...modelChoices.value, { value: s.model, name: s.model }]
+      }
+    }
+  } catch (e) {
+    if (seq !== loadSeq) return
+    sessions.value = []
+    total.value = 0
+    totalPages.value = 0
+    hasMore.value = false
+    error.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    if (seq === loadSeq) loading.value = false
+  }
+}
+
+function goPage(next: number): void {
+  if (next < 1) return
+  if (totalPages.value > 0 && next > totalPages.value) return
+  if (next === page.value) return
+  page.value = next
+  void load()
+}
+
+function clearFilters(): void {
+  botId.value = ''
+  channel.value = ''
+  source.value = ''
+  q.value = ''
+  page.value = 1
+  void load()
+}
+
+watch([botId, channel, source], () => {
+  page.value = 1
+  void load()
+})
+
+watch(q, () => {
+  if (qTimer) clearTimeout(qTimer)
+  qTimer = setTimeout(() => {
+    page.value = 1
+    void load()
+  }, 250)
+})
+
+onMounted(() => {
+  void loadBots()
+  void load()
+})
+
+onBeforeUnmount(() => {
+  if (qTimer) clearTimeout(qTimer)
+})
+
+async function onModelChange(s: SessionItemDto, e: Event): Promise<void> {
+  const el = e.target as HTMLSelectElement
+  const next = el.value
+  const prev = s.model || ''
+  if (next === prev) return
+  savingId.value = s.id
+  try {
+    const r = await patchSessionModel(s.id, next)
+    s.model = r?.model ?? next
+    el.value = s.model
+    notify.success(next ? `已切换默认模型：${next}` : '已恢复默认模型')
+  } catch (err) {
+    s.model = prev
+    el.value = prev
+    notify.error('切换模型失败：' + (err instanceof Error ? err.message : String(err)))
+  } finally {
+    if (savingId.value === s.id) savingId.value = ''
+  }
 }
 </script>
 
 <template>
   <div class="h-full overflow-y-auto">
-    <div class="mx-auto w-full max-w-3xl px-4 pb-10 pt-4 md:px-6">
-      <!-- 头部（§6.1.5）：标题与副文案占一行，操作换到第二行；
-           「新建任务」占满整行 —— 它补上了底栏没有的新建入口，也满足拇指点击区。
-           flex-wrap 在宽屏自然收敛成一行，所以桌面深链进来也不难看。 -->
+    <div class="mx-auto w-full max-w-4xl px-4 pb-10 pt-4 md:px-6">
       <div class="flex flex-wrap items-center gap-x-3 gap-y-2.5">
         <div class="min-w-0 flex-1">
-          <h1 class="text-base font-semibold">任务</h1>
-          <p class="mt-0.5 truncate text-xs text-muted">
-            {{ groups.length }} 个项目 · {{ totalTasks }} 个任务 · 点项目展开，按最近更新排序
+          <h1 class="text-[16px] font-bold text-text">任务与会话</h1>
+          <p class="mt-0.5 text-[11px] text-text-tertiary">
+            来源徽标：Web 对话 / 飞书（同口径统计）· 服务端筛选与分页
           </p>
         </div>
-        <div class="flex w-full items-center gap-2 md:w-auto">
-          <button
-            class="flex flex-1 items-center justify-center gap-1 rounded-lg bg-accent px-3 py-2 text-xs font-medium text-white transition-opacity hover:opacity-90 md:flex-none"
-            @click="router.push('/tasks/new')"
+        <Button size="sm" data-testid="sessions-new-task" @click="router.push('/tasks/new')">新建任务</Button>
+      </div>
+
+      <div class="mt-4 flex flex-col gap-2 rounded-lg border border-border-subtle bg-surface p-4 shadow-xs">
+        <div class="flex flex-wrap items-center gap-2">
+          <select
+            v-model="botId"
+            class="h-8 w-full rounded-[var(--radius-sm)] border border-border bg-surface-subtle px-2.5 text-[11px] text-text focus-visible:border-accent focus-visible:outline-none sm:w-auto sm:min-w-[160px]"
+            aria-label="按员工筛选"
+            data-testid="session-filter-bot"
           >
-            <svg viewBox="0 0 24 24" class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true">
-              <path d="M12 5v14M5 12h14" />
-            </svg>
-            新建任务
-          </button>
-          <button
-            class="rounded-lg border border-border px-3 py-2 text-xs text-muted hover:bg-elevated/60 hover:text-text md:flex-none"
-            @click="router.push('/requirements')"
+            <option value="">全部员工</option>
+            <option v-for="b in bots" :key="b.id" :value="b.id">{{ b.name }}</option>
+          </select>
+          <select
+            v-model="channel"
+            class="h-8 w-full rounded-[var(--radius-sm)] border border-border bg-surface-subtle px-2.5 text-[11px] text-text focus-visible:border-accent focus-visible:outline-none sm:w-auto sm:min-w-[130px]"
+            aria-label="按渠道筛选"
+            data-testid="session-filter-channel"
           >
-            需求
-          </button>
+            <option value="">全部渠道</option>
+            <option v-for="c in CHANNEL_OPTIONS" :key="c.value" :value="c.value">{{ c.label }}</option>
+          </select>
+          <select
+            v-model="source"
+            class="h-8 w-full rounded-[var(--radius-sm)] border border-border bg-surface-subtle px-2.5 text-[11px] text-text focus-visible:border-accent focus-visible:outline-none sm:w-auto sm:min-w-[130px]"
+            aria-label="按来源筛选"
+            data-testid="session-filter-source"
+          >
+            <option value="">全部来源</option>
+            <option v-for="s in SOURCE_OPTIONS" :key="s.value" :value="s.value">{{ s.label }}</option>
+          </select>
+          <label class="block min-w-0 flex-1">
+            <Input
+              v-model="q"
+              type="search"
+              size="sm"
+              placeholder="搜索标题 / ID"
+              aria-label="搜索标题或 ID"
+              data-testid="session-search"
+            />
+          </label>
+          <Button size="sm" variant="ghost" data-testid="session-clear-filter" @click="clearFilters">清除筛选</Button>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-text-tertiary">
+          <span data-testid="session-stats">
+            共 {{ total }} 条 · Web 对话 {{ stats?.web_count ?? 0 }} · 飞书 {{ stats?.feishu_count ?? 0 }}
+          </span>
+          <span class="flex flex-wrap items-center gap-1" data-testid="sessions-source-badges">
+            <span
+              v-for="b in sourceBadges"
+              :key="b"
+              class="rounded-full border border-border bg-surface-muted px-2 py-0.5 text-[11px] text-text-secondary"
+            >
+              {{ b }}
+            </span>
+          </span>
+          <span data-testid="sessions-no-debug">Web 对话与飞书同口径计入统计，无 debug 来源、无统计隔离。</span>
         </div>
       </div>
 
-      <div v-if="taskStore.loading && !taskStore.tasks.length" class="flex justify-center py-12">
+      <div v-if="loading && !sessions.length" class="flex justify-center py-12" data-testid="session-loading">
         <Spinner class="h-6 w-6 text-muted" />
       </div>
 
-      <div v-else-if="taskStore.error" class="mt-4 rounded-lg border border-error/40 bg-error/10 p-4 text-sm text-error">
-        加载失败：{{ taskStore.error }}
+      <div v-else-if="error" class="mt-4 rounded-lg border border-error/40 bg-error/10 p-4 text-[13px] text-error" data-testid="session-error">
+        加载失败：{{ error }}
       </div>
 
-      <EmptyState
-        v-else-if="!taskStore.tasks.length"
-        title="还没有任务 — 新建一个开始"
-        hint="任务会按所属项目分组，项目收起时只占一行"
-      />
+      <div v-else-if="!sessions.length" class="mt-4 rounded-lg border border-border-subtle bg-surface p-8 text-center" data-testid="session-empty">
+        <div class="text-[13px] font-medium text-text">没有匹配的会话</div>
+        <div class="mt-1 text-[11px] text-text-tertiary">换个关键词，或清除筛选条件</div>
+      </div>
 
       <template v-else>
-        <!-- 工具栏：整屏空间充足，所以搜索与状态筛选都保留（侧栏没有，那里放不下） -->
-        <div class="mt-4 flex flex-wrap items-center gap-2">
-          <label class="relative block min-w-0 flex-1">
-            <svg viewBox="0 0 24 24" class="pointer-events-none absolute top-1/2 left-2.5 z-10 h-3.5 w-3.5 -translate-y-1/2 text-muted" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-              <circle cx="11" cy="11" r="8" />
-              <path d="M21 21l-4.35-4.35" />
-            </svg>
-            <Input
-              v-model="search"
-              type="search"
-              size="sm"
-              class="pl-8"
-              placeholder="搜索项目或任务名…"
-              aria-label="搜索项目或任务"
-            />
-          </label>
-          <Select
-            size="sm"
-            class="w-full sm:w-auto"
-            aria-label="按状态筛选"
-            :model-value="status"
-            @update:model-value="(v) => (status = v as TaskStatus | '')"
+        <div class="mt-3 flex flex-col gap-2" data-testid="session-list">
+          <div
+            v-for="s in sessions"
+            :key="s.id"
+            class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border-subtle bg-surface px-3 py-2.5 shadow-xs"
+            data-testid="session-row"
+            :data-session-id="s.id"
+            :data-bot-id="s.bot_id"
+            :data-channel="s.channel"
+            :data-source="s.source"
+            :data-source-badge="badgeText(s)"
+            :data-model="s.model || ''"
           >
-            <option value="">全部状态</option>
-            <option v-for="(label, k) in STATUS_LABELS" :key="k" :value="k">{{ label }}</option>
-          </Select>
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="truncate text-[13px] font-semibold text-text" data-testid="session-title">{{ s.title || s.id }}</span>
+                <span
+                  class="rounded-full border border-border bg-surface-muted px-2 py-0.5 text-[11px] text-text-secondary"
+                  data-testid="session-source-badge"
+                >
+                  {{ badgeText(s) }}
+                </span>
+                <span
+                  v-if="s.source === 'web' || s.source === 'lark'"
+                  class="text-[11px] text-text-tertiary"
+                  :data-source-kind="s.source"
+                >
+                  {{ s.source === 'web' ? 'Web 对话' : '飞书' }}
+                </span>
+              </div>
+              <div class="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-text-tertiary">
+                <span class="font-mono" data-testid="session-id">{{ s.id }}</span>
+                <span data-testid="session-bot">{{ botName(s) }}</span>
+                <span data-testid="session-channel">{{ channelText(s.channel) }}</span>
+              </div>
+            </div>
+
+            <select
+              class="h-8 rounded-[var(--radius-sm)] border border-border bg-surface-subtle pl-2.5 pr-2 text-[11px] text-text focus-visible:border-accent focus-visible:outline-none"
+              :value="s.model || ''"
+              :disabled="savingId === s.id"
+              aria-label="默认模型"
+              data-testid="session-model"
+              @change="onModelChange(s, $event)"
+            >
+              <option value="">默认模型</option>
+              <option v-for="m in modelOptionsFor(s)" :key="m.value" :value="m.value">{{ m.name }}</option>
+            </select>
+
+            <RouterLink
+              class="rounded-md border border-border px-2.5 py-1 text-[11px] font-medium text-text hover:bg-elevated"
+              :to="`/sessions/${s.id}`"
+              data-testid="session-open"
+            >
+              打开会话
+            </RouterLink>
+          </div>
         </div>
 
-        <div class="mt-2.5 flex items-center gap-2.5 text-xs text-text-tertiary">
-          <span class="min-w-0 flex-1">
-            显示 {{ groups.length }} 个项目 · {{ shownTasks }} / {{ totalTasks }} 个任务 · 按最近更新排序
+        <div class="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-text-tertiary">
+          <span data-testid="session-page-info">
+            {{ serverPaginated ? '服务端分页' : '分页' }} · 第 {{ page }} / {{ totalPages || 1 }} 页 · 共 {{ total }} 条 · 每页 {{ pageSize }} 条
           </span>
-          <!-- 筛选时已自动展开，再给「展开全部」会与自动行为语义打架 → 藏起来（§6.1.4） -->
-          <button
-            v-if="!filtering && groups.length"
-            class="shrink-0 font-semibold text-accent hover:underline"
-            @click="toggleAll"
+          <span class="flex-1" />
+          <Button
+            size="sm"
+            variant="ghost"
+            :disabled="page <= 1 || loading"
+            data-testid="session-page-prev"
+            @click="goPage(page - 1)"
           >
-            {{ anyOpen ? '全部收起' : '展开全部' }}
-          </button>
-          <button v-if="filtering" class="shrink-0 font-semibold text-accent hover:underline" @click="clearFilter">
-            清除筛选
-          </button>
-        </div>
-
-        <div v-if="groups.length" class="mt-2.5 space-y-2.5">
-          <TaskBrowserGroup
-            v-for="g in groups"
-            :key="g.key"
-            :group="g"
-            @toggle="toggle(g.key)"
-            @expand="expand(g.key)"
-            @remove="removeTask"
-          />
-        </div>
-
-        <div v-if="!shownTasks" class="py-11 text-center">
-          <div class="text-[13.5px] font-medium">没有匹配的任务</div>
-          <div class="mt-1 text-xs text-text-tertiary">换个关键词，或清除筛选条件</div>
+            上一页
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            :disabled="(!hasMore && page >= totalPages) || loading"
+            data-testid="session-page-next"
+            @click="goPage(page + 1)"
+          >
+            下一页
+          </Button>
         </div>
       </template>
     </div>

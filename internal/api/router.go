@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"sync"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"pieqi/internal/auth"
 	"pieqi/internal/config"
 	"pieqi/internal/core"
+	"pieqi/internal/model"
 	"pieqi/internal/workflow"
 
 	"github.com/gin-gonic/gin"
@@ -55,6 +57,28 @@ type Server struct {
 	// 机器人绑定记录（复数，D1 定案）。wired by SetBotStore; nil-safe
 	// （未接线时 /api/bots 返回空列表 / 503）。
 	bots *core.BotStore
+	// 员工记忆存储（P1-A）。wired by SetBotMemoryStore；nil 时从 bots.Dir() 派生。
+	memory *core.BotMemoryStore
+	// 渠道运行态提供者（员工 P1-C / AC-21.1）；nil = 未接入运行态（按 unknown 展示）。
+	channelHealth core.ChannelHealthProvider
+	// MCP 注册表（员工 P1-B）。wired by SetMCPServerRegistry；nil = 端点未挂载。
+	mcpServers *core.MCPRegistry
+	// mcpTester 测试连接实现（默认 core.TestMCPConnection；单测可注入替身）。
+	mcpTester mcpTestFunc
+	// 健康诊断复用现有 doctor 的实时报告（main.go 接线；nil = 未接入运行态）。
+	sandboxDoctor SandboxDoctorRunner
+	// 模型单项测试实现（默认 agent.ListAgentModels；单测可注入替身）。
+	modelTester modelTestFunc
+	// 异常任务运行时状态与阈值（P1-D / TK-15）。runtimeProvider nil = 用 runner。
+	runtimeMu       sync.Mutex
+	runtimeProvider core.AgentRuntimeProvider
+	runtimeCfg      core.AgentRuntimeConfig
+	runtimeTracker  *core.AgentRuntimeTracker
+
+	// 员工对话入口（Web 对话与 IM 共用 bot_flow）。wired by SetBotFlow；
+	// nil 时 handler 按 s.bots/s.store/s.runner 组装（测试 / 旧装配兼容）。
+	botFlow   *core.BotFlow
+	botFlowMu sync.Mutex
 
 	// botChanged 在机器人记录增删后回调，让渠道控制器重建运行中的实例
 	// （否则删掉一台机器人，它的适配器还活着、还在收发消息）。
@@ -145,6 +169,25 @@ func (s *Server) SetPushRegistry(pr *core.PushRegistry) {
 // GET /api/bots 返回空列表，写接口返回 503。
 func (s *Server) SetBotStore(bs *core.BotStore) {
 	s.bots = bs
+}
+
+// SetChannelHealthProvider 注入渠道运行态提供者（员工 P1-C；main.go 调用）。nil-safe。
+func (s *Server) SetChannelHealthProvider(p core.ChannelHealthProvider) {
+	s.channelHealth = p
+}
+
+// SetMCPServerRegistry 注入 MCP 注册表（员工 P1-B；main.go 调用）。nil-safe。
+func (s *Server) SetMCPServerRegistry(reg *core.MCPRegistry) {
+	s.mcpServers = reg
+}
+
+// SetMCPTester 注入 MCP 测试连接实现（单测 / 诊断用；nil 用 core.TestMCPConnection）。
+func (s *Server) SetMCPTester(fn func(context.Context, model.MCPServer) core.MCPTestResult) {
+	if fn == nil {
+		s.mcpTester = nil
+		return
+	}
+	s.mcpTester = fn
 }
 
 // SetBotChangeHook 注入「机器人记录已变」回调（main.go 传渠道控制器的 Rebuild）。
@@ -276,6 +319,8 @@ func (s *Server) Register(r gin.IRouter) {
 
 		api.GET("/tasks", s.listTasks)
 		api.GET("/tasks/:id", s.getTask)
+		// 轨迹导出（纯文本；?format=json 可选结构化分页；只读，不触发执行）
+		api.GET("/tasks/:id/trajectory", s.getTaskTrajectory)
 		// 该任务会话此刻的能力位（如能否收图）。会话级运行时事实，不进 Task 持久化模型。
 		api.GET("/tasks/:id/capabilities", s.taskCapabilities)
 		api.POST("/tasks", s.createTask)
@@ -321,7 +366,22 @@ func (s *Server) Register(r gin.IRouter) {
 		api.Any("/tasks/:id/preview/*path", s.previewRoute)
 		api.GET("/skills", s.listSkills) // Phase 6 实现，先占位
 		api.GET("/commands", s.listCommands)
+		// 员工 P1-D：会话管理（按员工/渠道/来源筛选、标题/ID 搜索、服务端分页；
+		// PATCH 原地改默认模型）。入口仍是 /tasks，不新建独立页面。
+		api.GET("/sessions", s.listSessions)
+		api.PATCH("/sessions/:id", s.patchSession)
 		api.GET("/ws", s.handleWS) // Phase 5 实现
+	}
+
+	// 异常任务检测与处置（员工 P1-D / TK-15）：非管理员 403（adminGate + handler 双保险）。
+	for _, prefix := range []string{"/api/abnormal-tasks", "/api/runtime/abnormal-tasks"} {
+		r.GET(prefix, corsMiddleware(corsAll, corsOrigins), s.adminGate(), s.listAbnormalTasks)
+		r.POST(prefix+"/batch-dispose", corsMiddleware(corsAll, corsOrigins), s.adminGate(), s.postAbnormalBatch)
+		r.POST(prefix+"/batch", corsMiddleware(corsAll, corsOrigins), s.adminGate(), s.postAbnormalBatch)
+		r.POST(prefix+"/:id/soft-stop", corsMiddleware(corsAll, corsOrigins), s.adminGate(), s.postAbnormalSoftStop)
+		r.POST(prefix+"/:id/hard-stop", corsMiddleware(corsAll, corsOrigins), s.adminGate(), s.postAbnormalHardStop)
+		r.POST(prefix+"/:id/recycle", corsMiddleware(corsAll, corsOrigins), s.adminGate(), s.postAbnormalRecycle)
+		r.POST(prefix+"/:id/action", corsMiddleware(corsAll, corsOrigins), s.adminGate(), s.postAbnormalTaskAction)
 	}
 
 	// Preview 代理挂载点：刻意独立于 /api（见 core.PreviewMountPrefix 说明），
@@ -389,6 +449,38 @@ func (s *Server) Register(r gin.IRouter) {
 	if s.bots != nil {
 		r.GET("/api/bots", corsMiddleware(corsAll, corsOrigins),
 			s.apiAuthMiddleware(token), s.listBots)
+		// 员工 P1-C：角色模板（只读）/ 渠道健康 / 最近活动。与 GET /api/bots 同鉴权（外网可读）。
+		r.GET("/api/bots/role-templates", corsMiddleware(corsAll, corsOrigins),
+			s.apiAuthMiddleware(token), s.listBotRoleTemplates)
+		r.GET("/api/bots/:id/channel-health", corsMiddleware(corsAll, corsOrigins),
+			s.apiAuthMiddleware(token), s.getBotChannelHealth)
+		// 健康诊断聚合（员工 P1-D / TK-16）：4 类检查项 {status,message,action}，实时计算。
+		// 旧 /health 渠道别名保留兼容字段（health/channel_health/bound/connected）。
+		r.GET("/api/bots/:id/health", corsMiddleware(corsAll, corsOrigins),
+			s.apiAuthMiddleware(token), s.getBotHealth)
+		r.GET("/api/bots/:id/health-checks", corsMiddleware(corsAll, corsOrigins),
+			s.apiAuthMiddleware(token), s.getBotHealth)
+		r.GET("/api/bots/:id/health-diagnosis", corsMiddleware(corsAll, corsOrigins),
+			s.apiAuthMiddleware(token), s.getBotHealth)
+		// 模型 / 渠道单项测试入口（延迟 / 可用性，失败可读）。
+		for _, p := range []string{"/api/bots/:id/test-model", "/api/bots/:id/model-test", "/api/bots/:id/test/model"} {
+			r.POST(p, corsMiddleware(corsAll, corsOrigins), s.apiAuthMiddleware(token), s.postBotModelTest)
+		}
+		for _, p := range []string{"/api/bots/:id/test-channel", "/api/bots/:id/channel-test", "/api/bots/:id/test/channel"} {
+			r.POST(p, corsMiddleware(corsAll, corsOrigins), s.apiAuthMiddleware(token), s.postBotChannelTest)
+		}
+		r.GET("/api/bots/:id/activity", corsMiddleware(corsAll, corsOrigins),
+			s.apiAuthMiddleware(token), s.getBotActivity)
+		r.GET("/api/bots/:id/recent-activity", corsMiddleware(corsAll, corsOrigins),
+			s.apiAuthMiddleware(token), s.getBotActivity)
+		// 员工 Web 对话入口（P1-D / TK-13）：与 IM 共用 bot_flow（OriginChannel=web）。
+		// 外网经 ExternalAuth（token / CF Access）可达 —— 与 POST /api/tasks 同档。
+		r.POST("/api/bots/:id/chat", corsMiddleware(corsAll, corsOrigins),
+			s.apiAuthMiddleware(token), s.postBotChat)
+		r.POST("/api/bots/:id/chat/decision", corsMiddleware(corsAll, corsOrigins),
+			s.apiAuthMiddleware(token), s.postBotChatDecision)
+		r.POST("/api/bots/:id/chat/approval", corsMiddleware(corsAll, corsOrigins),
+			s.apiAuthMiddleware(token), s.postBotChatDecision)
 		if s.auth != nil {
 			botsWrite := r.Group("/api/bots", corsMiddleware(corsAll, corsOrigins),
 				s.auth.BindOpGateMiddleware())
@@ -398,7 +490,45 @@ func (s *Server) Register(r gin.IRouter) {
 			// 39bcf023：明文回显 / 提示词预览 / 调试真跑 —— 均仅内网。
 			botsWrite.GET("/:id/prompt", s.getBotPrompt)
 			botsWrite.GET("/:id/prompt-preview", s.getBotPromptPreview)
-			botsWrite.POST("/:id/debug", s.postBotDebug)
+			// 旧调试入口已废弃（AC-22.2/22.6）：仅返回 410 Gone 并指向 /chat。
+			botsWrite.POST("/:id/debug", s.deprecatedBotDebug)
+			// P1-D：上下文检查器（只读聚合）与轨迹导出（纯文本/分页/流式），仅内网。
+			botsWrite.GET("/:id/context", s.getBotContext)
+			botsWrite.GET("/:id/trajectory", s.getBotTrajectory)
+			botsWrite.GET("/:id/chat/trajectory", s.getBotTrajectory)
+			// 员工 P1-A 记忆（AC-12.2 / AC-12.3 / AC-23.2 / AC-23.3）—— 全部仅内网（外网 403）。
+			botsWrite.GET("/:id/memory", s.listBotMemory)
+			botsWrite.GET("/:id/memory/file", s.getBotMemoryFile)
+			botsWrite.PUT("/:id/memory/section", s.editBotMemorySection)
+			botsWrite.POST("/:id/memory/section", s.editBotMemorySection)
+			botsWrite.GET("/:id/memory/search", s.searchBotMemory)
+			botsWrite.POST("/:id/memory/search", s.searchBotMemory)
+			botsWrite.GET("/:id/memory/export", s.exportBotMemory)
+			botsWrite.POST("/:id/memory/import/preview", s.previewBotMemoryImport)
+			botsWrite.POST("/:id/memory/import-preview", s.previewBotMemoryImport)
+			botsWrite.POST("/:id/memory/import/apply", s.applyBotMemoryImport)
+			botsWrite.POST("/:id/memory/import", s.applyBotMemoryImport)
+			botsWrite.POST("/:id/memory/entries", s.addBotMemoryEntry)
+		}
+	}
+
+	// MCP 注册表（员工 P1-B）：读与 /api 同鉴权，写仅内网（BindOpGate）。
+	if s.mcpServers != nil {
+		r.GET("/api/mcp-servers", corsMiddleware(corsAll, corsOrigins), s.apiAuthMiddleware(token), s.listMCPServers)
+		r.GET("/api/mcp-servers/:id", corsMiddleware(corsAll, corsOrigins), s.apiAuthMiddleware(token), s.getMCPServer)
+		if s.auth != nil {
+			mcpWrite := r.Group("/api/mcp-servers", corsMiddleware(corsAll, corsOrigins), s.auth.BindOpGateMiddleware())
+			mcpWrite.POST("", s.createMCPServer)
+			mcpWrite.PUT("/:id", s.updateMCPServer)
+			mcpWrite.PATCH("/:id", s.updateMCPServer)
+			mcpWrite.DELETE("/:id", s.deleteMCPServer)
+			mcpWrite.POST("/:id/test", s.testMCPServer)
+		} else {
+			api.POST("/mcp-servers", s.createMCPServer)
+			api.PUT("/mcp-servers/:id", s.updateMCPServer)
+			api.PATCH("/mcp-servers/:id", s.updateMCPServer)
+			api.DELETE("/mcp-servers/:id", s.deleteMCPServer)
+			api.POST("/mcp-servers/:id/test", s.testMCPServer)
 		}
 	}
 

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"pieqi/internal/agent"
+	"pieqi/internal/model"
 )
 
 func TestResolver_MCPToolsDefaultNonReadonly(t *testing.T) {
@@ -130,5 +131,96 @@ func TestMCPStdioPathSpecsAndDiscovery(t *testing.T) {
 		if !e.Exists || e.Status != PathStatusOK || e.Mode != "r" {
 			t.Errorf("entry=%+v, want exists ok read", e)
 		}
+	}
+}
+
+// TestMCPReadonlyTaskScopedAllowlist · AC-16.1 / AC-16.2 / AC-16.3：
+// 任务级 allowlist 由绑定 server 的只读工具生成（不修改全局配置/不影响其他 bot）；
+// 写工具与未知 MCP 工具不进白名单，保持 other（默认 L2 人工）。
+func TestMCPReadonlyTaskScopedAllowlist(t *testing.T) {
+	servers := []model.MCPServer{
+		{
+			ID: "mcp_sta", Name: "sta-stocks", Transport: "stdio", Enabled: true,
+			ReadonlyTools: []string{"query_holdings", "get_quote", "group_create"},
+			Tools: []model.MCPTool{
+				{Name: "query_holdings", Description: "持仓", Readonly: true},
+				{Name: "get_quote", Description: "行情", Readonly: true},
+				{Name: "group_create", Description: "新建分组", Readonly: false},
+				{Name: "group_promote", Description: "置顶分组", Readonly: false},
+				{Name: "import_blk", Description: "导入板块", Readonly: false},
+			},
+		},
+		{
+			ID: "mcp_fs", Name: "files-ops", Transport: "stdio", Enabled: true,
+			ReadonlyTools: []string{"write_file"}, // 写工具即使被误列也不得进只读
+			Tools:         []model.MCPTool{{Name: "write_file", Readonly: false}},
+		},
+		{
+			ID: "mcp_off", Name: "disabled-srv", Transport: "stdio", Enabled: false,
+			ReadonlyTools: []string{"read"},
+		},
+	}
+	allowlist, sources := MCPTaskAllowlist(servers)
+	want := []string{"mcp__sta-stocks__get_quote", "mcp__sta-stocks__query_holdings"}
+	if len(allowlist) != len(want) {
+		t.Fatalf("task allowlist=%v, want %v", allowlist, want)
+	}
+	for i := range want {
+		if allowlist[i] != want[i] {
+			t.Fatalf("allowlist[%d]=%q, want %q", i, allowlist[i], want[i])
+		}
+		if sources[want[i]] != "server:sta-stocks" {
+			t.Fatalf("source[%s]=%q, want server:sta-stocks", want[i], sources[want[i]])
+		}
+	}
+
+	// 全局默认 resolver 未变（不修改 sandbox.mcp_readonly_tools / 不影响其他 bot）。
+	globalBefore := DefaultResolver().MCPReadonlyToolAllowlist()
+	taskResolver := DefaultResolver().WithMCPReadonlyTools(allowlist)
+	globalAfter := DefaultResolver().MCPReadonlyToolAllowlist()
+	if len(globalBefore) != len(globalAfter) {
+		t.Fatalf("global allowlist changed: %v -> %v", globalBefore, globalAfter)
+	}
+	for i := range globalBefore {
+		if globalBefore[i] != globalAfter[i] {
+			t.Fatalf("global allowlist changed: %v -> %v", globalBefore, globalAfter)
+		}
+	}
+
+	// 只读工具（InLease 免审直跑的前提）：ToolKind=read、op=mcp.call。
+	for _, tool := range []string{"mcp__sta-stocks__query_holdings", "mcp__sta-stocks__get_quote"} {
+		res := taskResolver.Apply(agent.PermissionRequest{
+			ReqID: "r", ToolTitle: tool, ToolKind: "other", RawInput: json.RawMessage(`{"account":"A"}`),
+		}, "dsh")
+		if res.ToolKind != "read" || res.CanonicalOp != OpMCPCall {
+			t.Fatalf("%s kind=%q op=%q, want read/mcp.call", tool, res.ToolKind, res.CanonicalOp)
+		}
+	}
+	// 写操作工具 / 未知 MCP 工具 / 其他 server 工具 / 被禁用 server：都不是只读。
+	for _, tool := range []string{
+		"mcp__sta-stocks__group_create",
+		"mcp__sta-stocks__group_promote",
+		"mcp__sta-stocks__import_blk",
+		"mcp__sta-stocks__delete_unknown",
+		"mcp__files-ops__write_file",
+		"mcp__other__query_holdings",
+		"mcp__disabled-srv__read",
+	} {
+		res := taskResolver.Apply(agent.PermissionRequest{
+			ReqID: "r", ToolTitle: tool, ToolKind: "other", RawInput: json.RawMessage(`{}`),
+		}, "dsh")
+		if res.ToolKind != "other" {
+			t.Fatalf("%s kind=%q, want other (default L2 manual)", tool, res.ToolKind)
+		}
+		if res.Unclassified {
+			t.Fatalf("%s unexpectedly Unclassified", tool)
+		}
+	}
+	// 任务级 resolver 只影响自己：另一个 bot 的 resolver 不放行这些只读工具。
+	other := DefaultResolver().WithMCPReadonlyTools(nil)
+	if got := other.Apply(agent.PermissionRequest{
+		ReqID: "r", ToolTitle: "mcp__sta-stocks__query_holdings", ToolKind: "other", RawInput: json.RawMessage(`{}`),
+	}, "dsh"); got.ToolKind != "other" {
+		t.Fatalf("other bot resolver leaked readonly allowlist: kind=%q", got.ToolKind)
 	}
 }

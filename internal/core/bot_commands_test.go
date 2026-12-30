@@ -60,12 +60,12 @@ func (r *cmdFakeRunner) Run(context.Context, string, string, string) error { ret
 func (r *cmdFakeRunner) RunRich(context.Context, string, string, string, []agent.ImageInput) error {
 	return nil
 }
-func (r *cmdFakeRunner) Cancel(context.Context, string) error  { return nil }
-func (r *cmdFakeRunner) Close(string) error                    { return nil }
-func (r *cmdFakeRunner) CloseWithReason(string, string) error  { return nil }
-func (r *cmdFakeRunner) Adapter(string) agent.AgentAdapter     { return r.ad }
-func (r *cmdFakeRunner) SessionID(string) string               { return "" }
-func (r *cmdFakeRunner) SupportsImagePrompt(string) bool       { return false }
+func (r *cmdFakeRunner) Cancel(context.Context, string) error    { return nil }
+func (r *cmdFakeRunner) Close(string) error                      { return nil }
+func (r *cmdFakeRunner) CloseWithReason(string, string) error    { return nil }
+func (r *cmdFakeRunner) Adapter(string) agent.AgentAdapter       { return r.ad }
+func (r *cmdFakeRunner) SessionID(string) string                 { return "" }
+func (r *cmdFakeRunner) SupportsImagePrompt(string) bool         { return false }
 func (r *cmdFakeRunner) SetOnSessionClosed(func(string, string)) {}
 
 type cmdApprovalEnv struct {
@@ -287,6 +287,66 @@ func TestBotCommandNewTopic(t *testing.T) {
 	}
 }
 
+// --- AC-19.1：/topics（含中文别名「话题」）列出话题、空态明确、不建任务 ---
+
+func TestBotTopics(t *testing.T) {
+	env := newBotTestEnv(t, &fakeAdmin{openid: "ou_admin"})
+	conv := NewConversationService(env.tasks.Backend())
+	env.bridge.botFlow.appendTurn = conv.AppendTurn
+	env.bridge.botFlow.newTopic = conv.NewTopic
+	env.bridge.botFlow.listTopics = conv.ListTopics
+	project := t.TempDir()
+	cfg := execConfigFor(project, "ou_user")
+	cfg.ConversationEnabled = true
+	bot := env.createBot(t, cfg)
+
+	// 空态：还没有话题，明确说明，且不建任务。
+	env.bridge.handlePieqiMessage(p2pMsg(bot.ID, "ou_user", "t0", "/topics"), "/topics")
+	if r := env.sender.sent[len(env.sender.sent)-1]; !strings.Contains(r, "没有话题") {
+		t.Errorf("empty /topics reply = %q", r)
+	}
+	if got := env.taskCount(t); got != 0 {
+		t.Fatalf("empty /topics created tasks: %d", got)
+	}
+
+	// 两条消息 + /new → 两个话题（1 closed / 1 active）。
+	env.bridge.handlePieqiMessage(p2pMsg(bot.ID, "ou_user", "m1", "第一轮"), "第一轮")
+	env.bridge.handlePieqiMessage(p2pMsg(bot.ID, "ou_user", "m2", "/new"), "/new")
+	env.bridge.handlePieqiMessage(p2pMsg(bot.ID, "ou_user", "m3", "第二轮"), "第二轮")
+	before := env.taskCount(t)
+	c1, ok, err := conv.repo.GetConversationByTriple(bot.ID, "oc_p2p", "ou_user")
+	if err != nil || !ok {
+		t.Fatalf("conversation: ok=%v err=%v", ok, err)
+	}
+	topics, _ := conv.repo.ListTopics(c1.ID)
+	if len(topics) != 2 {
+		t.Fatalf("topics = %d, want 2", len(topics))
+	}
+
+	env.bridge.handlePieqiMessage(p2pMsg(bot.ID, "ou_user", "t1", "/topics"), "/topics")
+	r := env.sender.sent[len(env.sender.sent)-1]
+	for _, tp := range topics {
+		if !strings.Contains(r, shortID(tp.ID)) {
+			t.Errorf("/topics reply missing topic %s: %q", shortID(tp.ID), r)
+		}
+		if !strings.Contains(r, string(tp.State)) {
+			t.Errorf("/topics reply missing state %s: %q", tp.State, r)
+		}
+	}
+	if got := env.taskCount(t); got != before {
+		t.Errorf("/topics created tasks: %d -> %d", before, got)
+	}
+
+	// 中文别名「话题」整条发送等价。
+	env.bridge.handlePieqiMessage(p2pMsg(bot.ID, "ou_user", "t2", "话题"), "话题")
+	if r2 := env.sender.sent[len(env.sender.sent)-1]; !strings.Contains(r2, "本会话话题") {
+		t.Errorf("alias 话题 reply = %q", r2)
+	}
+	if got := env.taskCount(t); got != before {
+		t.Errorf("alias 话题 created tasks: %d -> %d", before, got)
+	}
+}
+
 // --- AC-3.1 / 5.3：沙箱开关写任务快照 ---
 
 func TestBotFlowSandboxFlag(t *testing.T) {
@@ -352,6 +412,7 @@ func TestPrintSysPromptBotSkip(t *testing.T) {
 		t.Errorf("empty sysPrompt args = %v", got)
 	}
 }
+
 // --- 39bcf023 smoke 发现：终态推送描述不得泄漏注入前缀 ---
 
 func TestOutcomePushTextNoPrefixLeak(t *testing.T) {
