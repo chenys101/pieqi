@@ -211,6 +211,8 @@ async function main() {
     const pageErrors = []
     page.on('pageerror', (e) => pageErrors.push(String(e)))
     page.on('console', (m) => { if (m.type() === 'error') pageErrors.push(m.text()) })
+    // 夹具引擎名不存在：模型清单探测按空清单 200 响应，避免无害 400 污染 JS-0。
+    await page.route('**/api/agents/no-such-agent/models', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ agent: 'no-such-agent', models: [], modes: [] }) }))
 
     await page.goto(`${BASE}/employees`, { waitUntil: 'networkidle' })
     await page.locator('[data-testid="emp-list"]').waitFor()
@@ -232,10 +234,10 @@ async function main() {
     report('配置', '1366×768', '浅色', config)
     measurements.configLight1366 = config
 
-    await page.locator('[data-testid="emp-tab-debug"]').click()
-    await page.locator('[data-testid="emp-pv-block"]').first().waitFor()
+    await page.locator('[data-testid="emp-tab-chat"]').click()
+    await page.locator('[data-testid="chat-panel"]').waitFor()
     const debug = await page.evaluate(measureInPage, 'main')
-    report('调试', '1366×768', '浅色', debug)
+    report('对话', '1366×768', '浅色', debug)
     measurements.debugLight1366 = debug
 
     await page.setViewportSize({ width: 390, height: 844 })

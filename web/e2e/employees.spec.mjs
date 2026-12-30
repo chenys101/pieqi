@@ -124,6 +124,8 @@ async function main() {
     const pageErrors = []
     page.on('pageerror', (e) => pageErrors.push(String(e)))
     page.on('console', (m) => { if (m.type() === 'error') pageErrors.push(m.text()) })
+    // 夹具引擎名不存在：模型清单探测按空清单 200 响应，避免无害 400 污染 JS-0。
+    await page.route('**/api/agents/no-such-agent/models', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ agent: 'no-such-agent', models: [], modes: [] }) }))
 
     // ---- AC-6.5 入口 ----
     await page.goto(`${BASE}/settings`, { waitUntil: 'networkidle' })
@@ -173,17 +175,24 @@ async function main() {
     ov = await overflow(page)
     check('AC-6.4', ov.doc <= 0 && ov.body <= 0, `1366 配置横向溢出=${JSON.stringify(ov)}`)
 
-    // ---- AC-6.3 调试 ----
-    await page.locator('[data-testid="emp-tab-debug"]').click()
-    await page.locator('[data-testid="emp-pv-block"]').first().waitFor()
-    const blockCount = await page.locator('[data-testid="emp-pv-block"]').count()
-    const totalText = (await page.locator('[data-testid="emp-pv-total"]').textContent()).trim()
-    check('AC-6.3', blockCount === 5 && totalText.includes(`共 ${previewTotal} 字`), `预览块=${blockCount} 总字与API一致=${totalText}`)
-    await page.locator('[data-testid="emp-dbg-send"]').click()
-    await page.waitForFunction(() => document.body.innerText.includes('先写一条测试消息'))
-    check('AC-6.3', await page.locator('[data-testid="emp-run"]').count() === 0, '空消息不建任务')
-    await page.locator('[data-testid="emp-dbg-input"]').fill('我的自选股有哪些？')
+    // ---- AC-6.3 对话（原调试 tab 统一为「对话」；上下文检查器仍展示注入 prompt 块） ----
+    await page.locator('[data-testid="emp-tab-chat"]').click()
+    await page.locator('[data-testid="chat-panel"]').waitFor()
+    await page.locator('[data-testid="open-context-btn"]').click()
+    await page.locator('[data-testid="emp-context-block"]').first().waitFor()
+    const blockCount = await page.locator('[data-testid="emp-context-block"]').count()
+    const ctxText = (await page.locator('[data-testid="emp-context"]').textContent()).replace(/\s+/g, ' ')
+    const ctxApi = await (await fetch(`${BASE}/api/bots/e2e-qa/context`)).json()
+    const ctxTotal = ctxApi?.prompt?.total_chars ?? ctxApi?.total_chars ?? 0
+    check('AC-6.3', blockCount === 5 && ctxTotal > 0 && ctxText.includes(`${ctxTotal} 字`), `上下文 prompt 块=${blockCount} 总字与API一致=${ctxText.slice(0, 80)} (api=${ctxTotal})`)
+    await page.keyboard.press('Escape')
     const flatTasks = (b) => (b.projects ?? []).flatMap((p) => p.tasks ?? [])
+    const flatTaskCount = (b) => flatTasks(b).length
+    const beforeEmptyChat = flatTaskCount(await (await fetch(`${BASE}/api/tasks`)).json())
+    await page.locator('#chatSend').click()
+    await page.locator('[data-testid="chat-input-err"]').waitFor()
+    const emptyChatMsg = (await page.locator('[data-testid="chat-input-err"]').textContent()).trim()
+    check('AC-6.3', emptyChatMsg.includes('不能为空') && flatTaskCount(await (await fetch(`${BASE}/api/tasks`)).json()) === beforeEmptyChat, `空消息不建任务=${emptyChatMsg}`)
     const idsBefore = new Set(flatTasks(await (await fetch(`${BASE}/api/tasks`)).json()).map((t) => t.id))
     // 真实入口：Web 对话与飞书同走 bot_flow（OriginChannel=web），不再有 debug 入口/来源标记。
     const chatRes = await fetch(`${BASE}/api/bots/e2e-qa/chat`, {
@@ -215,7 +224,8 @@ async function main() {
     check('AC-6.3', page.url().includes('/sessions/'), '打开会话页跳转 /sessions/:id')
     await page.goto(`${BASE}/employees`, { waitUntil: 'networkidle' })
     await page.locator('[data-testid="emp-row-e2e-qa"]').click()
-    await page.locator('[data-testid="emp-tab-debug"]').click()
+    await page.locator('[data-testid="emp-tab-chat"]').click()
+    await page.locator('[data-testid="chat-panel"]').waitFor()
 
     // ---- AC-6.4 移动 390×844 ----
     await page.setViewportSize({ width: 390, height: 844 })
@@ -236,9 +246,9 @@ async function main() {
     check('AC-6.4', cols === 1, `390 配置单列=${cols}`)
     ov = await overflow(page)
     check('AC-6.4', ov.doc <= 0 && ov.body <= 0, `390 配置横向溢出=${JSON.stringify(ov)}`)
-    await page.locator('[data-testid="emp-tab-debug"]').click()
-    await page.locator('[data-testid="emp-pv-block"]').first().waitFor()
-    const sendBox = await page.locator('[data-testid="emp-dbg-send"]').boundingBox()
+    await page.locator('[data-testid="emp-tab-chat"]').click()
+    await page.locator('[data-testid="chat-panel"]').waitFor()
+    const sendBox = await page.locator('#chatSend').boundingBox()
     check('AC-6.4', !!sendBox && sendBox.x + sendBox.width <= 390, '390 发送按钮在视口内')
     ov = await overflow(page)
     check('AC-6.4', ov.doc <= 0 && ov.body <= 0, `390 调试横向溢出=${JSON.stringify(ov)}`)

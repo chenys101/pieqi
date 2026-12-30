@@ -168,6 +168,7 @@ export interface TaskDto {
   origin_channel?: string
   origin_chat_id?: string
   origin_identity?: string
+  origin_bot_id?: string
   created_at: string
   updated_at: string
   started_at?: string
@@ -440,7 +441,7 @@ export interface BotDto {
 
 /** 提示词组装块（39bcf023 AC-4.1：注入与预览同源） */
 export interface BotPromptBlockDto {
-  layer: 'L1' | 'L3' | 'CTX'
+  layer: 'L1' | 'L3' | 'CTX' | 'MCP' | 'MEM' | string
   source: string
   text: string
   chars: number
@@ -1100,4 +1101,127 @@ export interface McpTestResultDto {
   latency_ms?: number
   tools?: { name: string; description?: string; readonly?: boolean }[]
   error?: string
+}
+
+// ---------- 员工 P1-D：Web 对话 / 上下文 / 轨迹（TK-13 / TK-14 / TK-18） ----------
+
+/** POST /api/bots/:id/chat 可操作错误卡里的修复入口 */
+export interface BotChatActionDto {
+  label: string
+  route: string
+}
+
+/** POST /api/bots/:id/chat 响应（accepted / replayed；错误由 ApiError.body 携带） */
+export interface BotChatResponseDto {
+  status: string
+  code?: string
+  reply?: string
+  error?: string
+  action?: BotChatActionDto
+  task?: TaskDto
+  chat_id?: string
+  conversation_id?: string
+  topic_id?: string
+  turn_id?: string
+  replayed?: boolean
+}
+
+/** POST /api/bots/:id/chat/decision 请求体（L2 允许一次 / 拒绝；重复幂等） */
+export interface BotChatDecisionRequestDto {
+  task_id?: string
+  decision_id?: string
+  choice: 'approve' | 'deny'
+  conversation_id?: string
+  chat_id?: string
+}
+
+/** POST /api/bots/:id/chat/decision 响应 */
+export interface BotChatDecisionResponseDto {
+  ok: boolean
+  code?: string
+  reply?: string
+  error?: string
+  task_id?: string
+  decision_id?: string
+  already_settled?: boolean
+  action?: BotChatActionDto
+}
+
+/** POST /api/bots/:id/memory/entries 响应（建议芯片「设为员工记忆」） */
+export interface BotMemoryEntryResponseDto {
+  ok: boolean
+  bot_id: string
+  tier: string
+  owner_key?: string
+}
+
+/** GET /api/bots/:id/context 记忆文件清单项（只读，不含正文） */
+export interface BotContextMemoryFileDto {
+  name: string
+  tier: string
+  daily: boolean
+  chars: number
+  updated_at?: string
+}
+
+/** GET /api/bots/:id/context 最近活动项 */
+export interface BotContextActivityItemDto {
+  id: string
+  status: string
+  title?: string
+  summary?: string
+  origin_channel?: string
+  origin_chat_id?: string
+  origin_identity?: string
+  created_at: string
+  updated_at: string
+  finished_at?: string
+}
+
+export interface BotContextDto {
+  bot_id: string
+  read_only: boolean
+  scope: {
+    owner_key?: string
+    identity?: string
+    conversationId?: string
+    channel?: string
+    chat_type?: string
+    source?: string
+  }
+  prompt: {
+    blocks: BotPromptBlockDto[]
+    total_chars: number
+    prompt: string
+  }
+  blocks?: BotPromptBlockDto[]
+  total_chars?: number
+  tools: {
+    agent?: string
+    model?: string
+    mcp_bindings: McpServerDto[]
+    readonly_mcp_tools: string[]
+  }
+  sandbox: { enabled: boolean; mode: string }
+  channel: {
+    channel: string
+    name: string
+    bound: boolean
+    app_id?: string
+    disabled: boolean
+    role?: string
+    channel_enabled: boolean
+    ready: boolean
+  }
+  memory: {
+    owner_key?: string
+    files: BotContextMemoryFileDto[]
+    count: number
+  }
+  activity: {
+    recent: BotContextActivityItemDto[]
+    count: number
+    total: number
+    limit: number
+  }
 }

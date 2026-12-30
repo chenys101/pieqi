@@ -23,6 +23,7 @@ import { useAgentStore } from '@/stores/agent'
 import { useNotificationStore } from '@/stores/notification'
 import { useTheme, type ThemePref } from '@/composables/useTheme'
 import { useReduceMotion } from '@/composables/useReduceMotion'
+import { useChatPrefs } from '@/composables/useChatPrefs'
 import { TunnelPanel, RobotList, AgentEngineList, McpServerList } from '@/features/settings'
 import {
   getSettings,
@@ -57,6 +58,7 @@ const notify = useNotificationStore()
 // 所以这里不用 v-model 直接绑 —— 赋值必须走 setter，否则不会持久化、也不会 apply。
 const { pref: themePref, setPref: setThemePref } = useTheme()
 const { reduce: reduceMotion, set: setReduceMotion } = useReduceMotion()
+const { showThinking, showAllTurns, setShowThinking, setShowAllTurns } = useChatPrefs()
 
 const themeOptions = [
   { value: 'system', label: '跟随系统' },
@@ -655,6 +657,32 @@ require_ac_evidence_to_done = {{ workflowDetail.gates.require_ac_evidence_to_don
       <!-- ============ MCP 服务 ============ -->
       <SetGroup title="MCP 服务" why="连接外部工具 · 删除会解除员工绑定">
         <McpServerList />
+      </SetGroup>
+
+      <!-- ============ 对话偏好（原 5 组 + MCP 服务 + 对话偏好 = 7 组） ============ -->
+      <SetGroup title="对话偏好" why="只影响渲染，不影响落库" data-testid="chat-prefs">
+        <SettingRow
+          label="显示思考"
+          desc="在员工对话中展示折叠的思考分段；只影响渲染，不影响落库。"
+        >
+          <Switch
+            :model-value="showThinking"
+            label="显示思考"
+            data-testid="chat-pref-thinking"
+            @update:model-value="setShowThinking"
+          />
+        </SettingRow>
+        <SettingRow
+          label="显示全部轮次"
+          desc="展示会话内全部批次消息；关闭后只渲染最近一轮。只影响渲染，不影响落库。"
+        >
+          <Switch
+            :model-value="showAllTurns"
+            label="显示全部轮次"
+            data-testid="chat-pref-turns"
+            @update:model-value="setShowAllTurns"
+          />
+        </SettingRow>
       </SetGroup>
 
       <!-- ============ ③ 外观与偏好 ============ -->

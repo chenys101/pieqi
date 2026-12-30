@@ -22,8 +22,15 @@ import type {
   BotMemoryImportFileInput,
   BotMemoryImportPreviewDto,
   BotMemoryImportApplyDto,
+  BotChatResponseDto,
+  BotChatDecisionRequestDto,
+  BotChatDecisionResponseDto,
+  BotMemoryEntryResponseDto,
+  BotContextDto,
   McpServerDto,
   McpTestResultDto,
+  TaskGroupDto,
+  TaskSummaryDto,
 } from '@/types/api'
 
 // 组件按需引用 DTO 类型时统一从本模块取
@@ -42,6 +49,9 @@ export type {
   BotMemoryImportFileInput,
   BotMemoryImportPreviewDto,
   BotMemoryImportApplyDto,
+  BotChatResponseDto,
+  BotChatDecisionResponseDto,
+  BotContextDto,
   McpServerDto,
   McpTestResultDto,
 }
@@ -119,6 +129,145 @@ export async function debugBot(id: string, message: string): Promise<{ id: strin
     body: { message },
   })
   return r.task
+}
+
+// ---------- 员工对话（P1-D / AC-22.1～22.5 / AC-28.1） ----------
+
+/**
+ * POST /api/bots/:id/chat：Web 对话唯一入口（与飞书同走 bot_flow）。
+ * 失败响应（409/403/404 等）由 ApiError.body 携带 {error, code, action:{label,route}}，
+ * 调用方据此渲染可操作错误卡。
+ */
+export async function chatWithBot(
+  id: string,
+  input: { message: string; conversationId?: string; chatId?: string; model?: string; messageId?: string },
+): Promise<BotChatResponseDto> {
+  return request<BotChatResponseDto>(`/bots/${encodeURIComponent(id)}/chat`, {
+    method: 'POST',
+    body: {
+      message: input.message,
+      conversation_id: input.conversationId || undefined,
+      chat_id: input.chatId || undefined,
+      model: input.model || undefined,
+      message_id: input.messageId || undefined,
+    },
+  })
+}
+
+/**
+ * POST /api/bots/:id/chat/decision：对话内嵌审批（L2 允许一次 / 拒绝）。
+ * 重复 approve/deny 幂等（200 already_settled）；L3 返回 403 pwa_required。
+ */
+export async function decideBotChat(
+  id: string,
+  input: BotChatDecisionRequestDto,
+): Promise<BotChatDecisionResponseDto> {
+  return request<BotChatDecisionResponseDto>(`/bots/${encodeURIComponent(id)}/chat/decision`, {
+    method: 'POST',
+    body: {
+      task_id: input.task_id || undefined,
+      decision_id: input.decision_id || undefined,
+      choice: input.choice,
+      conversation_id: input.conversation_id || undefined,
+      chat_id: input.chat_id || undefined,
+    },
+  })
+}
+
+/** POST /api/bots/:id/memory/entries：写入一条 PERSONAL 记忆（建议芯片「设为员工记忆」） */
+export async function addBotMemoryEntry(
+  id: string,
+  text: string,
+  ownerKey?: string,
+): Promise<BotMemoryEntryResponseDto> {
+  return request<BotMemoryEntryResponseDto>(`/bots/${encodeURIComponent(id)}/memory/entries`, {
+    method: 'POST',
+    body: { text, owner_key: ownerKey || undefined },
+  })
+}
+
+/** GET /api/bots/:id/context：上下文检查器（只读聚合；按会话 / owner 作用域） */
+export async function getBotContext(
+  id: string,
+  scope?: { conversationId?: string; ownerKey?: string },
+): Promise<BotContextDto> {
+  const params = new URLSearchParams()
+  if (scope?.conversationId) params.set('conversationId', scope.conversationId)
+  if (scope?.ownerKey) params.set('owner_key', scope.ownerKey)
+  const q = params.toString()
+  return request<BotContextDto>(`/bots/${encodeURIComponent(id)}/context${q ? `?${q}` : ''}`)
+}
+
+/** GET /api/bots/:id/trajectory：轨迹导出（纯文本附件；只读） */
+export async function exportBotTrajectory(
+  id: string,
+  selector: { taskId?: string; conversationId?: string },
+): Promise<{ blob: Blob; filename: string }> {
+  const params = new URLSearchParams()
+  if (selector.taskId) params.set('task_id', selector.taskId)
+  if (selector.conversationId) params.set('conversation_id', selector.conversationId)
+  return requestBlob(`/bots/${encodeURIComponent(id)}/trajectory?${params.toString()}`)
+}
+
+/**
+ * 员工对话左侧会话列表：取任务轻量视图按员工过滤。
+ *
+ * 返回原始 TaskSummaryDto（含 event_count / origin_chat_id / model），
+ * 供对话页按会话分组、显示消息数与按需拉取 detail 事件流。
+ */
+export async function listBotChatSessions(botId: string): Promise<TaskSummaryDto[]> {
+  const r = await request<{ projects?: TaskGroupDto[] }>('/tasks', { quiet401: true })
+  const out: TaskSummaryDto[] = []
+  for (const g of r.projects ?? []) {
+    for (const t of g.tasks ?? []) {
+      if (t.origin_bot_id === botId) out.push(t)
+    }
+  }
+  if (out.length) return out
+  // 兼容按 /api/sessions 服务的部署/夹具：activity 页同款会话视图（按员工过滤、服务端分页）。
+  try {
+    const s = await request<{
+      sessions?: {
+        id: string
+        title?: string
+        status?: string
+        model?: string
+        channel?: string
+        origin_channel?: string
+        created_at?: string
+        updated_at?: string
+      }[]
+    }>(`/sessions?bot_id=${encodeURIComponent(botId)}&page_size=100`, { quiet401: true })
+    for (const it of s.sessions ?? []) {
+      if (!it?.id) continue
+      out.push({
+        id: it.id,
+        source: 'im',
+        project_id: '',
+        project_path: '',
+        worktree_path: '',
+        claude_session_id: '',
+        status: (it.status || 'completed') as TaskSummaryDto['status'],
+        prompt: '',
+        title: it.title || it.id,
+        model: it.model || '',
+        origin_channel: it.origin_channel || 'web',
+        origin_bot_id: botId,
+        origin_chat_id: it.id,
+        created_at: it.created_at || '',
+        updated_at: it.updated_at || it.created_at || '',
+        event_count: 1,
+      } as TaskSummaryDto)
+    }
+  } catch {
+    /* /api/sessions 不可用时保持空列表 */
+  }
+  return out
+}
+
+/** PATCH /api/sessions/:id：原地改会话默认模型并落盘 */
+export async function updateSessionModel(id: string, model: string): Promise<{ task?: { id: string; model?: string } }> {
+  return request(`/sessions/${encodeURIComponent(id)}`, { method: 'PATCH', body: { model } })
 }
 
 /** GET /api/bots/role-templates：预置角色模板（数据问答 / 代码审查 / 需求助手；P1-C） */
