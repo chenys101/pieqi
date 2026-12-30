@@ -201,6 +201,15 @@ func TestIsInfraFailure(t *testing.T) {
 		// 状态码分隔形态
 		"error (429)",
 		"status=401,",
+		// 沙箱装配/环境失败（2026-12-30 账户锁定连坐回归）
+		"sandbox wiring failed [sandbox_doctor_unhealthy]: required probe backend.available reason=token_probe_failed",
+		"sandbox wiring failed [sandbox_account_locked]: token_probe_account_locked",
+		"sandbox env: private root unavailable",
+		"sandbox hook settings: filesystem service provider is not configured",
+		"sandbox w2: snapshot failed",
+		"sandbox git hygiene: dirty worktree",
+		"进程被重启打断",
+		"failure_class=sandbox_init_failed restamp failed",
 	}
 	for _, msg := range infra {
 		if !isInfraFailure(msg) {

@@ -1,6 +1,7 @@
 # 沙箱浏览器 e2e 双通道：根因、决策与验收（2026-12-30）
 
-> 状态：已实现，待发布验收。上游事故：2026-12-30 09:55 / 11:08 两波沙箱任务批量
+> 状态：**已发布并验收**（2026-12-30 17:12，提交 d366344；4625 增量=0 提权门 PASS）。
+> 上游事故：2026-12-30 09:55 / 11:08 两波沙箱任务批量
 > fail-closed（8+10 张票），根因是沙箱内 agent 自测跑系统 Chrome e2e 锁死共享账户。
 
 ## 1. 根因链（第一性原理，每环有证据）
@@ -79,7 +80,7 @@
 |---|---|
 | 沙箱全量 spec | run-sandbox.mjs 跑 employees/bot-exec 全 PASS（沙箱身份、E 盘浏览器） |
 | 宿主全量 spec | run-host.mjs 31 断言 PASS（持久 profile + 双开关） |
-| **4625 增量=0** | 提权导出两账户（srt-sandbox / 13631）运行窗口内 4625 计数为 0（用户配合） |
+| **4625 增量=0** | **PASS**（17:12 用户提权导出：过去 60min 双账户 4625 Count=0，NoMatchingEventsFound=零事件，覆盖全部探针与双通道验证窗口） |
 | doctor | healthy；锁定韧性单测 + doctor 分类单测过 |
 | 回归 | go test 基线对比无新失败；vitest；vue-tsc build（比 typecheck 严） |
 | 发布纪律 | 先提交 → 前端 build → go build → restart.bat（查在途）→ 新 PID/hash/0 FATAL |
@@ -108,3 +109,17 @@ Get-WinEvent -FilterHashtable @{LogName='Security';Id=4625;StartTime=(Get-Date).
   16:20（ProgramData --version）、16:30（~/.pieqi 完整 e2e 4/4）、16:38（E 盘完整 e2e 4/4）。
 - 上游：Chromium #562403601 / #541310282（comment 16）、Playwright #43036、
   win-chrome-lockout-triage（Chrome 159 实测双开关 1→0）。
+## 6. 后续强化（2026-12-30 17:30，第二轮提交）
+
+1. **引导固化**：`withSandboxGuidance` 把沙箱执行规则（run-sandbox 授权通道 / 禁系统 Chrome /
+   写根内镜像拒执行 / 租约纪律）注入每个沙箱任务**首轮 prompt**（claude/ACP 两路径，续问不重复）。
+   不靠人工注入引导词、不依赖章程版本。
+2. **失败分类**：`OnTaskFailed` 结构化 `failure_class` 优先（sandbox_denied / sandbox_init_failed
+   直接跳过自愈链）；`isInfraFailure` 增补沙箱装配/重启打断前缀与沙箱错误码关键词。
+   infra 失败不再开 issue/fix 票（消除账户锁定连坐派生的空转 fix 票）；真实测试 FAIL 照常自愈。
+   `prompt cancelled` 维持既有钉死判据（不算 infra）。
+3. **auth 文件刷新自愈**：CodeBuddy 扩展刷新 token 会原子重写 auth info 文件（换 NTFS file_id），
+   srt-win 拒重授导致暖池 restamp 持续失败（12-29 起）。`GrantRead` 遇 `file_id changed` →
+   holder 级 revoke 清旧记录 + 全量重授追踪中的 read + 重试一次。**不能改目录级授权**：
+   auth 目录含其他产品（workbuddy-desktop 等）凭据，精确文件授权是信任边界。
+   取舍：revoke 同时 drop 会话级写扩租（persistent 写根不受影响），需重新审批——极罕见。

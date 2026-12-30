@@ -47,6 +47,13 @@ func isInfraFailure(errMsg string) bool {
 		"create worktree:",
 		"自重启后自动接续失败：",
 		"claude exit:",
+		// 沙箱装配/环境失败（2026-12-30：账户锁定连坐曾派生大量空转 fix 票）
+		"sandbox wiring failed",
+		"sandbox env:",
+		"sandbox hook settings:",
+		"sandbox w2:",
+		"sandbox git hygiene:",
+		"进程被重启打断",
 	} {
 		if strings.HasPrefix(s, p) {
 			return true
@@ -82,6 +89,13 @@ var infraKeywords = []string{
 	"context length",
 	"token limit",
 	"max_tokens",
+	// 沙箱错误码（无固定前缀的落盘文本兜底；结构化分类见 OnTaskFailed）
+	"sandbox_account_locked",
+	"sandbox_doctor_unhealthy",
+	"sandbox_repo_session_busy",
+	"sandbox_init_failed",
+	"sandbox_denied",
+	"token_probe_failed",
 }
 
 // infraStatusCodes 是「单独成词」才认的 HTTP 状态码——

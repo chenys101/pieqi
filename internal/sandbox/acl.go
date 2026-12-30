@@ -720,12 +720,53 @@ func (s *SrtWinACLBackend) GrantRead(principal, path string) error {
 		return &ACLError{Code: ACLCodeInvalidRequest, Op: ACLOpGrantRead, Detail: "path required"}
 	}
 	if err := s.grant(context.Background(), "read", path); err != nil {
-		return err
+		// 宿主文件被合法刷新（扩展原子重写换 file_id，如 CodeBuddy 刷新 auth token）：
+		// srt-win 拒重授。holder 级 revoke 清旧记录后全量重授追踪中的 read，再重试一次。
+		if !isFileIDChangedError(err) {
+			return err
+		}
+		if herr := s.refreshStaleReadGrants(context.Background()); herr != nil {
+			return err
+		}
+		if err2 := s.grant(context.Background(), "read", path); err2 != nil {
+			return err2
+		}
 	}
 	s.grantMu.Lock()
 	st := s.grantStateLocked(s.HolderPID)
 	s.recordGrantLocked(st, "read", principal, path)
 	s.grantMu.Unlock()
+	return nil
+}
+
+// isFileIDChangedError 识别 srt-win「file_id changed since prior grant」拒绝：
+// 宿主合法原子重写文件（换 NTFS file id），不是沙箱替换攻击——这些读路径
+// 对沙箱无写 ACE，沙箱替换不了；拒绝只是记录与现状不一致，需要刷新记录。
+func isFileIDChangedError(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "file_id changed")
+}
+
+// refreshStaleReadGrants holder 级 revoke 清旧记录后全量重授追踪中的 read。
+// 取舍：revoke 同时 drop 本 holder 的会话级写扩租（persistent 写根不受影响）；
+// read 全量恢复，写扩租需重新审批——仅在宿主文件刷新撞上 restamp 时触发，极罕见。
+func (s *SrtWinACLBackend) refreshStaleReadGrants(ctx context.Context) error {
+	if err := s.validate(); err != nil {
+		return err
+	}
+	s.grantMu.Lock()
+	defer s.grantMu.Unlock()
+	st := s.grants[s.HolderPID]
+	if err := s.revokeSession(ctx, ACLOpGrantRead, ""); err != nil {
+		return err
+	}
+	if st == nil {
+		return nil
+	}
+	if err := s.restampReadsLocked(ctx, st, ACLOpGrantRead); err != nil {
+		st.readDirty = true
+		return err
+	}
+	st.readDirty = false
 	return nil
 }
 

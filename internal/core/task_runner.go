@@ -1404,6 +1404,7 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 	if isResume {
 		prompt = strings.TrimSpace(resumePrompt)
 	}
+	prompt = withSandboxGuidance(task, prompt, isResume)
 
 	// 首轮：claude -p <prompt> --session-id <id> 创建会话
 	// 首轮/续问参数构建。
@@ -1647,6 +1648,7 @@ func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resume
 	if resumePrompt != "" {
 		prompt = strings.TrimSpace(resumePrompt)
 	}
+	prompt = withSandboxGuidance(task, prompt, resumePrompt != "")
 
 	// ACP 保活复用：已有活会话（前一轮保活）时直接跑一轮，不重新 Open/LoadSession。
 	// 活会话进程若已死（adapter.Done 关闭），先摘除再走 open 路径。

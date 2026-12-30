@@ -466,7 +466,13 @@ func (s *RequirementStore) OnTaskFailed(t *model.Task) {
 	if t.Role != model.RoleTest {
 		return
 	}
-	// 基础设施失败（未登录/网络超时/worktree 等）不是测试结论，不进自愈链。
+	// 结构化失败分类优先于文本：沙箱准入/初始化失败（账户锁定/doctor/busy/策略拒绝）
+	// 是环境问题不是测试结论——即便 Error 文本形似真 FAIL 也不开 Issue。
+	switch t.EffectiveFailureClass() {
+	case model.FailureClassSandboxDenied, model.FailureClassSandboxInitFailed:
+		return
+	}
+	// 基础设施失败（未登录/网络超时/worktree/沙箱装配/重启打断等）不是测试结论，不进自愈链。
 	// 否则 fix→reverify→再次起不来→又开 Issue 无限空转（见 isInfraFailure）。
 	if isInfraFailure(t.Error) {
 		return
