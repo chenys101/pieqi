@@ -123,3 +123,29 @@ Get-WinEvent -FilterHashtable @{LogName='Security';Id=4625;StartTime=(Get-Date).
    holder 级 revoke 清旧记录 + 全量重授追踪中的 read + 重试一次。**不能改目录级授权**：
    auth 目录含其他产品（workbuddy-desktop 等）凭据，精确文件授权是信任边界。
    取舍：revoke 同时 drop 会话级写扩租（persistent 写根不受影响），需重新审批——极罕见。
+
+## 7. prompt cancelled 不再导致任务失败（2026-12-30 18:30，第三轮）
+
+**事故（0d926059，P1-D 上下文检查器 UI）**：agent 为省 npm install，想
+`cp -r ../40309efe.../web/node_modules web/node_modules`（邻票 worktree）→ OutOfLease 卡 →
+用户 18:16 批准 → Grant 撞 `cross_attempt_root` 硬边界（其他活跃 Attempt 的根，人工批准也授不了）
+→ fail-closed deny → codebuddy 对端取消整轮（stopReason=cancelled）→ `failTask("prompt cancelled")`。
+审批与值守都没错；错在「对端取消整轮」被当成任务失败，以及弹了一张永远批不成的卡。
+
+**修复（四层）**：
+1. **弹卡前预检**：`LeaseSandbox.PrecheckGrant` 与 Grant 同源构造扩租约目标，只读干跑
+   `AttemptRegistry.CheckRoot`；结构性不可授权（cross_attempt_root / 无可授权根）→
+   `policy_deny（sandbox_grant_precheck:*）`，不弹卡、不浪费人工审批。
+2. **限额自动续跑**：非用户拒绝的 `ErrPromptCancelled`（策略 deny / stall / 对端取消）→
+   每 Attempt 最多 2 次自动续跑（`prompt_cancel_recover.go`），恢复 prompt 告知取消原因
+   与沙箱纪律；用户主动拒绝仍走 cancelAfterDeny（落 cancelled 不变）。
+3. **infra 兜底**：续跑预算用尽才落 failed，`prompt cancelled` 归 isInfraFailure——
+   不派生 issue/fix 票（覆盖旧「不算 infra」钉死判据，用户 2026-12-30 明确指示）。
+4. **引导固化**：sandboxExecutionGuidance 增「禁止读写其他票 worktree（跨 Attempt 硬边界）/
+   依赖用 npm install、禁复制邻票 node_modules」。
+
+**回归**：`TestPrecheckGrant_CrossAttemptRoot`（fs.write + shell cp 双形态、只读不登记根）、
+`TestNotePromptCancelRecovery`（限额/Attempt 重置）、`TestWirePermission_OutOfLeaseGrantPrecheck`
+（不可授权不弹卡 / 可授权照常弹卡）、isInfraFailure 与引导断言更新。
+`TestWirePermission_ForbiddenAlwaysRunsInLegacyChain` 为 12-29 已记录基线失败
+（isReadOnlyAdminRestartStatus 豁免冲突），HEAD 与 d366344 基线 worktree 复跑同失败，非本轮引入。

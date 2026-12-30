@@ -210,6 +210,8 @@ func TestIsInfraFailure(t *testing.T) {
 		"sandbox git hygiene: dirty worktree",
 		"进程被重启打断",
 		"failure_class=sandbox_init_failed restamp failed",
+		// prompt cancelled 归 infra（2026-12-30：限额续跑用尽的兜底失败不派 fix 票）
+		"prompt cancelled",
 	}
 	for _, msg := range infra {
 		if !isInfraFailure(msg) {
@@ -222,7 +224,6 @@ func TestIsInfraFailure(t *testing.T) {
 		"test report: FAIL",
 		"approval unresolved: req-abc",
 		"tool hung without result",
-		"prompt cancelled",
 		"functional check red: expected 200, got 500",
 		"",
 		// 数字包含关系不得误伤

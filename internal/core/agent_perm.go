@@ -459,6 +459,12 @@ func (pw *PermissionWire) sandboxBackend() sandbox.Sandbox {
 	return pw.sandboxEngine
 }
 
+// grantPrechecker 可选能力：OutOfLease 弹卡前干跑扩租约结构性校验（只读）。
+// 命中硬边界（如 cross_attempt_root）→ 直接 policy_deny，不弹「永远批不成」的卡。
+type grantPrechecker interface {
+	PrecheckGrant(task *model.Task, req agent.PermissionRequest) error
+}
+
 // outOfLeaseExplainer 可选能力：沙箱 backend 能给出 OutOfLease 的越界路径与将扩权目录
 // （审批卡展示用）。LeaseSandbox 实现；NoSandbox/测试 fake 可不实现。
 type outOfLeaseExplainer interface {
@@ -560,6 +566,22 @@ func (pw *PermissionWire) onPermissionRequest(req agent.PermissionRequest) {
 	if verdict == sandbox.OutOfLease {
 		if ex, ok := sb.(outOfLeaseExplainer); ok && currentTask != nil {
 			oolDetail = ex.ExplainOutOfLease(currentTask, req)
+		}
+	}
+	// 扩租约可行性预检（2026-12-30 0d926059 事故）：cross_attempt_root 等硬边界
+	// 人工批准也授不了——批准后 Grant fail-closed deny 会让对端取消整轮（prompt
+	// cancelled）连坐任务失败。结构性不可授权 → 直接 policy_deny 不弹卡；
+	// runner 层对 prompt cancelled 自动续跑并把原因带给 agent（prompt_cancel_recover.go）。
+	if verdict == sandbox.OutOfLease && currentTask != nil {
+		if pc, ok := sb.(grantPrechecker); ok {
+			if perr := pc.PrecheckGrant(currentTask, req); perr != nil {
+				code := sandbox.ReasonCode(perr)
+				if code == "" {
+					code = "not_grantable"
+				}
+				verdict = sandbox.Forbidden
+				reason = "sandbox_grant_precheck:" + code
+			}
 		}
 	}
 	// M1-4：evaluation 与 decision 分离；forbidden 也先产 evaluation 再产 policy_deny decision。

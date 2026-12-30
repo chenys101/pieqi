@@ -54,6 +54,10 @@ func isInfraFailure(errMsg string) bool {
 		"sandbox w2:",
 		"sandbox git hygiene:",
 		"进程被重启打断",
+		// prompt cancelled：对端取消整轮（策略 deny/stall），不是测试结论。
+		// runner 已限额自动续跑；用尽才落此错——归 infra，不派 issue/fix 票
+		//（2026-12-30 用户钉死；覆盖旧「不算 infra」判据）。
+		"prompt cancelled",
 	} {
 		if strings.HasPrefix(s, p) {
 			return true

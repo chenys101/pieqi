@@ -264,6 +264,27 @@ func (s *LeaseSandbox) Grant(task *model.Task, req agent.PermissionRequest, scop
 	if !task.IsSandbox() {
 		return nil
 	}
+	grants, err := s.grantTargets(task, req, scope)
+	if err != nil {
+		return err
+	}
+	for _, g := range grants {
+		if s.Applier != nil {
+			if _, err := s.Applier.Grant(g); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, err := s.Manager.Grant(g); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// grantTargets 构造一次 OutOfLease 扩租约的目标租约（Grant 与 PrecheckGrant 同源，
+// 保证「卡上展示的将扩权目录」与「批准时实际校验/落 ACL 的目录」一致）。
+func (s *LeaseSandbox) grantTargets(task *model.Task, req agent.PermissionRequest, scope Scope) ([]LeaseGrant, error) {
 	attempt := task.EffectiveAttempt()
 	base := LeaseGrant{
 		TaskID:        task.ID,
@@ -283,7 +304,7 @@ func (s *LeaseSandbox) Grant(task *model.Task, req agent.PermissionRequest, scop
 		for _, p := range shellOutsideWritePaths(task, req, roots) {
 			root := existingGrantRoot(p)
 			if root == "" {
-				return fmt.Errorf("sandbox: no grantable root for out-of-lease path")
+				return nil, fmt.Errorf("sandbox: no grantable root for out-of-lease path")
 			}
 			g := base
 			g.Resource = Resource{Kind: "path", Value: root}
@@ -299,7 +320,7 @@ func (s *LeaseSandbox) Grant(task *model.Task, req agent.PermissionRequest, scop
 			}
 			root := existingGrantRoot(p)
 			if root == "" {
-				return fmt.Errorf("sandbox: no grantable root for out-of-lease path")
+				return nil, fmt.Errorf("sandbox: no grantable root for out-of-lease path")
 			}
 			g := base
 			g.Resource = Resource{Kind: "path", Value: root}
@@ -312,14 +333,39 @@ func (s *LeaseSandbox) Grant(task *model.Task, req agent.PermissionRequest, scop
 		g.Operation = OperationFromCanonicalOp(op)
 		grants = append(grants, g)
 	}
+	return grants, nil
+}
+
+// PrecheckGrant 在弹审批卡**之前**干跑扩租约的结构性校验（只读，不登记根、不落 ACL）：
+// 与 Grant 同一套 grantTargets，逐条过 AttemptRegistry.CheckRoot。
+//
+// 为什么需要：cross_attempt_root 是硬边界（目标根属于其他 Attempt，人工批准也授不了）。
+// 不预检就会弹一张「永远批不成」的卡：用户批准 → Grant fail-closed deny → 对端取消整轮
+// （prompt cancelled）→ 任务失败（2026-12-30 0d926059 事故）。预检命中即 policy_deny，
+// 不浪费人工审批；runner 层对 prompt cancelled 自动续跑并告知原因。
+// 返回 nil 仅表示结构性可授权，不保证物化一定成功（ACL/secret 等仍在 Grant 时校验）。
+func (s *LeaseSandbox) PrecheckGrant(task *model.Task, req agent.PermissionRequest) error {
+	if s == nil || !s.Enabled || s.Manager == nil || task == nil || !task.IsSandbox() {
+		return nil
+	}
+	provider, ok := s.Manager.(interface{ AttemptRegistry() *AttemptRegistry })
+	if !ok {
+		return nil
+	}
+	reg := provider.AttemptRegistry()
+	if reg == nil {
+		return nil
+	}
+	grants, err := s.grantTargets(task, req, Scope{})
+	if err != nil {
+		return err
+	}
 	for _, g := range grants {
-		if s.Applier != nil {
-			if _, err := s.Applier.Grant(g); err != nil {
-				return err
-			}
+		if !isPathResource(g.Resource) {
 			continue
 		}
-		if _, err := s.Manager.Grant(g); err != nil {
+		id := AttemptIdentity{LogicalTaskID: logicalTaskIDOrTaskID(g), TaskID: g.TaskID, Attempt: g.Attempt}.Normalize()
+		if err := reg.CheckRoot(id, g.Resource.Value, claimRootResolveOptions(g.Resource.Value)); err != nil {
 			return err
 		}
 	}

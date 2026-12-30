@@ -79,6 +79,10 @@ func TestWithSandboxGuidance(t *testing.T) {
 	if !strings.Contains(got, "run-sandbox.mjs") || !strings.HasPrefix(got, "做任务") {
 		t.Fatalf("sandbox first turn must append guidance: %q", got)
 	}
+	// 跨票 worktree 禁令与 npm install 纪律（2026-12-30 0d926059 扩权事故）。
+	if !strings.Contains(got, "其他票的 worktree") || !strings.Contains(got, "npm install") {
+		t.Fatalf("guidance must forbid cross-ticket worktree access: %q", got)
+	}
 	if withSandboxGuidance(sb, "续问", true) != "续问" {
 		t.Fatal("resume must not re-inject guidance")
 	}

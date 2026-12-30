@@ -166,6 +166,11 @@ type TaskRunner struct {
 	accountLockedMu    sync.Mutex
 	accountLockedUntil time.Time
 
+	// promptCancelRecover prompt cancelled 自动续跑预算（见 prompt_cancel_recover.go）。
+	// 按 taskID+Attempt 计；对端取消整轮不再直接 failTask。
+	promptCancelMu      sync.Mutex
+	promptCancelRecover map[string]promptCancelState
+
 	wireMu sync.Mutex
 	wires  map[string]*acpWires // taskID -> ACP 路径的 wire 句柄
 
@@ -1986,6 +1991,21 @@ func (tr *TaskRunner) runACPTurn(ctx context.Context, task *model.Task, prompt s
 					_ = tr.agentMgr.Close(task.ID)
 				}
 				return
+			}
+			// 非用户拒绝的 prompt cancelled（策略 deny / stall / 对端取消）：
+			// 限额自动续跑，不直接 failTask（2026-12-30 用户钉死：提示词取消
+			// 不得再导致任务失败）。会话仍活才续；限额用尽落 failed 且归 infra。
+			if tr.agentMgr != nil && tr.agentMgr.Adapter(task.ID) != nil {
+				if cur, ok := tr.store.Get(task.ID); ok && cur != nil {
+					if allowed, n := tr.notePromptCancelRecovery(cur.ID, cur.EffectiveAttempt()); allowed {
+						tr.appendEvent(task.ID, model.TaskEvent{Type: model.EventStatus,
+							Text: fmt.Sprintf("上一轮被对端取消（prompt cancelled），自动继续（%d/%d）", n, maxPromptCancelRecover)})
+						tr.logger.Info("prompt cancelled: auto-recover turn",
+							zap.String("task", task.ID), zap.Int("recover", n))
+						tr.runACPTurn(ctx, cur, promptCancelRecoveryPrompt(cur, n), true, turnModel, images)
+						return
+					}
+				}
 			}
 			tr.failTask(task.ID, errPromptCancelled)
 			if !keepAlive && tr.agentMgr.Adapter(task.ID) != nil {
