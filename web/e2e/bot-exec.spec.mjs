@@ -16,13 +16,13 @@ import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { chromium } from '@playwright/test'
+import { launchHostBrowser } from './lib/isolated-host.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const PORT = Number(process.env.PIEQI_SERVER_PORT || 3100)
 const HOME = resolve(join(ROOT, 'build', '.e2e-frontend-home'))
 const BASE = `http://127.0.0.1:${PORT}`
-const BIN = join(ROOT, 'build', 'pieqi.new.exe')
+const BIN = process.env.PIEQI_BIN || join(ROOT, 'build', 'pieqi.new.exe')
 const BOT = 'e2e-ui-bot'
 
 const results = []
@@ -40,6 +40,10 @@ function seed() {
     `api:`,
     `  enabled: true`,
     `  token: ""`,
+    `auth:`,
+    `  debug_skip_all_auth: true`,
+    `sandbox:`,
+    `  enabled: false`,
     `channels:`,
     `  lark:`,
     `    enabled: true`,
@@ -107,7 +111,7 @@ async function main() {
       check('AC-1.1', ok, `GET /api/bots -> ${r.status}, bots=${bots.length}, 五键齐全=${ok}`)
     }
 
-    browser = await chromium.launch({ channel: 'chrome', headless: true })
+    browser = await launchHostBrowser()
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } })
     const page = await ctx.newPage()
     const pageErrors = []

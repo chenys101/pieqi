@@ -20,6 +20,7 @@
 12. **Preview 已删子路径**返回 410（勿改 404）；`/file` 的 html/svg 必须 CSP sandbox（CONTEXT「产物」）。
 13. **文件清单默认全展开**（不是收起；ADR-0019）。AGENTS 旧文曾写收起，以 CONTEXT / 代码为准。
 14. **UI 改动前先读 [`DESIGN.md`](DESIGN.md)** + `web/src/styles/tokens.css`。全局设计规范在 `frontend-design`（Hard gates）与 `ui-review`（判据库）两个 skill，**不要复制进本仓**；引用过 ≠ 读过，打不开就问。
+15. **浏览器真机 e2e 只在宿主侧隔离实例跑**：沙箱身份 srt-sandbox 受限令牌下启动系统 Chrome 会反复 LogonUser(srt-sandbox) 失败（4625），10 次/10min 锁死账户并连坐 doctor 探针。沙箱侧 `sandbox_browser_e2e_forbidden` 直接拒（chrome.exe / channel:'chrome' / node web/e2e/*.mjs / playwright test）；宿主侧走 `node web/e2e/run-host.mjs --spec ...`，统一 `launchHostBrowser()` + 隔离 PIEQI_HOME/端口/`auth.debug_skip_all_auth: true`/`sandbox.enabled: false`，证据表回填 EvidenceRef。
 
 ## 常用命令
 

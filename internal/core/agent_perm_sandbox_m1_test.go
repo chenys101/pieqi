@@ -127,3 +127,53 @@ func TestWirePermission_LeaseCheckBeforeAutoApprove(t *testing.T) {
 		}
 	})
 }
+
+// TestWirePermission_SandboxBrowserE2EForbidden 沙箱里的浏览器 e2e 命令直接 policy_deny、
+// 不弹卡、不置 waiting_input；同一命令在非沙箱任务不受影响（宿主侧隔离实例通道可用）。
+func TestWirePermission_SandboxBrowserE2EForbidden(t *testing.T) {
+	req := permReq("req-e2e", "Bash", "execute", standardOptions())
+	req.RawInput = json.RawMessage(`{"command":"node web/e2e/employees-memory.spec.mjs"}`)
+
+	for _, sandboxMode := range []bool{true, false} {
+		name := "non-sandbox"
+		if sandboxMode {
+			name = "sandbox"
+		}
+		t.Run(name, func(t *testing.T) {
+			fa, _, sub, store, taskID, pw, notifyTexts := setupPermWire(t, time.Minute)
+			defer pw.Unwire()
+			pw.SetSandbox(&fakePermSandbox{verdict: sandbox.InLease})
+			if sandboxMode {
+				if _, err := store.Update(taskID, func(x *model.Task) bool {
+					x.SandboxMode = model.SandboxModeSandbox
+					return true
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fa.emitPerm(req)
+			tt, _ := store.Get(taskID)
+			if sandboxMode {
+				if fa.denyCount() != 1 {
+					t.Fatalf("sandbox denyCount=%d, want 1", fa.denyCount())
+				}
+				if tt.Status == model.TaskWaitingInput || tt.CurrentDecision != nil {
+					t.Fatalf("browser e2e in sandbox must not show card: %+v", tt)
+				}
+				if len(*notifyTexts) != 0 {
+					t.Fatalf("must not notify IM: %v", *notifyTexts)
+				}
+				for _, ev := range drainEvents(sub, 80*time.Millisecond) {
+					if ev.Type == "task_updated" && ev.Task != nil && ev.Task.Status == model.TaskWaitingInput {
+						t.Errorf("unexpected waiting_input event: %+v", ev)
+					}
+				}
+			} else {
+				// 非沙箱任务走原有 L0/L1 名单，不因本规则被 policy_deny。
+				if fa.denyCount() != 0 {
+					t.Fatalf("non-sandbox denyCount=%d, want 0", fa.denyCount())
+				}
+			}
+		})
+	}
+}

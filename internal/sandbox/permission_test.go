@@ -123,3 +123,33 @@ func TestForbiddenPolicy_FileContentKeepsRuntimeConfigGuard(t *testing.T) {
 		t.Fatalf("doc mentioning spawn_overrides verdict=%v reason=%q, want InLease", v, reason)
 	}
 }
+
+// TestSandboxBrowserE2EForbidden 沙箱侧禁止启动系统 Chrome 与浏览器 e2e
+// （受限令牌下 Chrome 子进程触发 4625 失败登录、锁死 srt-sandbox 连坐 doctor）。
+// 只读检索与写源码正文不拦，避免误伤 agent 阅读/编写 e2e 脚本。
+func TestSandboxBrowserE2EForbidden(t *testing.T) {
+	blocked := []agent.PermissionRequest{
+		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"node web/e2e/employees-memory.spec.mjs"}`)},
+		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"npm run test:e2e:impact"}`)},
+		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"\"C://Program Files//Google//Chrome//Application//chrome.exe/" --headless"}`)},
+		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"node -e \"chromium.launch({channel:'chrome',headless:true})\""}`)},
+		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"npx playwright test --project=layout"}`)},
+	}
+	for _, req := range blocked {
+		if !SandboxBrowserE2EForbidden(req) {
+			t.Errorf("should forbid: %s", string(req.RawInput))
+		}
+	}
+	allowed := []agent.PermissionRequest{
+		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"cd web && npm run test"}`)},
+		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"npm run build"}`)},
+		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"grep -rn 'chrome.exe' web/e2e/"}`)},
+		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"sed -n '80,90p' web/e2e/employees.spec.mjs"})`)},
+		{ToolTitle: "Edit", ToolKind: "edit", RawInput: json.RawMessage(`{"file_path":"web/e2e/employees.spec.mjs","content":"chromium.launch({channel:'chrome'})"}`)},
+	}
+	for _, req := range allowed {
+		if SandboxBrowserE2EForbidden(req) {
+			t.Errorf("should allow: %s %s", req.ToolTitle, string(req.RawInput))
+		}
+	}
+}

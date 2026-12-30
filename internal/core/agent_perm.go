@@ -547,6 +547,14 @@ func (pw *PermissionWire) onPermissionRequest(req agent.PermissionRequest) {
 			}
 		}
 	}
+	// 沙箱任务禁止启动浏览器 e2e：srt-sandbox 受限令牌下 Chrome 内部子进程会反复
+	// LogonUser(srt-sandbox) 失败（4625），10 次/10min 锁死账户并连坐 doctor 探针。
+	// 真机 Chrome e2e 必须在宿主侧隔离实例执行；这里直接 policy_deny、不弹卡。
+	if verdict != sandbox.Forbidden && currentTask != nil && currentTask.IsSandbox() &&
+		sandbox.SandboxBrowserE2EForbidden(req) {
+		verdict = sandbox.Forbidden
+		reason = "sandbox_browser_e2e_forbidden"
+	}
 	// 沙箱越界明细（越界路径 + 将扩权目录）：卡片展示与 Grant 落 ACE 同源。
 	var oolDetail sandbox.OutOfLeaseDetail
 	if verdict == sandbox.OutOfLease {
