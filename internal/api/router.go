@@ -65,6 +65,15 @@ type Server struct {
 	mcpServers *core.MCPRegistry
 	// mcpTester 测试连接实现（默认 core.TestMCPConnection；单测可注入替身）。
 	mcpTester mcpTestFunc
+	// 健康诊断复用现有 doctor 的实时报告（main.go 接线；nil = 未接入运行态）。
+	sandboxDoctor SandboxDoctorRunner
+	// 模型单项测试实现（默认 agent.ListAgentModels；单测可注入替身）。
+	modelTester modelTestFunc
+	// 异常任务运行时状态与阈值（P1-D / TK-15）。runtimeProvider nil = 用 runner。
+	runtimeMu       sync.Mutex
+	runtimeProvider core.AgentRuntimeProvider
+	runtimeCfg      core.AgentRuntimeConfig
+	runtimeTracker  *core.AgentRuntimeTracker
 
 	// 员工对话入口（Web 对话与 IM 共用 bot_flow）。wired by SetBotFlow；
 	// nil 时 handler 按 s.bots/s.store/s.runner 组装（测试 / 旧装配兼容）。
@@ -353,7 +362,22 @@ func (s *Server) Register(r gin.IRouter) {
 		api.Any("/tasks/:id/preview/*path", s.previewRoute)
 		api.GET("/skills", s.listSkills) // Phase 6 实现，先占位
 		api.GET("/commands", s.listCommands)
+		// 员工 P1-D：会话管理（按员工/渠道/来源筛选、标题/ID 搜索、服务端分页；
+		// PATCH 原地改默认模型）。入口仍是 /tasks，不新建独立页面。
+		api.GET("/sessions", s.listSessions)
+		api.PATCH("/sessions/:id", s.patchSession)
 		api.GET("/ws", s.handleWS) // Phase 5 实现
+	}
+
+	// 异常任务检测与处置（员工 P1-D / TK-15）：非管理员 403（adminGate + handler 双保险）。
+	for _, prefix := range []string{"/api/abnormal-tasks", "/api/runtime/abnormal-tasks"} {
+		r.GET(prefix, corsMiddleware(corsAll, corsOrigins), s.adminGate(), s.listAbnormalTasks)
+		r.POST(prefix+"/batch-dispose", corsMiddleware(corsAll, corsOrigins), s.adminGate(), s.postAbnormalBatch)
+		r.POST(prefix+"/batch", corsMiddleware(corsAll, corsOrigins), s.adminGate(), s.postAbnormalBatch)
+		r.POST(prefix+"/:id/soft-stop", corsMiddleware(corsAll, corsOrigins), s.adminGate(), s.postAbnormalSoftStop)
+		r.POST(prefix+"/:id/hard-stop", corsMiddleware(corsAll, corsOrigins), s.adminGate(), s.postAbnormalHardStop)
+		r.POST(prefix+"/:id/recycle", corsMiddleware(corsAll, corsOrigins), s.adminGate(), s.postAbnormalRecycle)
+		r.POST(prefix+"/:id/action", corsMiddleware(corsAll, corsOrigins), s.adminGate(), s.postAbnormalTaskAction)
 	}
 
 	// Preview 代理挂载点：刻意独立于 /api（见 core.PreviewMountPrefix 说明），
@@ -426,8 +450,21 @@ func (s *Server) Register(r gin.IRouter) {
 			s.apiAuthMiddleware(token), s.listBotRoleTemplates)
 		r.GET("/api/bots/:id/channel-health", corsMiddleware(corsAll, corsOrigins),
 			s.apiAuthMiddleware(token), s.getBotChannelHealth)
+		// 健康诊断聚合（员工 P1-D / TK-16）：4 类检查项 {status,message,action}，实时计算。
+		// 旧 /health 渠道别名保留兼容字段（health/channel_health/bound/connected）。
 		r.GET("/api/bots/:id/health", corsMiddleware(corsAll, corsOrigins),
-			s.apiAuthMiddleware(token), s.getBotChannelHealth)
+			s.apiAuthMiddleware(token), s.getBotHealth)
+		r.GET("/api/bots/:id/health-checks", corsMiddleware(corsAll, corsOrigins),
+			s.apiAuthMiddleware(token), s.getBotHealth)
+		r.GET("/api/bots/:id/health-diagnosis", corsMiddleware(corsAll, corsOrigins),
+			s.apiAuthMiddleware(token), s.getBotHealth)
+		// 模型 / 渠道单项测试入口（延迟 / 可用性，失败可读）。
+		for _, p := range []string{"/api/bots/:id/test-model", "/api/bots/:id/model-test", "/api/bots/:id/test/model"} {
+			r.POST(p, corsMiddleware(corsAll, corsOrigins), s.apiAuthMiddleware(token), s.postBotModelTest)
+		}
+		for _, p := range []string{"/api/bots/:id/test-channel", "/api/bots/:id/channel-test", "/api/bots/:id/test/channel"} {
+			r.POST(p, corsMiddleware(corsAll, corsOrigins), s.apiAuthMiddleware(token), s.postBotChannelTest)
+		}
 		r.GET("/api/bots/:id/activity", corsMiddleware(corsAll, corsOrigins),
 			s.apiAuthMiddleware(token), s.getBotActivity)
 		r.GET("/api/bots/:id/recent-activity", corsMiddleware(corsAll, corsOrigins),

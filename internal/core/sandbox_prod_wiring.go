@@ -816,6 +816,30 @@ func (rt *SandboxRuntime) AuditHealth() sandbox.AuditHealth {
 	return rt.audit.Health()
 }
 
+// RunDoctorReport 复用现有 sandboxd doctor 跑一次实时报告（员工健康诊断用）。
+// 运行期 doctor 调用后同样恢复已物化任务的读租约（与 selftest 一致）。
+func (rt *SandboxRuntime) RunDoctorReport(ctx context.Context) (doctor.Report, error) {
+	if rt == nil {
+		return doctor.Report{}, &SandboxWiringError{Code: SandboxWiringCodeRuntimeClosed, Detail: "sandbox runtime is nil"}
+	}
+	rt.mu.Lock()
+	closed := rt.closed
+	doc := rt.doctor
+	rt.mu.Unlock()
+	if closed || doc == nil {
+		return doctor.Report{}, &SandboxWiringError{Code: SandboxWiringCodeRuntimeClosed, Detail: "sandbox runtime is closed"}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rep, runErr := doc.Run(ctx)
+	restampErr := rt.restampReadGrantsAfterDoctor()
+	if runErr != nil {
+		return rep, errors.Join(runErr, restampErr)
+	}
+	return rep, restampErr
+}
+
 // DoctorSelfTestProvider 返回可注入 sandboxd controlpipe.Server.Config.SelfTestProvider 的
 // doctor 报告适配器（仅构造，不启动/安装 daemon、不创建命名管道、不访问运行中服务）。
 // 真实控制面宿主启动点（sandboxd daemon/M5-3 安装器）尚未接线；调用方显式注入后才生效，

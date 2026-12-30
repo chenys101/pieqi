@@ -719,6 +719,9 @@ func main() {
 		apiServer.SetPushRegistry(pushRegistry)
 		apiServer.SetLarkReg(larkreg.NewRegistration(), cfg.Channels.Lark.CredentialsFile)
 		apiServer.SetBotStore(botStore)
+		if sandboxRuntime != nil {
+			apiServer.SetSandboxDoctorRunner(sandboxRuntime.RunDoctorReport)
+		}
 		if larkController != nil {
 			apiServer.SetChannelHealthProvider(larkController)
 		}
