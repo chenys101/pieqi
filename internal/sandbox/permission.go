@@ -476,16 +476,20 @@ func hasPathSequence(s string, parts ...string) bool {
 	return false
 }
 
+// SandboxBrowserE2EReason 沙箱侧浏览器 e2e 禁启的 policy_deny 原因码。
+const SandboxBrowserE2EReason = "sandbox_browser_e2e_forbidden"
+
 // sandboxBrowserE2ECmdRe 识别沙箱任务里会启动宿主系统 Chrome 的浏览器 e2e 命令。
 // 沙箱身份（srt-sandbox）用受限令牌起 Chrome 时，Chrome 内部子进程会尝试交互式
 // LogonUser(srt-sandbox) 且拿不到明文密码 → 4625 失败登录；10 次/10min 就会锁死
 // 沙箱账户，连带 doctor 探针 0x80070775、整批沙箱任务 fail-closed。
 // 真机 Chrome e2e 必须在宿主侧隔离实例执行（不在此受限身份下），沙箱侧一律拒绝。
-var sandboxBrowserE2ECmdRe = regexp.MustCompile(`(?i)(?:chrome\.exe|channel\s*:\s*['"]chrome['"]|node\s+[^\s]*e2e/[^\s]*\.mjs|playwright\s+test|npm\s+run\s+test:e2e)`)
+// chrome.exe 仅匹配「作为命令执行」的位置，避免误伤 ls/where chrome.exe 等只读检索。
+var sandboxBrowserE2ECmdRe = regexp.MustCompile(`(?i)(?:node\s+[^\s]*e2e/[^\s]*\.mjs|playwright\s+test|npm\s+run\s+test:e2e|channel\s*:\s*['"]chrome['"]|(?:^|[;&|]\s*|(?:start|exec|call)\s+)"?(?:[a-z]:[\\/][^"\r\n]*?[\\/])?chrome\.exe)`)
 
 // SandboxBrowserE2EForbidden 判断一条请求是否为「在沙箱里启动浏览器 e2e」。
 //
-// 只针对命令执行文本；写文件正文、纯读检索命令（grep/cat/git log 等）不拦，
+// 只针对命令执行文本；写文件正文、纯读检索命令（grep/cat/ls/where 等）不拦，
 // 避免误伤 agent 阅读/编写 e2e 脚本源码。宿主侧非沙箱任务不走此判定。
 func SandboxBrowserE2EForbidden(req agent.PermissionRequest) bool {
 	if isFileContentTool(req) || reqIsReadOnlyInspect(req) {
@@ -493,8 +497,7 @@ func SandboxBrowserE2EForbidden(req agent.PermissionRequest) bool {
 	}
 	direct, _ := forbiddenTexts(req)
 	for _, t := range direct {
-		norm := strings.ToLower(strings.ReplaceAll(t, "\\", "/"))
-		if sandboxBrowserE2ECmdRe.MatchString(norm) {
+		if sandboxBrowserE2ECmdRe.MatchString(strings.ToLower(t)) {
 			return true
 		}
 	}

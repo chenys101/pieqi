@@ -131,7 +131,7 @@ func TestSandboxBrowserE2EForbidden(t *testing.T) {
 	blocked := []agent.PermissionRequest{
 		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"node web/e2e/employees-memory.spec.mjs"}`)},
 		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"npm run test:e2e:impact"}`)},
-		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"\"C://Program Files//Google//Chrome//Application//chrome.exe/" --headless"}`)},
+		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --headless"}`)},
 		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"node -e \"chromium.launch({channel:'chrome',headless:true})\""}`)},
 		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"npx playwright test --project=layout"}`)},
 	}
@@ -144,6 +144,7 @@ func TestSandboxBrowserE2EForbidden(t *testing.T) {
 		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"cd web && npm run test"}`)},
 		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"npm run build"}`)},
 		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"grep -rn 'chrome.exe' web/e2e/"}`)},
+		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"ls -d /d/code/go/pieqi*/web/node_modules 2>/dev/null | head; where chrome 2>/dev/null || ls "/c/Program Files/Google/Chrome/Application/chrome.exe" 2>/dev/null"}`)},
 		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"sed -n '80,90p' web/e2e/employees.spec.mjs"})`)},
 		{ToolTitle: "Edit", ToolKind: "edit", RawInput: json.RawMessage(`{"file_path":"web/e2e/employees.spec.mjs","content":"chromium.launch({channel:'chrome'})"}`)},
 	}

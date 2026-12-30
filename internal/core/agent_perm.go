@@ -553,7 +553,7 @@ func (pw *PermissionWire) onPermissionRequest(req agent.PermissionRequest) {
 	if verdict != sandbox.Forbidden && currentTask != nil && currentTask.IsSandbox() &&
 		sandbox.SandboxBrowserE2EForbidden(req) {
 		verdict = sandbox.Forbidden
-		reason = "sandbox_browser_e2e_forbidden"
+		reason = sandbox.SandboxBrowserE2EReason
 	}
 	// 沙箱越界明细（越界路径 + 将扩权目录）：卡片展示与 Grant 落 ACE 同源。
 	var oolDetail sandbox.OutOfLeaseDetail
@@ -668,9 +668,23 @@ func (pw *PermissionWire) onPermissionRequest(req agent.PermissionRequest) {
 }
 
 // rejectForbidden Forbidden 类请求：两模式都直接拒、不产生卡、不置 waiting_input。
+//
+// 引导类拒绝（如沙箱侧浏览器 e2e 禁启）必须选中 ACP 的 reject 选项而不是 adapter.Deny：
+// ACPAgent.Deny 发 Selected=false → toACPOutcome 返回 OutcomeCancelled，agent 会把整轮
+// prompt 取消导致任务 failed；选中 reject_once 则是「该工具调用被拒」，agent 可继续跑完
+// 本节点并改用宿主侧通道，语义上仍是拒绝、不产生卡。
 func (pw *PermissionWire) rejectForbidden(req agent.PermissionRequest, reason string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	err := pw.adapter.Deny(ctx, req.ReqID)
+	var err error
+	if reason == sandbox.SandboxBrowserE2EReason {
+		if rejectID, ok := agent.PickRejectOptionID(req.Options); ok {
+			err = pw.adapter.Approve(ctx, req.ReqID, rejectID)
+		} else {
+			err = pw.adapter.Deny(ctx, req.ReqID)
+		}
+	} else {
+		err = pw.adapter.Deny(ctx, req.ReqID)
+	}
 	cancel()
 	pw.logger.Warn("permission forbidden: denied without card",
 		zap.String("task", pw.taskID),

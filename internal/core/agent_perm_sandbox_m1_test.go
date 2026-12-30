@@ -154,8 +154,11 @@ func TestWirePermission_SandboxBrowserE2EForbidden(t *testing.T) {
 			fa.emitPerm(req)
 			tt, _ := store.Get(taskID)
 			if sandboxMode {
-				if fa.denyCount() != 1 {
-					t.Fatalf("sandbox denyCount=%d, want 1", fa.denyCount())
+				if fa.denyCount() != 0 || fa.approveCount() != 1 {
+					t.Fatalf("sandbox deny=%d approve=%d, want deny=0 approve=1 (reject option)", fa.denyCount(), fa.approveCount())
+				}
+				if calls := fa.approveCalls; len(calls) != 1 || calls[0].optionID != "o3" {
+					t.Fatalf("approveCalls=%+v, want reject_once(o3)", calls)
 				}
 				if tt.Status == model.TaskWaitingInput || tt.CurrentDecision != nil {
 					t.Fatalf("browser e2e in sandbox must not show card: %+v", tt)
