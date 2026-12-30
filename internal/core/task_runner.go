@@ -171,6 +171,10 @@ type TaskRunner struct {
 	promptCancelMu      sync.Mutex
 	promptCancelRecover map[string]promptCancelState
 
+	// netRetry 模型网关瞬断退避重试预算（见 net_retry.go）。按 taskID+Attempt 计。
+	netRetryMu sync.Mutex
+	netRetry   map[string]netRetryState
+
 	wireMu sync.Mutex
 	wires  map[string]*acpWires // taskID -> ACP 路径的 wire 句柄
 
@@ -2030,6 +2034,30 @@ func (tr *TaskRunner) runACPTurn(ctx context.Context, task *model.Task, prompt s
 				tr.runACPTurn(ctx, task, prompt, !fellBack, turnModel, images)
 			}
 			return
+		}
+		// 模型网关/代理瞬断（-32001 + 连接类标记，如 magpie 重启 ECONNREFUSED）：
+		// 退避重试不判死（2026-12-30 a49fbad3/065392ec 同时被 3425 拒连判死）。
+		// 会话仍活才重试；重试沿用原 prompt——会话历史里已有本轮进度，agent 可续作。
+		if isTransientNetworkError(runErr) && tr.agentMgr != nil && tr.agentMgr.Adapter(task.ID) != nil {
+			if cur, ok := tr.store.Get(task.ID); ok && cur != nil && cur.Status == model.TaskRunning {
+				if allowed, n := tr.noteNetRetry(cur.ID, cur.EffectiveAttempt()); allowed {
+					delay := netRetryDelay(n)
+					tr.appendEvent(task.ID, model.TaskEvent{Type: model.EventStatus,
+						Text: fmt.Sprintf("模型网关瞬断（%d/%d），%s 后重试", n, maxNetRetry, delay)})
+					tr.logger.Warn("transient network error, retrying turn",
+						zap.String("task", task.ID), zap.Int("retry", n), zap.Duration("delay", delay))
+					select {
+					case <-ctx.Done():
+					case <-time.After(delay):
+					}
+					if ctx.Err() == nil {
+						if t2, ok := tr.store.Get(task.ID); ok && t2 != nil && t2.Status == model.TaskRunning {
+							tr.runACPTurn(ctx, t2, prompt, keepAlive, turnModel, images)
+							return
+						}
+					}
+				}
+			}
 		}
 		// adapter 进程已死（连接断开）：摘除死会话，避免下次 resume 复用死会话。
 		if a := tr.agentMgr.Adapter(task.ID); a != nil && adapterDead(a) {

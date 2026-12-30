@@ -171,3 +171,17 @@ E:/appData/AICache/.pieqi/bin/pieqi-n29.exe` 想找个可执行位置——被�
 
 **回归**：`TestPostTaskE2EBin`（成功/未构建/非沙箱/未知任务/未配置）、预算与恢复 prompt
 断言按常量计算、引导断言更新。遗留：e2e-bin/<taskID> 目录随任务终结的回收（reaper）未做。
+
+## 9. 模型网关瞬断退避重试（2026-12-30 20:40，第五轮）
+
+**事故（a49fbad3 / 065392ec）**：codebuddy 模型流量经本机 magpie 代理（127.0.0.1:3425）；
+20:17 magpie 瞬断，两张 test 票的首个模型请求同时 `ECONNREFUSED`（-32001 Network error 502）
+→ 被当成任务失败判死。网络瞬断是环境问题，不是测试结论。
+
+**修复**：`net_retry.go`——`isTransientNetworkError`（-32001 + 连接类标记：ECONNREFUSED/
+ECONNRESET/ETIMEDOUT/EPIPE/socket hang up/Network error/502/503）命中且会话仍活 →
+每 Attempt 限额 3 次退避重试（20s/40s/60s），沿用原 prompt（会话历史已有本轮进度）。
+配额 -32003 / 鉴权 401 / 无标记不重试。用尽仍落 `agent run:` infra 失败，不派 fix 票。
+
+**回归**：`TestIsTransientNetworkError`（实际落盘错误正例 + 配额/鉴权/无标记负例）、
+`TestNoteNetRetry`（限额/Attempt 重置/退避值）。
