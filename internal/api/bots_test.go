@@ -6,6 +6,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -618,5 +619,161 @@ func TestBotMCPServers(t *testing.T) {
 	}
 	if !strings.Contains(core.AssembleBotPrompt(injected, "查我的自选股"), previewMCP.Text) {
 		t.Fatal("assembled task prompt missing MCP guide block")
+	}
+}
+
+// TestBotWebChat · P1-D / TK-13（AC-22.2 / AC-22.5 / AC-22.6）：
+// POST /api/bots/:id/chat 复用 bot_flow（OriginChannel=web、身份=管理员、Conversation/
+// Topic/Turn 续接、同规则、无 debug 标记）；失败返回可操作错误卡；旧 debug 入口 410。
+func TestBotWebChat(t *testing.T) {
+	e := newBotMvpTest(t)
+	conv := core.NewConversationService(e.tasks.Backend())
+	e.srv.SetBotFlow(core.NewBotFlow(core.BotFlowConfig{
+		Bots:            e.bots,
+		Store:           e.tasks,
+		Runner:          e.srv.runner,
+		Bus:             e.srv.bus,
+		Memory:          e.srv.memoryStore(),
+		AppendTurn:      conv.AppendTurn,
+		NewTopic:        conv.NewTopic,
+		BindTurnTask:    conv.BindTurnTask,
+		StartTask:       func(context.Context, *model.Task) {},
+		GlobalSysPrompt: e.srv.runner.GlobalSysPrompt,
+	}))
+	e.r.POST("/api/bots/:id/chat", e.srv.postBotChat)
+	e.r.POST("/api/bots/:id/chat/decision", e.srv.postBotChatDecision)
+
+	project := t.TempDir()
+	b := e.seedBot(t, "只答可溯源数字", model.BotExecConfig{
+		Agent: "claude", ProjectPath: project,
+		ConversationEnabled: true, AllowedUsers: []string{"ou_other"},
+	})
+
+	type chatResp struct {
+		Status         string      `json:"status"`
+		Code           string      `json:"code"`
+		Reply          string      `json:"reply"`
+		Replayed       bool        `json:"replayed"`
+		Error          string      `json:"error"`
+		ConversationID string      `json:"conversation_id"`
+		TopicID        string      `json:"topic_id"`
+		TurnID         string      `json:"turn_id"`
+		Task           *model.Task `json:"task"`
+		Action         *struct {
+			Label string `json:"label"`
+			Route string `json:"route"`
+		} `json:"action"`
+	}
+	doChat := func(body map[string]any) (*httptest.ResponseRecorder, chatResp) {
+		t.Helper()
+		w := e.do(t, "POST", "/api/bots/"+b.ID+"/chat", body, true)
+		var out chatResp
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return w, out
+	}
+
+	w, resp := doChat(map[string]any{
+		"message": "你好", "conversation_id": "conv-api-1", "message_id": "wm-api-1",
+	})
+	if w.Code != http.StatusCreated {
+		t.Fatalf("chat code=%d body=%s", w.Code, w.Body.String())
+	}
+	if resp.Task == nil || resp.Task.OriginChannel != "web" || resp.Task.OriginIdentity != "admin" ||
+		resp.Task.OriginBotID != b.ID {
+		t.Fatalf("chat task origin = %+v", resp.Task)
+	}
+	if strings.Contains(strings.ToLower(resp.Task.Prompt), "debug") {
+		t.Errorf("web chat prompt carries debug marker: %q", resp.Task.Prompt)
+	}
+	if resp.ConversationID == "" || resp.TopicID == "" || resp.TurnID == "" {
+		t.Fatalf("missing conversation/topic/turn: %+v", resp)
+	}
+	c, ok, err := e.tasks.Backend().GetConversationByTriple(b.ID, "conv-api-1", "admin")
+	if err != nil || !ok || c.ID != resp.ConversationID {
+		t.Fatalf("conversation not stored: ok=%v err=%v c=%+v", ok, err, c)
+	}
+	turns, _ := e.tasks.Backend().ListTurns(resp.TopicID)
+	if len(turns) != 1 || turns[0].TaskID != resp.Task.ID {
+		t.Fatalf("turn not bound: %+v", turns)
+	}
+
+	// 同一会话续接（同 Conversation / Topic），不同 message_id 建第二个任务。
+	if err := conv.BindSessionByTriple(b.ID, "conv-api-1", "admin", "sess-api"); err != nil {
+		t.Fatal(err)
+	}
+	w, resp2 := doChat(map[string]any{
+		"message": "第二问", "conversation_id": "conv-api-1", "message_id": "wm-api-2",
+	})
+	if w.Code != http.StatusCreated {
+		t.Fatalf("chat2 code=%d body=%s", w.Code, w.Body.String())
+	}
+	if resp2.ConversationID != resp.ConversationID || resp2.TopicID != resp.TopicID ||
+		resp2.Task.ClaudeSessionID != "sess-api" {
+		t.Errorf("continuation = %+v vs %+v", resp2, resp)
+	}
+	// 回传响应里的 conversation_id（Conversation 记录 id）也能续接同一会话。
+	w, resp3 := doChat(map[string]any{
+		"message": "第三问", "conversation_id": resp.ConversationID,
+	})
+	if w.Code != http.StatusCreated {
+		t.Fatalf("chat3 code=%d body=%s", w.Code, w.Body.String())
+	}
+	if resp3.ConversationID != resp.ConversationID || resp3.TopicID != resp.TopicID {
+		t.Errorf("conversation_id echo did not continue: %+v vs %+v", resp3, resp)
+	}
+	if got := len(e.tasks.List()); got != 3 {
+		t.Fatalf("tasks=%d, want 3", got)
+	}
+
+	// 可操作错误卡：原因 + 修复入口；不建任务。
+	before := len(e.tasks.List())
+	emptyBot := e.seedBot(t, "", model.BotExecConfig{})
+	w = e.do(t, "POST", "/api/bots/"+emptyBot.ID+"/chat", map[string]any{"message": "hi"}, true)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("unconfigured chat code=%d body=%s", w.Code, w.Body.String())
+	}
+	var errCard chatResp
+	_ = json.Unmarshal(w.Body.Bytes(), &errCard)
+	if errCard.Error == "" || errCard.Code != "not_configured" || errCard.Action == nil ||
+		!strings.Contains(errCard.Action.Route, emptyBot.ID) {
+		t.Errorf("error card = %+v body=%s", errCard, w.Body.String())
+	}
+	if got := len(e.tasks.List()); got != before {
+		t.Errorf("error path created tasks: %d -> %d", before, got)
+	}
+	w, emptyResp := doChat(map[string]any{"message": "  "})
+	if w.Code != http.StatusBadRequest || emptyResp.Code != "empty_message" {
+		t.Errorf("empty message = code=%d resp=%+v", w.Code, emptyResp)
+	}
+
+	// 旧调试入口已废弃：410 Gone + 可操作 hint（不再是正式建任务入口）。
+	rDebug := gin.New()
+	rDebug.POST("/api/bots/:id/debug", e.srv.deprecatedBotDebug)
+	w = botExecDo(rDebug, http.MethodPost, "/api/bots/"+b.ID+"/debug", map[string]any{"message": "hi"})
+	if w.Code != http.StatusGone {
+		t.Fatalf("deprecated debug code=%d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "debug_deprecated") ||
+		!strings.Contains(w.Body.String(), "/api/bots/") {
+		t.Errorf("deprecated debug body = %s", w.Body.String())
+	}
+
+	// 内嵌审批 API：找不到决策给可操作错误卡；非法动作 400。
+	w = e.do(t, "POST", "/api/bots/"+b.ID+"/chat/decision", map[string]any{
+		"task_id": "no-such-task", "decision_id": "d-x", "choice": "approve",
+	}, true)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("decision missing task code=%d body=%s", w.Code, w.Body.String())
+	}
+	var decErr chatResp
+	_ = json.Unmarshal(w.Body.Bytes(), &decErr)
+	if decErr.Code != "not_found" || decErr.Action == nil {
+		t.Errorf("decision error card = %+v", decErr)
+	}
+	w = e.do(t, "POST", "/api/bots/"+b.ID+"/chat/decision", map[string]any{
+		"task_id": resp.Task.ID, "decision_id": "d-x", "choice": "maybe",
+	}, true)
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("invalid decision choice code=%d body=%s", w.Code, w.Body.String())
 	}
 }

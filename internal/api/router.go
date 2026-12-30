@@ -64,6 +64,11 @@ type Server struct {
 	// mcpTester 测试连接实现（默认 core.TestMCPConnection；单测可注入替身）。
 	mcpTester mcpTestFunc
 
+	// 员工对话入口（Web 对话与 IM 共用 bot_flow）。wired by SetBotFlow；
+	// nil 时 handler 按 s.bots/s.store/s.runner 组装（测试 / 旧装配兼容）。
+	botFlow   *core.BotFlow
+	botFlowMu sync.Mutex
+
 	// botChanged 在机器人记录增删后回调，让渠道控制器重建运行中的实例
 	// （否则删掉一台机器人，它的适配器还活着、还在收发消息）。
 	// wired by SetBotChangeHook; nil-safe。
@@ -296,6 +301,8 @@ func (s *Server) Register(r gin.IRouter) {
 
 		api.GET("/tasks", s.listTasks)
 		api.GET("/tasks/:id", s.getTask)
+		// 轨迹导出（纯文本；?format=json 可选结构化分页；只读，不触发执行）
+		api.GET("/tasks/:id/trajectory", s.getTaskTrajectory)
 		// 该任务会话此刻的能力位（如能否收图）。会话级运行时事实，不进 Task 持久化模型。
 		api.GET("/tasks/:id/capabilities", s.taskCapabilities)
 		api.POST("/tasks", s.createTask)
@@ -407,6 +414,14 @@ func (s *Server) Register(r gin.IRouter) {
 	if s.bots != nil {
 		r.GET("/api/bots", corsMiddleware(corsAll, corsOrigins),
 			s.apiAuthMiddleware(token), s.listBots)
+		// 员工 Web 对话入口（P1-D / TK-13）：与 IM 共用 bot_flow（OriginChannel=web）。
+		// 外网经 ExternalAuth（token / CF Access）可达 —— 与 POST /api/tasks 同档。
+		r.POST("/api/bots/:id/chat", corsMiddleware(corsAll, corsOrigins),
+			s.apiAuthMiddleware(token), s.postBotChat)
+		r.POST("/api/bots/:id/chat/decision", corsMiddleware(corsAll, corsOrigins),
+			s.apiAuthMiddleware(token), s.postBotChatDecision)
+		r.POST("/api/bots/:id/chat/approval", corsMiddleware(corsAll, corsOrigins),
+			s.apiAuthMiddleware(token), s.postBotChatDecision)
 		if s.auth != nil {
 			botsWrite := r.Group("/api/bots", corsMiddleware(corsAll, corsOrigins),
 				s.auth.BindOpGateMiddleware())
@@ -416,7 +431,12 @@ func (s *Server) Register(r gin.IRouter) {
 			// 39bcf023：明文回显 / 提示词预览 / 调试真跑 —— 均仅内网。
 			botsWrite.GET("/:id/prompt", s.getBotPrompt)
 			botsWrite.GET("/:id/prompt-preview", s.getBotPromptPreview)
-			botsWrite.POST("/:id/debug", s.postBotDebug)
+			// 旧调试入口已废弃（AC-22.2/22.6）：仅返回 410 Gone 并指向 /chat。
+			botsWrite.POST("/:id/debug", s.deprecatedBotDebug)
+			// P1-D：上下文检查器（只读聚合）与轨迹导出（纯文本/分页/流式），仅内网。
+			botsWrite.GET("/:id/context", s.getBotContext)
+			botsWrite.GET("/:id/trajectory", s.getBotTrajectory)
+			botsWrite.GET("/:id/chat/trajectory", s.getBotTrajectory)
 			// 员工 P1-A 记忆（AC-12.2 / AC-12.3 / AC-23.2 / AC-23.3）—— 全部仅内网（外网 403）。
 			botsWrite.GET("/:id/memory", s.listBotMemory)
 			botsWrite.GET("/:id/memory/file", s.getBotMemoryFile)
