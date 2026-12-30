@@ -5,7 +5,7 @@
 //   - 写   ：BindOpGate（仅内网）—— 绑定是高风险操作。
 // 因此读写失败的原因不同：外网下**读**能成功、**写**会 403。
 
-import { request } from './client'
+import { request, requestBinaryBody, requestBlob } from './client'
 import type {
   BotDto,
   BotsResponseDto,
@@ -15,6 +15,13 @@ import type {
   BotRoleTemplateDto,
   BotActivityStatsDto,
   BotChannelHealthDto,
+  BotMemoryListDto,
+  BotMemoryFileDetailDto,
+  BotMemorySectionEditDto,
+  BotMemorySearchDto,
+  BotMemoryImportFileInput,
+  BotMemoryImportPreviewDto,
+  BotMemoryImportApplyDto,
   McpServerDto,
   McpTestResultDto,
 } from '@/types/api'
@@ -28,6 +35,13 @@ export type {
   BotRoleTemplateDto,
   BotActivityStatsDto,
   BotChannelHealthDto,
+  BotMemoryListDto,
+  BotMemoryFileDetailDto,
+  BotMemorySectionEditDto,
+  BotMemorySearchDto,
+  BotMemoryImportFileInput,
+  BotMemoryImportPreviewDto,
+  BotMemoryImportApplyDto,
   McpServerDto,
   McpTestResultDto,
 }
@@ -149,6 +163,90 @@ export async function testMcpServer(id: string): Promise<McpTestResultDto> {
 /** DELETE /api/mcp-servers/:id：删除并解除所有员工绑定 */
 export async function deleteMcpServer(id: string): Promise<void> {
   await request(`/mcp-servers/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+// ---------- 员工记忆（P1-A / AC-12.1 / AC-23.3） ----------
+
+/** GET /api/bots/:id/memory：记忆文件列表（无文件时 empty=true） */
+export async function listBotMemory(id: string): Promise<BotMemoryListDto> {
+  return request<BotMemoryListDto>(`/bots/${encodeURIComponent(id)}/memory`)
+}
+
+/** GET /api/bots/:id/memory/file?name=&heading=：原文 + 章节（可选单章节） */
+export async function getBotMemoryFile(
+  id: string,
+  name: string,
+  heading?: string,
+): Promise<BotMemoryFileDetailDto> {
+  const params = new URLSearchParams({ name })
+  if (heading) params.set('heading', heading)
+  return request<BotMemoryFileDetailDto>(
+    `/bots/${encodeURIComponent(id)}/memory/file?${params.toString()}`,
+  )
+}
+
+/** PUT /api/bots/:id/memory/section：按 ## 章节编辑（多匹配 409 / 无匹配 404，均不写） */
+export async function editBotMemorySection(
+  id: string,
+  file: string,
+  heading: string,
+  content: string,
+): Promise<BotMemorySectionEditDto> {
+  return request<BotMemorySectionEditDto>(`/bots/${encodeURIComponent(id)}/memory/section`, {
+    method: 'PUT',
+    body: { file, heading, content },
+  })
+}
+
+/** GET /api/bots/:id/memory/search?q=：关键词检索（无命中空数组） */
+export async function searchBotMemory(
+  id: string,
+  q: string,
+  ownerKey?: string,
+): Promise<BotMemorySearchDto> {
+  const params = new URLSearchParams({ q })
+  if (ownerKey) params.set('owner_key', ownerKey)
+  return request<BotMemorySearchDto>(
+    `/bots/${encodeURIComponent(id)}/memory/search?${params.toString()}`,
+  )
+}
+
+/** GET /api/bots/:id/memory/export：导出记忆 ZIP */
+export async function exportBotMemory(id: string): Promise<{ blob: Blob; filename: string }> {
+  return requestBlob(`/bots/${encodeURIComponent(id)}/memory/export`)
+}
+
+/** 导入载荷：JSON 对象（files 数组/映射）或原始 ZIP Blob */
+export type BotMemoryImportPayload = { files: BotMemoryImportFileInput[] } | Record<string, unknown> | Blob
+
+async function postBotMemoryImport<T>(path: string, payload: BotMemoryImportPayload): Promise<T> {
+  if (typeof Blob !== 'undefined' && payload instanceof Blob) {
+    // ZIP 原始体：与导出 ZIP 对打，直接回传字节（Content-Type: application/zip）。
+    return requestBinaryBody<T>(path, payload, 'application/zip')
+  }
+  return request<T>(path, { method: 'POST', body: payload })
+}
+
+/** POST /api/bots/:id/memory/import/preview：干跑分类 create/update/skip，不写任何文件 */
+export async function previewBotMemoryImport(
+  id: string,
+  payload: BotMemoryImportPayload,
+): Promise<BotMemoryImportPreviewDto> {
+  return postBotMemoryImport<BotMemoryImportPreviewDto>(
+    `/bots/${encodeURIComponent(id)}/memory/import/preview`,
+    payload,
+  )
+}
+
+/** POST /api/bots/:id/memory/import/apply：确认后原子应用 */
+export async function applyBotMemoryImport(
+  id: string,
+  payload: BotMemoryImportPayload,
+): Promise<BotMemoryImportApplyDto> {
+  return postBotMemoryImport<BotMemoryImportApplyDto>(
+    `/bots/${encodeURIComponent(id)}/memory/import/apply`,
+    payload,
+  )
 }
 
 /** 渠道标签（渠道是机器人的**属性**，写在名字前半截 —— 不是分组） */

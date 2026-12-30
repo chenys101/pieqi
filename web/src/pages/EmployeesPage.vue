@@ -6,6 +6,7 @@ import Button from '@/components/ui/Button.vue'
 import EmployeeList from '@/features/employees/EmployeeList.vue'
 import EmployeeConfig from '@/features/employees/EmployeeConfig.vue'
 import EmployeeDebug from '@/features/employees/EmployeeDebug.vue'
+import EmployeeMemory from '@/features/employees/EmployeeMemory.vue'
 import { useNotificationStore } from '@/stores/notification'
 import { createBot, listBots } from '@/services/api/bots'
 import type { BotDto } from '@/types/api'
@@ -15,7 +16,7 @@ const bots = ref<BotDto[]>([])
 const loading = ref(true)
 const loadError = ref('')
 const selectedId = ref<string | null>(null)
-const tab = ref<'config' | 'debug'>('config')
+const tab = ref<'config' | 'memory' | 'debug'>('config')
 
 const selected = computed(() => bots.value.find((b) => b.id === selectedId.value) ?? null)
 
@@ -87,6 +88,16 @@ function statusLabel(b: BotDto): { text: string; cls: string } {
         <button
           role="tab"
           class="flex items-center gap-1.5 border-b-2 px-3 py-2 text-[13px]"
+          :class="tab === 'memory' ? 'border-accent font-semibold text-text' : 'border-transparent text-text-tertiary hover:text-text'"
+          :aria-selected="tab === 'memory'"
+          data-testid="emp-tab-memory"
+          @click="tab = 'memory'"
+        >
+          记忆
+        </button>
+        <button
+          role="tab"
+          class="flex items-center gap-1.5 border-b-2 px-3 py-2 text-[13px]"
           :class="tab === 'debug' ? 'border-accent font-semibold text-text' : 'border-transparent text-text-tertiary hover:text-text'"
           :aria-selected="tab === 'debug'"
           data-testid="emp-tab-debug"
@@ -96,6 +107,7 @@ function statusLabel(b: BotDto): { text: string; cls: string } {
         </button>
       </div>
       <EmployeeConfig v-if="tab === 'config'" :bot="selected" @saved="reload" />
+      <EmployeeMemory v-else-if="tab === 'memory'" :bot="selected" />
       <EmployeeDebug v-else :bot="selected" />
     </section>
   </div>

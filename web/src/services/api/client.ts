@@ -152,6 +152,37 @@ export async function requestTextMeta(path: string): Promise<{
   return { text, size: Number.isFinite(size) ? size : text.length, truncated }
 }
 
+/** 原始二进制请求体（导入 ZIP 等非 JSON 上传）：统一鉴权头 / 错误归一 / JSON 响应解析。 */
+export async function requestBinaryBody<T>(
+  path: string,
+  body: Blob,
+  contentType: string,
+  method: 'POST' | 'PUT' = 'POST',
+): Promise<T> {
+  let res: Response
+  try {
+    res = await fetch(`${BASE_URL}${path}`, {
+      method,
+      headers: { ...authHeaders(), 'Content-Type': contentType },
+      body,
+    })
+  } catch {
+    throw new ApiError(`网络错误: ${path}`, 0)
+  }
+  if (res.status === 401) unauthorizedHandler?.()
+  const text = await res.text()
+  let json: Record<string, unknown> = {}
+  try {
+    json = text ? (JSON.parse(text) as Record<string, unknown>) : {}
+  } catch {
+    json = { error: text }
+  }
+  if (!res.ok) {
+    throw new ApiError(String(json.error ?? `${path}: ${res.status}`), res.status, json)
+  }
+  return json as T
+}
+
 /**
  * 二进制请求（导出诊断包等）。
  *

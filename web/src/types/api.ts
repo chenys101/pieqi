@@ -533,6 +533,88 @@ export interface McpServerDto {
   tools?: { name: string; description?: string; readonly?: boolean }[]
 }
 
+/** 员工记忆文件（GET /api/bots/:id/memory；P1-A / AC-12.1） */
+export interface BotMemoryFileDto {
+  name: string
+  tier: string
+  daily: boolean
+  chars: number
+  content: string
+  updated_at?: string
+}
+
+export interface BotMemoryListDto {
+  bot_id: string
+  files: BotMemoryFileDto[]
+  empty: boolean
+}
+
+/** `##` 二级章节（ParseMemorySections） */
+export interface BotMemorySectionDto {
+  heading: string
+  level: number
+  start: number
+  end: number
+  text: string
+}
+
+export interface BotMemoryFileDetailDto {
+  bot_id: string
+  name: string
+  content: string
+  chars: number
+  sections: BotMemorySectionDto[]
+  section?: BotMemorySectionDto | null
+}
+
+export interface BotMemorySectionEditDto {
+  ok: boolean
+  bot_id: string
+  file: string
+  content: string
+  chars: number
+  sections: BotMemorySectionDto[]
+}
+
+export interface BotMemorySearchHitDto {
+  file: string
+  line: number
+  snippet: string
+  score: number
+}
+
+export interface BotMemorySearchDto {
+  bot_id: string
+  query: string
+  hits: BotMemorySearchHitDto[]
+  count: number
+}
+
+export interface BotMemoryImportFileInput {
+  name: string
+  content: string
+}
+
+export interface BotMemoryImportItemDto {
+  name: string
+  /** create / update / skip */
+  action: string
+  chars: number
+  reason?: string
+}
+
+export interface BotMemoryImportPreviewDto {
+  bot_id: string
+  files: BotMemoryImportItemDto[]
+  counts: Record<string, number>
+  would_write: number
+}
+
+export interface BotMemoryImportApplyDto extends BotMemoryImportPreviewDto {
+  ok: boolean
+  applied: string[]
+}
+
 /** GET /api/bots 响应 */
 export interface BotsResponseDto {
   bots: BotDto[]
