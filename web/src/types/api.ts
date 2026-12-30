@@ -521,6 +521,124 @@ export interface BotChannelHealthDto {
   checked_at: string
 }
 
+/** GET /api/bots/:id/health 单项健康检查的可执行动作（P1-D / AC-26.1） */
+export interface BotHealthActionDto {
+  label: string
+  route: string
+}
+
+/** GET /api/bots/:id/health 单项健康检查（status = healthy / warning / error） */
+export interface BotHealthCheckDto {
+  id: string
+  name: string
+  category?: string
+  status: 'healthy' | 'warning' | 'error' | string
+  message: string
+  action?: BotHealthActionDto
+  details?: string[]
+}
+
+/** GET /api/bots/:id/health 聚合健康诊断（打开 / 刷新实时计算） */
+export interface BotHealthResponseDto {
+  bot_id: string
+  status: string
+  overall_status?: string
+  message: string
+  checks: BotHealthCheckDto[]
+  health_checks?: BotHealthCheckDto[]
+  live: boolean
+  checked_at: string
+}
+
+/** POST /api/bots/:id/test-model 模型单项测试结果（延迟 / 可用性） */
+export interface BotModelTestResultDto {
+  ok: boolean
+  status: string
+  latency_ms: number
+  agent: string
+  model?: string
+  message: string
+  error?: string
+  available_models?: string[]
+  checked_at: string
+}
+
+/** POST /api/bots/:id/test-channel 渠道单项测试结果（延迟 / 可用性） */
+export interface BotChannelTestResultDto {
+  ok: boolean
+  status: string
+  latency_ms: number
+  channel: string
+  channel_status: string
+  bound: boolean
+  message: string
+  error?: string
+  checked_at: string
+}
+
+/** GET /api/sessions 单条会话（P1-D / AC-27.1 / AC-6.2） */
+export interface SessionItemDto {
+  id: string
+  title: string
+  bot_id: string
+  bot_name?: string
+  channel: string
+  origin_channel: string
+  source: string
+  source_name: string
+  source_badge: string
+  model: string
+  status: string
+  task_status: TaskStatusDto
+  project_id?: string
+  project_path?: string
+  prompt_preview?: string
+  created_at: string
+  updated_at: string
+  finished_at?: string
+  no_debug_isolation?: boolean
+}
+
+/** GET /api/sessions 来源统计（Web 对话与飞书同口径，无 debug 隔离） */
+export interface SessionStatsDto {
+  total: number
+  window: number
+  web_count: number
+  feishu_count: number
+  lark_count: number
+  im_count: number
+  debug_count: number
+  sources: Record<string, number>
+  source_badges: string[]
+  no_debug_isolation: boolean
+  debug_isolated: boolean
+  stats_isolated: boolean
+  stats_not_isolated: boolean
+  no_debug_source: boolean
+}
+
+/** GET /api/sessions 响应（服务端筛选 / 搜索 / 分页） */
+export interface SessionsResponseDto {
+  sessions: SessionItemDto[]
+  items?: SessionItemDto[]
+  total: number
+  page: number
+  page_size: number
+  offset?: number
+  limit?: number
+  total_pages: number
+  has_more: boolean
+  server_side_pagination?: boolean
+  stats: SessionStatsDto
+  source_badges: string[]
+  no_debug_isolation: boolean
+  debug_isolated: boolean
+  no_debug_source: boolean
+  stats_not_isolated: boolean
+  filters?: { bot_id: string; channel: string; source: string; q: string }
+  next_page?: number
+}
+
 /** GET /api/mcp-servers 单个 MCP server（secret 已脱敏；P1-B） */
 export interface McpServerDto {
   id: string

@@ -570,7 +570,7 @@ function sourceCount(name: string, a: BotActivityStatsDto): number {
           <p class="text-[11px] text-text-tertiary">凭证只存本机凭据文件，永不进 API 响应与本页。绑定流程在设置页。</p>
         </div>
 
-        <div class="flex flex-col gap-2 rounded-lg border border-border-subtle bg-surface p-4 shadow-xs" data-testid="emp-health">
+        <div class="flex flex-col gap-2 rounded-lg border border-border-subtle bg-surface p-4 shadow-xs" data-testid="emp-channel-health">
           <h2 class="flex items-center text-[13px] font-bold text-text">
             渠道健康
             <span class="flex-1" />

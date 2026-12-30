@@ -108,7 +108,7 @@ async function main() {
     const noDebug = (await page.locator('[data-testid="emp-activity-no-debug"]').textContent()).trim()
     check('AC-21.2', noDebug.includes('无 debug 隔离'), `无 debug 隔离标注=${noDebug}`)
 
-    const healthText = (await page.locator('[data-testid="emp-health"]').textContent()).replace(/\s+/g, ' ')
+    const healthText = (await page.locator('[data-testid="emp-channel-health"]').textContent()).replace(/\s+/g, ' ')
     check(
       'AC-21.3',
       healthText.includes('重连窗口') && healthText.includes('窗口内重连') && healthText.includes('模式：'),
@@ -146,7 +146,7 @@ async function main() {
       () => document.querySelector('[data-testid="emp-health-status"]')?.textContent?.includes('断线'),
     )
     const downStatus = (await page.locator('[data-testid="emp-health-status"]').textContent()).trim()
-    const downText = (await page.locator('[data-testid="emp-health"]').textContent()).replace(/\s+/g, ' ')
+    const downText = (await page.locator('[data-testid="emp-channel-health"]').textContent()).replace(/\s+/g, ' ')
     check(
       'AC-21.3',
       downStatus === '断线' && downText.includes('长连接断线') && downText.includes('重连 1 次'),
@@ -161,7 +161,7 @@ async function main() {
     await page.waitForFunction(
       () => document.querySelector('[data-testid="emp-health-status"]')?.textContent?.includes('未绑定渠道'),
     )
-    const unboundText = (await page.locator('[data-testid="emp-health"]').textContent()).replace(/\s+/g, ' ')
+    const unboundText = (await page.locator('[data-testid="emp-channel-health"]').textContent()).replace(/\s+/g, ' ')
     check('AC-21.3', unboundText.includes('未绑定渠道'), `无渠道健康卡=${unboundText.slice(0, 120)}`)
 
     const ov = await page.evaluate(() => ({

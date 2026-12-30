@@ -124,11 +124,13 @@ ON CONFLICT(id) DO UPDATE SET
       project_path: t.projectPath || '',
       prompt: t.title || 'e2e task',
       title: t.title || 'e2e task',
+      model: t.model || '',
       created_at: at,
       updated_at: at,
       finished_at: at,
       origin_channel: t.channel,
       origin_bot_id: t.botId,
+      origin_chat_id: t.chatId || '',
       logical_task_id: t.id,
       attempt: 1,
     }

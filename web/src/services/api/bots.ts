@@ -15,6 +15,9 @@ import type {
   BotRoleTemplateDto,
   BotActivityStatsDto,
   BotChannelHealthDto,
+  BotHealthResponseDto,
+  BotModelTestResultDto,
+  BotChannelTestResultDto,
   BotMemoryListDto,
   BotMemoryFileDetailDto,
   BotMemorySectionEditDto,
@@ -42,6 +45,9 @@ export type {
   BotRoleTemplateDto,
   BotActivityStatsDto,
   BotChannelHealthDto,
+  BotHealthResponseDto,
+  BotModelTestResultDto,
+  BotChannelTestResultDto,
   BotMemoryListDto,
   BotMemoryFileDetailDto,
   BotMemorySectionEditDto,
@@ -296,6 +302,30 @@ export async function getBotChannelHealth(id: string): Promise<BotChannelHealthD
     { quiet401: true },
   )
   return r.health
+}
+
+/** GET /api/bots/:id/health：聚合健康诊断（4 项检查，实时计算） */
+export async function getBotHealth(id: string): Promise<BotHealthResponseDto> {
+  return request<BotHealthResponseDto>(`/bots/${encodeURIComponent(id)}/health`, { quiet401: true })
+}
+
+/** POST /api/bots/:id/test-model：模型单项测试（延迟 / 可用性；失败可读） */
+export async function testBotModel(
+  id: string,
+  input?: { model?: string; agent?: string },
+): Promise<BotModelTestResultDto> {
+  return request<BotModelTestResultDto>(`/bots/${encodeURIComponent(id)}/test-model`, {
+    method: 'POST',
+    body: { model: input?.model || undefined, agent: input?.agent || undefined },
+  })
+}
+
+/** POST /api/bots/:id/test-channel：渠道单项测试（延迟 / 可用性；失败可读） */
+export async function testBotChannel(id: string): Promise<BotChannelTestResultDto> {
+  return request<BotChannelTestResultDto>(`/bots/${encodeURIComponent(id)}/test-channel`, {
+    method: 'POST',
+    body: {},
+  })
 }
 
 /** GET /api/mcp-servers：MCP 注册表（secret env 已脱敏） */

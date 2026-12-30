@@ -7,6 +7,7 @@ import Button from '@/components/ui/Button.vue'
 import EmployeeList from '@/features/employees/EmployeeList.vue'
 import EmployeeConfig from '@/features/employees/EmployeeConfig.vue'
 import EmployeeChat from '@/features/employees/EmployeeChat.vue'
+import EmployeeHealthDrawer from '@/features/employees/EmployeeHealthDrawer.vue'
 import EmployeeMemory from '@/features/employees/EmployeeMemory.vue'
 import { useNotificationStore } from '@/stores/notification'
 import { createBot, listBots } from '@/services/api/bots'
@@ -19,8 +20,12 @@ const loading = ref(true)
 const loadError = ref('')
 const selectedId = ref<string | null>(null)
 const tab = ref<'config' | 'memory' | 'chat'>('config')
+const healthOpen = ref(false)
 
 const selected = computed(() => bots.value.find((b) => b.id === selectedId.value) ?? null)
+watch(selectedId, () => {
+  healthOpen.value = false
+})
 
 async function reload() {
   try {
@@ -87,6 +92,8 @@ function statusLabel(b: BotDto): { text: string; cls: string } {
             {{ statusLabel(selected).text }}
           </span>
         </h1>
+        <span class="flex-1" />
+        <Button size="sm" variant="ghost" data-testid="emp-health-open" @click="healthOpen = true">健康</Button>
       </div>
       <div class="mb-4 flex gap-0.5 border-b border-border" role="tablist">
         <button
@@ -123,6 +130,7 @@ function statusLabel(b: BotDto): { text: string; cls: string } {
       <EmployeeConfig v-if="tab === 'config'" :bot="selected" @saved="reload" />
       <EmployeeMemory v-else-if="tab === 'memory'" :bot="selected" />
       <EmployeeChat v-else :bot="selected" @go-memory="tab = 'memory'" />
+      <EmployeeHealthDrawer v-if="selected" :open="healthOpen" :bot="selected" @close="healthOpen = false" />
     </section>
   </div>
 </template>
