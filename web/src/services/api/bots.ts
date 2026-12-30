@@ -16,6 +16,7 @@ import type {
   BotActivityStatsDto,
   BotChannelHealthDto,
   McpServerDto,
+  McpTestResultDto,
 } from '@/types/api'
 
 // 组件按需引用 DTO 类型时统一从本模块取
@@ -28,6 +29,7 @@ export type {
   BotActivityStatsDto,
   BotChannelHealthDto,
   McpServerDto,
+  McpTestResultDto,
 }
 
 /** GET /api/bots：列表（按创建时间升序）+ 管理员 id */
@@ -137,6 +139,16 @@ export async function getBotChannelHealth(id: string): Promise<BotChannelHealthD
 export async function listMcpServers(): Promise<McpServerDto[]> {
   const r = await request<{ servers?: McpServerDto[] }>('/mcp-servers', { quiet401: true })
   return r.servers ?? []
+}
+
+/** POST /api/mcp-servers/:id/test：测试连接（延迟 + 工具清单 + 可读错误） */
+export async function testMcpServer(id: string): Promise<McpTestResultDto> {
+  return request<McpTestResultDto>(`/mcp-servers/${encodeURIComponent(id)}/test`, { method: 'POST' })
+}
+
+/** DELETE /api/mcp-servers/:id：删除并解除所有员工绑定 */
+export async function deleteMcpServer(id: string): Promise<void> {
+  await request(`/mcp-servers/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }
 
 /** 渠道标签（渠道是机器人的**属性**，写在名字前半截 —— 不是分组） */

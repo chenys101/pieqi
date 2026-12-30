@@ -947,3 +947,75 @@ export interface AgentModelDto {
   group?: string
   description?: string
 }
+
+// ---------- 员工 P1-D：异常任务（TK-15 / AC-25.2） ----------
+
+export type AbnormalTaskKind = 'stuck' | 'orphan' | string
+
+export interface AbnormalTaskDto {
+  id: string
+  task_id?: string
+  kind: AbnormalTaskKind
+  kind_label?: string
+  reason?: string
+  reasons?: string[]
+  status: string
+  task_status?: string
+  title?: string
+  prompt?: string
+  quiet_seconds?: number
+  quiet_minutes?: number
+  soft_stop_requested?: boolean
+  disabled?: boolean
+  default_action?: string
+  detected_at?: string
+}
+
+export interface AbnormalTasksResponseDto {
+  abnormal_tasks?: AbnormalTaskDto[]
+  items?: AbnormalTaskDto[]
+  total?: number
+}
+
+export interface AbnormalActionResultDto {
+  ok: boolean
+  action: string
+  task_id: string
+  status?: string
+  removed?: boolean
+  disabled?: boolean
+  soft_stop_requested?: boolean
+  task_status?: string
+  item?: AbnormalTaskDto
+}
+
+export interface AbnormalBatchItemResultDto {
+  id: string
+  kind: string
+  action: string
+  status: string
+  task_status?: string
+  disabled?: boolean
+  removed?: boolean
+  soft_stop_requested?: boolean
+  error?: string
+}
+
+export interface AbnormalBatchDisposeResultDto {
+  ok: boolean
+  action: string
+  results?: AbnormalBatchItemResultDto[]
+  soft_stopped?: string[]
+  recycled?: string[]
+  hard_stopped?: string[]
+  abnormal_tasks?: AbnormalTaskDto[]
+  items?: AbnormalTaskDto[]
+  total?: number
+}
+
+export interface McpTestResultDto {
+  ok: boolean
+  latency_ms?: number
+  tools?: { name: string; description?: string; readonly?: boolean }[]
+  error?: string
+}

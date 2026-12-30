@@ -23,7 +23,7 @@ import { useAgentStore } from '@/stores/agent'
 import { useNotificationStore } from '@/stores/notification'
 import { useTheme, type ThemePref } from '@/composables/useTheme'
 import { useReduceMotion } from '@/composables/useReduceMotion'
-import { TunnelPanel, RobotList, AgentEngineList } from '@/features/settings'
+import { TunnelPanel, RobotList, AgentEngineList, McpServerList } from '@/features/settings'
 import {
   getSettings,
   patchSettings,
@@ -650,6 +650,11 @@ require_ac_evidence_to_done = {{ workflowDetail.gates.require_ac_evidence_to_don
         <SettingRow label="工作区" desc="任务与 worktree 的落盘位置。">
           <span class="font-mono text-xs text-text-tertiary">~/.pieqi</span>
         </SettingRow>
+      </SetGroup>
+
+      <!-- ============ MCP 服务 ============ -->
+      <SetGroup title="MCP 服务" why="连接外部工具 · 删除会解除员工绑定">
+        <McpServerList />
       </SetGroup>
 
       <!-- ============ ③ 外观与偏好 ============ -->
