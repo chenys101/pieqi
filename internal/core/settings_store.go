@@ -187,6 +187,24 @@ type Settings struct {
 	// 它跨任务、跨项目，作用域就是**全局**——恰好是本类型的定义域。它既不描述
 	// 某个任务，也不描述某个渠道，所以放在这里不违反那条纪律。
 	Agents AgentSelection `json:"agents"`
+
+	// ---------- ⑦ 沙箱浏览器 e2e（2026-12-30） ----------
+
+	// E2EBrowserPath 沙箱内真机 e2e 用的钉版 chromium-headless-shell 目录（绝对路径）。
+	//
+	// 为什么是设置页运行期项而不是 config.yaml：它是"这台机器上浏览器预装在哪"的
+	// 机器相关知识（与 Agents.SpawnOverrides 同类），用户意图、跨任务全局、应可热改。
+	// 盘符/布局逐机不同（数据盘 E:\appData\pieqi\e2e-browser、无数据盘回落
+	// %ProgramData%\pieqi\e2e-browser），仓库里不出现任何绝对盘符。
+	//
+	// 安全栏杆：路径可热改 ≠ 可执行任意代码——启动器与状态检查按**仓库钉版**
+	// SHA-256（internal/sandbox/e2e_browser_manifest.json）校验二进制，改指别的
+	// 二进制会 hash mismatch fail-closed。沙箱 agent 对设置写入本就被 ForbiddenPolicy 禁。
+	//
+	// 空串 = 未配置/显式清空：沙箱 e2e 通道停用（宿主通道不受影响）。
+	// **不能加 omitempty**：空串是合法取值，omitempty 会让"显式清空"与"从没配过"
+	// 在落盘 JSON 里不可区分（同 DefaultProjectPath 的纪律）。
+	E2EBrowserPath string `json:"e2e_browser_path"`
 }
 
 // AgentSelection agent 的运行期选择结果。
@@ -314,6 +332,8 @@ type SettingsPatch struct {
 	// 用整体替换而非逐字段补丁：agent 列表本来就是一个集合，"加一个/删一个"
 	// 的补丁语义在并发下容易互相覆盖（两个人同时开关不同 agent 会丢一个改动）。
 	Agents *AgentSelection
+	// E2EBrowserPath 沙箱 e2e 钉版浏览器目录（nil = 不修改；空串 = 显式清空）。
+	E2EBrowserPath *string
 }
 
 // SettingsStore 全局偏好的落盘存储（~/.pieqi/settings.json）。
@@ -506,6 +526,14 @@ func (s *SettingsStore) Patch(p SettingsPatch) (Settings, error) {
 	if p.Agents != nil {
 		next.Agents = *p.Agents
 	}
+	if p.E2EBrowserPath != nil {
+		v, err := normalizeE2EBrowserPath(*p.E2EBrowserPath)
+		if err != nil {
+			s.mu.Unlock()
+			return prev, err
+		}
+		next.E2EBrowserPath = v
+	}
 
 	// 免打扰开着但起止相同 = 一个永远不生效的时段。它不会报错、只会安安静静
 	// 什么都不做 —— 正是最该拦下的那类配置。
@@ -582,6 +610,24 @@ func normalizeDefaultProjectPath(v string) (string, error) {
 // （典型症状：设置页存得进、建任务时却 400）。
 func NormalizeDefaultProjectPath(v string) (string, error) {
 	return normalizeDefaultProjectPath(v)
+}
+
+// normalizeE2EBrowserPath 归一并校验沙箱 e2e 浏览器目录。
+//
+// 与 default_project_path 的判据差异是有意为之：**不要求目录已存在**。
+// 浏览器目录由宿主侧预装脚本（build/provision-e2e-browser.ps1 -Dest）物化，
+// 用户完全可能先在设置页写好路径、再去预装；存在性与钉版哈希在使用时
+// （launchSandboxBrowser / GET /api/e2e-browser/status）校验并给明确原因。
+// 其余两条同纪律：空串 = 清空（合法）；相对路径拒绝（含义随 cwd 漂移）。
+func normalizeE2EBrowserPath(v string) (string, error) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return "", nil
+	}
+	if !filepath.IsAbs(v) {
+		return "", fmt.Errorf("e2e_browser_path must be an absolute path, got %q", v)
+	}
+	return filepath.Clean(v), nil
 }
 
 func (s *SettingsStore) persistLocked() error {

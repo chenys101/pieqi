@@ -729,10 +729,18 @@ func (st *realState) probeBackend(ctx context.Context) (out Outcome) {
 	}
 	res, err := st.run(ctx, st.execArgs(dirs, nil, staged, tokenProbeArg, dirs.work), "", nil)
 	if err != nil {
-		return Outcome{Status: StatusFail, ReasonCode: "probe_exec_failed", Evidence: sanitizeText(err.Error(), maxEvidenceRunes)}
+		reason := "probe_exec_failed"
+		if isAccountLockoutText(err.Error()) {
+			reason = "token_probe_account_locked"
+		}
+		return Outcome{Status: StatusFail, ReasonCode: reason, Evidence: sanitizeText(err.Error(), maxEvidenceRunes)}
 	}
 	if res.ExitCode != 0 {
-		return backendFail("token_probe_failed", fmt.Sprintf("sandbox token probe exit=%d", res.ExitCode), SampleSummary{
+		reason := "token_probe_failed"
+		if isAccountLockoutText(res.Stderr) || isAccountLockoutText(res.Stdout) {
+			reason = "token_probe_account_locked"
+		}
+		return backendFail(reason, fmt.Sprintf("sandbox token probe exit=%d", res.ExitCode), SampleSummary{
 			Name: "sandbox_token_probe", Expected: "exit=0 pure JSON", Observed: fmt.Sprintf("exit=%d", res.ExitCode), Count: 1, OK: false,
 		})
 	}
@@ -1165,4 +1173,17 @@ func (st *realState) probeEnvNoHostCredentials(ctx context.Context) Outcome {
 			}},
 		}
 	})
+}
+
+// isAccountLockoutText 判断错误文本是否表明沙箱账户被锁定
+// （CreateProcessWithLogonW 0x80070775 / ERROR_ACCOUNT_LOCKED_OUT=1909）。
+// 锁定是瞬态（锁定持续时间后自动解锁），与永久性后端故障不同：
+// wiring 层把 token_probe_account_locked 映射为 sandbox_account_locked，
+// 调度器退避重试而不是整批 fail-closed。
+func isAccountLockoutText(s string) bool {
+	l := strings.ToLower(s)
+	return strings.Contains(l, "80070775") ||
+		strings.Contains(l, "00000775") ||
+		strings.Contains(l, "account_locked_out") ||
+		strings.Contains(s, "已锁定")
 }

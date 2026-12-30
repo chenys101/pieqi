@@ -11,7 +11,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { launchHostBrowser } from './lib/isolated-host.mjs'
+import { launchE2EBrowser } from './lib/isolated-host.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const PORT = Number(process.env.PIEQI_SERVER_PORT || 3200)
@@ -122,7 +122,7 @@ async function main() {
       check('AC-5.2', r.status === 200 && b.blocks.length === 3 && sum === b.total_chars, `预览 3 块且字数自洽 total=${b.total_chars}`)
     }
 
-    browser = await launchHostBrowser()
+    browser = await launchE2EBrowser()
     const ctx = await browser.newContext({ viewport: { width: 1366, height: 768 } })
     const page = await ctx.newPage()
     const pageErrors = []

@@ -491,15 +491,45 @@ var sandboxBrowserE2ECmdRe = regexp.MustCompile(`(?i)(?:node\s+[^\s]*e2e/[^\s]*\
 //
 // 只针对命令执行文本；写文件正文、纯读检索命令（grep/cat/ls/where 等）不拦，
 // 避免误伤 agent 阅读/编写 e2e 脚本源码。宿主侧非沙箱任务不走此判定。
+//
+// 唯一授权入口（2026-12-30）：`node .../e2e/run-sandbox.mjs` —— 该启动器强制
+// executablePath 指向设置页配置的钉版 headless shell 并按仓库 manifest 校验
+// SHA-256、拒绝 chrome channel。按命令分段（&&/||/;/|）判定：授权段放行，
+// 其余段照旧拦截 —— `node web/e2e/run-sandbox.mjs && chrome.exe ...` 仍拒。
+// 残余边界：文本策略挡不住蓄意改写 worktree 内启动器源码的绕过（需写根权限），
+// 由锁定韧性层（sandbox_account_locked 退避）兜底 blast radius。
 func SandboxBrowserE2EForbidden(req agent.PermissionRequest) bool {
 	if isFileContentTool(req) || reqIsReadOnlyInspect(req) {
 		return false
 	}
 	direct, _ := forbiddenTexts(req)
 	for _, t := range direct {
-		if sandboxBrowserE2ECmdRe.MatchString(strings.ToLower(t)) {
-			return true
+		// RawInput 整段 JSON 不重复扫：可执行字段（command/cmd/args…）已被
+		// forbiddenTexts 拆出；整段扫会把 JSON 转义反斜杠归一成双斜杠，误伤豁免判定。
+		if _, ok := rawObject([]byte(t)); ok {
+			continue
+		}
+		norm := strings.ReplaceAll(strings.ToLower(t), "\\", "/")
+		for _, seg := range sandboxE2ESegmentRe.Split(norm, -1) {
+			seg = strings.TrimSpace(seg)
+			if seg == "" {
+				continue
+			}
+			// 剥离授权入口调用本身，再对残余判禁：复合命令里的非授权段照旧拦截。
+			rest := sanctionedSandboxE2EStripRe.ReplaceAllString(seg, "")
+			if sandboxBrowserE2ECmdRe.MatchString(rest) {
+				return true
+			}
 		}
 	}
 	return false
 }
+
+// sandboxE2ESegmentRe 命令分段（与 isReadOnlyInspectText 同一套分隔符）。
+var sandboxE2ESegmentRe = regexp.MustCompile(`&&|\|\||[;|]`)
+
+// sanctionedSandboxE2EStripRe 授权入口调用：node[d] .../e2e/run-sandbox.mjs（可带引号）。
+// 脚本 token 必须以 e2e/run-sandbox.mjs 结尾且后接边界（空白/引号/结尾），
+// run-sandbox.mjs.bak 不享受豁免。剥离后残余仍含禁启模式（如复合命令里的
+// chrome.exe / channel:'chrome'）照旧拦截。
+var sanctionedSandboxE2EStripRe = regexp.MustCompile(`(?i)node(?:\.exe)?\s+(?:"[^"]*e2e/run-sandbox\.mjs"|'[^']*e2e/run-sandbox\.mjs'|[^\s]*e2e/run-sandbox\.mjs)(?:[\s"]|$)`)

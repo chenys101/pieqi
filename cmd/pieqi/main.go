@@ -268,6 +268,8 @@ func main() {
 	runner.SetTrustedRecipes(settingsStore.Get().TrustedRecipes)
 	runner.SetLocalExecuteAutoApprove(settingsStore.Get().AutoApproveLocalExecute)
 	runner.SetDNDChecker(func() bool { return settingsStore.Get().InDND(time.Now()) })
+	// 沙箱真机 e2e 浏览器目录（设置页运行期项）：现取闭包，热改下次建会话即生效。
+	runner.SetE2EBrowserPathResolver(func() string { return settingsStore.Get().E2EBrowserPath })
 	// 事件保留上限（切片 5）：超出后从最旧的开始丢弃，避免长任务把内存吃掉。
 	// 与免审名单同源（settings.json），改动同样即时生效。
 	store.SetEventRetention(settingsStore.Get().EventRetention)

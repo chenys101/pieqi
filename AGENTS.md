@@ -20,7 +20,7 @@
 12. **Preview 已删子路径**返回 410（勿改 404）；`/file` 的 html/svg 必须 CSP sandbox（CONTEXT「产物」）。
 13. **文件清单默认全展开**（不是收起；ADR-0019）。AGENTS 旧文曾写收起，以 CONTEXT / 代码为准。
 14. **UI 改动前先读 [`DESIGN.md`](DESIGN.md)** + `web/src/styles/tokens.css`。全局设计规范在 `frontend-design`（Hard gates）与 `ui-review`（判据库）两个 skill，**不要复制进本仓**；引用过 ≠ 读过，打不开就问。
-15. **浏览器真机 e2e 只在宿主侧隔离实例跑**：沙箱身份 srt-sandbox 受限令牌下启动系统 Chrome 会反复 LogonUser(srt-sandbox) 失败（4625），10 次/10min 锁死账户并连坐 doctor 探针。沙箱侧 `sandbox_browser_e2e_forbidden` 直接拒（chrome.exe / channel:'chrome' / node web/e2e/*.mjs / playwright test）；宿主侧走 `node web/e2e/run-host.mjs --spec ...`，统一 `launchHostBrowser()` + 隔离 PIEQI_HOME/端口/`auth.debug_skip_all_auth: true`/`sandbox.enabled: false`，证据表回填 EvidenceRef。
+15. **浏览器真机 e2e 双通道**：锁号根因是 Chromium 空密码探测（全新 profile + 非域本地账户 ⇒ LogonUser 空密码 ⇒ 4625；10 次/10min 锁账户连坐 doctor）。**沙箱侧**只放行授权入口 `node web/e2e/run-sandbox.mjs --spec ...`（钉版 headless shell 无密码管理器；路径=设置页 `e2e_browser_path` → env `PIEQI_E2E_BROWSER`，二进制按仓库钉版 SHA-256 校验；预装 `build/provision-e2e-browser.ps1 -Dest`）；其余浏览器 e2e 命令一律 `sandbox_browser_e2e_forbidden`。**宿主侧**走 `node web/e2e/run-host.mjs --spec ...`（系统 Chrome + 持久 profile + 双抑制开关，保护宿主账户）。两通道均隔离 PIEQI_HOME/端口 + `auth.debug_skip_all_auth: true` + `sandbox.enabled: false`，证据表回填 EvidenceRef。账户锁定（0x80070775）分类为 `sandbox_account_locked`：调度退避重试、不整批 fail。
 
 ## 常用命令
 

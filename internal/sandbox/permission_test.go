@@ -154,3 +154,30 @@ func TestSandboxBrowserE2EForbidden(t *testing.T) {
 		}
 	}
 }
+
+// TestSandboxBrowserE2EForbidden_SanctionedChannel 授权入口 run-sandbox.mjs 放行，
+// 复合命令里的非授权段仍拦，伪装文件名不享受豁免。
+func TestSandboxBrowserE2EForbidden_SanctionedChannel(t *testing.T) {
+	allowed := []agent.PermissionRequest{
+		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"node web/e2e/run-sandbox.mjs --spec web/e2e/employees.spec.mjs"}`)},
+		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"cd web && node e2e/run-sandbox.mjs --spec e2e/employees.spec.mjs"}`)},
+		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"node \"D:/code/go/pieqi/web/e2e/run-sandbox.mjs\" --spec x"}`)},
+		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"node web\\e2e\\run-sandbox.mjs --spec web/e2e/employees.spec.mjs"}`)},
+	}
+	for _, req := range allowed {
+		if SandboxBrowserE2EForbidden(req) {
+			t.Errorf("sanctioned channel should allow: %s", string(req.RawInput))
+		}
+	}
+	blocked := []agent.PermissionRequest{
+		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"node web/e2e/run-sandbox.mjs && \"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --headless"}`)},
+		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"node web/e2e/run-sandbox.mjs; node -e \"chromium.launch({channel:'chrome'})\""}`)},
+		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"node web/e2e/run-sandbox.mjs.bak"}`)},
+		{ToolTitle: "Bash", ToolKind: "execute", RawInput: json.RawMessage(`{"command":"node web/e2e/employees.spec.mjs"}`)},
+	}
+	for _, req := range blocked {
+		if !SandboxBrowserE2EForbidden(req) {
+			t.Errorf("should still forbid: %s", string(req.RawInput))
+		}
+	}
+}

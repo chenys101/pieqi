@@ -55,6 +55,12 @@ export interface AppSettings {
    * GET 时空 enabled 已投影为全选。
    */
   agents: AgentSelection
+  /**
+   * 沙箱真机 e2e 的钉版 headless shell 目录（绝对路径）。
+   * 空 = 未配置：沙箱 e2e 通道停用（宿主通道不受影响）。
+   * 二进制按仓库钉版 SHA-256 校验；宿主侧 build/provision-e2e-browser.ps1 -Dest 预装。
+   */
+  e2e_browser_path: string
 }
 
 export async function getSettings(): Promise<AppSettings> {
@@ -64,6 +70,24 @@ export async function getSettings(): Promise<AppSettings> {
 /** 补丁语义：只传要改的字段（服务端同样按"未传 = 不改"处理） */
 export async function patchSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
   return request<AppSettings>('/settings', { method: 'PATCH', body: patch })
+}
+
+/** 沙箱 e2e 钉版浏览器状态（存在性 + 钉版哈希；只读，211MB 哈希约 1s，按需拉取）。 */
+export interface E2EBrowserStatus {
+  configured: boolean
+  path: string
+  exe_path: string
+  exists: boolean
+  hash_ok: boolean
+  expected_sha256: string
+  actual_sha256?: string
+  version: string
+  revision: string
+  error?: string
+}
+
+export async function getE2EBrowserStatus(): Promise<E2EBrowserStatus> {
+  return request<E2EBrowserStatus>('/e2e-browser/status', { quiet401: true })
 }
 
 /**

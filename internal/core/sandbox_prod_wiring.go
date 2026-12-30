@@ -31,6 +31,9 @@ const (
 	SandboxWiringCodeDoctorConfigInvalid   = "sandbox_doctor_config_invalid"
 	SandboxWiringCodeDoctorFailed          = "sandbox_doctor_failed"
 	SandboxWiringCodeDoctorUnhealthy       = "sandbox_doctor_unhealthy"
+	// SandboxWiringCodeAccountLocked 沙箱账户被锁定（瞬态，锁定窗口后自动解锁）：
+	// 调度器据此退避重试，而不是把整批票 fail-closed。
+	SandboxWiringCodeAccountLocked = "sandbox_account_locked"
 	SandboxWiringCodeProviderUnavailable   = "sandbox_provider_unavailable"
 	SandboxWiringCodeTransportUnavailable  = "sandbox_transport_unavailable"
 	SandboxWiringCodeAuditPathInvalid      = "sandbox_audit_path_invalid"
@@ -340,6 +343,17 @@ func doctorReportFailureDetail(rep doctor.Report) string {
 	return "doctor health=" + rep.Health
 }
 
+// doctorFailureCode 区分「账户锁定」与其他 doctor 失败：锁定是瞬态
+// （锁定持续时间后自动解锁），调度器应退避重试而非整批 fail-closed。
+// 判据来自 doctor 源头对 token probe 错误文本的分类（token_probe_account_locked）。
+func doctorFailureCode(rep doctor.Report) (string, string) {
+	detail := doctorReportFailureDetail(rep)
+	if strings.Contains(detail, "token_probe_account_locked") {
+		return SandboxWiringCodeAccountLocked, detail
+	}
+	return SandboxWiringCodeDoctorUnhealthy, detail
+}
+
 func doctorReportHealthy(rep doctor.Report) bool {
 	return !rep.Canceled && rep.Health == doctor.HealthHealthy && rep.Summary.Total > 0 && rep.Summary.RequiredFailed == 0
 }
@@ -593,7 +607,8 @@ func AssembleSandboxRuntime(ctx context.Context, opts SandboxWiringOptions) (*Sa
 	}
 	if !doctorReportHealthy(rep) {
 		cleanupOnErr()
-		return nil, &SandboxWiringError{Code: SandboxWiringCodeDoctorUnhealthy, Detail: doctorReportFailureDetail(rep)}
+		code, detail := doctorFailureCode(rep)
+		return nil, &SandboxWiringError{Code: code, Detail: detail}
 	}
 
 	idleTTL := opts.SandboxIdleTTL
@@ -1629,7 +1644,8 @@ func (rt *SandboxRuntime) ensureDoctorFresh(ctx context.Context) error {
 		return restampErr
 	}
 	if !doctorReportHealthy(rep) {
-		return &SandboxWiringError{Code: SandboxWiringCodeDoctorUnhealthy, Detail: doctorReportFailureDetail(rep)}
+		code, detail := doctorFailureCode(rep)
+		return &SandboxWiringError{Code: code, Detail: detail}
 	}
 	return nil
 }

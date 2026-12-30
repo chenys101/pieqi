@@ -89,6 +89,46 @@ func TestBuildSandboxTaskEnv_OnPrivateWhitelistAndPerTaskHome(t *testing.T) {
 	}
 }
 
+func TestBuildSandboxTaskEnv_E2EBrowserInjected(t *testing.T) {
+	dataRoot := t.TempDir()
+	t.Setenv("PIEQI_HOME", dataRoot)
+	store := newTestTaskStore(t)
+	tr := NewTaskRunner(nil, store, nil, NewEventBus(), nil, "", "bypassPermissions", false, "", 0, nil, 0, 0)
+	work := t.TempDir()
+	task := &model.Task{ID: "sb-e2e", WorktreePath: work, SandboxMode: model.SandboxModeSandbox}
+
+	// 未接线：不注入。
+	env, err := tr.buildSandboxTaskEnv(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := parseEnvKV(env)["PIEQI_E2E_BROWSER"]; ok {
+		t.Fatal("PIEQI_E2E_BROWSER must be absent without resolver")
+	}
+
+	// 接线后现取：热改下次调用即生效。
+	cur := filepath.Join(dataRoot, "e2e-browser")
+	tr.SetE2EBrowserPathResolver(func() string { return cur })
+	env, err = tr.buildSandboxTaskEnv(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := parseEnvKV(env)["PIEQI_E2E_BROWSER"]; got != cur {
+		t.Fatalf("PIEQI_E2E_BROWSER=%q want %q", got, cur)
+	}
+	if got, want := parseEnvKV(env)["PIEQI_E2E_BIN"], filepath.Join(dataRoot, "bin", "pieqi.exe"); got != want {
+		t.Fatalf("PIEQI_E2E_BIN=%q want %q", got, want)
+	}
+	cur = ""
+	env, err = tr.buildSandboxTaskEnv(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := parseEnvKV(env)["PIEQI_E2E_BROWSER"]; ok {
+		t.Fatal("cleared setting must stop injecting PIEQI_E2E_BROWSER")
+	}
+}
+
 func TestEnsureACPSession_SandboxPassesFlagAndEnv(t *testing.T) {
 	dataRoot := t.TempDir()
 	t.Setenv("PIEQI_HOME", dataRoot)

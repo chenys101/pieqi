@@ -156,6 +156,16 @@ type TaskRunner struct {
 	// 命中时审批**只排队、不推送** —— 决定本身照常产生，只是不打断你。
 	dnd func() bool
 
+	// e2eBrowserPath 沙箱真机 e2e 钉版浏览器目录解析器（main.go 传
+	// settingsStore.Get().E2EBrowserPath 的闭包，热改下次建会话即生效）。
+	// nil / 空 = 未配置：不注入 PIEQI_E2E_BROWSER，沙箱 e2e 通道停用。
+	e2eBrowserPath func() string
+
+	// accountLockedUntil 沙箱账户锁定退避窗口（见 sandbox_lockout.go）。
+	// 启动/doctor 命中 sandbox_account_locked 时记录；窗口内调度器跳过沙箱候选。
+	accountLockedMu    sync.Mutex
+	accountLockedUntil time.Time
+
 	wireMu sync.Mutex
 	wires  map[string]*acpWires // taskID -> ACP 路径的 wire 句柄
 
@@ -694,6 +704,13 @@ func (tr *TaskRunner) SetDNDChecker(fn func() bool) {
 
 func (tr *TaskRunner) inDND() bool {
 	return tr.dnd != nil && tr.dnd()
+}
+
+// SetE2EBrowserPathResolver 注入沙箱 e2e 浏览器目录解析器（main.go 传
+// settingsStore.Get().E2EBrowserPath 的闭包）。nil-safe：未注入 = 不注入 env。
+// 与 dnd 同为"每次建会话现取"语义：设置页热改只影响之后创建的会话。
+func (tr *TaskRunner) SetE2EBrowserPathResolver(fn func() string) {
+	tr.e2eBrowserPath = fn
 }
 
 // semaphore 轻量计数信号量，用于每项目并发上限。
@@ -1339,11 +1356,17 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 	// M5-6 auto-lease：worktree 就绪后先按 secret deny → allow ACL/lease 顺序物化 LeasePlan，
 	// 再解析/启动 fs-helper provider（sandboxInitGate）与 agent；失败 fail-closed。
 	if err := tr.runSandboxLeaseMaterialize(parentCtx, task); err != nil {
+		if tr.handleSandboxAccountLocked(task, err) {
+			return
+		}
 		tr.destroyOnStartError(task)
 		tr.failTaskWithFailureClass(task.ID, tr.sandboxSafeErrText(task, err.Error()), model.FailureClassSandboxInitFailed)
 		return
 	}
 	if err := tr.sandboxInitGate(task); err != nil {
+		if tr.handleSandboxAccountLocked(task, err) {
+			return
+		}
 		tr.destroyOnStartError(task)
 		tr.failTaskWithFailureClass(task.ID, tr.sandboxSafeErrText(task, err.Error()), model.FailureClassSandboxInitFailed)
 		return
@@ -1587,12 +1610,18 @@ func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resume
 	// M5-6 auto-lease：worktree 就绪后先按 secret deny → allow ACL/lease 顺序物化 LeasePlan，
 	// 再解析/启动 fs-helper provider（sandboxInitGate）与 agent；失败 fail-closed。
 	if err := tr.runSandboxLeaseMaterialize(parentCtx, task); err != nil {
+		if tr.handleSandboxAccountLocked(task, err) {
+			return
+		}
 		tr.destroyOnStartError(task)
 		tr.failTaskWithFailureClass(task.ID, tr.sandboxSafeErrText(task, err.Error()), model.FailureClassSandboxInitFailed)
 		return
 	}
 	markSandboxPhase("leaseMaterialize")
 	if err := tr.sandboxInitGate(task); err != nil {
+		if tr.handleSandboxAccountLocked(task, err) {
+			return
+		}
 		tr.destroyOnStartError(task)
 		tr.failTaskWithFailureClass(task.ID, tr.sandboxSafeErrText(task, err.Error()), model.FailureClassSandboxInitFailed)
 		return
@@ -1676,6 +1705,17 @@ func (tr *TaskRunner) buildSandboxTaskEnv(task *model.Task) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 沙箱真机 e2e 浏览器目录（设置页运行期项）：经 env 注入沙箱任务，
+	// launchSandboxBrowser 只认 PIEQI_E2E_BROWSER + 仓库钉版哈希校验。
+	// 直跑与池化两条路径都经 buildSandboxTaskEnv，注入点唯一。
+	if tr.e2eBrowserPath != nil {
+		if p := strings.TrimSpace(tr.e2eBrowserPath()); p != "" {
+			te.Env = append(te.Env, "PIEQI_E2E_BROWSER="+p)
+		}
+	}
+	// 沙箱 e2e 隔离实例用的部署二进制（只读执行）：写根内的可执行镜像会被
+	// srt-win 拒执行（worktree 构建产物不可跑），故指向宿主部署位 <dataRoot>/bin。
+	te.Env = append(te.Env, "PIEQI_E2E_BIN="+filepath.Join(dataRoot, "bin", "pieqi.exe"))
 	return te.Env, nil
 }
 

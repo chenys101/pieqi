@@ -16,7 +16,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { launchHostBrowser } from './lib/isolated-host.mjs'
+import { launchE2EBrowser } from './lib/isolated-host.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const PORT = Number(process.env.PIEQI_SERVER_PORT || 3100)
@@ -111,7 +111,7 @@ async function main() {
       check('AC-1.1', ok, `GET /api/bots -> ${r.status}, bots=${bots.length}, 五键齐全=${ok}`)
     }
 
-    browser = await launchHostBrowser()
+    browser = await launchE2EBrowser()
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } })
     const page = await ctx.newPage()
     const pageErrors = []

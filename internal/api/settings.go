@@ -37,6 +37,9 @@ type settingsDto struct {
 	// 开不开、装在哪、claude 走哪条传输。代码事实（agent_type / 默认 spawn /
 	// 能力声明）在 internal/agent/manifest.go，**不在**这里下发 —— 那是只读的。
 	Agents core.AgentSelection `json:"agents"`
+	// E2EBrowserPath 沙箱真机 e2e 的钉版 headless shell 目录（绝对路径）。
+	// 空 = 未配置，沙箱 e2e 通道停用（宿主通道不受影响）。始终下发（不用 omitempty）。
+	E2EBrowserPath string `json:"e2e_browser_path"`
 }
 
 func toSettingsDTO(s core.Settings) settingsDto {
@@ -64,6 +67,7 @@ func toSettingsDTO(s core.Settings) settingsDto {
 		DefaultProjectPath: s.DefaultProjectPath,
 		DefaultWorkflowID:  s.DefaultWorkflowID,
 		Agents:             agents,
+		E2EBrowserPath:     s.E2EBrowserPath,
 	}
 }
 
@@ -144,6 +148,8 @@ func (s *Server) patchSettings(c *gin.Context) {
 		// 用整体替换而不是逐字段补丁：agent 列表本质是一个集合，
 		// "加一个/删一个"的补丁在并发下会互相覆盖（两人同时开关不同 agent 会丢改动）。
 		Agents *core.AgentSelection `json:"agents"`
+		// E2EBrowserPath nil = 不修改；空串 = 显式清空（沙箱 e2e 通道停用）。
+		E2EBrowserPath *string `json:"e2e_browser_path"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body: " + err.Error()})
@@ -167,6 +173,7 @@ func (s *Server) patchSettings(c *gin.Context) {
 		DefaultProjectPath:      body.DefaultProjectPath,
 		DefaultWorkflowID:       body.DefaultWorkflowID,
 		Agents:                  body.Agents,
+		E2EBrowserPath:          body.E2EBrowserPath,
 	})
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})

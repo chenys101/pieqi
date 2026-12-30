@@ -506,3 +506,28 @@ npx playwright test --project=layout -g "AC-3.2|AC-3.4/3.5" --repeat-each=10   #
 npx playwright test --project=layout --project=interaction -g "requirement-sandbox"
 npm run test:e2e:safe && npm run test:e2e:summary
 ```
+
+---
+
+## 14. 沙箱浏览器 e2e 双通道（2026-12-30）
+
+> 根因与决策全文：`docs/notes/sandbox-e2e-browser-channel.md`；AGENTS.md 硬规则 15。
+
+**为什么双通道**：Chromium 空密码探测（全新 profile + 非域本地账户 ⇒ LogonUser 空密码 ⇒ 4625）
+10 次/10min 锁账户。沙箱共享账户 srt-sandbox 被锁 ⇒ doctor 0x80070775 ⇒ 批量 fail-closed；
+宿主账户同样会被高频 e2e 锁死（同一机制）。
+
+| 通道 | 入口 | 浏览器 | 用途 |
+|---|---|---|---|
+| 宿主 | `node web/e2e/run-host.mjs --spec ...` | 系统 Chrome + 持久 profile（`build/.e2e-chrome-profile`）+ 双抑制开关 | 验收 / 视觉基线 / 部署后复量 |
+| 沙箱 | `node web/e2e/run-sandbox.mjs --spec ...` | 钉版 headless shell（设置页 `e2e_browser_path`，SHA-256 校验） | 沙箱票内自测数值/交互断言 |
+
+- spec 统一经 `launchE2EBrowser()`（`PIEQI_E2E_SANDBOX` 选通道）；裸 `chromium.launch` /
+  `channel:'chrome'` 在沙箱通道被 guard + 权限层（`sandbox_browser_e2e_forbidden`）双重拒绝。
+- 预装：`build/provision-e2e-browser.ps1 -Dest E://appData//pieqi//e2e-browser`（本机；无数据盘机器
+  回落 `%ProgramData%\pieqi\e2e-browser`），再到设置页「沙箱浏览器 e2e」配同一路径。
+- 沙箱通道隔离实例二进制用部署位（`PIEQI_E2E_BIN` 注入）：srt-win 拒执行会话写根内的镜像，
+  worktree 构建产物跑不了。
+- **视觉基线留在宿主 Chrome 通道**（headless shell 渲染差异；换通道要重拍基线，见 §8）。
+- 账户锁定（0x80070775）→ `sandbox_account_locked`：调度退避重试（11min 窗口），需求票退回
+  planned，不整批 fail。

@@ -49,6 +49,7 @@ const (
 	// startSkipSandboxRepoSessionBusy planned 沙箱票同仓已有活跃沙箱会话（仓库会话锁
 	// 排他，启动后只会等锁 30s 再 fail-closed）→ 跳过，等活跃沙箱任务终态后补拉唤醒。
 	startSkipSandboxRepoSessionBusy = "sandbox_repo_session_busy"
+	startSkipSandboxAccountLocked   = "sandbox_account_locked"
 )
 
 // DepsSatisfied 报告同需求内 DependsOn 是否均已满足。
@@ -281,6 +282,14 @@ func (tr *TaskRunner) startPlannedTasks(requirementID string, candidates []*mode
 				zap.String("requirement", requirementID),
 				zap.Error(err))
 			skips = append(skips, StartSkip{TaskID: ready.ID, Reason: startSkipSandboxRepoSessionBusy})
+			continue
+		}
+		if err := tr.sandboxAccountLockedGate(ready); err != nil {
+			tr.logger.Info("start ready planned skipped: sandbox account locked",
+				zap.String("task", ready.ID),
+				zap.String("requirement", requirementID),
+				zap.Error(err))
+			skips = append(skips, StartSkip{TaskID: ready.ID, Reason: startSkipSandboxAccountLocked})
 			continue
 		}
 		impl := false

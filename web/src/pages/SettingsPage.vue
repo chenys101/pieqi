@@ -28,7 +28,9 @@ import {
   getSettings,
   patchSettings,
   downloadDiagnostics,
+  getE2EBrowserStatus,
   type AppSettings,
+  type E2EBrowserStatus,
 } from '@/services/api/settings'
 import {
   getWorkflow,
@@ -137,6 +139,7 @@ onMounted(async () => {
     // 后端未接线 / 网络失败：开关保持 disabled，不给"点了没反应"的控件
   }
   await loadWorkflows()
+  if (settings.value) void checkE2EBrowser()
 })
 
 /**
@@ -215,6 +218,67 @@ watch(
   },
   { immediate: true },
 )
+// ---------- 沙箱浏览器 e2e（钉版 headless shell 目录，机器级运行期项） ----------
+
+const e2eBrowserDraft = ref('')
+const savingE2EBrowser = ref(false)
+const e2eBrowserStatus = ref<E2EBrowserStatus | null>(null)
+const checkingE2EBrowser = ref(false)
+
+const e2eBrowserDirty = computed(
+  () => !!settings.value && e2eBrowserDraft.value.trim() !== (settings.value.e2e_browser_path || ''),
+)
+
+watch(
+  () => settings.value?.e2e_browser_path,
+  (v) => {
+    if (!e2eBrowserDirty.value || savingE2EBrowser.value) e2eBrowserDraft.value = v || ''
+  },
+  { immediate: true },
+)
+
+async function saveE2EBrowserPath() {
+  if (!settings.value || savingE2EBrowser.value) return
+  const v = e2eBrowserDraft.value.trim()
+  if (v === (settings.value.e2e_browser_path || '')) return
+  savingE2EBrowser.value = true
+  try {
+    settings.value = await patchSettings({ e2e_browser_path: v })
+    e2eBrowserDraft.value = settings.value.e2e_browser_path || ''
+    notify.success(v ? '沙箱 e2e 浏览器目录已保存' : '已停用沙箱 e2e 通道')
+    await checkE2EBrowser()
+  } catch (e) {
+    notify.error(e instanceof Error ? e.message : '保存失败')
+  } finally {
+    savingE2EBrowser.value = false
+  }
+}
+
+async function clearE2EBrowserPath() {
+  e2eBrowserDraft.value = ''
+  await saveE2EBrowserPath()
+}
+
+/** 校验存在性 + 钉版哈希（宿主侧只读；211MB 约 1s）。 */
+async function checkE2EBrowser() {
+  checkingE2EBrowser.value = true
+  try {
+    e2eBrowserStatus.value = await getE2EBrowserStatus()
+  } catch {
+    e2eBrowserStatus.value = null
+  } finally {
+    checkingE2EBrowser.value = false
+  }
+}
+
+const e2eBrowserStatusLabel = computed(() => {
+  const st = e2eBrowserStatus.value
+  if (!settings.value?.e2e_browser_path) return '未配置 · 沙箱通道停用'
+  if (!st) return '未校验'
+  if (st.hash_ok) return `就绪 · rev${st.revision}（${st.version}）`
+  if (!st.exists) return '浏览器缺失 · 先运行预装脚本'
+  return '哈希不符 · 重新预装钉版'
+})
 
 /**
  * 保存默认工作目录。失败时**保留草稿**并报错 ——
@@ -649,6 +713,51 @@ require_ac_evidence_to_done = {{ workflowDetail.gates.require_ac_evidence_to_don
 
         <SettingRow label="工作区" desc="任务与 worktree 的落盘位置。">
           <span class="font-mono text-xs text-text-tertiary">~/.pieqi</span>
+        </SettingRow>
+        <!-- 沙箱浏览器 e2e：钉版 headless shell 目录（机器级运行期项）。
+             完整 Chrome 在沙箱受限身份下触发 Chromium 空密码探测锁死共享账户；
+             headless shell 无密码管理器。路径可热配，二进制按仓库钉版 SHA-256 校验。 -->
+        <SettingRow
+          label="沙箱浏览器 e2e"
+          desc="沙箱任务真机 e2e 用的钉版 headless shell 目录（绝对路径；宿主侧 build/provision-e2e-browser.ps1 -Dest 预装）。留空停用沙箱通道，宿主通道不受影响。"
+          stack
+        >
+          <div class="flex items-center gap-1.5" data-testid="e2e-browser-path">
+            <Input
+              :model-value="e2eBrowserDraft"
+              size="sm"
+              class="min-w-0 flex-1 font-mono"
+              placeholder="如 E://appData//pieqi//e2e-browser"
+              :disabled="!settings"
+              aria-label="沙箱 e2e 浏览器目录"
+              data-testid="e2e-browser-path-input"
+              @update:model-value="(v: string) => (e2eBrowserDraft = v)"
+              @blur="saveE2EBrowserPath"
+              @keydown.enter="saveE2EBrowserPath"
+            />
+            <Button
+              v-if="settings?.e2e_browser_path"
+              size="sm"
+              variant="ghost"
+              :disabled="savingE2EBrowser"
+              @click="clearE2EBrowserPath"
+            >
+              清空
+            </Button>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <span
+              class="text-[11px]"
+              :class="e2eBrowserStatus?.hash_ok ? 'text-success' : 'text-text-tertiary'"
+              data-testid="e2e-browser-status"
+            >
+              {{ e2eBrowserStatusLabel }}
+            </span>
+            <Button size="sm" variant="ghost" :disabled="checkingE2EBrowser || !settings" @click="checkE2EBrowser">
+              {{ checkingE2EBrowser ? '校验中…' : '校验' }}
+            </Button>
+          </div>
+          <p v-if="e2eBrowserDirty" class="text-[11px] text-warning">未保存 —— 回车或点别处生效。</p>
         </SettingRow>
       </SetGroup>
 

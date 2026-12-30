@@ -206,6 +206,8 @@ func (s *Server) Register(r gin.IRouter) {
 		api.GET("/agents", s.listAgents) // 新任务页 agent 选择器的可选列表
 		// M2-1：沙箱路径发现快照（只读，不重新 discover/不写盘）
 		api.GET("/sandbox/paths", s.getSandboxPaths)
+		// 沙箱真机 e2e 钉版浏览器状态（设置页展示；存在性+钉版哈希，只读）
+		api.GET("/e2e-browser/status", s.getE2EBrowserStatus)
 		// 某 agent 的可选模型清单（新任务页 / 会话页的模型选择器）。代价是起一次 agent
 		// 进程，故按需拉取 + agent 包内缓存，不并进 /agents 让所有 agent 一起付。
 		api.GET("/agents/:name/models", s.listAgentModels)
