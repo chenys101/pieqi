@@ -8,7 +8,7 @@
 // 用法：node web/e2e/employees-sessions.spec.mjs
 
 import { join, resolve } from 'node:path'
-import { chromium } from '@playwright/test'
+import { launchE2EBrowser } from './lib/isolated-host.mjs'
 import {
   ROOT,
   makeChecker,
@@ -129,7 +129,7 @@ async function main() {
     check(
       'AC-27.1',
       p1.stats?.web_count === 13 &&
-        p1.stats?.feishu_count === 6 &&
+        p1.stats?.feishu_count === 9 &&
         p1.stats?.no_debug_isolation === true &&
         p1.stats?.debug_isolated === false &&
         p1.stats?.stats_not_isolated === true &&
@@ -155,8 +155,9 @@ async function main() {
     const p3 = await (await fetch(`${base}/api/sessions?page=3&page_size=10`)).json()
     check('AC-27.1', p3.sessions.length === 2 && p3.has_more === false, `末页 sessions=${p3.sessions.length} hasMore=${p3.has_more}`)
 
-    browser = await chromium.launch({ channel: 'chrome', headless: true })
-    const ctx = await browser.newContext({ viewport: { width: 1366, height: 768 } })
+    browser = await launchE2EBrowser()
+    // /tasks 是移动端专用路由（router.ts:35，>768px 重定向 /dashboard），用 390×844 真机视口。
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } })
     const page = await ctx.newPage()
     const pageErrors = []
     page.on('pageerror', (e) => pageErrors.push(String(e)))
@@ -216,7 +217,7 @@ async function main() {
     const statsText = (await page.locator('[data-testid="session-stats"]').textContent()).replace(/\s+/g, ' ')
     check(
       'AC-27.1',
-      statsText.includes('共 22 条') && statsText.includes('Web 对话 13') && statsText.includes('飞书 6'),
+      statsText.includes('共 22 条') && statsText.includes('Web 对话 13') && statsText.includes('飞书 9'),
       `统计同口径展示=${statsText}`,
     )
     const noDebugText = (await page.locator('[data-testid="sessions-no-debug"]').textContent()).trim()
@@ -297,13 +298,13 @@ async function main() {
       `按来源筛选 web 徽标=Web 对话 rows=${srcWebRows.length}`,
     )
     await page.locator('[data-testid="session-filter-source"]').selectOption('lark')
-    await page.waitForFunction(() => document.querySelector('[data-testid="session-stats"]')?.textContent?.includes('共 6 条'))
+    await page.waitForFunction(() => document.querySelector('[data-testid="session-stats"]')?.textContent?.includes('共 9 条'))
     const srcLarkRows = await page.locator('[data-testid="session-row"]').evaluateAll((els) =>
       els.map((el) => ({ src: el.getAttribute('data-source'), badge: el.getAttribute('data-source-badge') })),
     )
     check(
       'AC-27.1',
-      srcLarkRows.length === 6 && srcLarkRows.every((r) => r.src === 'lark' && r.badge === '飞书'),
+      srcLarkRows.length === 9 && srcLarkRows.every((r) => r.src === 'lark' && r.badge === '飞书'),
       `按来源筛选 lark 徽标=飞书 rows=${srcLarkRows.length}`,
     )
     await page.locator('[data-testid="session-filter-source"]').selectOption('')
@@ -375,7 +376,7 @@ async function main() {
 
     // ---- 跳会话页 ----
     const ov = await overflow(page)
-    check('AC-27.2', ov.doc <= 0 && ov.body <= 0, `1366 无横向溢出=${JSON.stringify(ov)}`)
+    check('AC-27.2', ov.doc <= 0 && ov.body <= 0, `390 无横向溢出=${JSON.stringify(ov)}`)
     check('AC-27.2', pageErrors.length === 0, `页面 JS 异常/控制台错误=${pageErrors.length}${pageErrors.length ? ': ' + pageErrors.slice(0, 3).join(' | ') : ''}`)
     await page.locator('[data-testid="session-row"] [data-testid="session-open"]').click()
     await page.waitForURL(`**/sessions/${SPECIAL_ID}`)

@@ -6,7 +6,7 @@
 // 用法：node web/e2e/employees-config.spec.mjs  （0=PASS，1=FAIL，2=环境失败）
 
 import { join, resolve } from 'node:path'
-import { chromium } from '@playwright/test'
+import { launchE2EBrowser } from './lib/isolated-host.mjs'
 import {
   ROOT,
   makeChecker,
@@ -80,7 +80,7 @@ async function main() {
     const mcpId = mcpBody?.server?.id
     check('AC-4.1', mcpRes.status === 200 && !!mcpId, `创建 MCP 夹具 status=${mcpRes.status} id=${mcpId}`)
 
-    browser = await chromium.launch({ channel: 'chrome', headless: true })
+    browser = await launchE2EBrowser()
     const ctx = await browser.newContext({ viewport: { width: 1366, height: 768 } })
     const page = await ctx.newPage()
     const pageErrors = []

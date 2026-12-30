@@ -1,0 +1,9 @@
+{
+  "name": "chromium-headless-shell",
+  "version": "151.0.7922.34",
+  "revision": "1234",
+  "playwright": "1.62.1",
+  "exe": "chrome-headless-shell.exe",
+  "sha256": "ce4635cd0e5dc0e21494542a701f347e91c1f1d821970578d97ed8df4ced50ef",
+  "note": "钉版浏览器 manifest（唯一真相）。Go 侧 embed、web/e2e 侧运行时读同一文件。升级 Playwright 时同步更新 revision/sha256 并重跑预装脚本。headless shell 不含 chrome/browser 密码管理器，不触发 Chromium 空密码探测（4625 锁号根因）。"
+}
