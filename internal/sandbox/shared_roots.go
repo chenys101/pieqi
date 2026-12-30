@@ -14,19 +14,58 @@ import (
 
 // SharedRootsForRepo returns git shared write roots that must be granted
 // persistently once per repo and never included in task ClaimRoot/cleanup:
-// .git/objects, .git/refs/heads/task (branch parent) and
-// .git/logs/refs/heads/task.
+// .git/objects, .git/refs/heads/task (branch parent), .git/logs/refs/heads/task,
+// plus existing requirement integration branch date dirs
+// (.git/refs/heads/feature/<YYYYMMDD> and .git/logs/refs/heads/feature/<YYYYMMDD>).
+//
+// 需求开发的每张票都要把结果合并到 feature/<YYYYMMDD>/<req8> 集成分支。若该目录不在
+// 共享写根里，就会走 OutOfLease 人工审批；而首个获批的 Attempt 会把这条根独占登记进
+// AttemptRegistry，之后同需求的每张票都会撞 cross_attempt_root（fail-closed 拒权，
+// 会话直接取消）。共享根不入 LeasePlan、不经 AttemptRegistry 登记、按仓持久授权并
+// 作为 --write-root 传给沙箱运行器，需求票即可自动更新集成分支 ref，无需逐张扩权。
+// 日期目录动态发现：新一天出现新的 feature/<YYYYMMDD> 时，下一次租约物化/传输装配
+// 会自动把它补进共享根与账本。
 func SharedRootsForRepo(repoRoot string) ([]string, error) {
 	repo, err := absClean(repoRoot)
 	if err != nil {
 		return nil, err
 	}
 	gitDir := filepath.Join(repo, ".git")
-	return []string{
+	roots := []string{
 		filepath.Join(gitDir, "objects"),
 		filepath.Join(gitDir, "refs", "heads", "task"),
 		filepath.Join(gitDir, "logs", "refs", "heads", "task"),
-	}, nil
+	}
+	featureRefs := filepath.Join(gitDir, "refs", "heads", "feature")
+	featureLogs := filepath.Join(gitDir, "logs", "refs", "heads", "feature")
+	entries, err := os.ReadDir(featureRefs)
+	if err != nil {
+		return roots, nil
+	}
+	dates := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() && isYYYYMMDD(e.Name()) {
+			dates = append(dates, e.Name())
+		}
+	}
+	sort.Strings(dates)
+	for _, date := range dates {
+		roots = append(roots, filepath.Join(featureRefs, date), filepath.Join(featureLogs, date))
+	}
+	return roots, nil
+}
+
+// isYYYYMMDD 判定集成分支日期目录名（feature/20261229/<req8> 中的 20261229）。
+func isYYYYMMDD(name string) bool {
+	if len(name) != 8 {
+		return false
+	}
+	for i := 0; i < 8; i++ {
+		if name[i] < '0' || name[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // SharedRootLedger persists which repos have already received persistent ACL

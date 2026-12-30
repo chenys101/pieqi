@@ -3,6 +3,7 @@ package sandbox
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -161,5 +162,52 @@ func TestMemoryLeaseManager_SharedRootGrantPlanAcrossTasks(t *testing.T) {
 	}
 	if _, err := mgr.GrantPlan(planFor("t2")); err != nil {
 		t.Fatalf("second single task sharing project root must be allowed: %v", err)
+	}
+}
+
+// TestSharedRootsForRepo_IncludesRequirementFeatureDateDirs 需求集成分支日期目录
+// （feature/<YYYYMMDD> 及其 reflog）必须作为仓库共享写根：需求开发时每张票都要更新
+// 集成分支 ref，若不在共享根里就会撞 OutOfLease 审批 + cross_attempt_root。
+func TestSharedRootsForRepo_IncludesRequirementFeatureDateDirs(t *testing.T) {
+	repo := t.TempDir()
+	gitDir := filepath.Join(repo, ".git")
+	for _, dir := range []string{
+		filepath.Join(gitDir, "refs", "heads", "feature", "20261229"),
+		filepath.Join(gitDir, "refs", "heads", "feature", "20261230"),
+		filepath.Join(gitDir, "refs", "heads", "feature", "notdate"),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	roots, err := SharedRootsForRepo(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		filepath.Join(gitDir, "objects"),
+		filepath.Join(gitDir, "refs", "heads", "task"),
+		filepath.Join(gitDir, "logs", "refs", "heads", "task"),
+		filepath.Join(gitDir, "refs", "heads", "feature", "20261229"),
+		filepath.Join(gitDir, "logs", "refs", "heads", "feature", "20261229"),
+		filepath.Join(gitDir, "refs", "heads", "feature", "20261230"),
+		filepath.Join(gitDir, "logs", "refs", "heads", "feature", "20261230"),
+	}
+	for _, p := range want {
+		found := false
+		for _, r := range roots {
+			if sameResolvedPath(p, r) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("missing shared root %q in %v", p, roots)
+		}
+	}
+	for _, r := range roots {
+		if strings.Contains(r, "notdate") {
+			t.Fatalf("non-date feature dir must not be granted: %q", r)
+		}
 	}
 }
