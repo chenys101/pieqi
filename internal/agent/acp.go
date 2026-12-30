@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2729,17 +2730,33 @@ func (a *ACPAgent) LastMCPFilter() MCPFilterResult {
 	return res
 }
 
-// toACPMcpServers 把我们的 MCPServer DTO 转为 acp.McpServer（仅 stdio 形态）。
-// 非 stdio 传输（http/sse/acp）M1 不需要，留给后续按需扩展。
+// toACPMcpServers 把我们的 MCPServer DTO 转为 acp.McpServer（stdio 形态，保持既有非沙箱出口行为）。
+// stdio 传 Command/Args/Env（Command 为空时兼容旧形状的 URL 字段）。
 func toACPMcpServers(in []MCPServer) []acp.McpServer {
 	if len(in) == 0 {
 		return []acp.McpServer{}
 	}
 	out := make([]acp.McpServer, 0, len(in))
 	for _, s := range in {
+		cmd := strings.TrimSpace(s.Command)
+		if cmd == "" {
+			cmd = s.URL
+		}
+		args := append([]string{}, s.Args...)
+		env := make([]acp.EnvVariable, 0, len(s.Env))
+		keys := make([]string, 0, len(s.Env))
+		for k := range s.Env {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			env = append(env, acp.EnvVariable{Name: k, Value: s.Env[k]})
+		}
 		out = append(out, acp.McpServer{Stdio: &acp.McpServerStdio{
 			Name:    s.Name,
-			Command: s.URL,
+			Command: cmd,
+			Args:    args,
+			Env:     env,
 		}})
 	}
 	return out

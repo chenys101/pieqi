@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"pieqi/internal/model"
+	"pieqi/internal/sandbox"
 )
 
 // BotPromptBlock 是 bot 任务提示词的一个组装块（39bcf023 AC-4.1）。
@@ -42,6 +43,9 @@ type BotPromptScope struct {
 	Source string `json:"source,omitempty"`
 	// Memory 为记忆存储（nil = 不注入记忆内容，仅给占位说明）。
 	Memory *BotMemoryStore `json:"-"`
+	// MCPServers 为该员工绑定且启用的 MCP server（已按注册表解析；空 = 不注入引导块）。
+	// 预览与真实任务注入传入同一份列表即可逐字一致。
+	MCPServers []model.MCPServer `json:"-"`
 	// At 可选：固定 CTX 时间，便于预览与注入逐字比对。
 	At time.Time `json:"-"`
 }
@@ -131,6 +135,9 @@ func BotPromptBlocks(globalSysPrompt string, bot model.Bot, ctx BotSenderContext
 	if !hasScope {
 		return blocks
 	}
+	if len(scope.MCPServers) > 0 {
+		blocks = append(blocks, mk("MCP", "MCP 工具引导 · 自动注入", mcpGuideText(scope.MCPServers)))
+	}
 	ownerKey := scope.OwnerKey
 	if ownerKey == "" && scope.Identity != "" {
 		ownerKey = NormalizeOwnerKey(scope.Channel, scope.Identity)
@@ -166,5 +173,81 @@ func AssembleBotPrompt(blocks []BotPromptBlock, content string) string {
 	}
 	b.WriteString("--- 用户消息 ---\n")
 	b.WriteString(content)
+	return b.String()
+}
+
+// mcpGuideText 渐进披露：只列出该员工绑定的 MCP server 工具（工具名 / 用途 /
+// 只读或写需审批），未绑定的工具绝不出现；含「数字必须来自工具」与
+// 「无溯源不下结论」引导（AC-15.2 / AC-17.2）。
+func mcpGuideText(servers []model.MCPServer) string {
+	var b strings.Builder
+	b.WriteString("本员工绑定了以下 MCP 工具（只能使用已绑定的工具；未列出的工具不可用）：\n")
+	for _, srv := range servers {
+		if strings.TrimSpace(srv.Name) == "" {
+			continue
+		}
+		readonlySet := map[string]struct{}{}
+		for _, name := range sandbox.MCPReadonlyToolNames(srv) {
+			readonlySet[strings.ToLower(name)] = struct{}{}
+		}
+		b.WriteString(fmt.Sprintf("- 服务 %s（%s）\n", srv.Name, srv.Transport))
+		type guideTool struct {
+			name string
+			desc string
+			ro   bool
+		}
+		var tools []guideTool
+		seen := map[string]struct{}{}
+		for _, t := range srv.Tools {
+			name := strings.ToLower(strings.TrimSpace(t.Name))
+			if name == "" {
+				continue
+			}
+			if _, dup := seen[name]; dup {
+				continue
+			}
+			seen[name] = struct{}{}
+			_, isRO := readonlySet[name]
+			ro := isRO
+			tools = append(tools, guideTool{name: name, desc: strings.TrimSpace(t.Description), ro: ro})
+		}
+		for _, rawName := range srv.ReadonlyTools {
+			name := strings.ToLower(strings.TrimSpace(rawName))
+			if name == "" {
+				continue
+			}
+			if _, dup := seen[name]; dup {
+				continue
+			}
+			if _, isRO := readonlySet[name]; !isRO {
+				continue
+			}
+			seen[name] = struct{}{}
+			tools = append(tools, guideTool{name: name, desc: "", ro: true})
+		}
+		if len(tools) == 0 {
+			b.WriteString("  - （工具清单以实际连接为准）\n")
+		}
+		for _, t := range tools {
+			key := "mcp__" + strings.ToLower(strings.TrimSpace(srv.Name)) + "__" + t.name
+			access := "写操作 · 需人工审批（L2）"
+			if t.ro {
+				access = "只读"
+			}
+			desc := t.desc
+			if desc == "" {
+				if t.ro {
+					desc = "只读查询工具"
+				} else {
+					desc = "写操作工具"
+				}
+			}
+			b.WriteString(fmt.Sprintf("  - %s（%s）：%s\n", key, access, desc))
+		}
+	}
+	b.WriteString("规则：\n")
+	b.WriteString("1. 数字必须来自工具，不得编造、估算或复用过期数字。\n")
+	b.WriteString("2. 无溯源不下结论：若工具返回缺少 batch_id / as_of / 版本信息，只能明确告警说明缺失，不得伪造字段或下结论。\n")
+	b.WriteString("3. 只读工具可直接查询；写操作工具默认 L2 人工审批，L3 硬边界始终人工确认。\n")
 	return b.String()
 }

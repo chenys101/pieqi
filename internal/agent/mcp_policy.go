@@ -44,6 +44,9 @@ func MCPServerResolvedTransport(s MCPServer) string {
 			return raw
 		}
 	}
+	if strings.TrimSpace(s.Command) != "" {
+		return MCPTransportStdio
+	}
 	u := strings.TrimSpace(s.URL)
 	lower := strings.ToLower(u)
 	switch {

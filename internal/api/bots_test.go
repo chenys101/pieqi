@@ -20,6 +20,7 @@ import (
 	"pieqi/internal/model"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 )
 
 // botExecPatchBody 是 PATCH /api/bots/:id 的请求体（omitempty 让「没传」保持 nil）。
@@ -473,5 +474,149 @@ func TestBotPromptScope(t *testing.T) {
 		if injected[i].Layer == "MEM" && injected[i].Text != p1.Blocks[i].Text {
 			t.Errorf("preview != injected memory block %d:\npreview=%q\ninject=%q", i, p1.Blocks[i].Text, injected[i].Text)
 		}
+	}
+}
+
+// TestBotMCPServers · AC-15.1 / AC-15.3：
+// BotExecConfig 增 mcp_servers（键显式下发、缺省 []、存量兼容）；未知 server 保存 400
+// 不落盘；prompt-preview 的 blocks 含 MCP 引导块且与真实注入同源。
+func TestBotMCPServers(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	home := t.TempDir()
+	bs, err := core.NewBotStore(filepath.Join(home, "bots"))
+	if err != nil {
+		t.Fatalf("NewBotStore: %v", err)
+	}
+	ts, err := core.NewTaskStore(filepath.Join(home, "tasks"))
+	if err != nil {
+		t.Fatalf("NewTaskStore: %v", err)
+	}
+	t.Cleanup(func() { _ = ts.Close() })
+	reg := core.NewMCPRegistry(ts.Backend())
+	if reg == nil {
+		t.Fatal("NewMCPRegistry nil")
+	}
+	runner := core.NewTaskRunner(zap.NewNop(), ts, nil, core.NewEventBus(), nil, "全局规则", "bypassPermissions", false, "", 0, nil, 0, 0)
+	srv := &Server{bots: bs, mcpServers: reg, runner: runner}
+	r := gin.New()
+	r.GET("/api/bots", srv.listBots)
+	r.PATCH("/api/bots/:id", srv.updateBot)
+	r.GET("/api/bots/:id/prompt-preview", srv.getBotPromptPreview)
+
+	bot, err := bs.Create(model.Bot{Channel: model.ChannelLark, Name: "小派", SysPrompt: "只答可溯源数字"})
+	if err != nil {
+		t.Fatalf("Create bot: %v", err)
+	}
+	// 未绑定：mcp_servers 键显式下发且为 []（不是 null）。
+	bots := parseBotsResp(t, botExecDo(r, http.MethodGet, "/api/bots", nil))
+	if len(bots) != 1 {
+		t.Fatalf("GET bots=%d", len(bots))
+	}
+	ec := execConfigOf(t, bots[0])
+	rawList, ok := ec["mcp_servers"]
+	if !ok {
+		t.Fatalf("exec_config missing mcp_servers key: %v", keysOf(ec))
+	}
+	if arr, ok := rawList.([]interface{}); !ok || len(arr) != 0 {
+		t.Fatalf("exec_config.mcp_servers=%v (%T), want []", rawList, rawList)
+	}
+
+	sta, err := reg.Create(model.MCPServer{
+		Name: "sta-stocks", Transport: "stdio", Command: "sta-mcp", Enabled: true,
+		ReadonlyTools: []string{"query_holdings", "get_quote"},
+		Tools: []model.MCPTool{
+			{Name: "query_holdings", Description: "查询自选股持仓", Readonly: true},
+			{Name: "get_quote", Description: "查询实时行情", Readonly: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create MCP server: %v", err)
+	}
+	unbound, err := reg.Create(model.MCPServer{
+		Name: "other-srv", Transport: "stdio", Command: "other-mcp", Enabled: true,
+		Tools: []model.MCPTool{{Name: "unbound_tool", Description: "未绑定工具", Readonly: true}},
+	})
+	if err != nil {
+		t.Fatalf("create unbound MCP server: %v", err)
+	}
+	_ = unbound
+
+	// 未知 server：400 且不落盘（store 仍为空绑定）。
+	proj := mkDir(t, t.TempDir(), "project")
+	badCfg := model.BotExecConfig{
+		Agent: "claude", ProjectPath: proj, MCPServers: []string{"no-such-server"},
+	}
+	w := botExecDo(r, http.MethodPatch, "/api/bots/"+bot.ID, botExecPatchBody{ExecConfig: &badCfg})
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("unknown MCP server PATCH status=%d, want 400 body=%s", w.Code, w.Body.String())
+	}
+	if stored, _ := bs.Get(bot.ID); len(stored.ExecConfig.MCPServers) != 0 {
+		t.Fatalf("unknown server binding persisted: %v", stored.ExecConfig.MCPServers)
+	}
+
+	// 合法绑定：保存回显 + store 落盘。
+	goodCfg := model.BotExecConfig{
+		Agent: "claude", ProjectPath: proj, MCPServers: []string{sta.ID},
+	}
+	w = botExecDo(r, http.MethodPatch, "/api/bots/"+bot.ID, botExecPatchBody{ExecConfig: &goodCfg})
+	if w.Code != http.StatusOK {
+		t.Fatalf("valid MCP binding PATCH status=%d body=%s", w.Code, w.Body.String())
+	}
+	ec = execConfigOf(t, parseBotResp(t, w))
+	arr, ok := ec["mcp_servers"].([]interface{})
+	if !ok || len(arr) != 1 || arr[0] != sta.ID {
+		t.Fatalf("exec_config.mcp_servers=%v, want [%s]", ec["mcp_servers"], sta.ID)
+	}
+	stored, _ := bs.Get(bot.ID)
+	if !reflect.DeepEqual(stored.ExecConfig.MCPServers, []string{sta.ID}) {
+		t.Fatalf("store MCPServers=%v", stored.ExecConfig.MCPServers)
+	}
+
+	// AC-15.3：prompt-preview blocks 含 MCP 引导块，且与真实注入（同一组装函数）逐字一致。
+	w = botExecDo(r, http.MethodGet, "/api/bots/"+bot.ID+"/prompt-preview", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("prompt-preview status=%d body=%s", w.Code, w.Body.String())
+	}
+	var preview struct {
+		Blocks []core.BotPromptBlock `json:"blocks"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &preview); err != nil {
+		t.Fatalf("parse preview: %v", err)
+	}
+	var previewMCP *core.BotPromptBlock
+	for i := range preview.Blocks {
+		if preview.Blocks[i].Layer == "MCP" {
+			previewMCP = &preview.Blocks[i]
+		}
+	}
+	if previewMCP == nil {
+		t.Fatalf("preview blocks missing MCP guide: %+v", preview.Blocks)
+	}
+	for _, want := range []string{"sta-stocks", "query_holdings", "查询自选股持仓", "数字必须来自工具", "无溯源不下结论"} {
+		if !strings.Contains(previewMCP.Text, want) {
+			t.Errorf("preview MCP block missing %q: %s", want, previewMCP.Text)
+		}
+	}
+	if strings.Contains(previewMCP.Text, "unbound_tool") || strings.Contains(previewMCP.Text, "other-srv") {
+		t.Fatalf("preview leaked unbound tool: %s", previewMCP.Text)
+	}
+	// 真实注入使用同一 BotPromptBlocks + 同一作用域（默认 scope=default）。
+	injected := core.BotPromptBlocks("全局规则", stored, core.BotSenderContext{
+		Channel: "debug", ChatType: "console", SenderID: "debug-admin", SenderLabel: "管理员",
+	}, core.BotPromptScope{
+		OwnerKey: "web:debug-admin", Identity: "debug-admin", Source: "default",
+		Memory: core.NewBotMemoryStore(bs.Dir()), MCPServers: reg.BoundServers(stored),
+	})
+	var injectedMCP *core.BotPromptBlock
+	for i := range injected {
+		if injected[i].Layer == "MCP" {
+			injectedMCP = &injected[i]
+		}
+	}
+	if injectedMCP == nil || injectedMCP.Text != previewMCP.Text || injectedMCP.Source != previewMCP.Source {
+		t.Fatalf("preview MCP block != injected block:\npreview=%+v\ninjected=%+v", previewMCP, injectedMCP)
+	}
+	if !strings.Contains(core.AssembleBotPrompt(injected, "查我的自选股"), previewMCP.Text) {
+		t.Fatal("assembled task prompt missing MCP guide block")
 	}
 }

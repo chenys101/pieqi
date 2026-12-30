@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"sync"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"pieqi/internal/auth"
 	"pieqi/internal/config"
 	"pieqi/internal/core"
+	"pieqi/internal/model"
 	"pieqi/internal/workflow"
 
 	"github.com/gin-gonic/gin"
@@ -57,6 +59,10 @@ type Server struct {
 	bots *core.BotStore
 	// 员工记忆存储（P1-A）。wired by SetBotMemoryStore；nil 时从 bots.Dir() 派生。
 	memory *core.BotMemoryStore
+	// MCP 注册表（员工 P1-B）。wired by SetMCPServerRegistry；nil = 端点未挂载。
+	mcpServers *core.MCPRegistry
+	// mcpTester 测试连接实现（默认 core.TestMCPConnection；单测可注入替身）。
+	mcpTester mcpTestFunc
 
 	// botChanged 在机器人记录增删后回调，让渠道控制器重建运行中的实例
 	// （否则删掉一台机器人，它的适配器还活着、还在收发消息）。
@@ -147,6 +153,20 @@ func (s *Server) SetPushRegistry(pr *core.PushRegistry) {
 // GET /api/bots 返回空列表，写接口返回 503。
 func (s *Server) SetBotStore(bs *core.BotStore) {
 	s.bots = bs
+}
+
+// SetMCPServerRegistry 注入 MCP 注册表（员工 P1-B；main.go 调用）。nil-safe。
+func (s *Server) SetMCPServerRegistry(reg *core.MCPRegistry) {
+	s.mcpServers = reg
+}
+
+// SetMCPTester 注入 MCP 测试连接实现（单测 / 诊断用；nil 用 core.TestMCPConnection）。
+func (s *Server) SetMCPTester(fn func(context.Context, model.MCPServer) core.MCPTestResult) {
+	if fn == nil {
+		s.mcpTester = nil
+		return
+	}
+	s.mcpTester = fn
 }
 
 // SetBotChangeHook 注入「机器人记录已变」回调（main.go 传渠道控制器的 Rebuild）。
@@ -410,6 +430,26 @@ func (s *Server) Register(r gin.IRouter) {
 			botsWrite.POST("/:id/memory/import/apply", s.applyBotMemoryImport)
 			botsWrite.POST("/:id/memory/import", s.applyBotMemoryImport)
 			botsWrite.POST("/:id/memory/entries", s.addBotMemoryEntry)
+		}
+	}
+
+	// MCP 注册表（员工 P1-B）：读与 /api 同鉴权，写仅内网（BindOpGate）。
+	if s.mcpServers != nil {
+		r.GET("/api/mcp-servers", corsMiddleware(corsAll, corsOrigins), s.apiAuthMiddleware(token), s.listMCPServers)
+		r.GET("/api/mcp-servers/:id", corsMiddleware(corsAll, corsOrigins), s.apiAuthMiddleware(token), s.getMCPServer)
+		if s.auth != nil {
+			mcpWrite := r.Group("/api/mcp-servers", corsMiddleware(corsAll, corsOrigins), s.auth.BindOpGateMiddleware())
+			mcpWrite.POST("", s.createMCPServer)
+			mcpWrite.PUT("/:id", s.updateMCPServer)
+			mcpWrite.PATCH("/:id", s.updateMCPServer)
+			mcpWrite.DELETE("/:id", s.deleteMCPServer)
+			mcpWrite.POST("/:id/test", s.testMCPServer)
+		} else {
+			api.POST("/mcp-servers", s.createMCPServer)
+			api.PUT("/mcp-servers/:id", s.updateMCPServer)
+			api.PATCH("/mcp-servers/:id", s.updateMCPServer)
+			api.DELETE("/mcp-servers/:id", s.deleteMCPServer)
+			api.POST("/mcp-servers/:id/test", s.testMCPServer)
 		}
 	}
 

@@ -119,6 +119,8 @@ var auditPayloadAllowedKeys = map[string]struct{}{
 	"g3c_authoritative_os": {}, "g3c_note": {},
 	// M5-6：doctor_check 结构化记录（doctor 侧已脱敏，入库仍走本白名单/递归脱敏）。
 	"doctor_version": {}, "checked_at": {}, "health": {}, "cached": {}, "force": {},
+	// 员工 P1-B：任务级 MCP 只读白名单审计（工具清单与来源）。
+	"mcp_readonly_tools": {}, "mcp_readonly_source": {}, "mcp_rejected_servers": {},
 	"canceled": {}, "duration_ms": {}, "checks": {}, "warnings": {}, "backend_version": {},
 }
 
