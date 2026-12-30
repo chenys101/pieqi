@@ -18,15 +18,15 @@ import {
   chatWithBot,
   decideBotChat,
   exportBotTrajectory,
-  getBotContext,
+  getBotTrajectory,
   listBotChatSessions,
   updateSessionModel,
 } from '@/services/api/bots'
 import type {
   AgentModelDto,
   BotChatActionDto,
-  BotContextDto,
   BotDto,
+  BotTrajectoryExportDto,
   DecisionDto,
   TaskDto,
   TaskSummaryDto,
@@ -37,6 +37,7 @@ import ApprovalSegments from '@/features/approval/components/ApprovalSegments.vu
 import MarkdownBody from '@/features/timeline/components/MarkdownBody.vue'
 import { useChatPrefs } from '@/composables/useChatPrefs'
 import { copyText } from '@/utils/clipboard'
+import EmployeeContextDrawer from './EmployeeContextDrawer.vue'
 import {
   buildChatMessages,
   buildConversations,
@@ -680,26 +681,14 @@ async function decide(item: ApprovalItem, choice: 'approve' | 'deny'): Promise<v
 
 // ---------- 上下文检查器 / 轨迹导出 ----------
 const contextOpen = ref(false)
-const contextLoading = ref(false)
-const contextErr = ref('')
-const context = ref<BotContextDto | null>(null)
+const trajectoryOpen = ref(false)
+const trajectoryLoading = ref(false)
+const trajectoryErr = ref('')
+const trajectory = ref<BotTrajectoryExportDto | null>(null)
 const trajectoryBusy = ref(false)
 
-async function openContext(): Promise<void> {
+function openContext(): void {
   contextOpen.value = true
-  contextLoading.value = true
-  contextErr.value = ''
-  try {
-    context.value = await getBotContext(props.bot.id, {
-      conversationId: activeConversationId.value || undefined,
-      ownerKey: DEFAULT_OWNER,
-    })
-  } catch (e) {
-    context.value = null
-    contextErr.value = '上下文加载失败：' + (e instanceof Error ? e.message : String(e))
-  } finally {
-    contextLoading.value = false
-  }
 }
 
 function jumpMemory(): void {
@@ -707,23 +696,46 @@ function jumpMemory(): void {
   emit('go-memory')
 }
 
+function trajectoryTarget(): { taskId?: string; conversationId?: string } | null {
+  const taskId = taskDetails.value.at(-1)?.id || selectedConv.value?.taskId
+  if (taskId) return { taskId }
+  if (activeConversationId.value) return { conversationId: activeConversationId.value }
+  return null
+}
+
+async function openTrajectory(): Promise<void> {
+  const selector = trajectoryTarget()
+  if (!selector) {
+    notify.error('先选择或发送一条会话再导出轨迹')
+    return
+  }
+  trajectoryOpen.value = true
+  trajectoryLoading.value = true
+  trajectoryErr.value = ''
+  trajectory.value = null
+  try {
+    trajectory.value = await getBotTrajectory(props.bot.id, selector)
+  } catch (e) {
+    trajectoryErr.value = '轨迹加载失败：' + (e instanceof Error ? e.message : String(e))
+  } finally {
+    trajectoryLoading.value = false
+  }
+}
+
 async function exportTrajectory(): Promise<void> {
   if (trajectoryBusy.value) return
-  const taskId = taskDetails.value.at(-1)?.id || selectedConv.value?.taskId
-  if (!taskId && !activeConversationId.value) {
+  const selector = trajectoryTarget()
+  if (!selector) {
     notify.error('先选择或发送一条会话再导出轨迹')
     return
   }
   trajectoryBusy.value = true
   try {
-    const { blob, filename } = await exportBotTrajectory(
-      props.bot.id,
-      taskId ? { taskId } : { conversationId: activeConversationId.value },
-    )
+    const { blob, filename } = await exportBotTrajectory(props.bot.id, selector)
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = filename || `trajectory-${taskId || 'session'}.txt`
+    a.download = filename || `trajectory-${selector.taskId || 'session'}.txt`
     document.body.appendChild(a)
     a.click()
     a.remove()
@@ -879,7 +891,7 @@ onBeforeUnmount(() => {
           <option v-for="m in modelOptions" :key="m.value" :value="m.value">{{ m.name }}</option>
         </select>
         <Button size="sm" variant="ghost" data-testid="open-context-btn" @click="openContext">上下文</Button>
-        <Button size="sm" variant="ghost" :loading="trajectoryBusy" data-testid="chat-trajectory" @click="exportTrajectory">
+        <Button size="sm" variant="ghost" :loading="trajectoryLoading" data-testid="chat-trajectory" @click="openTrajectory">
           轨迹
         </Button>
       </header>
@@ -1151,57 +1163,58 @@ onBeforeUnmount(() => {
     </section>
 
     <!-- 上下文检查器（只读聚合；绑定当前员工 + 会话 + owner） -->
-    <Modal :open="contextOpen" title="上下文检查器" max-width="max-w-2xl" @close="contextOpen = false">
-      <div class="flex flex-col gap-3" data-testid="emp-context">
-        <p v-if="contextLoading" class="text-[11px] text-text-tertiary">加载上下文…</p>
-        <p v-else-if="contextErr" class="text-[11px] text-error">{{ contextErr }}</p>
-        <template v-else-if="context">
-          <p class="text-[11px] text-text-tertiary">
-            员工 {{ context.bot_id }} · 会话 {{ context.scope.conversationId || '默认' }} ·
-            owner {{ context.scope.owner_key || DEFAULT_OWNER }}
-          </p>
-          <p class="text-[11px] text-text-tertiary">只读聚合 · 预览与注入逐字一致</p>
-          <div class="flex flex-col gap-1.5">
-            <h3 class="text-[13px] font-semibold text-text">
-              注入 Prompt 全块（{{ context.prompt.blocks.length }} 块 · {{ context.prompt.total_chars }} 字）
-            </h3>
-            <div
-              v-for="(b, i) in context.prompt.blocks"
-              :key="`${b.layer}:${i}`"
-              class="rounded-md border border-border-subtle bg-surface-subtle px-3 py-2"
-              data-testid="emp-context-block"
-            >
-              <div class="text-[11px] text-text-tertiary">
-                <span class="font-semibold text-text-secondary">{{ b.layer }}</span> · {{ b.source }} · {{ b.chars }} 字
-              </div>
-              <pre class="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-text-secondary">{{ b.text }}</pre>
+    <EmployeeContextDrawer
+      :open="contextOpen"
+      :bot="bot"
+      :conversation-id="activeConversationId || undefined"
+      :owner-key="DEFAULT_OWNER"
+      @close="contextOpen = false"
+      @go-memory="jumpMemory"
+    />
+
+    <!-- 轨迹导出（只读；每段耗时与纯文本下载） -->
+    <Modal :open="trajectoryOpen" title="轨迹导出（只读）" max-width="max-w-2xl" @close="trajectoryOpen = false">
+      <div class="flex flex-col gap-3" data-testid="emp-trajectory">
+        <div class="flex flex-wrap items-center gap-2 text-[11px] text-text-tertiary">
+          <span>按执行顺序 · 每段耗时</span>
+          <span v-if="trajectory">共 {{ trajectory.total }} 段</span>
+          <span class="flex-1" />
+          <Button
+            size="sm"
+            :loading="trajectoryBusy"
+            data-testid="trajectory-download"
+            @click="exportTrajectory"
+          >
+            下载纯文本
+          </Button>
+        </div>
+        <p v-if="trajectoryLoading" class="text-[11px] text-text-tertiary">加载轨迹…</p>
+        <p v-else-if="trajectoryErr" class="text-[11px] text-error" data-testid="emp-trajectory-err">
+          {{ trajectoryErr }}
+        </p>
+        <template v-else-if="trajectory">
+          <p v-if="!trajectory.segments.length" class="text-[11px] text-text-tertiary">暂无轨迹段</p>
+          <div
+            v-for="seg in trajectory.segments"
+            :key="seg.index"
+            class="rounded-md border border-border-subtle bg-surface-subtle px-3 py-2"
+            data-testid="trajectory-seg"
+            :data-kind="seg.kind"
+            :data-index="seg.index"
+          >
+            <div class="flex flex-wrap items-center gap-2 text-[11px] text-text-tertiary">
+              <span class="font-semibold text-text">{{ seg.index }} · {{ seg.title }}</span>
+              <span class="rounded-full bg-surface-muted px-2 py-0.5" data-testid="trajectory-seg-duration">
+                耗时 {{ formatDurationMs(seg.duration_ms) }}
+              </span>
+              <span v-if="seg.superseded" class="rounded-full bg-warning/10 px-2 py-0.5 text-warning">
+                superseded
+              </span>
             </div>
-          </div>
-          <div class="rounded-md border border-border-subtle bg-surface-subtle px-3 py-2 text-[11px] text-text-secondary">
-            <h3 class="text-[13px] font-semibold text-text">生效工具 / MCP</h3>
-            <p class="mt-1">
-              引擎：{{ context.tools.agent || '未配置' }} · 模型：{{ context.tools.model || '默认' }}
-            </p>
-            <p v-if="context.tools.mcp_bindings.length" class="mt-1">
-              MCP：
-              <template v-for="(m, i) in context.tools.mcp_bindings" :key="m.id || i">
-                {{ m.name }}{{ i + 1 < context.tools.mcp_bindings.length ? '、' : '' }}
-              </template>
-            </p>
-            <p v-else class="mt-1">MCP：未绑定</p>
-            <p class="mt-1">只读工具：{{ context.tools.readonly_mcp_tools.length ? context.tools.readonly_mcp_tools.join('、') : '无' }}</p>
-            <p class="mt-1">沙箱：{{ context.sandbox.enabled ? '开' : '关' }} · 渠道：{{ context.channel.channel }}（{{ context.channel.bound ? '已绑定' : '未绑定' }}）</p>
-          </div>
-          <div class="rounded-md border border-border-subtle bg-surface-subtle px-3 py-2 text-[11px] text-text-secondary">
-            <h3 class="text-[13px] font-semibold text-text">记忆文件</h3>
-            <p v-if="context.memory.files.length" class="mt-1 font-mono">
-              {{ context.memory.files.map((f) => f.name).join('、') }}
-            </p>
-            <p v-else class="mt-1">还没有记忆文件</p>
-            <p class="mt-1">最近活动：{{ context.activity.recent.length }} 条（共 {{ context.activity.total }} 条）</p>
-          </div>
-          <div>
-            <Button size="sm" variant="ghost" data-testid="context-jump-memory" @click="jumpMemory">去记忆 tab</Button>
+            <pre
+              class="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-text-secondary"
+              v-text="seg.text"
+            />
           </div>
         </template>
       </div>

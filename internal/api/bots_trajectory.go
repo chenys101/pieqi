@@ -104,7 +104,8 @@ func (s *Server) resolveBotContextScope(c *gin.Context, bot model.Bot) (core.Bot
 	ctx := core.BotSenderContext{Channel: ch, ChatType: ct, SenderID: identity, At: now}
 	scope := core.BotPromptScope{
 		OwnerKey: ownerKey, Identity: identity, ConversationID: convID,
-		Channel: ch, ChatType: ct, Source: source, Memory: s.memoryStore(), At: now,
+		Channel: ch, ChatType: ct, Source: source, Memory: s.memoryStore(),
+		MCPServers: s.mcpServers.BoundServers(bot), At: now,
 	}
 	return ctx, scope, true
 }
