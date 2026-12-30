@@ -32,18 +32,12 @@ async function reload() {
 }
 onMounted(reload)
 
-const TPL_PROMPT: Record<string, string> = {
-  qa: '你是「{name}」，sta 项目的数据问答助手。只回答可溯源的数字：必须经 datahub 查询工具取数，输出带 batch_id 与 as_of；查不到就说查不到，不编数字。',
-  review: '你是「{name}」，代码审查助手。只读分析，不改文件；结论必须指向具体文件与行号；风险按 L0–L3 标注。',
-  plan: '你是「{name}」，需求规划助手。按 Intent → Requirement → Design → Split 四章推进；不确定先按默认值起草并写进未定问题。',
-}
-
 async function onCreate(payload: { name: string; tpl: string }) {
   try {
     const b = await createBot({
       channel: 'lark',
       name: payload.name,
-      sysPrompt: payload.tpl ? TPL_PROMPT[payload.tpl].replace('{name}', payload.name) : '',
+      roleTemplate: payload.tpl || undefined,
     })
     notify.success(`已创建「${payload.name}」，请补齐渠道与执行配置`)
     await reload()

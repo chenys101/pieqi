@@ -6,10 +6,29 @@
 // 因此读写失败的原因不同：外网下**读**能成功、**写**会 403。
 
 import { request } from './client'
-import type { BotDto, BotsResponseDto, BotRoleDto, BotExecConfigDto, BotPromptPreviewDto } from '@/types/api'
+import type {
+  BotDto,
+  BotsResponseDto,
+  BotRoleDto,
+  BotExecConfigDto,
+  BotPromptPreviewDto,
+  BotRoleTemplateDto,
+  BotActivityStatsDto,
+  BotChannelHealthDto,
+  McpServerDto,
+} from '@/types/api'
 
 // 组件按需引用 DTO 类型时统一从本模块取
-export type { BotDto, BotRoleDto, BotExecConfigDto, BotPromptPreviewDto }
+export type {
+  BotDto,
+  BotRoleDto,
+  BotExecConfigDto,
+  BotPromptPreviewDto,
+  BotRoleTemplateDto,
+  BotActivityStatsDto,
+  BotChannelHealthDto,
+  McpServerDto,
+}
 
 /** GET /api/bots：列表（按创建时间升序）+ 管理员 id */
 export async function listBots(): Promise<BotsResponseDto> {
@@ -22,6 +41,8 @@ export async function createBot(input: {
   name?: string
   sysPrompt?: string
   appId?: string
+  /** 预置角色模板 id（qa / review / req）；未知模板服务端 400 且不落盘 */
+  roleTemplate?: string
 }): Promise<BotDto> {
   const r = await request<{ bot: BotDto }>('/bots', {
     method: 'POST',
@@ -30,6 +51,7 @@ export async function createBot(input: {
       name: input.name,
       sys_prompt: input.sysPrompt,
       app_id: input.appId,
+      role_template: input.roleTemplate,
     },
   })
   return r.bot
@@ -81,6 +103,40 @@ export async function debugBot(id: string, message: string): Promise<{ id: strin
     body: { message },
   })
   return r.task
+}
+
+/** GET /api/bots/role-templates：预置角色模板（数据问答 / 代码审查 / 需求助手；P1-C） */
+export async function listBotRoleTemplates(): Promise<BotRoleTemplateDto[]> {
+  const r = await request<{ templates?: BotRoleTemplateDto[]; role_templates?: BotRoleTemplateDto[] }>(
+    '/bots/role-templates',
+    { quiet401: true },
+  )
+  return r.templates ?? r.role_templates ?? []
+}
+
+/** GET /api/bots/:id/activity：最近 N 条终态与成功率（Web 对话与飞书同口径，无 debug 隔离） */
+export async function getBotActivity(id: string, limit?: number): Promise<BotActivityStatsDto> {
+  const q = limit ? `?limit=${encodeURIComponent(String(limit))}` : ''
+  const r = await request<{ activity: BotActivityStatsDto }>(
+    `/bots/${encodeURIComponent(id)}/activity${q}`,
+    { quiet401: true },
+  )
+  return r.activity
+}
+
+/** GET /api/bots/:id/channel-health：渠道运行态与最近重连窗口 */
+export async function getBotChannelHealth(id: string): Promise<BotChannelHealthDto> {
+  const r = await request<{ health: BotChannelHealthDto }>(
+    `/bots/${encodeURIComponent(id)}/channel-health`,
+    { quiet401: true },
+  )
+  return r.health
+}
+
+/** GET /api/mcp-servers：MCP 注册表（secret env 已脱敏） */
+export async function listMcpServers(): Promise<McpServerDto[]> {
+  const r = await request<{ servers?: McpServerDto[] }>('/mcp-servers', { quiet401: true })
+  return r.servers ?? []
 }
 
 /** 渠道标签（渠道是机器人的**属性**，写在名字前半截 —— 不是分组） */

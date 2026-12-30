@@ -414,6 +414,8 @@ export interface BotExecConfigDto {
   allowed_users: string[]
   /** 沙箱模式开关（39bcf023 D2 默认关；true 时 bot 任务进沙箱） */
   sandbox: boolean
+  /** 绑定的 MCP server id 列表（P1-B；常量数组，缺省 []） */
+  mcp_servers?: string[]
 }
 
 /** 机器人绑定记录（model.Bot）。**不含 app_secret** —— 它在服务端的 per-bot 凭据文件里。 */
@@ -448,6 +450,87 @@ export interface BotPromptBlockDto {
 export interface BotPromptPreviewDto {
   blocks: BotPromptBlockDto[]
   total_chars: number
+}
+
+/** GET /api/bots/role-templates 单个预置角色模板（P1-C / AC-20.1） */
+export interface BotRoleTemplateDto {
+  id: string
+  name: string
+  description?: string
+  persona: string
+  duties: string
+  tool_guide: string
+  /** 可直接落到 SysPrompt 的三段全文（## 人设 / ## 职责 / ## 工具引导） */
+  prompt: string
+}
+
+/** GET /api/bots/:id/activity 单条最近活动任务终态 */
+export interface BotActivityItemDto {
+  id: string
+  status: TaskStatusDto
+  channel: string
+  source: string
+  source_name: string
+  title?: string
+  success: boolean
+  updated_at: string
+  finished_at?: string
+}
+
+/** GET /api/bots/:id/activity 最近活动与成功率（P1-C / AC-21.1） */
+export interface BotActivityStatsDto {
+  bot_id: string
+  window: number
+  total: number
+  success: number
+  completed: number
+  failed: number
+  cancelled: number
+  /** 百分比 0..100 */
+  success_rate: number
+  success_rate_ratio: number
+  sources: Record<string, number>
+  web_count: number
+  feishu_count: number
+  im_count: number
+  source_badges: string[]
+  tasks: BotActivityItemDto[]
+  /** Web 对话与飞书同口径计入，无 debug 隔离 */
+  no_debug_isolation: boolean
+  debug_isolated: boolean
+  debug_count: number
+}
+
+/** GET /api/bots/:id/channel-health 渠道健康快照（P1-C / AC-21.1） */
+export interface BotChannelHealthDto {
+  bot_id: string
+  channel: string
+  bound: boolean
+  mode?: string
+  status: 'connected' | 'connecting' | 'disconnected' | 'unbound' | 'unknown' | string
+  connected: boolean
+  reconnect_count: number
+  recent_reconnects: number
+  reconnect_window_seconds: number
+  reconnect_window_label: string
+  last_reconnect_at?: string
+  last_error?: string
+  last_error_at?: string
+  message: string
+  checked_at: string
+}
+
+/** GET /api/mcp-servers 单个 MCP server（secret 已脱敏；P1-B） */
+export interface McpServerDto {
+  id: string
+  name: string
+  transport: string
+  command?: string
+  args?: string[]
+  url?: string
+  enabled: boolean
+  readonly_tools?: string[]
+  tools?: { name: string; description?: string; readonly?: boolean }[]
 }
 
 /** GET /api/bots 响应 */
