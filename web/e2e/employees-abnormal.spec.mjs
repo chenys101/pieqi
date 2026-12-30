@@ -11,7 +11,7 @@
 // 用法：node web/e2e/employees-abnormal.spec.mjs
 
 import { join, resolve } from 'node:path'
-import { chromium } from '@playwright/test'
+import { launchE2EBrowser } from './lib/isolated-host.mjs'
 import {
   ROOT,
   makeChecker,
@@ -101,7 +101,7 @@ async function main() {
     const mcpId = mcpBody?.server?.id
     check('AC-25.6', mcpRes.status === 200 && !!mcpId, `MCP 夹具创建 status=${mcpRes.status} id=${mcpId}`)
 
-    browser = await chromium.launch({ channel: 'chrome', headless: true })
+    browser = await launchE2EBrowser()
     const ctx = await browser.newContext({ viewport: { width: 1366, height: 768 } })
     const page = await ctx.newPage()
     const pageErrors = []

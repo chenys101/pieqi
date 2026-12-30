@@ -11,7 +11,7 @@
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { chromium } from '@playwright/test'
+import { launchE2EBrowser } from './lib/isolated-host.mjs'
 import {
   ROOT,
   makeChecker,
@@ -255,7 +255,7 @@ async function main() {
     srv = await startServer({ home: HOME, port: PORT })
     const base = srv.base
 
-    browser = await chromium.launch({ channel: 'chrome', headless: true })
+    browser = await launchE2EBrowser()
     const ctx = await browser.newContext({ viewport: { width: 1366, height: 768 } })
     await ctx.grantPermissions(['clipboard-read', 'clipboard-write'])
     const page = await ctx.newPage()
@@ -457,6 +457,8 @@ async function main() {
     )
 
     // ---- AC-22.3 分段渲染 ----
+    // 等待已落盘消息替换「生成中…」占位，避免首条占位气泡竞态
+    await page.locator('[data-testid="chat-msg-ai"]').filter({ hasText: '你的自选股共 3 只' }).first().waitFor()
     const aiText = (await page.locator('[data-testid="chat-msg-ai"]').first().textContent()).replace(/\s+/g, ' ')
     check(
       'AC-22.3',
