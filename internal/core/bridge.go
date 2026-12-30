@@ -61,7 +61,7 @@ type Bridge struct {
 
 	// bot 对话入口（EnableBotFlow 注入）。nil = 未启用，非命令消息保持
 	// 「请在 PWA 新建任务」的引导语（改造前的行为）。
-	botFlow *botFlow
+	botFlow *BotFlow
 
 	// bots 来源机器人登记表（EnableBotFlow 时一并注入）。只用于回执降级判断：
 	// task.OriginBotID 对应的机器人若已被删除，回落默认 sender 并留告警日志

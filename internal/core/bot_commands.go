@@ -167,68 +167,23 @@ func formatBotTopics(topics []*model.Topic) string {
 	return b.String()
 }
 
-// handleBotApproval 文字审批闭环（AC-1.2～1.6）。
+// handleBotApproval 文字审批闭环（AC-1.2～1.6；与 Web 内嵌审批共用 BotFlow.Decide）。
 func (b *Bridge) handleBotApproval(msg model.Message, bot model.Bot, cmd, arg string) {
-	pm := b.pieqi
-	t := b.targetApprovalTask(pm, msg.ChatID, arg)
-	if t == nil {
-		if arg != "" {
-			b.reply(msg, "本会话找不到任务 "+arg+" 的待决审批。")
-		} else {
-			b.reply(msg, "本会话当前没有待决审批。")
-		}
+	res := b.BotDecision(BotDecisionInput{
+		BotID:  bot.ID,
+		ChatID: msg.ChatID,
+		UserID: msg.UserID,
+		TaskID: strings.TrimSpace(arg),
+		Choice: cmd,
+		Source: model.SourceIM,
+	})
+	if res.Reply != "" {
+		b.reply(msg, res.Reply)
 		return
 	}
-	cd := t.CurrentDecision
-	if cd == nil {
-		b.reply(msg, fmt.Sprintf("任务 #%s 当前没有待决决策。", shortID(t.ID)))
-		return
+	if res.Error != "" {
+		b.reply(msg, res.Error)
 	}
-	if cd.Kind == model.DecisionKindChoice {
-		b.reply(msg, fmt.Sprintf("任务 #%s 是选项类决策，文字不可批：请打开 PWA 选择选项。", shortID(t.ID)))
-		return
-	}
-	if cd.Risk == model.RiskL3 {
-		b.reply(msg, fmt.Sprintf("任务 #%s 是 L3 破坏性操作，文字审批不可豁免：请打开 PWA 人工处理。", shortID(t.ID)))
-		return
-	}
-	choice := "approve"
-	if cmd == "deny" {
-		choice = "deny"
-	}
-	// AC-1.5：已 settled 的决策重复投递 → 幂等复述「已处理」，不二次驱动 adapter。
-	if pm.runner.DecisionSettled(t.ID, cd.ID) {
-		b.reply(msg, fmt.Sprintf("任务 #%s 的该决策已处理过，无需重复批准。", shortID(t.ID)))
-		return
-	}
-	in := model.Intervention{
-		TaskID: t.ID, Kind: "decision", DecisionID: cd.ID,
-		Choice: choice, Source: model.SourceIM,
-	}
-	if err := pm.runner.Intervene(t.ID, in); err != nil {
-		if strings.Contains(err.Error(), "已经处理过了") {
-			b.reply(msg, fmt.Sprintf("任务 #%s 的该决策已处理过，无需重复批准。", shortID(t.ID)))
-			return
-		}
-		b.reply(msg, fmt.Sprintf("任务 #%s 审批失败：%s", shortID(t.ID), err.Error()))
-		return
-	}
-	verb := "已批准"
-	if cmd == "deny" {
-		verb = "已拒绝"
-	}
-	summary := cd.Summary
-	if summary == "" {
-		summary = cd.ToolName
-	}
-	if cmd == "deny" {
-		// F-2：部分 agent（codebuddy）拒绝审批 = 取消整个 prompt，本轮任务会随之结束；
-		// 先给预期，免得用户以为拒绝了还能继续跑。
-		b.reply(msg, fmt.Sprintf("%s任务 #%s：%s（部分 agent 会因此结束本轮，任务转为已取消；需要继续请重新发消息）",
-			verb, shortID(t.ID), summary))
-		return
-	}
-	b.reply(msg, fmt.Sprintf("%s任务 #%s：%s", verb, shortID(t.ID), summary))
 }
 
 // targetApprovalTask 审批 targeting（AC-1.3）：带号按 id 前缀且限同会话；

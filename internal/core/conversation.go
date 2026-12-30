@@ -287,6 +287,29 @@ func (s *ConversationService) BindSession(topicID, sessionID string) error {
 	return nil
 }
 
+// BindTurnTask 把建好的 Task 回填到这一轮 Turn（轨迹/上下文按会话来关联任务）。
+func (s *ConversationService) BindTurnTask(turnID, taskID string) error {
+	if turnID == "" || taskID == "" {
+		return nil
+	}
+	turn, ok, err := s.repo.GetTurn(turnID)
+	if err != nil {
+		return fmt.Errorf("bind turn task: %w", err)
+	}
+	if !ok {
+		return fmt.Errorf("bind turn task: turn %s not found", turnID)
+	}
+	if turn.TaskID == taskID {
+		return nil
+	}
+	turn.TaskID = taskID
+	turn.UpdatedAt = s.now().UTC()
+	if err := s.repo.UpdateTurn(turn); err != nil {
+		return fmt.Errorf("bind turn task: %w", err)
+	}
+	return nil
+}
+
 // FailTurn 把一轮标记为失败。
 //
 // **只动 Turn，不动 Topic**：Task 是一次 attempt，失败不代表主题结束；下一条
