@@ -691,7 +691,12 @@ func (s *SrtWinACLBackend) revokeSession(ctx context.Context, op, path string) e
 	if err != nil {
 		return err
 	}
-	if _, perr := parseSrtWinStatuses(stdout, "revoked", "absent"); perr != nil {
+	// stillHeld = 本 holder 的 claim 已释放、其他 holder 仍持有同路径（srt-win 按
+	// holder 引用计数，见 docs/notes/sandbox-m2-11-deny-read-probe.md）。对 holder 级
+	// revoke 这是成功释放而非失败：任务租约与预热池租约共享 auth/models/settings 读面，
+	// 一方清理时另一方仍在持有属常态。此前漏认该状态会让共享读面清理报错，残留读租约
+	// 进而卡死后续池认领的 doctor 门（restamp 命中已删除的任务私有根）。
+	if _, perr := parseSrtWinStatuses(stdout, "revoked", "absent", "stillHeld"); perr != nil {
 		return &ACLError{Code: ACLCodeBackendFailure, Op: op, Path: path, Detail: "invalid revoke output: " + perr.Error(), Err: perr}
 	}
 	return nil

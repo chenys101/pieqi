@@ -452,3 +452,43 @@ func TestLeaseApply_G10AdapterWriteRevokeForgetSharedRoot(t *testing.T) {
 		t.Fatalf("repeat revoke triggered CLI calls: %+v", runner.calls[before:])
 	}
 }
+
+// 回归（N22 真实隔离补验 2026-12-31）：任务租约与预热池租约共享宿主 auth/models/
+// settings 读面但 holder 不同；任务清理触发 holder 级 `acl revoke` 时，srt-win 对
+// 仍被其他 holder 持有的路径报 stillHeld（按 holder 引用计数，本 holder 已释放）。
+// 此前 revokeSession 只认 revoked/absent，把 stillHeld 当失败 → 清理中断、读租约
+// 残留 → 后续池认领 doctor 门 restamp 命中已删除私有根而 fail-closed。
+func TestSrtWinACLBackend_RevokeSessionAcceptsStillHeld(t *testing.T) {
+	entries := []map[string]string{
+		{"path": `C:\host\auth`, "status": "stillHeld"},
+		{"path": `C:\repo\read`, "status": "revoked"},
+	}
+	out, _ := json.Marshal(entries)
+	runner := &g10Runner{revokeOut: string(out)}
+	ad := NewSrtWinACLBackend("srt-win.exe", "1234", "S-1-test", runner)
+	readDir := `C:\repo\read`
+	if err := ad.GrantRead("attempt:t1:1", readDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := ad.RevokeRead("attempt:t1:1", readDir); err != nil {
+		t.Fatalf("holder-scoped revoke must accept stillHeld (another holder holds shared path): %v", err)
+	}
+	if got := len(g10CallsByOp(runner.calls, "revoke")); got != 1 {
+		t.Fatalf("expected one holder revoke, got %d", got)
+	}
+}
+
+// 未知状态仍须 fail-closed（不能把 stillHeld 的放行扩成任意状态放行）。
+func TestSrtWinACLBackend_RevokeSessionUnknownStatusStillFails(t *testing.T) {
+	entries := []map[string]string{{"path": `C:\repo\read`, "status": "bogus"}}
+	out, _ := json.Marshal(entries)
+	runner := &g10Runner{revokeOut: string(out)}
+	ad := NewSrtWinACLBackend("srt-win.exe", "1234", "S-1-test", runner)
+	readDir := `C:\repo\read`
+	if err := ad.GrantRead("attempt:t1:1", readDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := ad.RevokeRead("attempt:t1:1", readDir); err == nil {
+		t.Fatal("unknown revoke status must fail closed")
+	}
+}
