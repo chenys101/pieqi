@@ -202,6 +202,9 @@ func newClaimTestEnv(t *testing.T) (*TaskRunner, *TaskStore, *SandboxRuntime, *P
 	tr.SetAgentManager(fake, true, 0)
 	tr.SetClaudeTransport("acp")
 	tr.SetSandboxPool(pool)
+	// 与生产接线一致：沙箱私有根与宿主 env 快照落在测试数据根，绝不回退到宿主 ~/.pieqi。
+	tr.SetSandboxDataRoot(rt.dataRoot)
+	tr.sandboxHostEnv = wiringTestHostEnv(dataRoot)
 	tr.sandboxPoolMu.Lock()
 	tr.sandboxRT = rt
 	tr.sandboxPoolMu.Unlock()

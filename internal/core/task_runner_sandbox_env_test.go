@@ -89,6 +89,29 @@ func TestBuildSandboxTaskEnv_OnPrivateWhitelistAndPerTaskHome(t *testing.T) {
 	}
 }
 
+// TestBuildSandboxTaskEnv_UsesInjectedHostEnvSnapshot 校验宿主 env 快照确实传给
+// BuildTaskEnv：接线层注入的 USERPROFILE/LOCALAPPDATA 必须决定宿主 CodeBuddy
+// projects 目录落点，而不是退回进程 os.Environ()（后者在受限身份下可能只读）。
+func TestBuildSandboxTaskEnv_UsesInjectedHostEnvSnapshot(t *testing.T) {
+	dataRoot := t.TempDir()
+	t.Setenv("PIEQI_HOME", dataRoot)
+	hostHome := filepath.Join(dataRoot, "fake-host-home")
+	store := newTestTaskStore(t)
+	tr := NewTaskRunner(nil, store, nil, NewEventBus(), nil, "", "bypassPermissions", false, "", 0, nil, 0, 0)
+	tr.sandboxHostEnv = []string{
+		"USERPROFILE=" + hostHome,
+		"LOCALAPPDATA=" + filepath.Join(hostHome, "AppData", "Local"),
+	}
+	task := &model.Task{ID: "sb-host-env", WorktreePath: t.TempDir(), Agent: "codebuddy", SandboxMode: model.SandboxModeSandbox}
+	if _, err := tr.buildSandboxTaskEnv(task); err != nil {
+		t.Fatalf("build sandbox env with injected host env: %v", err)
+	}
+	matches, err := filepath.Glob(filepath.Join(hostHome, ".codebuddy", "projects", "*"))
+	if err != nil || len(matches) == 0 {
+		t.Fatalf("host CodeBuddy projects dir must be created under injected host home: matches=%v err=%v", matches, err)
+	}
+}
+
 func TestEnsureACPSession_SandboxPassesFlagAndEnv(t *testing.T) {
 	dataRoot := t.TempDir()
 	t.Setenv("PIEQI_HOME", dataRoot)

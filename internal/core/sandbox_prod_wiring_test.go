@@ -57,7 +57,23 @@ func wiringTestProvider() *SandboxFSProvider {
 		HelperExe:  os.Args[0],
 		HelperArgs: testHelperProcessArgs(),
 		PlanFor:    func(*model.Task) (sandbox.LeasePlan, error) { return sandbox.LeasePlan{}, nil },
+		// 这些接线测试用 FakeACLBackend，不验证 OS 受限令牌；默认
+		// NewRestrictedAttemptToken 在已被沙箱限制的进程里 CreateRestrictedToken
+		// 会失败（ERROR_INVALID_PARAMETER），导致 fs-helper 起不来、池认领链路误判失败。
+		// 仅测试注入 nil token（helper 继承测试进程令牌），生产默认仍走受限令牌。
+		TokenFactory: func(string, int) (*sandbox.RestrictedAttemptToken, error) { return nil, nil },
 	})
+}
+
+// wiringTestHostEnv 返回隔离的宿主 env 快照：接线测试不应依赖宿主 USERPROFILE/.codebuddy
+// 的可写性（沙箱受限身份下宿主家目录只读，EnsureHostCodeBuddyProjectDir 会误使租约规划失败）。
+// 生产仍从真实宿主 env 解析，不回退私有根。
+func wiringTestHostEnv(dataRoot string) []string {
+	hostHome := filepath.Join(dataRoot, "fake-host-home")
+	return []string{
+		"USERPROFILE=" + hostHome,
+		"LOCALAPPDATA=" + filepath.Join(hostHome, "AppData", "Local"),
+	}
 }
 
 func baseWiringOpts(store *TaskStore, dataRoot string, backend sandbox.ACLBackend, probes []doctor.Probe) SandboxWiringOptions {
@@ -70,6 +86,7 @@ func baseWiringOpts(store *TaskStore, dataRoot string, backend sandbox.ACLBacken
 		ACLBackend:     backend,
 		DoctorProbes:   probes,
 		Provider:       wiringTestProvider(),
+		HostEnv:        wiringTestHostEnv(dataRoot),
 		Now:            time.Now,
 		SecretDenyPolicy: func(*model.Task) ([]sandbox.DenySpec, error) {
 			return nil, nil
