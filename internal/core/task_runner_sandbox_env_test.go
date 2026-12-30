@@ -89,7 +89,6 @@ func TestBuildSandboxTaskEnv_OnPrivateWhitelistAndPerTaskHome(t *testing.T) {
 	}
 }
 
-<<<<<<< HEAD
 func TestBuildSandboxTaskEnv_E2EBrowserInjected(t *testing.T) {
 	dataRoot := t.TempDir()
 	t.Setenv("PIEQI_HOME", dataRoot)
@@ -127,7 +126,9 @@ func TestBuildSandboxTaskEnv_E2EBrowserInjected(t *testing.T) {
 	}
 	if _, ok := parseEnvKV(env)["PIEQI_E2E_BROWSER"]; ok {
 		t.Fatal("cleared setting must stop injecting PIEQI_E2E_BROWSER")
-=======
+	}
+}
+
 // TestBuildSandboxTaskEnv_UsesInjectedHostEnvSnapshot 校验宿主 env 快照确实传给
 // BuildTaskEnv：接线层注入的 USERPROFILE/LOCALAPPDATA 必须决定宿主 CodeBuddy
 // projects 目录落点，而不是退回进程 os.Environ()（后者在受限身份下可能只读）。
@@ -148,7 +149,6 @@ func TestBuildSandboxTaskEnv_UsesInjectedHostEnvSnapshot(t *testing.T) {
 	matches, err := filepath.Glob(filepath.Join(hostHome, ".codebuddy", "projects", "*"))
 	if err != nil || len(matches) == 0 {
 		t.Fatalf("host CodeBuddy projects dir must be created under injected host home: matches=%v err=%v", matches, err)
->>>>>>> feature/20261229/2bff5a27
 	}
 }
 
