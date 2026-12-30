@@ -7,7 +7,7 @@
 // 用法：node web/e2e/employees-activity.spec.mjs
 
 import { join, resolve } from 'node:path'
-import { chromium } from '@playwright/test'
+import { launchE2EBrowser } from './lib/isolated-host.mjs'
 import {
   ROOT,
   makeChecker,
@@ -75,7 +75,7 @@ async function main() {
       `unbound health API status=${hUnboundApi.status} message=${hUnboundApi.message}`,
     )
 
-    browser = await chromium.launch({ channel: 'chrome', headless: true })
+    browser = await launchE2EBrowser()
     const ctx = await browser.newContext({ viewport: { width: 1366, height: 768 } })
     const page = await ctx.newPage()
     const pageErrors = []

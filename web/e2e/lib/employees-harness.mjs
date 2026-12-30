@@ -9,7 +9,9 @@ import { fileURLToPath } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
-export const BIN = join(ROOT, 'build', 'pieqi.new.exe')
+// 沙箱通道由 run-sandbox.mjs 注入 PIEQI_E2E_BIN（宿主部署位只读执行，写根内镜像 srt-win 拒执行）；
+// 宿主通道仍默认 build/pieqi.new.exe。
+export const BIN = process.env.PIEQI_BIN || process.env.PIEQI_E2E_BIN || join(ROOT, 'build', 'pieqi.new.exe')
 
 export function makeChecker(prefix = '') {
   const results = []

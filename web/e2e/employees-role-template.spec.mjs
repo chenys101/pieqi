@@ -7,7 +7,7 @@
 // 用法：node web/e2e/employees-role-template.spec.mjs
 
 import { join, resolve } from 'node:path'
-import { chromium } from '@playwright/test'
+import { launchE2EBrowser } from './lib/isolated-host.mjs'
 import {
   ROOT,
   makeChecker,
@@ -57,7 +57,7 @@ async function main() {
     const afterUnknown = await (await fetch(`${base}/api/bots/${BOT}/prompt`)).json()
     check('AC-20.2', r.status === 400 && afterUnknown.sys_prompt === CUSTOM_PROMPT, `未知模板 status=${r.status} 不落盘`)
 
-    browser = await chromium.launch({ channel: 'chrome', headless: true })
+    browser = await launchE2EBrowser()
     const ctx = await browser.newContext({ viewport: { width: 1366, height: 768 } })
     const page = await ctx.newPage()
     const pageErrors = []
