@@ -7,8 +7,10 @@
 // 启动前按仓库钉版 manifest 校验 SHA-256。权限层（SandboxBrowserE2EForbidden）
 // 只放行本脚本，其余浏览器 e2e 命令在沙箱内一律 policy_deny。
 //
-// 隔离实例二进制：默认用 pieqi 注入的 PIEQI_E2E_BIN（宿主部署位，只读执行）。
-// 不用 worktree 构建产物：srt-win 拒执行会话写根内的可执行镜像。
+// 隔离实例二进制：优先把**本票构建**（build/pieqi.new.exe）经宿主接口
+// POST /api/tasks/:id/e2e-bin 提升到 ambient 可执行目录（srt-win 拒执行会话写根
+// 内的镜像，沙箱自己又写不了 ambient 目录——宿主代拷是唯一正路）。
+// 无本票构建时退回 pieqi 注入的 PIEQI_E2E_BIN（宿主部署位，只读执行）。
 //
 // 用法（沙箱任务内，cwd=worktree）：
 //   node web/e2e/run-sandbox.mjs --spec web/e2e/employees.spec.mjs [--spec ...] [--out report.md] [--port 3200]
@@ -61,7 +63,28 @@ if (actual.toLowerCase() !== String(manifest.sha256).toLowerCase()) {
   console.error(`[SANDBOX E2E] 钉版浏览器哈希不符（期望 rev${manifest.revision}，实际 ${actual}）：拒绝启动`)
   process.exit(2)
 }
-bin = bin || process.env.PIEQI_BIN || process.env.PIEQI_E2E_BIN || ''
+bin = bin || process.env.PIEQI_BIN || ''
+if (!bin) {
+  // 本票有自己的构建 → 经宿主接口提升到 ambient 可执行目录（失败则退回部署位）。
+  const ownBuild = resolve(join(process.cwd(), 'build', 'pieqi.new.exe'))
+  const taskID = String(process.env.PIEQI_TASK_ID || '').trim()
+  if (existsSync(ownBuild) && taskID) {
+    const apiBase = String(process.env.PIEQI_API_BASE || 'http://127.0.0.1:3000').replace(/\/+$/, '')
+    try {
+      const resp = await fetch(`${apiBase}/api/tasks/${taskID}/e2e-bin`, { method: 'POST' })
+      const body = await resp.json().catch(() => ({}))
+      if (resp.ok && body.path && existsSync(body.path)) {
+        bin = body.path
+        console.log(`[SANDBOX E2E] 本票构建已提升到可执行目录：${bin}`)
+      } else {
+        console.error(`[SANDBOX E2E] 构建提升失败（${resp.status}: ${body.error || '未知'}），退回部署位二进制`)
+      }
+    } catch (e) {
+      console.error(`[SANDBOX E2E] 构建提升请求失败：${e.message}，退回部署位二进制`)
+    }
+  }
+}
+bin = bin || process.env.PIEQI_E2E_BIN || ''
 if (!bin || !existsSync(bin)) {
   console.error(`[SANDBOX E2E] 隔离实例二进制不可用：${bin || '(未注入 PIEQI_E2E_BIN)'}`)
   process.exit(2)

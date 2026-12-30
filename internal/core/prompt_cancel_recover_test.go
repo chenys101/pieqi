@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -38,7 +39,7 @@ func TestNotePromptCancelRecovery(t *testing.T) {
 func TestPromptCancelRecoveryPrompt(t *testing.T) {
 	sb := &model.Task{SandboxMode: model.SandboxModeSandbox}
 	got := promptCancelRecoveryPrompt(sb, 1)
-	for _, want := range []string{"prompt cancelled", "1/2", "npm install", "run-sandbox.mjs", "其他票"} {
+	for _, want := range []string{"prompt cancelled", fmt.Sprintf("1/%d", maxPromptCancelRecover), "npm install", "run-sandbox.mjs", "其他票"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("sandbox recovery prompt missing %q: %s", want, got)
 		}
@@ -47,7 +48,7 @@ func TestPromptCancelRecoveryPrompt(t *testing.T) {
 	if strings.Contains(plain, "run-sandbox.mjs") {
 		t.Fatal("non-sandbox recovery prompt must not carry sandbox discipline")
 	}
-	if !strings.Contains(plain, "2/2") {
+	if !strings.Contains(plain, fmt.Sprintf("2/%d", maxPromptCancelRecover)) {
 		t.Fatal("recovery prompt must carry counter")
 	}
 }

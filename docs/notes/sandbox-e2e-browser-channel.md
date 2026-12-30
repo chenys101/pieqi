@@ -149,3 +149,25 @@ Get-WinEvent -FilterHashtable @{LogName='Security';Id=4625;StartTime=(Get-Date).
 （不可授权不弹卡 / 可授权照常弹卡）、isInfraFailure 与引导断言更新。
 `TestWirePermission_ForbiddenAlwaysRunsInLegacyChain` 为 12-29 已记录基线失败
 （isReadOnlyAdminRestartStatus 豁免冲突），HEAD 与 d366344 基线 worktree 复跑同失败，非本轮引入。
+
+## 8. 沙箱票构建产物提升（2026-12-30 19:40，第四轮）
+
+**事故（c0f57a1d，test P1-D 验收）**：test 票要验自己的构建，`cp build/pieqi.new.exe
+E:/appData/AICache/.pieqi/bin/pieqi-n29.exe` 想找个可执行位置——被第三轮预检拒
+（`sandbox_grant_precheck:cross_attempt_root`：bin 目录已被另一 Attempt 的获批扩租登记）。
+预检+续跑都按设计工作（2 次恢复、无废卡），但 agent 换不了路径：写根内镜像被 srt-win
+拒执行、ambient 目录沙箱写不了、部署位二进制不含本票改动——**工作流缺一条正路**。
+第三次取消（19:19，偶发 stall 非 deny）用尽预算落 failed。
+
+**修复**：
+1. **宿主代拷提升接口** `POST /api/tasks/:id/e2e-bin`：源固定为本票 worktree 的
+   `build/pieqi.new.exe`，目标 `<e2e_browser_path 父级>/e2e-bin/<taskID>/pieqi.exe`
+   （ambient、沙箱只读+执行、WRITE_RESTRICTED 令牌写不了 → 提升后不可篡改）。
+   临时文件+rename 原子落盘；未构建/未配置/非沙箱给明确 4xx。
+2. **run-sandbox.mjs**：有本票构建且带 PIEQI_TASK_ID → 自动调提升接口用新二进制；
+   失败退回 PIEQI_E2E_BIN（部署位）。test 票从此「构建完直接跑 run-sandbox」即可。
+3. **引导词**：明示提升正路，禁止自行 cp 二进制到 bin/其他目录。
+4. **续跑预算 2→3**：第三次取消多为偶发 stall，多给一次机会；用尽仍归 infra 不派 fix 票。
+
+**回归**：`TestPostTaskE2EBin`（成功/未构建/非沙箱/未知任务/未配置）、预算与恢复 prompt
+断言按常量计算、引导断言更新。遗留：e2e-bin/<taskID> 目录随任务终结的回收（reaper）未做。

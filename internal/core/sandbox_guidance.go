@@ -11,7 +11,8 @@ import "pieqi/internal/model"
 const sandboxExecutionGuidance = "\n\n【沙箱执行规则】\n" +
 	"- UI 真机自测只走授权通道：node web/e2e/run-sandbox.mjs --spec <spec 路径>（钉版 headless shell，浏览器目录由设置页配置、经 PIEQI_E2E_BROWSER 注入）。\n" +
 	"- 禁止直接启动系统 Chrome、channel:'chrome'、playwright test、npm run test:e2e——会被 policy_deny（sandbox_browser_e2e_forbidden）；宿主通道 run-host.mjs 在沙箱内不可用。\n" +
-	"- 测试产物/截图写工作目录；不要在写根内运行可执行镜像（srt-win 拒执行），隔离实例二进制用 PIEQI_E2E_BIN。\n" +
+	"- 测试产物/截图写工作目录；不要在写根内运行可执行镜像（srt-win 拒执行）。\n" +
+	"- 要测本票构建：go build -o build/pieqi.new.exe ./cmd/pieqi 后直接跑 run-sandbox.mjs——它会自动经宿主接口把产物提升到可执行目录；禁止自行 cp 二进制到 ~/.pieqi/bin 或其他目录（部署位保护/跨 Attempt 硬边界，批不了）。\n" +
 	"- 尽量在租约内完成；租约外写会弹审批卡，删除/push/改基线永远人工审。\n" +
 	"- 禁止读写其他票的 worktree（../<其他票ID>/...）：跨 Attempt 硬边界，人工批准也无法授权，会被直接 policy_deny。\n" +
 	"- 安装依赖用 npm install（有共享缓存）；禁止从其他票 worktree 复制 node_modules。"

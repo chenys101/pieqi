@@ -281,6 +281,8 @@ func (s *Server) Register(r gin.IRouter) {
 		api.POST("/tasks", s.createTask)
 		// M4-1：Attempt+1 显式创建（新 TaskID / 同 LogicalTaskID / Attempt+1）。
 		api.POST("/tasks/:id/attempts", s.createTaskAttempt)
+		// 沙箱票构建产物提升（宿主代拷到 ambient 可执行目录，run-sandbox.mjs 用）
+		api.POST("/tasks/:id/e2e-bin", s.postTaskE2EBin)
 		api.POST("/tasks/:id/intervene", s.intervene)
 		// 会话内切换模型：落库 + 追加一条 model_switch 事件（时间线上的切换记录）。
 		// 与 intervene 的 per-turn model 分工见 model_switch.go 顶部。
@@ -460,4 +462,3 @@ func (s *Server) listCommands(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{"commands": s.commands.Scan()})
 }
-

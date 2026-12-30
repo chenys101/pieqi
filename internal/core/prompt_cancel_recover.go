@@ -19,8 +19,9 @@ import (
 // infra（isInfraFailure），不派生 issue/fix 票。用户主动拒绝仍走 cancelAfterDeny。
 
 // maxPromptCancelRecover 每个 Attempt 的 prompt cancelled 自动续跑预算。
-// 取 2：一次给 agent 换策略的机会，一次兜底偶发 stall；再多就是空转烧 token。
-const maxPromptCancelRecover = 2
+// 取 3：换策略 + 兜底偶发 stall（c0f57a1d 第三次取消是 stall 而非 deny）；
+// 再多就是空转烧 token。用尽落 failed 且归 infra，不派 fix 票。
+const maxPromptCancelRecover = 3
 
 type promptCancelState struct {
 	attempt int
