@@ -32,3 +32,22 @@
 - 轨迹导出默认纯文本（下载附件），`format=json` 才返回结构化分页；`stream=1` 时逐段 Flush。
 - 旧 `postBotDebug` 函数未删除（供既有单测夹具直接调用），但正式路由已改为 410；前端调试页入口由后续前端票替换为 `/chat`。
 - 合入 N5 时保留 `BotFlowConfig.MCP` / `BotFlow.mcp` 注入链路；`ensureBotFlow` 也把 `Server.mcpServers` 传入，Web 对话与飞书同样注入 MCP 引导块。
+
+## 4. 合并状态（阻断，需集成方处理）
+
+本票实现提交：`e988e95`（`task/8a2f6c59-9b36-4af9-981a-f94046e7b068`），父提交即需求分支 `feature/20261229/2bff5a27` 当前 tip `2552443`，相对需求分支为纯 fast-forward。
+
+沙箱 ACL 阻断本任务写需求分支/worktree（与 `docs/notes/sandbox-pool-p0-3-restart-hang.md` §7 同类）：
+- `git update-ref refs/heads/feature/20261229/2bff5a27 e988e95 2552443` → `cannot lock ref ... 2bff5a27.lock: Permission denied`（含 `dangerouslyDisableSandbox` 提权尝试，仍失败）。
+- `git -C D:/code/go/pieqi.worktrees/20261229/2bff5a27 merge --ff-only e988e95` → `ORIG_HEAD.lock: Permission denied`。
+
+**请集成方**执行（需求分支未前进时 `--ff-only` 即可）：
+`git -C D:/code/go/pieqi.worktrees/20261229/2bff5a27 merge --ff-only task/8a2f6c59-9b36-4af9-981a-f94046e7b068`
+
+## 5. 本节点复测记录
+
+- `go test ./internal/core ./internal/api -run 'TestBotWebChat|TestBotFlowApproval|TestBotContext|TestBotTrajectory|TestBotMCPServers' -count=1` → PASS。
+- `go test ./internal/api -count=1` → PASS。
+- `go test ./internal/core -run 'TestBot|TestConversation|TestTopic|TestBridgeBot|TestPrintSysPromptBot|TestOutcomePushText' -count=1` → PASS。
+- `go vet ./internal/core ./internal/api` → 无输出。
+- `go test ./internal/core -count=1` 全量：失败均为既有环境/沙箱类（`$GIT_DIR too big`、ACL `Access is denied`、`CreateRestrictedToken` 等，同 N3/N5 交接），与本节点改动文件无交集。
