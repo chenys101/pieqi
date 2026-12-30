@@ -298,6 +298,303 @@ func (s *Server) getBotPromptPreview(c *gin.Context) {
 	})
 }
 
+// SetBotFlow 注入与 IM 共用的会话入口（main.go 传 Bridge.BotFlow()）。
+// nil 时 handler 会从 s.bots / s.store / s.runner 组装一个等价入口。
+func (s *Server) SetBotFlow(f *core.BotFlow) {
+	s.botFlowMu.Lock()
+	s.botFlow = f
+	s.botFlowMu.Unlock()
+}
+
+// ensureBotFlow 取对话入口：优先注入实例；否则按当前 store/runner 组装。
+func (s *Server) ensureBotFlow() *core.BotFlow {
+	s.botFlowMu.Lock()
+	defer s.botFlowMu.Unlock()
+	if s.botFlow != nil {
+		return s.botFlow
+	}
+	if s.bots == nil {
+		return nil
+	}
+	cfg := core.BotFlowConfig{
+		Bots:   s.bots,
+		Store:  s.store,
+		Runner: s.runner,
+		Bus:    s.bus,
+		Memory: s.memoryStore(),
+		MCP:    s.mcpServers,
+	}
+	if s.runner != nil {
+		cfg.StartTask = s.runner.Start
+		cfg.GlobalSysPrompt = s.runner.GlobalSysPrompt
+	}
+	if s.store != nil && s.store.Backend() != nil {
+		conv := core.NewConversationService(s.store.Backend())
+		cfg.AppendTurn = conv.AppendTurn
+		cfg.NewTopic = conv.NewTopic
+		cfg.BindTurnTask = conv.BindTurnTask
+	}
+	s.botFlow = core.NewBotFlow(cfg)
+	if s.botFlow == nil {
+		return nil
+	}
+	return s.botFlow
+}
+
+func botActionJSON(a *core.BotErrorAction) gin.H {
+	if a == nil {
+		return nil
+	}
+	return gin.H{"label": a.Label, "route": a.Route}
+}
+
+func writeBotErrorCard(c *gin.Context, status int, code, msg string, action *core.BotErrorAction) {
+	payload := gin.H{"status": "rejected", "error": msg, "code": code}
+	if action != nil {
+		payload["action"] = botActionJSON(action)
+	}
+	c.JSON(status, payload)
+}
+
+func botFlowHTTPStatus(code string) int {
+	switch code {
+	case "empty_message", "invalid_choice":
+		return http.StatusBadRequest
+	case "unauthorized":
+		return http.StatusForbidden
+	case "bot_not_found":
+		return http.StatusNotFound
+	case "not_configured", "bot_disabled", "project_path_invalid":
+		return http.StatusConflict
+	case "task_store_unavailable", "bot_flow_unavailable":
+		return http.StatusServiceUnavailable
+	case "create_failed":
+		return http.StatusInternalServerError
+	default:
+		return http.StatusConflict
+	}
+}
+
+// postBotChat 处理 POST /api/bots/:id/chat —— Web 员工对话入口（TK-13 / AC-22.2）。
+//
+// 与飞书同走 bot_flow：OriginChannel=web、身份=管理员、项目锁 / 沙箱 / L3 审批
+// 同规则、按 Conversation/Topic/Turn 续接；无 debug 来源与统计隔离。
+// 失败返回可操作错误卡：error（原因）+ code + action{label,route}（修复入口）。
+func (s *Server) postBotChat(c *gin.Context) {
+	if s.bots == nil {
+		writeBotErrorCard(c, http.StatusServiceUnavailable, "bots_unavailable", "bot store not configured", nil)
+		return
+	}
+	id := c.Param("id")
+	if _, ok := s.bots.Get(id); !ok {
+		writeBotErrorCard(c, http.StatusNotFound, "bot_not_found", "bot not found",
+			&core.BotErrorAction{Label: "查看员工列表", Route: "/employees"})
+		return
+	}
+	flow := s.ensureBotFlow()
+	if flow == nil {
+		writeBotErrorCard(c, http.StatusServiceUnavailable, "bot_flow_unavailable", "bot 对话入口未启用", nil)
+		return
+	}
+	var body struct {
+		Message            string `json:"message"`
+		Content            string `json:"content"`
+		ConversationID     string `json:"conversation_id"`
+		ConversationIDCame string `json:"conversationId"`
+		ChatID             string `json:"chat_id"`
+		ChatIDCamel        string `json:"chatId"`
+		MessageID          string `json:"message_id"`
+		MessageIDCamel     string `json:"messageId"`
+		Model              string `json:"model"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		writeBotErrorCard(c, http.StatusBadRequest, "invalid_body", "invalid body: "+err.Error(), nil)
+		return
+	}
+	text := strings.TrimSpace(body.Message)
+	if text == "" {
+		text = strings.TrimSpace(body.Content)
+	}
+	chatID := firstNonEmpty(body.ConversationID, body.ConversationIDCame, body.ChatID, body.ChatIDCamel)
+	// 调用方可能回传 Conversation 记录 id（响应里的 conversation_id）或 chat_id；
+	// 若命中已有会话则解析回其 chat_id，保证续接同一 Conversation/Topic/Turn。
+	if chatID != "" && s.store != nil && s.store.Backend() != nil {
+		if conv, ok, err := s.store.Backend().GetConversation(chatID); err == nil && ok && conv != nil {
+			if conv.BotID != "" && conv.BotID != id {
+				writeBotErrorCard(c, http.StatusForbidden, "forbidden", "conversation does not belong to this bot",
+					&core.BotErrorAction{Label: "查看当前员工", Route: "/employees"})
+				return
+			}
+			chatID = conv.ChatID
+		}
+	}
+	msgID := firstNonEmpty(body.MessageID, body.MessageIDCamel)
+	res := flow.HandleWebChat(core.BotChatInput{
+		BotID:     id,
+		ChatID:    chatID,
+		UserID:    core.BotWebAdminIdentity,
+		MessageID: msgID,
+		Content:   text,
+		Model:     strings.TrimSpace(body.Model),
+	})
+	switch res.Status {
+	case "accepted":
+		c.JSON(http.StatusCreated, gin.H{
+			"status":          res.Status,
+			"code":            res.Code,
+			"reply":           res.Reply,
+			"task":            res.Task,
+			"chat_id":         res.ChatID,
+			"conversation_id": res.ConversationID,
+			"topic_id":        res.TopicID,
+			"turn_id":         res.TurnID,
+		})
+	case "replayed":
+		payload := gin.H{
+			"status":          res.Status,
+			"code":            res.Code,
+			"replayed":        true,
+			"chat_id":         res.ChatID,
+			"conversation_id": res.ConversationID,
+			"topic_id":        res.TopicID,
+			"turn_id":         res.TurnID,
+		}
+		if res.Task != nil {
+			payload["task"] = res.Task
+		}
+		c.JSON(http.StatusOK, payload)
+	case "ignored":
+		c.JSON(http.StatusOK, gin.H{"status": res.Status, "code": res.Code})
+	default:
+		msg := res.Error
+		if msg == "" {
+			msg = res.Reply
+		}
+		writeBotErrorCard(c, botFlowHTTPStatus(res.Code), res.Code, msg, res.Action)
+	}
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// postBotChatDecision 处理 POST /api/bots/:id/chat/decision（别名 /chat/approval）——
+// Web 对话内嵌审批：L2 允许一次 / 拒绝；重复 approve 幂等（不报 no pending）；
+// L3 硬边界 403 pwa_required，引导去 PWA 人工审（Web 不可豁免）。
+func (s *Server) postBotChatDecision(c *gin.Context) {
+	if s.bots == nil {
+		writeBotErrorCard(c, http.StatusServiceUnavailable, "bots_unavailable", "bot store not configured", nil)
+		return
+	}
+	id := c.Param("id")
+	if _, ok := s.bots.Get(id); !ok {
+		writeBotErrorCard(c, http.StatusNotFound, "bot_not_found", "bot not found", nil)
+		return
+	}
+	flow := s.ensureBotFlow()
+	if flow == nil {
+		writeBotErrorCard(c, http.StatusServiceUnavailable, "bot_flow_unavailable", "bot 对话入口未启用", nil)
+		return
+	}
+	var body struct {
+		TaskID              string `json:"task_id"`
+		TaskIDCamel         string `json:"taskId"`
+		DecisionID          string `json:"decision_id"`
+		DecisionIDCamel     string `json:"decisionId"`
+		Choice              string `json:"choice"`
+		Action              string `json:"action"`
+		Approve             *bool  `json:"approve"`
+		ConversationID      string `json:"conversation_id"`
+		ConversationIDCamel string `json:"conversationId"`
+		ChatID              string `json:"chat_id"`
+		ChatIDCamel         string `json:"chatId"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		writeBotErrorCard(c, http.StatusBadRequest, "invalid_body", "invalid body: "+err.Error(), nil)
+		return
+	}
+	choice := firstNonEmpty(body.Choice, body.Action)
+	if choice == "" && body.Approve != nil {
+		if *body.Approve {
+			choice = "approve"
+		} else {
+			choice = "deny"
+		}
+	}
+	chatID := firstNonEmpty(body.ConversationID, body.ConversationIDCamel, body.ChatID, body.ChatIDCamel)
+	if chatID != "" && s.store != nil && s.store.Backend() != nil {
+		if conv, ok, err := s.store.Backend().GetConversation(chatID); err == nil && ok && conv != nil {
+			if conv.BotID != "" && conv.BotID != id {
+				writeBotErrorCard(c, http.StatusForbidden, "forbidden", "conversation does not belong to this bot", nil)
+				return
+			}
+			chatID = conv.ChatID
+		}
+	}
+	res := flow.Decide(core.BotDecisionInput{
+		BotID:      id,
+		ChatID:     chatID,
+		UserID:     core.BotWebAdminIdentity,
+		TaskID:     firstNonEmpty(body.TaskID, body.TaskIDCamel),
+		DecisionID: firstNonEmpty(body.DecisionID, body.DecisionIDCamel),
+		Choice:     choice,
+		Source:     model.SourceHTTP,
+	})
+	if res.OK {
+		c.JSON(http.StatusOK, gin.H{
+			"ok":              true,
+			"code":            res.Code,
+			"reply":           res.Reply,
+			"task_id":         res.TaskID,
+			"decision_id":     res.DecisionID,
+			"already_settled": res.AlreadySettled,
+		})
+		return
+	}
+	status := http.StatusConflict
+	switch res.Code {
+	case "pwa_required":
+		status = http.StatusForbidden
+	case "not_found":
+		status = http.StatusNotFound
+	case "invalid_choice":
+		status = http.StatusBadRequest
+	case "error":
+		status = http.StatusConflict
+	}
+	msg := res.Error
+	if msg == "" {
+		msg = res.Reply
+	}
+	payload := gin.H{
+		"ok":          false,
+		"status":      "rejected",
+		"error":       msg,
+		"code":        res.Code,
+		"task_id":     res.TaskID,
+		"decision_id": res.DecisionID,
+	}
+	if res.Action != nil {
+		payload["action"] = botActionJSON(res.Action)
+	}
+	c.JSON(status, payload)
+}
+
+// deprecatedBotDebug 处理已废弃的 POST /api/bots/:id/debug —— 返回 410 Gone。
+// 独立「调试消息」入口不再存在：Web 对话与飞书统一走 /api/bots/:id/chat（bot_flow）。
+func (s *Server) deprecatedBotDebug(c *gin.Context) {
+	c.JSON(http.StatusGone, gin.H{
+		"error":  "旧调试入口已废弃：Web 对话与飞书统一走 POST /api/bots/:id/chat（bot_flow，OriginChannel=web）",
+		"code":   "debug_deprecated",
+		"action": gin.H{"label": "使用 Web 对话", "route": "/employees"},
+	})
+}
+
 // postBotDebug 处理 POST /api/bots/:id/debug —— 页面调试台真跑（D7；AC-5.1）。
 //
 // 走真实建任务链路（Source=IM、OriginChannel=debug），**不**进 Conversation/Topic

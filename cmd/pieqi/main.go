@@ -419,11 +419,12 @@ func main() {
 			Bots:      botStore,
 			StartTask: runner.Start,
 			// 结论文本闸门（pieqi.trace_gate，默认 off → nil）。
-			TraceGate:  core.NewTraceGate(core.TraceGateMode(cfg.Pieqi.TraceGate)),
-			AppendTurn: convSvc.AppendTurn,
-			NewTopic:   convSvc.NewTopic,
-			Memory:     memoryStore,
-			MCP:        mcpRegistry,
+			TraceGate:    core.NewTraceGate(core.TraceGateMode(cfg.Pieqi.TraceGate)),
+			AppendTurn:   convSvc.AppendTurn,
+			NewTopic:     convSvc.NewTopic,
+			BindTurnTask: convSvc.BindTurnTask,
+			Memory:       memoryStore,
+			MCP:          mcpRegistry,
 		})
 		// agent 会话 id 回填/清空 → Topic（续接与死 sid 解除）；debug 任务不进会话层。
 		runner.SetSessionBinder(func(taskID, sessionID string) {
@@ -717,6 +718,7 @@ func main() {
 		apiServer.SetPushRegistry(pushRegistry)
 		apiServer.SetLarkReg(larkreg.NewRegistration(), cfg.Channels.Lark.CredentialsFile)
 		apiServer.SetBotStore(botStore)
+		apiServer.SetBotFlow(bridge.BotFlow())
 		apiServer.SetBotMemoryStore(memoryStore)
 		apiServer.SetMCPServerRegistry(mcpRegistry)
 		apiServer.SetSettingsStore(settingsStore)
