@@ -20,6 +20,7 @@ var botCommandAliases = map[string]string{
 	"approve": "approve", "批准": "approve",
 	"deny": "deny", "拒绝": "deny",
 	"new": "new", "新话题": "new",
+	"topics": "topics", "话题": "topics",
 	"status": "status", "状态": "status",
 	"stop": "stop", "停止": "stop",
 	"help": "help", "帮助": "help",
@@ -29,10 +30,11 @@ const botCmdHelpText = "可用命令：\n" +
 	"/approve [任务号] 批准待决审批（默认本会话最近一条）\n" +
 	"/deny [任务号] [理由] 拒绝待决审批\n" +
 	"/new 开新话题（下一条消息起新会话）\n" +
+	"/topics 列出本会话话题\n" +
 	"/status 查看本会话配置与在途任务\n" +
 	"/stop 停止本会话正在执行的任务\n" +
 	"/help 列出本帮助\n" +
-	"中文别名：批准 / 拒绝 / 新话题 / 状态 / 停止 / 帮助（整条发送）。\n" +
+	"中文别名：批准 / 拒绝 / 新话题 / 话题 / 状态 / 停止 / 帮助（整条发送）。\n" +
 	"L3 破坏性操作与选项类决策请在 PWA 处理。"
 
 // parseBotCommand 解析员工命令；非命令返回 ("", "")。
@@ -93,6 +95,20 @@ func (b *Bridge) handleBotCommand(msg model.Message, cmd, arg string) bool {
 		b.reply(msg, "已开新话题：下一条消息将起新会话。")
 		return true
 	}
+	if cmd == "topics" {
+		if b.botFlow == nil || b.botFlow.listTopics == nil {
+			b.reply(msg, "会话层未启用，无法查看话题。")
+			return true
+		}
+		topics, err := b.botFlow.listTopics(bot.ID, msg.ChatID, msg.UserID)
+		if err != nil {
+			b.logger.Warn("bot command list topics failed", zap.String("bot", bot.ID), zap.Error(err))
+			b.reply(msg, "查看话题失败："+err.Error())
+			return true
+		}
+		b.reply(msg, formatBotTopics(topics))
+		return true
+	}
 	pm := b.pieqi
 	if pm == nil || pm.store == nil || pm.runner == nil {
 		b.reply(msg, "任务系统未启用，命令不可用。")
@@ -120,6 +136,35 @@ func (b *Bridge) handleBotCommand(msg model.Message, cmd, arg string) bool {
 		return true
 	}
 	return true
+}
+
+// formatBotTopics 把话题列表渲染成 IM 文本（AC-19.1：id 摘要 / 状态 / 最近时间）。
+// 空态明确；按最近更新时间倒序，最新的排前面。
+func formatBotTopics(topics []*model.Topic) string {
+	if len(topics) == 0 {
+		return "本会话还没有话题。"
+	}
+	list := make([]*model.Topic, 0, len(topics))
+	for _, t := range topics {
+		if t != nil {
+			list = append(list, t)
+		}
+	}
+	if len(list) == 0 {
+		return "本会话还没有话题。"
+	}
+	// 稳定按 UpdatedAt 降序（同刻保持原顺序）。
+	for i := 1; i < len(list); i++ {
+		for j := i; j > 0 && list[j].UpdatedAt.After(list[j-1].UpdatedAt); j-- {
+			list[j], list[j-1] = list[j-1], list[j]
+		}
+	}
+	var b strings.Builder
+	b.WriteString("本会话话题：")
+	for i, t := range list {
+		fmt.Fprintf(&b, "\n%d. #%s · %s · %s", i+1, shortID(t.ID), t.State, t.UpdatedAt.Local().Format("2006-01-02 15:04"))
+	}
+	return b.String()
 }
 
 // handleBotApproval 文字审批闭环（AC-1.2～1.6）。

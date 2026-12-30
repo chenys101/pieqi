@@ -2,10 +2,13 @@ package core
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"pieqi/internal/model"
 
@@ -397,5 +400,210 @@ func TestBridgeBotUnknownBotFallsBackToGuide(t *testing.T) {
 	}
 	if len(env.sender.sent) != 1 || !strings.Contains(env.sender.sent[0], "PWA") {
 		t.Fatalf("legacy path should keep the PWA guide: %v", env.sender.sent)
+	}
+}
+
+// --- AC-19.2：项目锁等待「排队中」回执一次（含前序任务号），开始执行不重复刷屏 ---
+
+type notifyRecorder struct {
+	mu   sync.Mutex
+	sent []string
+}
+
+func (r *notifyRecorder) Send(_ context.Context, _ model.ReplyTarget, text string) error {
+	r.mu.Lock()
+	r.sent = append(r.sent, text)
+	r.mu.Unlock()
+	return nil
+}
+
+func (r *notifyRecorder) messages() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]string, len(r.sent))
+	copy(out, r.sent)
+	return out
+}
+
+func TestBotFlowQueue(t *testing.T) {
+	env := newBotTestEnv(t, &fakeAdmin{openid: "ou_admin"})
+	rec := &notifyRecorder{}
+	env.bridge.RegisterSender("lark", rec)
+
+	root := projectLockTestDir(t)
+	project := filepath.Join(root, "proj")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bus := NewEventBus()
+	runner := NewTaskRunner(zap.NewNop(), env.tasks, nil, bus, nil, "", "bypassPermissions", false, "", 0, nil, 0, 4)
+	runner.SetProjectLock(NewProjectLock(root, zap.NewNop()), 5*time.Second)
+	runner.SetNotifier(env.bridge.NotifyOrigin)
+	env.bridge.EnablePieqi(env.tasks, runner, bus)
+
+	bot := env.createBot(t, execConfigFor(project, "ou_user"))
+
+	// 任务 A 先占住项目锁（模拟前序任务正在执行）。
+	msgA := p2pMsg(bot.ID, "ou_user", "qa", "任务A")
+	env.bridge.handlePieqiMessage(msgA, msgA.Content)
+	tasks := env.tasks.List()
+	if len(tasks) != 1 {
+		t.Fatalf("tasks = %d, want 1", len(tasks))
+	}
+	taskA := tasks[0]
+	if !runner.acquireTurnLock(taskA) {
+		t.Fatal("task A acquireTurnLock = false")
+	}
+	defer runner.releaseTurnLock(taskA.ID)
+
+	// 任务 B 同项目 → 等待锁期间回一次「排队中」，含 A 的任务号。
+	msgB := p2pMsg(bot.ID, "ou_user", "qb", "任务B")
+	env.bridge.handlePieqiMessage(msgB, msgB.Content)
+	tasks = env.tasks.List()
+	var taskB *model.Task
+	for i := range tasks {
+		if tasks[i].ID != taskA.ID {
+			taskB = tasks[i]
+		}
+	}
+	if taskB == nil {
+		t.Fatal("task B not created")
+	}
+
+	acquired := make(chan bool, 1)
+	go func() { acquired <- runner.acquireTurnLock(taskB) }()
+
+	// 等「排队中」回执出现（回调在等锁首次 busy 时同步发出）。
+	deadline := time.Now().Add(2 * time.Second)
+	var queued []string
+	for time.Now().Before(deadline) {
+		queued = nil
+		for _, m := range rec.messages() {
+			if strings.Contains(m, "排队中") {
+				queued = append(queued, m)
+			}
+		}
+		if len(queued) > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(queued) != 1 {
+		t.Fatalf("queued receipts = %d, want 1 (messages=%v)", len(queued), rec.messages())
+	}
+	if !strings.Contains(queued[0], shortID(taskA.ID)) {
+		t.Errorf("queued receipt missing blocker id %s: %q", shortID(taskA.ID), queued[0])
+	}
+
+	// 释放 A → B 开始执行；整个过程不重复刷「排队中」。
+	runner.releaseTurnLock(taskA.ID)
+	select {
+	case ok := <-acquired:
+		if !ok {
+			t.Fatal("task B acquireTurnLock = false after release")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("task B did not acquire lock after A released")
+	}
+	runner.releaseTurnLock(taskB.ID)
+
+	time.Sleep(30 * time.Millisecond)
+	queued = nil
+	for _, m := range rec.messages() {
+		if strings.Contains(m, "排队中") {
+			queued = append(queued, m)
+		}
+	}
+	if len(queued) != 1 {
+		t.Errorf("queued receipts after acquire = %d, want 1 (messages=%v)", len(queued), rec.messages())
+	}
+}
+
+// --- AC-19.2：完成回执后给入站消息贴 ✅ 反应；失败不影响回执与任务状态 ---
+
+type reactionRecorder struct {
+	mu       sync.Mutex
+	sent     []string
+	reacted  []string
+	reactErr error
+}
+
+func (r *reactionRecorder) Send(_ context.Context, _ model.ReplyTarget, text string) error {
+	r.mu.Lock()
+	r.sent = append(r.sent, text)
+	r.mu.Unlock()
+	return nil
+}
+
+func (r *reactionRecorder) React(_ context.Context, messageID, emojiType string) error {
+	r.mu.Lock()
+	r.reacted = append(r.reacted, messageID+"|"+emojiType)
+	r.mu.Unlock()
+	return r.reactErr
+}
+
+func (r *reactionRecorder) snapshot() (sent, reacted []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.sent...), append([]string(nil), r.reacted...)
+}
+
+func TestBotFlowReaction(t *testing.T) {
+	env := newBotTestEnv(t, &fakeAdmin{openid: "ou_admin"})
+	rec := &reactionRecorder{}
+	env.bridge.RegisterSender("lark", rec)
+	project := t.TempDir()
+	bot := env.createBot(t, execConfigFor(project, "ou_user"))
+
+	// 入口记录入站消息 id（反应目标）。
+	msg := p2pMsg(bot.ID, "ou_user", "om_react", "查一下")
+	env.bridge.handlePieqiMessage(msg, msg.Content)
+	tasks := env.tasks.List()
+	if len(tasks) != 1 {
+		t.Fatalf("tasks = %d, want 1", len(tasks))
+	}
+	if tasks[0].OriginMessageID != "om_react" {
+		t.Fatalf("OriginMessageID = %q, want om_react", tasks[0].OriginMessageID)
+	}
+
+	done := &model.Task{
+		ID: "task-done", Status: model.TaskCompleted, Output: "ok",
+		OriginChannel: "lark", OriginChatID: "oc_p2p", OriginBotID: bot.ID,
+		OriginMessageID: "om_react",
+	}
+	rec.sent, rec.reacted = nil, nil
+	env.bridge.NotifyOrigin(done, "✅ 任务完成 #task-done")
+	sent, reacted := rec.snapshot()
+	if len(sent) != 1 || !strings.Contains(sent[0], "任务完成") {
+		t.Fatalf("completion receipt missing: %v", sent)
+	}
+	if len(reacted) != 1 || reacted[0] != "om_react|DONE" {
+		t.Fatalf("reaction = %v, want [om_react|DONE]", reacted)
+	}
+
+	// 反应失败容错：回执照常发出，任务状态不变。
+	rec.reactErr = errors.New("reaction api down")
+	rec.sent, rec.reacted = nil, nil
+	env.bridge.NotifyOrigin(done, "✅ 任务完成 #task-done")
+	sent, reacted = rec.snapshot()
+	if len(sent) != 1 || !strings.Contains(sent[0], "任务完成") {
+		t.Fatalf("receipt missing on reaction failure: %v", sent)
+	}
+	if len(reacted) != 1 {
+		t.Fatalf("react should still be attempted once: %v", reacted)
+	}
+	if done.Status != model.TaskCompleted {
+		t.Errorf("task status changed on reaction failure: %q", done.Status)
+	}
+
+	// 非完成态不贴反应。
+	rec.reactErr = nil
+	rec.sent, rec.reacted = nil, nil
+	failed := *done
+	failed.Status = model.TaskFailed
+	env.bridge.NotifyOrigin(&failed, "❌ 任务失败 #task-done")
+	_, reacted = rec.snapshot()
+	if len(reacted) != 0 {
+		t.Errorf("failed task should not get reaction: %v", reacted)
 	}
 }

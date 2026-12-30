@@ -364,15 +364,39 @@ func (b *Bridge) NotifyOrigin(task *model.Task, text string) {
 	const max = 4000
 	if len(text) <= max {
 		b.sendChunk(s, model.ReplyTarget{ChatID: task.OriginChatID}, text)
+	} else {
+		chunks := splitText(text, max)
+		for i, c := range chunks {
+			p := ""
+			if len(chunks) > 1 {
+				p = fmt.Sprintf("[%d/%d] ", i+1, len(chunks))
+			}
+			b.sendChunk(s, model.ReplyTarget{ChatID: task.OriginChatID}, p+c)
+		}
+	}
+	// 完成回执已发出后再贴 ✅ 反应（失败只记日志，不影响回执与任务状态）。
+	if task.Status == model.TaskCompleted {
+		b.reactDone(task, s)
+	}
+}
+
+// reactDone 给入站消息贴 ✅（DONE）反应（P1-C / AC-19.2）。
+// 渠道未实现反应能力 / 无入站消息 id 时静默跳过；错误只告警不向上抛。
+func (b *Bridge) reactDone(task *model.Task, s channel.MessageSender) {
+	if task == nil || task.OriginMessageID == "" || task.Status != model.TaskCompleted {
 		return
 	}
-	chunks := splitText(text, max)
-	for i, c := range chunks {
-		p := ""
-		if len(chunks) > 1 {
-			p = fmt.Sprintf("[%d/%d] ", i+1, len(chunks))
-		}
-		b.sendChunk(s, model.ReplyTarget{ChatID: task.OriginChatID}, p+c)
+	r, ok := s.(channel.MessageReactor)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := r.React(ctx, task.OriginMessageID, channel.ReactionDone); err != nil {
+		b.logger.Warn("add done reaction failed",
+			zap.String("task", task.ID),
+			zap.String("message_id", task.OriginMessageID),
+			zap.Error(err))
 	}
 }
 

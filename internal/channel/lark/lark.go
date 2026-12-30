@@ -50,6 +50,13 @@ type Adapter struct {
 	// 凭据/接入方式并发读安全：webhook 请求处理与 SetConfig（热更新）
 	// 可能同时读写这些字段。
 	configMu sync.RWMutex
+
+	// 渠道运行态（P1-C / AC-21.1 渠道健康）：由长连接生命周期与重连记录维护。
+	connMu          sync.RWMutex
+	connStatus      string
+	connLastError   string
+	connLastErrorAt time.Time
+	connReconnects  []time.Time
 }
 
 // New 创建飞书适配器（默认 webhook 模式）。
@@ -199,6 +206,43 @@ func (a *Adapter) Send(ctx context.Context, target model.ReplyTarget, text strin
 	if resp.StatusCode != 200 {
 		respBody, _ := io.ReadAll(resp.Body)
 		return fmt.Errorf("lark api error %d: %s", resp.StatusCode, string(respBody))
+	}
+	return nil
+}
+
+// React 给指定消息贴表情反应（P1-C / AC-19.2）。
+// emojiType 空默认 "DONE"（✅）。失败由调用方容错，不影响回执与任务状态。
+func (a *Adapter) React(ctx context.Context, messageID, emojiType string) error {
+	if strings.TrimSpace(messageID) == "" {
+		return fmt.Errorf("react: empty message id")
+	}
+	if strings.TrimSpace(emojiType) == "" {
+		emojiType = "DONE"
+	}
+	token, err := a.getAccessToken(ctx)
+	if err != nil {
+		return fmt.Errorf("get access token: %w", err)
+	}
+	body := map[string]interface{}{
+		"reaction_type": map[string]string{"emoji_type": emojiType},
+	}
+	data, _ := json.Marshal(body)
+	req, err := http.NewRequestWithContext(ctx, "POST",
+		"https://open.feishu.cn/open-apis/im/v1/messages/"+messageID+"/reactions", bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := a.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("react message: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		respBody, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("lark react api error %d: %s", resp.StatusCode, string(respBody))
 	}
 	return nil
 }

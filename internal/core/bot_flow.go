@@ -38,6 +38,8 @@ type BotFlowConfig struct {
 	AppendTurn func(AppendTurnInput) (AppendTurnResult, error)
 	// NewTopic /new 命令入口（关闭当前 active Topic）；nil = 命令回「未启用」。
 	NewTopic func(botID, chatID, userID string) error
+	// ListTopics /topics 命令入口（列出当前会话话题）；nil = 命令回「未启用」。
+	ListTopics func(botID, chatID, userID string) ([]*model.Topic, error)
 	// TraceGate 结论闸门（TK-08）；nil = 不校验（默认 off）。
 	// 只在**任务完成**的回执上生效：受理回执 / 审批通知不是结论，不经过闸门。
 	TraceGate *TraceGate
@@ -58,6 +60,7 @@ type botFlow struct {
 	turn       BotTurnHook
 	appendTurn func(AppendTurnInput) (AppendTurnResult, error)
 	newTopic   func(botID, chatID, userID string) error
+	listTopics func(botID, chatID, userID string) ([]*model.Topic, error)
 	gate       *TraceGate
 	memory     *BotMemoryStore
 	mcp        *MCPRegistry
@@ -78,6 +81,7 @@ func (b *Bridge) EnableBotFlow(cfg BotFlowConfig) {
 		turn:       cfg.Turn,
 		appendTurn: cfg.AppendTurn,
 		newTopic:   cfg.NewTopic,
+		listTopics: cfg.ListTopics,
 		gate:       cfg.TraceGate,
 		memory:     cfg.Memory,
 		mcp:        cfg.MCP,
@@ -285,6 +289,7 @@ func (f *botFlow) handle(msg model.Message, content string) {
 		OriginChatID:    msg.ChatID,
 		OriginIdentity:  msg.UserID,
 		OriginBotID:     bot.ID,
+		OriginMessageID: msg.MessageID,
 		SandboxMode:     SandboxModeForBot(bot),
 		Events: []model.TaskEvent{{
 			Type: model.EventUser, Text: content, Seq: 1, At: time.Now(),

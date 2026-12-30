@@ -97,6 +97,12 @@ func (h *ProjectLockHandle) Release() {
 // 拿不到时按 poll 间隔重试；超时返回 ErrProjectLockTimeout（调用方据此提示
 // 「前面还有任务」而不是静默失败），ctx 取消则返回 ctx.Err()。
 func (pl *ProjectLock) Acquire(ctx context.Context, projectPath string, timeout time.Duration) (*ProjectLockHandle, error) {
+	return pl.AcquireWithWait(ctx, projectPath, timeout, nil)
+}
+
+// AcquireWithWait 与 Acquire 相同，但在**首次发现锁被占用**时回调一次 onWait
+// （用于「排队中」回执：只提示一次，不轮询刷屏）。onWait 可为 nil。
+func (pl *ProjectLock) AcquireWithWait(ctx context.Context, projectPath string, timeout time.Duration, onWait func()) (*ProjectLockHandle, error) {
 	if pl == nil {
 		return nil, errors.New("project lock not configured")
 	}
@@ -125,6 +131,7 @@ func (pl *ProjectLock) Acquire(ctx context.Context, projectPath string, timeout 
 	}
 
 	start := time.Now()
+	notified := false
 	for {
 		err := lockFileExclusive(f)
 		if err == nil {
@@ -138,6 +145,12 @@ func (pl *ProjectLock) Acquire(ctx context.Context, projectPath string, timeout 
 		if !isLockBusy(err) {
 			_ = f.Close()
 			return nil, fmt.Errorf("project lock: %s: %w", clean, err)
+		}
+		if !notified {
+			notified = true
+			if onWait != nil {
+				onWait()
+			}
 		}
 		if !time.Now().Before(deadline) {
 			_ = f.Close()

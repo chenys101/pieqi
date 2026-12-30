@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -89,10 +90,11 @@ func (s *Server) createBot(c *gin.Context) {
 		return
 	}
 	var body struct {
-		Channel   string `json:"channel"`
-		Name      string `json:"name"`
-		SysPrompt string `json:"sys_prompt"`
-		AppID     string `json:"app_id"`
+		Channel      string `json:"channel"`
+		Name         string `json:"name"`
+		SysPrompt    string `json:"sys_prompt"`
+		AppID        string `json:"app_id"`
+		RoleTemplate string `json:"role_template"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body: " + err.Error()})
@@ -104,6 +106,17 @@ func (s *Server) createBot(c *gin.Context) {
 	default:
 		c.JSON(http.StatusBadRequest, gin.H{"error": "channel must be lark, wecom or wechat"})
 		return
+	}
+	// P1-C / AC-20.1/20.2：按模板一键落到 SysPrompt；未知模板 400 且不落盘。
+	if strings.TrimSpace(body.RoleTemplate) != "" {
+		tplPrompt, err := core.ApplyBotRoleTemplate(body.RoleTemplate)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		if strings.TrimSpace(body.SysPrompt) == "" {
+			body.SysPrompt = tplPrompt
+		}
 	}
 	if err := validateSysPrompt(body.SysPrompt); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -135,19 +148,32 @@ func (s *Server) updateBot(c *gin.Context) {
 	}
 	id := c.Param("id")
 	var body struct {
-		Name       *string              `json:"name"`
-		SysPrompt  *string              `json:"sys_prompt"`
-		Role       *string              `json:"role"`
-		ExecConfig *model.BotExecConfig `json:"exec_config"`
-		Disabled   *bool                `json:"disabled"`
+		Name         *string              `json:"name"`
+		SysPrompt    *string              `json:"sys_prompt"`
+		Role         *string              `json:"role"`
+		ExecConfig   *model.BotExecConfig `json:"exec_config"`
+		Disabled     *bool                `json:"disabled"`
+		RoleTemplate *string              `json:"role_template"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body: " + err.Error()})
 		return
 	}
 	patch := core.BotPatch{Name: body.Name, SysPrompt: body.SysPrompt, Disabled: body.Disabled}
-	if body.SysPrompt != nil {
-		if err := validateSysPrompt(*body.SysPrompt); err != nil {
+	// P1-C / AC-20.1/20.2：模板选用落到 SysPrompt；显式 sys_prompt 优先（可继续编辑）。
+	// 未知模板 400 且在任何写入之前返回。
+	if body.RoleTemplate != nil && strings.TrimSpace(*body.RoleTemplate) != "" {
+		tplPrompt, err := core.ApplyBotRoleTemplate(*body.RoleTemplate)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		if body.SysPrompt == nil {
+			patch.SysPrompt = &tplPrompt
+		}
+	}
+	if patch.SysPrompt != nil {
+		if err := validateSysPrompt(*patch.SysPrompt); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
@@ -182,6 +208,79 @@ func (s *Server) updateBot(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"bot": toBotDTO(bot)})
+}
+
+// listBotRoleTemplates 处理 GET /api/bots/role-templates —— 预置 3 个角色模板
+// （数据问答 / 代码审查 / 需求助手，各含人设 / 职责 / 工具引导三段；AC-20.1）。
+func (s *Server) listBotRoleTemplates(c *gin.Context) {
+	templates := core.BotRoleTemplates()
+	c.JSON(http.StatusOK, gin.H{
+		"templates":      templates,
+		"role_templates": templates,
+	})
+}
+
+// getBotActivity 处理 GET /api/bots/:id/activity —— 最近 N 条任务终态与成功率
+// （AC-21.1：Web 对话与飞书同口径计入，无 debug 隔离）。?limit=N 可选（默认 20，上限 100）。
+func (s *Server) getBotActivity(c *gin.Context) {
+	if s.bots == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "bot store not configured"})
+		return
+	}
+	b, ok := s.bots.Get(c.Param("id"))
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"error": "bot not found"})
+		return
+	}
+	limit := core.DefaultActivityLimit
+	if raw := strings.TrimSpace(c.Query("limit")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "limit must be a positive integer"})
+			return
+		}
+		limit = n
+	}
+	act := core.BotActivityFromStore(s.store, b.ID, limit)
+	c.JSON(http.StatusOK, gin.H{
+		"activity":           act,
+		"bot_id":             act.BotID,
+		"window":             act.Window,
+		"total":              act.Total,
+		"success":            act.Success,
+		"success_rate":       act.SuccessRate,
+		"success_rate_ratio": act.SuccessRateRatio,
+		"sources":            act.Sources,
+		"source_badges":      act.SourceBadges,
+		"no_debug_isolation": act.NoDebugIsolation,
+		"debug_isolated":     act.DebugIsolated,
+	})
+}
+
+// getBotChannelHealth 处理 GET /api/bots/:id/channel-health（别名 /health）——
+// 长连接 / webhook 状态与最近重连窗口；断线明确状态；无渠道显示未绑定（AC-21.1）。
+func (s *Server) getBotChannelHealth(c *gin.Context) {
+	if s.bots == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "bot store not configured"})
+		return
+	}
+	b, ok := s.bots.Get(c.Param("id"))
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"error": "bot not found"})
+		return
+	}
+	h := core.BotChannelHealthFor(b, s.channelHealth, time.Now())
+	c.JSON(http.StatusOK, gin.H{
+		"health":         h,
+		"channel_health": h,
+		"bot_id":         h.BotID,
+		"channel":        h.Channel,
+		"bound":          h.Bound,
+		"mode":           h.Mode,
+		"status":         h.Status,
+		"connected":      h.Connected,
+		"message":        h.Message,
+	})
 }
 
 // getBotPrompt 处理 GET /api/bots/:id/prompt —— 内网明文回显（BindOpGate；AC-4.4）。

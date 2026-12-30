@@ -422,6 +422,7 @@ func main() {
 			TraceGate:  core.NewTraceGate(core.TraceGateMode(cfg.Pieqi.TraceGate)),
 			AppendTurn: convSvc.AppendTurn,
 			NewTopic:   convSvc.NewTopic,
+			ListTopics: convSvc.ListTopics,
 			Memory:     memoryStore,
 			MCP:        mcpRegistry,
 		})
@@ -717,6 +718,9 @@ func main() {
 		apiServer.SetPushRegistry(pushRegistry)
 		apiServer.SetLarkReg(larkreg.NewRegistration(), cfg.Channels.Lark.CredentialsFile)
 		apiServer.SetBotStore(botStore)
+		if larkController != nil {
+			apiServer.SetChannelHealthProvider(larkController)
+		}
 		apiServer.SetBotMemoryStore(memoryStore)
 		apiServer.SetMCPServerRegistry(mcpRegistry)
 		apiServer.SetSettingsStore(settingsStore)

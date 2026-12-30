@@ -620,3 +620,189 @@ func TestBotMCPServers(t *testing.T) {
 		t.Fatal("assembled task prompt missing MCP guide block")
 	}
 }
+
+// --- 员工 P1-C：角色模板 / 最近活动 / 渠道健康 API（AC-20.1、AC-20.2、AC-21.1） ---
+
+func newBotP1CTest(t *testing.T) (*Server, *gin.Engine, *core.BotStore, *core.TaskStore) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	dir := apiTestTempDir(t)
+	bs, err := core.NewBotStore(filepath.Join(dir, "bots"))
+	if err != nil {
+		t.Fatalf("NewBotStore: %v", err)
+	}
+	ts, err := core.NewTaskStore(filepath.Join(dir, "tasks"))
+	if err != nil {
+		t.Fatalf("NewTaskStore: %v", err)
+	}
+	t.Cleanup(func() { _ = ts.Close() })
+	srv := &Server{bots: bs, store: ts}
+	r := gin.New()
+	r.GET("/api/bots/role-templates", srv.listBotRoleTemplates)
+	r.POST("/api/bots", srv.createBot)
+	r.PATCH("/api/bots/:id", srv.updateBot)
+	r.GET("/api/bots/:id/activity", srv.getBotActivity)
+	r.GET("/api/bots/:id/channel-health", srv.getBotChannelHealth)
+	return srv, r, bs, ts
+}
+
+func TestBotRoleTemplatesAPI(t *testing.T) {
+	_, r, store, _ := newBotP1CTest(t)
+
+	// GET 预置 3 个模板，各含人设 / 职责 / 工具引导三段。
+	w := botExecDo(r, http.MethodGet, "/api/bots/role-templates", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET role-templates code=%d body=%s", w.Code, w.Body.String())
+	}
+	var list struct {
+		Templates []core.BotRoleTemplate `json:"templates"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Templates) != 3 {
+		t.Fatalf("templates = %d, want 3", len(list.Templates))
+	}
+	for _, tpl := range list.Templates {
+		if tpl.Persona == "" || tpl.Duties == "" || tpl.ToolGuide == "" || tpl.Prompt == "" {
+			t.Errorf("template %s missing sections", tpl.ID)
+		}
+	}
+
+	// 未知模板 400 且不落盘。
+	w = botExecDo(r, http.MethodPost, "/api/bots", map[string]any{
+		"channel": "lark", "name": "bad", "role_template": "unknown-template",
+	})
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("unknown template create code=%d, want 400", w.Code)
+	}
+	if got := len(store.List()); got != 0 {
+		t.Fatalf("unknown template persisted %d bots", got)
+	}
+
+	// 模板创建 → SysPrompt 落到模板全文，可继续编辑。
+	w = botExecDo(r, http.MethodPost, "/api/bots", map[string]any{
+		"channel": "lark", "name": "数据员", "role_template": "qa",
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("create with template code=%d body=%s", w.Code, w.Body.String())
+	}
+	bot := parseBotResp(t, w)
+	_ = bot
+	created := store.List()[0]
+	tpl, _ := core.BotRoleTemplateByID("qa")
+	if created.SysPrompt != tpl.Prompt {
+		t.Fatalf("created SysPrompt not template prompt")
+	}
+
+	// 编辑员工：未知模板 400 不改已存提示词；合法模板覆盖到 SysPrompt。
+	w = botExecDo(r, http.MethodPatch, "/api/bots/"+created.ID, map[string]any{"role_template": "nope"})
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("unknown template patch code=%d, want 400", w.Code)
+	}
+	if after, _ := store.Get(created.ID); after.SysPrompt != tpl.Prompt {
+		t.Fatal("unknown template patch changed SysPrompt")
+	}
+	w = botExecDo(r, http.MethodPatch, "/api/bots/"+created.ID, map[string]any{"role_template": "review"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("patch template code=%d body=%s", w.Code, w.Body.String())
+	}
+	review, _ := core.BotRoleTemplateByID("review")
+	if after, _ := store.Get(created.ID); after.SysPrompt != review.Prompt {
+		t.Fatal("patch role_template did not land in SysPrompt")
+	}
+	// 显式 sys_prompt 优先（模板选中后可继续编辑）。
+	custom := "自定义提示词"
+	w = botExecDo(r, http.MethodPatch, "/api/bots/"+created.ID, map[string]any{
+		"role_template": "req", "sys_prompt": custom,
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("patch template+prompt code=%d body=%s", w.Code, w.Body.String())
+	}
+	if after, _ := store.Get(created.ID); after.SysPrompt != custom {
+		t.Fatalf("explicit sys_prompt should win, got %q", after.SysPrompt)
+	}
+}
+
+func TestBotActivityAPI(t *testing.T) {
+	_, r, store, ts := newBotP1CTest(t)
+	bot, err := store.Create(model.Bot{Channel: model.ChannelLark, Name: "小派"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	mk := func(ch string, st model.TaskStatus, ago time.Duration) {
+		task, err := ts.Create(&model.Task{
+			OriginBotID: bot.ID, OriginChannel: ch, Status: st, Prompt: "p",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fin := now.Add(-ago)
+		_, _ = ts.Update(task.ID, func(tt *model.Task) bool {
+			tt.Status = st
+			tt.FinishedAt = &fin
+			tt.UpdatedAt = fin
+			return true
+		})
+	}
+	mk("web", model.TaskCompleted, 3*time.Minute)
+	mk("lark", model.TaskCompleted, 2*time.Minute)
+	mk("lark", model.TaskFailed, time.Minute)
+
+	w := botExecDo(r, http.MethodGet, "/api/bots/"+bot.ID+"/activity?limit=10", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("activity code=%d body=%s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Activity core.BotActivityStats `json:"activity"`
+		Total    int                   `json:"total"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Total != 3 || resp.Activity.WebCount != 1 || resp.Activity.FeishuCount != 2 {
+		t.Errorf("activity = %+v", resp.Activity)
+	}
+	if !resp.Activity.NoDebugIsolation || resp.Activity.DebugIsolated {
+		t.Errorf("debug isolation flags wrong: %+v", resp.Activity)
+	}
+	if resp.Activity.SuccessRate <= 0 {
+		t.Errorf("success rate = %v", resp.Activity.SuccessRate)
+	}
+	// 非法 limit 400。
+	if w := botExecDo(r, http.MethodGet, "/api/bots/"+bot.ID+"/activity?limit=abc", nil); w.Code != http.StatusBadRequest {
+		t.Errorf("bad limit code=%d, want 400", w.Code)
+	}
+	// 不存在员工 404。
+	if w := botExecDo(r, http.MethodGet, "/api/bots/no-such/activity", nil); w.Code != http.StatusNotFound {
+		t.Errorf("missing bot activity code=%d, want 404", w.Code)
+	}
+}
+
+func TestBotChannelHealthAPI(t *testing.T) {
+	_, r, store, _ := newBotP1CTest(t)
+	bot, err := store.Create(model.Bot{Channel: model.ChannelLark, Name: "小派"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := botExecDo(r, http.MethodGet, "/api/bots/"+bot.ID+"/channel-health", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("channel-health code=%d body=%s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Health core.BotChannelHealth `json:"health"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.Health.Bound || resp.Health.Channel != "lark" {
+		t.Errorf("health = %+v", resp.Health)
+	}
+	if resp.Health.Status != core.ChannelStatusUnknown {
+		t.Errorf("health status without provider = %q, want unknown", resp.Health.Status)
+	}
+	if w := botExecDo(r, http.MethodGet, "/api/bots/no-such/channel-health", nil); w.Code != http.StatusNotFound {
+		t.Errorf("missing bot health code=%d, want 404", w.Code)
+	}
+}

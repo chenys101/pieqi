@@ -189,8 +189,30 @@ func (s *ConversationService) topicFor(conv *model.Conversation, enabled bool, n
 	return topic, nil
 }
 
+// ListTopics 列出当前 (bot, chat, user) 会话的话题（/topics 命令，AC-19.1）。
+// 无会话返回空列表（不是错误）；命令只读，不建任务。
+func (s *ConversationService) ListTopics(botID, chatID, userID string) ([]*model.Topic, error) {
+	if s == nil || s.repo == nil {
+		return nil, fmt.Errorf("list topics: conversation layer not configured")
+	}
+	if botID == "" || chatID == "" || userID == "" {
+		return nil, fmt.Errorf("list topics: missing conversation key")
+	}
+	conv, ok, err := s.repo.GetConversationByTriple(botID, chatID, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list topics: conversation: %w", err)
+	}
+	if !ok {
+		return nil, nil
+	}
+	topics, err := s.repo.ListTopics(conv.ID)
+	if err != nil {
+		return nil, fmt.Errorf("list topics: %w", err)
+	}
+	return topics, nil
+}
+
 // NewTopic 关闭当前 active Topic（/new 命令，39bcf023 AC-2.1）。
-//
 // 无会话 / 无 active Topic 视为成功（幂等）：下一条 AppendTurn 自然新建 Topic。
 // 失败不改其它 Topic 状态；closed 只来自用户显式开新话题。
 func (s *ConversationService) NewTopic(botID, chatID, userID string) error {

@@ -398,7 +398,9 @@ func (tr *TaskRunner) acquireTurnLock(task *model.Task) bool {
 		return true
 	}
 
-	handle, err := pl.Acquire(context.Background(), task.ProjectPath, timeout)
+	handle, err := pl.AcquireWithWait(context.Background(), task.ProjectPath, timeout, func() {
+		tr.notifyProjectQueued(task)
+	})
 	if err != nil {
 		msg := "获取项目执行锁失败：" + err.Error()
 		if errors.Is(err, ErrProjectLockTimeout) {
@@ -423,6 +425,65 @@ func (tr *TaskRunner) acquireTurnLock(task *model.Task) bool {
 	tr.turnLocks[task.ID] = handle
 	tr.turnLockMu.Unlock()
 	return true
+}
+
+// notifyProjectQueued 在等待项目锁时回一条「排队中」回执（AC-19.2）。
+// 只由 AcquireWithWait 的首次 busy 回调触发一次；拿到锁开始执行时不再重复刷屏。
+func (tr *TaskRunner) notifyProjectQueued(task *model.Task) {
+	if tr == nil || task == nil || tr.notify == nil {
+		return
+	}
+	blocker := tr.findProjectLockBlocker(task)
+	var text string
+	if blocker != "" {
+		text = fmt.Sprintf("⏳ 排队中：前面还有任务 #%s 在同一个项目里执行，轮到本轮会自动开始。", shortID(blocker))
+	} else {
+		text = "⏳ 排队中：前面还有任务在同一个项目里执行，轮到本轮会自动开始。"
+	}
+	tr.notify(task, text)
+}
+
+// findProjectLockBlocker 找当前占用同一项目锁的前序任务 id。
+// 先查本进程持有的 turnLocks（最准确，含尚未 transition 的任务），
+// 再回落任务库里同项目 running 的最新任务（跨进程场景）。
+func (tr *TaskRunner) findProjectLockBlocker(task *model.Task) string {
+	if tr == nil || task == nil || strings.TrimSpace(task.ProjectPath) == "" {
+		return ""
+	}
+	clean, _ := projectLockKey(task.ProjectPath)
+
+	tr.turnLockMu.Lock()
+	for tid, h := range tr.turnLocks {
+		if tid == task.ID || h == nil {
+			continue
+		}
+		if h.ProjectPath() == clean {
+			tr.turnLockMu.Unlock()
+			return tid
+		}
+	}
+	tr.turnLockMu.Unlock()
+
+	if tr.store == nil {
+		return ""
+	}
+	var hit *model.Task
+	for _, t := range tr.store.List() {
+		if t == nil || t.ID == task.ID || t.Status != model.TaskRunning {
+			continue
+		}
+		c, _ := projectLockKey(t.ProjectPath)
+		if c != clean {
+			continue
+		}
+		if hit == nil || t.UpdatedAt.After(hit.UpdatedAt) {
+			hit = t
+		}
+	}
+	if hit != nil {
+		return hit.ID
+	}
+	return ""
 }
 
 // releaseTurnLock 释放该任务当前 turn 的项目锁（没有则空操作）。

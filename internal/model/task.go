@@ -511,6 +511,9 @@ type Task struct {
 	// OriginBotID 经 IM 创建时来源机器人 id（model.Bot.ID）；空 = 面板/老数据。
 	// 回执按它选 sender，多机器人下才能从「收到的哪台」发回去（AC-7.2/7.3）。
 	OriginBotID string `json:"origin_bot_id,omitempty"`
+	// OriginMessageID 入站消息 id（飞书 message_id）。任务完成回执后据此给原消息
+	// 贴 ✅ 反应（P1-C / AC-19.2）；空 = 老数据 / 非消息入口，跳过反应。
+	OriginMessageID string `json:"origin_message_id,omitempty"`
 
 	// Usage 最近一次上下文用量快照（agent 上报；nil = 该 agent 不上报，或还没报过）。
 	//

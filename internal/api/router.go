@@ -59,6 +59,8 @@ type Server struct {
 	bots *core.BotStore
 	// 员工记忆存储（P1-A）。wired by SetBotMemoryStore；nil 时从 bots.Dir() 派生。
 	memory *core.BotMemoryStore
+	// 渠道运行态提供者（员工 P1-C / AC-21.1）；nil = 未接入运行态（按 unknown 展示）。
+	channelHealth core.ChannelHealthProvider
 	// MCP 注册表（员工 P1-B）。wired by SetMCPServerRegistry；nil = 端点未挂载。
 	mcpServers *core.MCPRegistry
 	// mcpTester 测试连接实现（默认 core.TestMCPConnection；单测可注入替身）。
@@ -153,6 +155,11 @@ func (s *Server) SetPushRegistry(pr *core.PushRegistry) {
 // GET /api/bots 返回空列表，写接口返回 503。
 func (s *Server) SetBotStore(bs *core.BotStore) {
 	s.bots = bs
+}
+
+// SetChannelHealthProvider 注入渠道运行态提供者（员工 P1-C；main.go 调用）。nil-safe。
+func (s *Server) SetChannelHealthProvider(p core.ChannelHealthProvider) {
+	s.channelHealth = p
 }
 
 // SetMCPServerRegistry 注入 MCP 注册表（员工 P1-B；main.go 调用）。nil-safe。
@@ -407,6 +414,17 @@ func (s *Server) Register(r gin.IRouter) {
 	if s.bots != nil {
 		r.GET("/api/bots", corsMiddleware(corsAll, corsOrigins),
 			s.apiAuthMiddleware(token), s.listBots)
+		// 员工 P1-C：角色模板（只读）/ 渠道健康 / 最近活动。与 GET /api/bots 同鉴权（外网可读）。
+		r.GET("/api/bots/role-templates", corsMiddleware(corsAll, corsOrigins),
+			s.apiAuthMiddleware(token), s.listBotRoleTemplates)
+		r.GET("/api/bots/:id/channel-health", corsMiddleware(corsAll, corsOrigins),
+			s.apiAuthMiddleware(token), s.getBotChannelHealth)
+		r.GET("/api/bots/:id/health", corsMiddleware(corsAll, corsOrigins),
+			s.apiAuthMiddleware(token), s.getBotChannelHealth)
+		r.GET("/api/bots/:id/activity", corsMiddleware(corsAll, corsOrigins),
+			s.apiAuthMiddleware(token), s.getBotActivity)
+		r.GET("/api/bots/:id/recent-activity", corsMiddleware(corsAll, corsOrigins),
+			s.apiAuthMiddleware(token), s.getBotActivity)
 		if s.auth != nil {
 			botsWrite := r.Group("/api/bots", corsMiddleware(corsAll, corsOrigins),
 				s.auth.BindOpGateMiddleware())
