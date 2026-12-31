@@ -104,9 +104,15 @@ type TaskRunner struct {
 	sandboxDataRoot            string
 	sandboxHostEnv             []string
 	// sandboxStartupReclaimMu/sandboxStartupReclaimPending 启动对账识别出、但清理失败
-	// （如宿主 git 写门禁被同仓活跃会话占用）的旧进程终态沙箱任务，由 idle reaper tick 重试。
+	// （如宿主 git 写门禁被同仓活跃会话占用）的旧进程终态沙箱任务，由 idle reaper tick
+	// 退避重试（带次数上限）。
 	sandboxStartupReclaimMu      sync.Mutex
-	sandboxStartupReclaimPending map[string]model.Task
+	sandboxStartupReclaimPending map[string]startupReclaimPendingEntry
+	// sandboxStartupReconcileMu 串行化启动对账（后台）与 reaper tick 重试，避免并发清理同一任务。
+	sandboxStartupReconcileMu sync.Mutex
+	// sandboxStartupReconcileStarted 保证后台启动对账只拉起一次；WG 供关闭/测试等待完成。
+	sandboxStartupReconcileStarted bool
+	sandboxStartupReconcileWG      sync.WaitGroup
 
 	// poolMetricFirstRequest 记录已打过 first_model_request 的任务（只在首次模型请求打点，
 	// 续问/保活轮次不重打）；显式删任务时摘除。口径见 sandbox_pool_metrics.go。

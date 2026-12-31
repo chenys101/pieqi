@@ -942,7 +942,9 @@ func (rt *SandboxRuntime) AttachTaskRunner(tr *TaskRunner) {
 			}
 		}
 	})
-	tr.ReconcileTerminalSandboxTasksOnStartup()
+	// 启动对账放到后台异步执行：旧实例遗留的终态 worktree 清理可能耗时数十秒，
+	// 同步做会把监听就绪拖过 self-restart handoff 超时（2026-12-31）。
+	tr.StartReconcileTerminalSandboxTasksOnStartup()
 	rt.attachPoolRuntime(tr)
 	rt.startIdleReaper(tr)
 	// 后台周期 doctor 缓存刷新默认关闭（DoctorRefreshInterval<=0）：空闲时不再周期性
