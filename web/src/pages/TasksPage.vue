@@ -19,7 +19,8 @@ const notify = useNotificationStore()
 const router = useRouter()
 
 const PAGE_SIZE = 10
-const FALLBACK_MODELS = ['group/free-ds-flash', 'group/pro']
+// 仅在所有 agent 的模型清单探测都失败时兜底；不再塞写死的假模型（旧清单里的 group/pro 已不存在）。
+const FALLBACK_MODELS = ['group/free-ds-flash']
 
 const sessions = ref<SessionItemDto[]>([])
 const loading = ref(true)
@@ -108,15 +109,19 @@ async function loadModels(list: BotDto[]): Promise<void> {
     seen.add(value)
     out.push({ value, name: name || value })
   }
+  let probed = 0
   for (const agent of agents) {
     try {
       const r = await getAgentModels(agent)
+      probed++
       for (const m of r.models ?? []) push(m.value, m.name)
     } catch {
       /* 模型清单探测失败不拦列表主流程 */
     }
   }
-  for (const v of FALLBACK_MODELS) push(v)
+  if (probed === 0) {
+    for (const v of FALLBACK_MODELS) push(v)
+  }
   for (const b of list) {
     if (b.exec_config.model) push(b.exec_config.model)
   }

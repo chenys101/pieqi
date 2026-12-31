@@ -25,7 +25,9 @@ import {
   listMcpServers,
   updateBot,
 } from '@/services/api/bots'
+import { getAgentModels } from '@/services/api/agents'
 import type {
+  AgentModelDto,
   BotActivityStatsDto,
   BotChannelHealthDto,
   BotDto,
@@ -41,7 +43,6 @@ const notify = useNotificationStore()
 
 const PROMPT_MAX = 2000
 const AGENTS = ['dsh', 'codebuddy', 'claude', 'qoder']
-const MODELS = ['', 'group/free-ds-flash', 'group/pro']
 
 interface Draft {
   name: string
@@ -81,6 +82,59 @@ function cloneDraft(d: Draft): Draft {
 const saved = ref<Draft>(draftFrom(props.bot, ''))
 const draft = ref<Draft>(cloneDraft(saved.value))
 const dirty = computed(() => JSON.stringify(draft.value) !== JSON.stringify(saved.value))
+
+// 模型清单按当前执行引擎实时从 GET /api/agents/{agent}/models 拉取（与员工对话/任务页同源），
+// 不再内置写死的两项（旧清单里的 group/pro 早已不存在，且看不到真实可选模型）。
+const agentModels = ref<AgentModelDto[]>([])
+const modelsLoading = ref(false)
+const modelsErr = ref('')
+let modelsSeq = 0
+
+async function loadModels(agent: string): Promise<void> {
+  const seq = ++modelsSeq
+  modelsErr.value = ''
+  const a = (agent || '').trim()
+  if (!a) {
+    agentModels.value = []
+    modelsLoading.value = false
+    return
+  }
+  modelsLoading.value = true
+  try {
+    const r = await getAgentModels(a)
+    if (seq !== modelsSeq) return
+    agentModels.value = r?.models ?? []
+  } catch (e) {
+    if (seq !== modelsSeq) return
+    agentModels.value = []
+    modelsErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    if (seq === modelsSeq) modelsLoading.value = false
+  }
+}
+
+// 选项 = 该引擎实时可用模型；若草稿里已有模型不在清单内（历史配置/切引擎后失效），
+// 保留一条并明确标注，避免静默改值或把无效值藏起来。
+const modelOptions = computed<AgentModelDto[]>(() => {
+  const list: AgentModelDto[] = []
+  const seen = new Set<string>()
+  const add = (value: string, name?: string) => {
+    if (!value || seen.has(value)) return
+    seen.add(value)
+    list.push({ value, name: name || value })
+  }
+  for (const m of agentModels.value) add(m.value, m.name)
+  const cur = draft.value.model.trim()
+  if (cur && !seen.has(cur)) add(cur, `${cur}（当前配置，不在可用清单）`)
+  return list
+})
+
+watch(
+  () => draft.value.agent,
+  (agent) => {
+    void loadModels(agent)
+  },
+)
 
 const promptLoading = ref(false)
 const promptEdited = ref(false)
@@ -237,6 +291,7 @@ function initBot(id: string) {
 
   void loadTemplates()
   void loadMcpServers()
+  void loadModels(base.agent)
   void loadHealth(id, seq)
   void loadActivity(id, seq)
 
@@ -523,8 +578,14 @@ function sourceCount(name: string, a: BotActivityStatsDto): number {
           <label class="flex flex-col gap-1 text-[11px] font-semibold text-text-secondary">
             模型
             <Select v-model="draft.model" aria-label="模型" select-class="!pr-5 !text-[13px]">
-              <option v-for="m in MODELS" :key="m" :value="m">{{ m || '继承引擎默认' }}</option>
+              <option value="">{{ modelsLoading ? '模型清单加载中…' : '继承引擎默认' }}</option>
+              <option v-for="m in modelOptions" :key="m.value" :value="m.value">
+                {{ m.name }}{{ m.description ? ` · ${m.description}` : '' }}
+              </option>
             </Select>
+            <span v-if="modelsErr" class="text-[11px] font-normal text-warning" data-testid="emp-model-err">
+              模型清单加载失败：{{ modelsErr }}（可保留现有配置，稍后重试）
+            </span>
           </label>
           <label class="flex flex-col gap-1 text-[11px] font-semibold text-text-secondary">
             项目路径

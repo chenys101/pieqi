@@ -184,6 +184,7 @@ function clearConversation(): void {
   taskDetails.value = []
   detailErr.value = ''
   isNewConversation.value = false
+  selectedModel.value = ''
 }
 
 async function selectConversation(key: string, persist = true): Promise<void> {
@@ -218,6 +219,7 @@ async function selectConversation(key: string, persist = true): Promise<void> {
       activeConversationId.value = latest.origin_chat_id
     }
     if (latest?.model) selectedModel.value = latest.model
+    sanitizeSelectedModel()
     startPollingIfActive()
   } catch (e) {
     if (seq !== loadSeq) return
@@ -278,6 +280,8 @@ function newConversation(): void {
   approvalAction.value = null
   writeSelected('')
   inputErr.value = ''
+  // 新会话不再沿用上一个会话选过的模型（可能已下线）：回退为员工默认模型。
+  selectedModel.value = ''
 }
 
 // ---------- 分段渲染（纯逻辑在 chatSegments.ts） ----------
@@ -554,11 +558,30 @@ async function useSuggestion(): Promise<void> {
 
 // ---------- 模型切换 ----------
 const agentModels = ref<AgentModelDto[]>([])
+// 判断一个模型选择值当前是否仍可用：清单未探测到（空）时不拦，避免网络/探测失败误伤。
+function isModelUsable(value: string): boolean {
+  if (!value) return true
+  if (!agentModels.value.length) return true
+  return agentModels.value.some((m) => m.value === value)
+}
+
+// 2026-12-31：历史会话/上次选择可能留下已下线的模型值（如 hy4flash-free），
+// 新建会话沿用该值会被 ACP 拒绝（model not in node catalog）→ 任务失败。
+// 清单可用时把不可用值回退为「默认模型」（空串 = 员工配置的模型）。
+function sanitizeSelectedModel(): void {
+  if (selectedModel.value && !isModelUsable(selectedModel.value)) {
+    selectedModel.value = ''
+  }
+}
+
 const modelOptions = computed<AgentModelDto[]>(() => {
   const list: AgentModelDto[] = []
   const seen = new Set<string>()
   const push = (value: string, name?: string) => {
     if (!value || seen.has(value)) return
+    // 已拿到引擎实时清单后，只下发清单内模型：不可用模型即使出现在历史任务里
+    // 也不再作为可选项（选了必然被 ACP 拒绝）。
+    if (agentModels.value.length && !agentModels.value.some((m) => m.value === value)) return
     seen.add(value)
     list.push({ value, name: name || value })
   }
@@ -580,6 +603,7 @@ async function loadModels(): Promise<void> {
   } catch {
     agentModels.value = []
   }
+  sanitizeSelectedModel()
 }
 
 async function onModelChange(value: string): Promise<void> {
