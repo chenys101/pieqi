@@ -157,6 +157,33 @@
 3. **清理 cosmetic**：空私有根目录壳（内容/ACE 已回收）+ 2 条 srt-win persistent 记录指向已删除路径（forget 对不存在路径 no-op）；无活 ACE/进程，下次对账可收。
 4. **宿主服务 07:54 曾静默死亡**（无崩溃事件、日志骤停，疑似某次自重启后新进程被 Job 连坐——restart.bat 注释记载的同型故障）；08:45 经 restart.bat 恢复并发布修复版。
 
+## 6.4 MCP 集成补全轮（2026-12-31 08:50–09:40，stdio 实跑补跑）
+
+**根因（AC-31.2 stdio 未获证的真正原因，非 agent 侧缺口）**：pieqi 内部两处重建丢字段——
+`sessionBackedAdapter.NewSession` 重建 `OpenParams`、`openACPSession` 重建 `SessionConfig` 时均未带 MCP，
+ACP `session/new` 的 `mcpServers` 恒为空。诊断锚点日志实锤：`acp session config mcp {plan_servers:3, cfg_mcp:3}`
+→ `acp mcp wire {cfg_mcp:0, allowed:0, wire_stdio:[]}`（同一任务相隔 6ms）。codebuddy 本身支持会话级
+mcpServers（原始 ACP 探针与宿主对照均证实）。
+
+**修复（3 提交，均改前红/契约测试同步）**：
+
+| 提交 | 内容 |
+|---|---|
+| `dc403dd` | OpenParams 增 MCP 字段并全链透传；新增线路诊断 DEBUG（acp session config mcp / acp mcp wire）与假 ACP peer 参数捕获；端到端回归 MCPWireEndToEnd |
+| `37427b9` | toACPMcpServers 按传输映射 ACP 变体：http/sse 走标准 type+url（历史全塞 Stdio、command=URL，agent spawn URL 必失败）；stdio 带 _meta.alwaysLoad 原生索引；两处旧测试把缺陷形状当契约，同步修正 |
+| `8feb5f2` | alwaysLoad 仅限非沙箱：沙箱内急切装载实测会让动态注册整体丢失（"no MCP server with this name is configured"），deferred 形态注册保留且可实跑 |
+
+**证据**（隔离 :3222，最终二进制 sha256 `7ca136fdb51c9238…` = main `8feb5f2`）：
+
+| AC | 结论 | 证据 |
+|---|---|---|
+| AC-31.2 | PASS | ① stdio 沙箱实跑（**最终二进制直接证据**）：任务 `3e8c4a18`（sha256 `7ca136fd…` = main `8feb5f2`，sandbox=true，codebuddy + 自定义模型 `group/qwen4-max` 走本地路由代理绕开平台额度）绑定 n22-echo-stdio，线路 `acp mcp wire {cfg_mcp:1, allowed:1, wire_stdio:[n22-echo-stdio]}`（09:37:36），沙箱内 server 实跑 `initialize`→`tools/call(text=hello)` 返回真实 `{"content":[{"type":"text","text":"ECHO_OK"}]}`（serverInfo `n22-echo 1.0.0`），任务 completed。首轮 `c27ba762` 同证（线路载荷与最终二进制逐字段一致）。② 过滤+原因码+任务不失败：`acp mcp wire {cfg_mcp:3, allowed:1, rejected:2, wire_stdio:[n22-echo-stdio]}`（最终二进制 eed1fabb 实测）+ 审计 `mcp_readonly_policy`：`n22-dummy-http:http:sandbox_mcp_http_disabled`、`n22-dummy-sse:sse:sandbox_mcp_sse_disabled`，任务不因过滤失败。③ 默认 L2：宿主对照 `01ad512d` 原生工具调用弹 L2 审批卡（DeferExecuteTool L2）放行后返回 ECHO_OK；逻辑层 RiskOfKind(other)=L2。④ 宿主模式原生索引：ToolSearch 可查 mcp__n22-echo-stdio__echo_probe，调用返回 ECHO_OK |
+
+**遗留（如实记录）**：
+1. **沙箱原生工具索引**：沙箱内 deferred 动态服务工具不进 ToolSearch 索引（agent 经 CODEBUDDY_MCP_CONFIG 以 JSON-RPC 直连调用，功能可用但非原生形态）；alwaysLoad 急切装载在沙箱内丢失注册的根因待 agent 侧排查（疑似沙箱进程环境下急切 spawn/持久化路径受限）。
+2. **平台模型额度问题已用自定义模型绕开**：codebuddy 免费模型 429 额度用尽、qoder 403 免费期过期（均非代码问题）；改用 `~/.codebuddy/models.json` 自定义模型（本地路由代理 127.0.0.1:3425）后最终二进制端到端复跑通过（`3e8c4a18`）。注：`group/free-ds-flash` 一轮（`af1633ca`）任务 completed 但该模型未执行 JSON-RPC 回退即放弃（模型行为差异，线路/注册正常）；`group/qwen4-max` 按会话绑定回退成功。沙箱内自定义模型可读（models.json 在读租约面内）、回环代理可达，均实测成立。
+3. 宿主 auth 原子刷新竞态（§6.3 遗留 2）仍在：09:31 再次刷新；长槽排队任务建议 open 前重授读面。
+
 ## 7. 总评
 
-总评：FAIL→**条件收敛**（2026-12-31 宿主侧补验：AC-29.1～AC-31.1 共 7 条真实隔离环境断言已获证 PASS，AC-31.3 维持 PASS；AC-31.2 的过滤/原因码/L2/任务不失败已获证，stdio 沙箱实跑受 agent 侧集成缺口阻塞维持 FAIL。原「srt-win 特权边界」根因更正为工作区 Low 完整性标签 + 三个 ACL 生命周期缺陷，均已修复并发布宿主。AC-31.2 补跑通过前本票不得标记 completed。）
+总评：FAIL→**收敛**（2026-12-31 宿主侧补验：AC-29.1～AC-31.1 共 7 条真实隔离环境断言已获证 PASS，AC-31.3 维持 PASS；AC-31.2 经 §6.4 MCP 集成补全后 stdio 沙箱实跑/过滤原因码/默认 L2/任务不失败全部获证改判 PASS，最终二进制以自定义模型 `group/qwen4-max` 端到端复跑通过（`3e8c4a18`，ECHO_OK；沙箱原生索引形态遗留见 §6.4）。原「srt-win 特权边界」根因更正为工作区 Low 完整性标签；补验挖出并修复 6 个产品缺陷（89e9d16/68168c2/9b5cee5/dc403dd/37427b9/8feb5f2），均已发布宿主。）
