@@ -218,7 +218,7 @@ func TestDefaultMultiAgentChain_MCPSandboxFilterOnWire(t *testing.T) {
 	if len(params.McpServers) != 1 || params.McpServers[0].Name != "echo-stdio" {
 		t.Fatalf("sandbox wire must carry only stdio MCP, got %+v", params.McpServers)
 	}
-	if params.McpServers[0].Meta["alwaysLoad"] != true {
-		t.Fatalf("sandbox stdio entry must carry alwaysLoad: %+v", params.McpServers[0].Meta)
+	if params.McpServers[0].Meta["alwaysLoad"] == true {
+		t.Fatalf("sandbox stdio must NOT carry alwaysLoad (eager load loses dynamic registration in sandbox): %+v", params.McpServers[0].Meta)
 	}
 }

@@ -69,7 +69,7 @@ func TestFilterMCPServersForSandbox(t *testing.T) {
 
 	// 出口映射按传输各归其位：stdio→Stdio、http→Http、sse→Sse（N22 补验修正：
 	// 历史曾全部塞成 Stdio、command=URL，agent 侧 spawn URL 必失败）。
-	acpServers := toACPMcpServers(nonSandbox.Allowed)
+	acpServers := toACPMcpServers(nonSandbox.Allowed, false)
 	if len(acpServers) != len(servers) {
 		t.Fatalf("toACPMcpServers=%d, want %d", len(acpServers), len(servers))
 	}
@@ -199,7 +199,7 @@ func TestMCPServersACPMappingAndFilter(t *testing.T) {
 		{Name: "web-docs", Transport: "http", URL: "http://127.0.0.1:60711/mcp"},
 		{Name: "sse-docs", Transport: "sse", URL: "http://127.0.0.1:60711/sse"},
 	}
-	acpServers := toACPMcpServers(servers)
+	acpServers := toACPMcpServers(servers, false)
 	if len(acpServers) != 3 {
 		t.Fatalf("toACPMcpServers=%d, want 3", len(acpServers))
 	}

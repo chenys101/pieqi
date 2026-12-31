@@ -758,7 +758,7 @@ func (a *ACPAgent) NewSession(ctx context.Context, cfg SessionConfig) (string, e
 		}
 		a.logger.Warn("sandbox mcp servers filtered (stdio only)", fields...)
 	}
-	mcpServers := toACPMcpServers(mcpFilter.Allowed)
+	mcpServers := toACPMcpServers(mcpFilter.Allowed, cfg.Sandbox)
 	// 诊断锚点：MCP 是否真的上了 session/new 线路（N22 补验曾遇「审计有 plan、
 	// agent 侧 dynamic 为空」的背离，靠这条日志定位是 pieqi 没发还是 agent 没收）。
 	if a.logger != nil {
@@ -2749,7 +2749,7 @@ func (a *ACPAgent) LastMCPFilter() MCPFilterResult {
 
 // toACPMcpServers 把我们的 MCPServer DTO 转为 acp.McpServer（stdio 形态，保持既有非沙箱出口行为）。
 // stdio 传 Command/Args/Env（Command 为空时兼容旧形状的 URL 字段）。
-func toACPMcpServers(in []MCPServer) []acp.McpServer {
+func toACPMcpServers(in []MCPServer, sandbox bool) []acp.McpServer {
 	if len(in) == 0 {
 		return []acp.McpServer{}
 	}
@@ -2781,16 +2781,20 @@ func toACPMcpServers(in []MCPServer) []acp.McpServer {
 		for _, k := range keys {
 			env = append(env, acp.EnvVariable{Name: k, Value: s.Env[k]})
 		}
-		out = append(out, acp.McpServer{Stdio: &acp.McpServerStdio{
+		stdio := &acp.McpServerStdio{
 			Name:    s.Name,
 			Command: cmd,
 			Args:    args,
 			Env:     env,
-			// bot 绑定的 stdio server 要求工具原生可调用：codebuddy 认 _meta.alwaysLoad
-			// 立即装载并索引工具（否则 dynamic server 工具不进 ToolSearch 索引，
-			// agent 只能绕道裸 JSON-RPC，N22 补验实测）。
-			Meta: map[string]any{"alwaysLoad": true},
-		}})
+		}
+		if !sandbox {
+			// 非沙箱：_meta.alwaysLoad 让 codebuddy 立即装载并原生索引工具。
+			// 沙箱内不带：实测 alwaysLoad 的急切装载会让动态服务注册整体丢失
+			// （"no MCP server with this name is configured"），deferred 形态则
+			// 注册保留、server 可在沙箱内实跑（N22 补验）。沙箱原生索引待 agent 侧修复。
+			stdio.Meta = map[string]any{"alwaysLoad": true}
+		}
+		out = append(out, acp.McpServer{Stdio: stdio})
 	}
 	return out
 }
