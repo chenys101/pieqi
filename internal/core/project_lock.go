@@ -16,9 +16,10 @@ import (
 	"go.uber.org/zap"
 )
 
-// DefaultProjectLockTimeout 等锁上限（U-14：30s 后回「前面还有任务」）。
-// 超过它说明同项目前面确实压着长任务，把本轮判失败比无限挂住更容易解释。
-const DefaultProjectLockTimeout = 30 * time.Second
+// DefaultProjectLockTimeout 等锁上限（排队等待，不是 30s 到点就直接判死）。
+// 同项目长 turn 可能持续数分钟，30s 上限会把正常排队误报为失败；
+// 提高到 15min 让请求/重试路径排队等待，超出上限仍 fail-closed（不无限挂起）。
+const DefaultProjectLockTimeout = 15 * time.Minute
 
 // projectLockPollInterval 抢锁重试间隔。只做退避轮询，不做进程内排队：
 // 锁的事实由 OS 文件锁提供（AC-6.4），进程内再加一层队列会在多进程时出现

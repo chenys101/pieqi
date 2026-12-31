@@ -401,6 +401,9 @@ func (s *RequirementStore) MarkDone(requirementID string) (*model.Requirement, e
 	if err := s.checkMarkDoneGates(r); err != nil {
 		return nil, err
 	}
+	if err := s.checkAcceptanceGate(r); err != nil {
+		return nil, err
+	}
 	outcome := DeriveRequirementOutcome(r, tasksInRequirement(ts, requirementID))
 	if outcome == nil || !outcome.CanMarkDone {
 		return nil, fmt.Errorf("requirement not ready to mark done")
@@ -466,15 +469,10 @@ func (s *RequirementStore) OnTaskFailed(t *model.Task) {
 	if t.Role != model.RoleTest {
 		return
 	}
-	// 结构化失败分类优先于文本：沙箱准入/初始化失败（账户锁定/doctor/busy/策略拒绝）
-	// 是环境问题不是测试结论——即便 Error 文本形似真 FAIL 也不开 Issue。
-	switch t.EffectiveFailureClass() {
-	case model.FailureClassSandboxDenied, model.FailureClassSandboxInitFailed:
-		return
-	}
-	// 基础设施失败（未登录/网络超时/worktree/沙箱装配/重启打断等）不是测试结论，不进自愈链。
-	// 否则 fix→reverify→再次起不来→又开 Issue 无限空转（见 isInfraFailure）。
-	if isInfraFailure(t.Error) {
+	// 基础设施失败（未登录/网络超时/worktree/沙箱装配/锁等待等）不是测试结论，不进自愈链。
+	// 错误文本与结构化 FailureClass 统一走 isInfraTaskFailure（见 isInfraFailure），
+	// 不在调用点另写只认 2 个枚举的第二套分类器。
+	if isInfraTaskFailure(t) {
 		return
 	}
 	if IsSplitSuggestTask(t) {

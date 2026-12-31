@@ -137,9 +137,10 @@ type TaskRunner struct {
 
 	// ACP 路径（Task 4.4）：agentMgr 非空且 useACP=true 时 run 走 AgentManager 驱动；
 	// 否则保持 Phase 1 claude -p 路径。新增字段零值默认走旧路径，不破坏 Phase 1。
-	agentMgr    agentRunner // nil = Phase 1 claude -p 路径（默认）
-	useACP      bool
-	permTimeout time.Duration // ACP 路径 WirePermission 超时；<=0 用默认（2h，源自 pieqi.hook_timeout）
+	agentMgr        agentRunner // nil = Phase 1 claude -p 路径（默认）
+	useACP          bool
+	permTimeout     time.Duration // ACP 路径 WirePermission 提醒间隔；<=0 用默认（2h，源自 pieqi.hook_timeout）
+	approvalMaxWait time.Duration // 审批等待总上限；<=0 用 core.DefaultApprovalMaxWait（24h）
 
 	// transportMu/claudeTransport 当前 claude 传输（sdk-bridge/print；M1-7 沙箱准入门禁）。
 	transportMu     sync.RWMutex
@@ -173,6 +174,16 @@ type TaskRunner struct {
 	// 启动/doctor 命中 sandbox_account_locked 时记录；窗口内调度器跳过沙箱候选。
 	accountLockedMu    sync.Mutex
 	accountLockedUntil time.Time
+
+	// doctorUnhealthyUntil 沙箱 doctor 不健康熔断窗口（见 sched_p1_delta.go）。
+	doctorUnhealthyMu    sync.Mutex
+	doctorUnhealthyUntil time.Time
+
+	// fixEnvProbe 环境探针注入点（见 fix_env_probe.go）；nil = 默认真实探针。
+	// fixEnvProbeResults 按 taskID#attempt 缓存结果（探针每 Attempt 只跑一次，事件只记一次）。
+	fixEnvProbeMu      sync.Mutex
+	fixEnvProbe        func(*model.Task) FixEnvProbeResult
+	fixEnvProbeResults map[string]FixEnvProbeResult
 
 	// promptCancelRecover prompt cancelled 自动续跑预算（见 prompt_cancel_recover.go）。
 	// 按 taskID+Attempt 计；对端取消整轮不再直接 failTask。
@@ -325,6 +336,14 @@ func NewTaskRunner(logger *zap.Logger, store *TaskStore, wm *WorktreeManager, bu
 		hooks.SetOnDecision(func(taskID, decisionID, toolName, decision, reason string) {
 			tr.emitHookPermissionDecision(taskID, decisionID, toolName, decision, reason)
 		})
+		// S2c：hook 路径与 ACP 路径一致的超时语义——提醒不拒绝；达总上限才以
+		// approval timeout 终止任务（归 infra）。
+		hooks.SetOnTimeoutNotice(func(taskID, decisionID, toolName, summary, kind string, waited, maxWait time.Duration) {
+			tr.emitHookTimeoutNotice(taskID, decisionID, toolName, summary, kind, waited, maxWait)
+			if kind == "expired" {
+				tr.failTask(taskID, approvalTimeoutError(maxWait, toolName))
+			}
+		})
 	}
 	return tr
 }
@@ -417,13 +436,20 @@ func (tr *TaskRunner) acquireTurnLock(task *model.Task) bool {
 		return true
 	}
 
+	waitStart := time.Now()
 	handle, err := pl.AcquireWithWait(context.Background(), task.ProjectPath, timeout, func() {
 		tr.notifyProjectQueued(task)
+		tr.appendEvent(task.ID, model.TaskEvent{Type: model.EventStatus,
+			Text: fmt.Sprintf("等待项目执行锁：前面有同项目任务在跑，本轮排队（等待上限 %s）", timeout.Round(time.Second))})
 	})
 	if err != nil {
+		waited := time.Since(waitStart)
 		msg := "获取项目执行锁失败：" + err.Error()
 		if errors.Is(err, ErrProjectLockTimeout) {
-			msg = fmt.Sprintf("前面还有任务在同一个项目里执行（等待 %s 未轮到本轮），请稍后再试。", timeout)
+			msg = fmt.Sprintf("前面还有任务在同一个项目里执行（等待 %s 未轮到本轮，上限 %s），请稍后再试。",
+				waited.Round(time.Second), timeout.Round(time.Second))
+			tr.appendEvent(task.ID, model.TaskEvent{Type: model.EventStatus,
+				Text: fmt.Sprintf("项目执行锁等待超时（已等待 %s，上限 %s）", waited.Round(time.Second), timeout.Round(time.Second))})
 		}
 		tr.logger.Warn("project lock acquire failed",
 			zap.String("task", task.ID), zap.String("project", task.ProjectPath), zap.Error(err))
@@ -740,6 +766,27 @@ func (tr *TaskRunner) snapshotDiffStat(t *model.Task) {
 	}
 }
 
+// SetApprovalMaxWait 设置审批等待总上限（<=0 用 DefaultApprovalMaxWait）。
+func (tr *TaskRunner) SetApprovalMaxWait(d time.Duration) {
+	if tr == nil || d <= 0 {
+		return
+	}
+	tr.approvalMaxWait = d
+}
+
+// configurePermissionWire 给 PermissionWire 注入总等待上限与达上限失败回调（ACP 路径）。
+func (tr *TaskRunner) configurePermissionWire(ph *PermissionWire) {
+	if tr == nil || ph == nil {
+		return
+	}
+	if tr.approvalMaxWait > 0 {
+		ph.SetApprovalMaxWait(tr.approvalMaxWait)
+	}
+	ph.SetOnApprovalExpired(func(taskID, reqID, toolTitle string, waited, maxWait time.Duration) {
+		tr.failTask(taskID, approvalTimeoutError(maxWait, toolTitle))
+	})
+}
+
 // SetAgentManager 注入 AgentManager 并启用 ACP 路径（Task 4.4）。
 // useACP=true 且 mgr!=nil 时 run 走 ACP 路径；否则保持 Phase 1 claude -p 路径。
 // 不改 NewTaskRunner 签名，避免动所有调用方；由 Bridge 在启用 ACP 时显式注入。
@@ -889,6 +936,21 @@ func (tr *TaskRunner) Start(ctx context.Context, task *model.Task) {
 		return
 	}
 	if task != nil && task.Status == model.TaskPlanned {
+		if err := tr.sandboxDoctorUnhealthyGate(task); err != nil {
+			tr.logger.Warn("start planned blocked: sandbox doctor unhealthy",
+				zap.String("task", task.ID), zap.Error(err))
+			return
+		}
+		if err := tr.sandboxRepoSessionBusyGate(task); err != nil {
+			tr.logger.Warn("start planned blocked: sandbox repo session busy",
+				zap.String("task", task.ID), zap.Error(err))
+			return
+		}
+		if err := tr.sandboxAccountLockedGate(task); err != nil {
+			tr.logger.Warn("start planned blocked: sandbox account locked",
+				zap.String("task", task.ID), zap.Error(err))
+			return
+		}
 		activated, err := tr.store.ActivatePlanned(task.ID)
 		if err != nil {
 			if errors.Is(err, ErrNotPlanned) {
@@ -942,6 +1004,21 @@ func (tr *TaskRunner) StartRich(ctx context.Context, task *model.Task, images []
 		return
 	}
 	if task != nil && task.Status == model.TaskPlanned {
+		if err := tr.sandboxDoctorUnhealthyGate(task); err != nil {
+			tr.logger.Warn("start planned blocked: sandbox doctor unhealthy",
+				zap.String("task", task.ID), zap.Error(err))
+			return
+		}
+		if err := tr.sandboxRepoSessionBusyGate(task); err != nil {
+			tr.logger.Warn("start planned blocked: sandbox repo session busy",
+				zap.String("task", task.ID), zap.Error(err))
+			return
+		}
+		if err := tr.sandboxAccountLockedGate(task); err != nil {
+			tr.logger.Warn("start planned blocked: sandbox account locked",
+				zap.String("task", task.ID), zap.Error(err))
+			return
+		}
 		activated, err := tr.store.ActivatePlanned(task.ID)
 		if err != nil {
 			if errors.Is(err, ErrNotPlanned) {
@@ -1391,10 +1468,17 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 	// 这里跳过避免 EnsureTaskReady/doctor 每轮跑两遍（print 路径仍在此执行）。
 	acpPath := tr.useACP && tr.agentMgr != nil
 	if !acpPath {
+		gateStart := time.Now()
 		if err := tr.runSandboxPreStartGate(parentCtx, task); err != nil {
+			if tr.handleSandboxTransientStartError(task, err, time.Since(gateStart)) {
+				return
+			}
 			tr.destroyOnStartError(task)
 			tr.failTaskWithFailureClass(task.ID, tr.sandboxSafeErrText(task, err.Error()), model.FailureClassSandboxInitFailed)
 			return
+		}
+		if task.IsSandbox() {
+			tr.clearDoctorUnhealthy()
 		}
 		if err := tr.sandboxProviderConfiguredGate(task); err != nil {
 			tr.destroyOnStartError(task)
@@ -1462,7 +1546,7 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 	// M5-6 auto-lease：worktree 就绪后先按 secret deny → allow ACL/lease 顺序物化 LeasePlan，
 	// 再解析/启动 fs-helper provider（sandboxInitGate）与 agent；失败 fail-closed。
 	if err := tr.runSandboxLeaseMaterialize(parentCtx, task); err != nil {
-		if tr.handleSandboxAccountLocked(task, err) {
+		if tr.handleSandboxTransientStartError(task, err, 0) {
 			return
 		}
 		tr.destroyOnStartError(task)
@@ -1470,7 +1554,7 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 		return
 	}
 	if err := tr.sandboxInitGate(task); err != nil {
-		if tr.handleSandboxAccountLocked(task, err) {
+		if tr.handleSandboxTransientStartError(task, err, 0) {
 			return
 		}
 		tr.destroyOnStartError(task)
@@ -1511,6 +1595,9 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 		prompt = strings.TrimSpace(resumePrompt)
 	}
 	prompt = withSandboxGuidance(task, prompt, isResume)
+	if task.Role == model.RoleFix {
+		prompt = applyFixEnvPromptGuidance(prompt, tr.ensureFixEnvProbe(task))
+	}
 
 	// 首轮：claude -p <prompt> --session-id <id> 创建会话
 	// 首轮/续问参数构建。
@@ -1671,9 +1758,15 @@ func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resume
 		return
 	}
 	if err := tr.runSandboxPreStartGate(parentCtx, task); err != nil {
+		if tr.handleSandboxTransientStartError(task, err, time.Since(sandboxStart)) {
+			return
+		}
 		tr.destroyOnStartError(task)
 		tr.failTaskWithFailureClass(task.ID, tr.sandboxSafeErrText(task, err.Error()), model.FailureClassSandboxInitFailed)
 		return
+	}
+	if task.IsSandbox() {
+		tr.clearDoctorUnhealthy()
 	}
 	markSandboxPhase("preStartGate")
 	if err := tr.sandboxProviderConfiguredGate(task); err != nil {
@@ -1717,7 +1810,7 @@ func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resume
 	// M5-6 auto-lease：worktree 就绪后先按 secret deny → allow ACL/lease 顺序物化 LeasePlan，
 	// 再解析/启动 fs-helper provider（sandboxInitGate）与 agent；失败 fail-closed。
 	if err := tr.runSandboxLeaseMaterialize(parentCtx, task); err != nil {
-		if tr.handleSandboxAccountLocked(task, err) {
+		if tr.handleSandboxTransientStartError(task, err, 0) {
 			return
 		}
 		tr.destroyOnStartError(task)
@@ -1726,7 +1819,7 @@ func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resume
 	}
 	markSandboxPhase("leaseMaterialize")
 	if err := tr.sandboxInitGate(task); err != nil {
-		if tr.handleSandboxAccountLocked(task, err) {
+		if tr.handleSandboxTransientStartError(task, err, 0) {
 			return
 		}
 		tr.destroyOnStartError(task)
@@ -1755,6 +1848,9 @@ func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resume
 		prompt = strings.TrimSpace(resumePrompt)
 	}
 	prompt = withSandboxGuidance(task, prompt, resumePrompt != "")
+	if task.Role == model.RoleFix {
+		prompt = applyFixEnvPromptGuidance(prompt, tr.ensureFixEnvProbe(task))
+	}
 
 	// ACP 保活复用：已有活会话（前一轮保活）时直接跑一轮，不重新 Open/LoadSession。
 	// 活会话进程若已死（adapter.Done 关闭），先摘除再走 open 路径。
@@ -1959,6 +2055,7 @@ func (tr *TaskRunner) ensureACPSession(ctx context.Context, task *model.Task, re
 	// 注册 wires（跨轮保活：轮末不 unwire，由会话关闭回调 onAgentSessionClosed 统一清理）。
 	dh := WireContentDelta(adapter, tr.bus, tr.store, task.ID)
 	ph := WirePermission(adapter, tr.bus, tr.store, task.ID, tr.notify, tr.permTimeout, tr.autoApproveList(), tr.logger)
+	tr.configurePermissionWire(ph)
 	ph.SetAuditSink(tr.auditSinkRef())
 	ph.SetMCPReadonlyAllowlist(mcpPlan.ReadonlyAllowlist)
 	ph.SetTrustedRecipes(tr.trustedRecipesList())
@@ -2096,6 +2193,14 @@ func (tr *TaskRunner) runACPTurn(ctx context.Context, task *model.Task, prompt s
 	}
 
 	if runErr != nil {
+		// 审批达总上限已把任务显式置 failed（approval timeout）：本轮随后返回的
+		// prompt cancelled 不得再触发自动续跑把 failed 拉回 running。
+		if cur, ok := tr.store.Get(task.ID); ok && cur != nil && cur.Status == model.TaskFailed {
+			if !keepAlive && tr.agentMgr != nil && tr.agentMgr.Adapter(task.ID) != nil {
+				_ = tr.agentMgr.Close(task.ID)
+			}
+			return
+		}
 		// ACP stopReason=cancelled：对端已收轮（stall/取消），不是传输失败。
 		// 先清未决审批再 fail，避免 soft-complete 把孤儿 pending 打成 approval unresolved。
 		if errors.Is(runErr, agent.ErrPromptCancelled) {
@@ -3009,6 +3114,38 @@ func (tr *TaskRunner) emitHookPermissionDecision(taskID, decisionID, toolName, d
 		appendPermissionDecisionEvent(tr.store, t, model.PermissionDecisionPayload{
 			ReqID: decisionID, ToolUseID: decisionID, ToolName: toolName, ToolKind: kind,
 			Decision: dec, Source: model.DenialSourcePolicy, Reason: reason, ReadOnly: readOnly,
+		})
+		return true
+	})
+}
+
+// emitHookTimeoutNotice 记录 hook 路径的 timeout_notice 事件（与 PermissionWire 同构）。
+func (tr *TaskRunner) emitHookTimeoutNotice(taskID, decisionID, toolName, summary, kind string, waited, maxWait time.Duration) {
+	if tr == nil || tr.store == nil || taskID == "" || decisionID == "" {
+		return
+	}
+	msg := summary
+	if kind == "expired" {
+		msg = approvalTimeoutError(maxWait, toolName)
+	} else if msg == "" {
+		msg = fmt.Sprintf("审批等待已超过 %s，仍在等待人工决定（不自动拒绝）", humanDuration(waited))
+	}
+	_, _ = tr.store.Update(taskID, func(t *model.Task) bool {
+		tr.store.AppendEvent(t, model.TaskEvent{
+			Type:      model.EventApprovalTimeoutNotice,
+			ToolName:  toolName,
+			ToolUseID: decisionID,
+			Text:      msg,
+			Input: eventPayload(model.ApprovalTimeoutNoticePayload{
+				ReqID:          decisionID,
+				ToolUseID:      decisionID,
+				ToolName:       toolName,
+				Kind:           kind,
+				WaitedSeconds:  int64(waited / time.Second),
+				MaxWaitSeconds: int64(maxWait / time.Second),
+				Message:        msg,
+			}),
+			At: time.Now(),
 		})
 		return true
 	})

@@ -266,6 +266,8 @@ const (
 	ReqEventIssue   RequirementEventType = "issue"
 	ReqEventStatus  RequirementEventType = "status"
 	ReqEventPlan    RequirementEventType = "plan"
+	// ReqEventRework 人工返工事件（M2）：集成合入后人工修复/返工，payload 记原因与提交。
+	ReqEventRework  RequirementEventType = "rework"
 )
 
 // RequirementEvent append-only 需求事件（审计 / graph 快照）。

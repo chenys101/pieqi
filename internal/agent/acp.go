@@ -2281,6 +2281,60 @@ func permissionTitleFromRawInput(kind string, raw []byte) string {
 	return ""
 }
 
+// codeBuddyBacktickCommand 从 CodeBuddy 权限请求的反引号 title 还原命令原文。
+//
+// 完整性校验（fail-closed）：title 必须首尾各一个反引号、内部不含裸反引号，
+// 且不含换行/控制字符与截断标记（… / ... / truncated / 截断）。任何无法证明
+// 完整的情形返回空串——截断 title 绝不能被当成命令去做只读判定。
+func codeBuddyBacktickCommand(title string) string {
+	t := strings.TrimSpace(title)
+	if len(t) < 3 || t[0] != '`' || t[len(t)-1] != '`' {
+		return ""
+	}
+	inner := t[1 : len(t)-1]
+	if strings.TrimSpace(inner) == "" {
+		return ""
+	}
+	if strings.Contains(inner, "`") {
+		return ""
+	}
+	if strings.ContainsAny(inner, "\r\n\x00") {
+		return ""
+	}
+	low := strings.ToLower(inner)
+	if strings.Contains(inner, "…") || strings.Contains(inner, "...") ||
+		strings.Contains(low, "truncated") || strings.Contains(inner, "截断") {
+		return ""
+	}
+	return inner
+}
+
+// normalizeCodeBuddyShellPermission 修复 CodeBuddy 权限请求形态：
+// 非沙箱路径下 CodeBuddy 的 Bash 请求只有反引号包裹的命令 title、缺 RawInput 且 kind 为空，
+// 导致只读降级（DowngradeReadonlyPermission 只认 execute + RawInput）与 Resolver 均失效。
+// 这里把命令原文回填进 RawInput.command，并归一为 Bash/execute；证明不了（截断/无命令）
+// 则原样返回，保持保守人工审。
+func normalizeCodeBuddyShellPermission(title string, rawInput json.RawMessage, kind string) (json.RawMessage, string, string) {
+	if rawInputEffectivelyEmpty(rawInput) {
+		if cmd := codeBuddyBacktickCommand(title); cmd != "" {
+			if b, err := json.Marshal(map[string]string{"command": cmd}); err == nil {
+				rawInput = b
+			}
+		}
+	}
+	cmd, hasCmd := commandFromRawInputThenAny(rawInput)
+	if !hasCmd || strings.TrimSpace(cmd) == "" {
+		return rawInput, title, kind
+	}
+	if strings.TrimSpace(kind) == "" {
+		kind = "execute"
+	}
+	if codeBuddyBacktickCommand(title) != "" {
+		title = "Bash"
+	}
+	return rawInput, title, kind
+}
+
 // RequestPermission 处理 agent 的权限请求（M3 启用；M1 无回调时自动放行）。
 //
 // 流程：
@@ -2345,6 +2399,10 @@ func (a *ACPAgent) RequestPermission(ctx context.Context, params acp.RequestPerm
 	// （2026-10-07 12:39:37 的 push 就是这样，卡片上没有命令）。
 	// 等不到就维持保守判级 —— 仍然弹卡，但不猜。
 	rawInput := rawAnyToJSON(params.ToolCall.RawInput)
+	if rawInputEffectivelyEmpty(rawInput) {
+		// 空对象 `{}` / null 视作"未带 RawInput"：否则会挡住从 tool_call 备忘录回填。
+		rawInput = nil
+	}
 	backfilledInput, backfilledTitle := false, false
 	if len(rawInput) == 0 || strings.TrimSpace(title) == "" {
 		if memo, ok := a.toolInputWait(reqID); ok {
@@ -2379,12 +2437,19 @@ func (a *ACPAgent) RequestPermission(ctx context.Context, params acp.RequestPerm
 	if strings.TrimSpace(title) == "" {
 		title = permissionTitleFromRawInput(toolKindString(params.ToolCall.Kind), rawInput)
 	}
+	origKind := toolKindString(params.ToolCall.Kind)
+	kind := origKind
+	if normalizeAgentType(a.cfg.AgentType) == "codebuddy" {
+		// CodeBuddy 非沙箱 Bash 请求：title 是反引号包裹的命令、kind 为空、RawInput 缺失；
+		// 把命令回填进 RawInput 并归一为 Bash/execute，只读降级与 Resolver 才能生效。
+		rawInput, title, kind = normalizeCodeBuddyShellPermission(title, rawInput, kind)
+	}
 	perm := PermissionRequest{
 		ReqID:       reqID,
 		SessionID:   string(params.SessionId),
 		ToolCallID:  string(params.ToolCall.ToolCallId),
 		ToolTitle:   title,
-		ToolKind:    toolKindString(params.ToolCall.Kind),
+		ToolKind:    kind,
 		Status:      toolCallStatusString(params.ToolCall.Status),
 		RawInput:    rawInput,
 		ContentText: toolCallContentText(params.ToolCall.Content),
@@ -2409,12 +2474,12 @@ func (a *ACPAgent) RequestPermission(ctx context.Context, params acp.RequestPerm
 		)
 	}
 	onPerm(perm)
-	if perm.ToolKind != toolKindString(params.ToolCall.Kind) {
+	if perm.ToolKind != origKind {
 		a.logger.Debug("acp permission kind adjusted",
 			zap.String("req_id", reqID),
 			zap.String("agent", a.cfg.AgentType),
 			zap.String("tool", title),
-			zap.String("from", toolKindString(params.ToolCall.Kind)),
+			zap.String("from", origKind),
 			zap.String("to", perm.ToolKind),
 			zap.String("command", commandFromRawInput(perm.RawInput)),
 		)

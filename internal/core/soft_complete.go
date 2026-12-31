@@ -32,7 +32,9 @@ const (
 //
 // 第二层（2026-12-11）：配额/鉴权/上下文超限从 agent 层以自由文本返回，没有固定前缀，
 // 只能按正文标记兜底。实测 R4 test 票 5bcda768 报
-//   agent run: acp: prompt: code -32003: Quota exceeded: 429 ... 17:48:07 重置
+//
+//	agent run: acp: prompt: code -32003: Quota exceeded: 429 ... 17:48:07 重置
+//
 // 被当成真实失败，派生 18 条 AC 全红的 blocker Issue + 跑不起来的 fix 票 ee7c0763。
 func isInfraFailure(errMsg string) bool {
 	s := strings.TrimSpace(errMsg)
@@ -58,6 +60,14 @@ func isInfraFailure(errMsg string) bool {
 		// runner 已限额自动续跑；用尽才落此错——归 infra，不派 issue/fix 票
 		//（2026-12-30 用户钉死；覆盖旧「不算 infra」判据）。
 		"prompt cancelled",
+		// approval timeout：审批等待达总上限的显式终止（S2c），不是测试结论，
+		// 不派生 fix/issue 空转。
+		errApprovalTimeoutPrefix,
+		// 锁等待超时（项目执行锁 / 仓库会话锁排队有界后 fail-closed）：
+		// 前面有长任务并非测试结论，不派生 fix/issue 空转。
+		"project lock timeout",
+		"获取项目执行锁失败",
+		"项目执行锁等待超时",
 	} {
 		if strings.HasPrefix(s, p) {
 			return true
@@ -97,9 +107,39 @@ var infraKeywords = []string{
 	"sandbox_account_locked",
 	"sandbox_doctor_unhealthy",
 	"sandbox_repo_session_busy",
+	"sandbox_repo_session_timeout",
+	"sandbox_repo_session_canceled",
 	"sandbox_init_failed",
 	"sandbox_denied",
 	"token_probe_failed",
+	// Go 模块缓存环境错误（缺失模块 / 只读 GOMODCACHE 下 go 下载失败）：
+	// 属环境没跑起来，不是测试结论，不派生 fix/issue 空转。
+	"gomodcache",
+	"module cache",
+	"missing go.sum entry",
+	"module lookup disabled",
+	"cannot find module providing package",
+	"go: downloading",
+	"read-only file system",
+	// 网络瞬断/不可达（git fetch / 网关连接失败属环境没跑起来）
+	"dial tcp",
+	"connection refused",
+	"connection reset",
+	"no such host",
+	"network is unreachable",
+	"i/o timeout",
+	"broken pipe",
+	"tls handshake timeout",
+}
+
+// isInfraTaskFailure 是任务级 infra 判据的唯一入口：
+// 错误文本与结构化 FailureClass 都从同一 isInfraFailure 口径派生，
+// 不再在调用点另写「只认 2 个枚举」的第二套分类器。
+func isInfraTaskFailure(t *model.Task) bool {
+	if t == nil {
+		return false
+	}
+	return isInfraFailure(t.Error) || isInfraFailure(t.EffectiveFailureClass())
 }
 
 // infraStatusCodes 是「单独成词」才认的 HTTP 状态码——

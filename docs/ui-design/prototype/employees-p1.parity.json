@@ -1,0 +1,79 @@
+{
+  "_comment": "员工 P1 parity oracle。唯一来源：git show 3e4afc4:docs/ui-design/prototype/employees-p1.html（修复前原型）。禁止从当前 HEAD 原型重新导出——HEAD 原型已被 aa1159e 按实现反向同步，不能当验收基线。消费方：web/e2e/employees-parity.spec.mjs。",
+  "schemaVersion": 1,
+  "oracle": {
+    "commit": "3e4afc4",
+    "path": "docs/ui-design/prototype/employees-p1.html",
+    "extractedBy": "git show 3e4afc4:docs/ui-design/prototype/employees-p1.html",
+    "note": "3e4afc4 与 f89bb9f 的该原型文件逐字节一致（git diff --stat f89bb9f 3e4afc4 -- docs/ui-design/prototype/employees-p1.html 为空）。"
+  },
+  "prototypeDelta": {
+    "commit": "aa1159e",
+    "summary": "aa1159e 同时改了真实实现与原型（473+/118-）。以下分类供评审：哪些是合理同步既有需求/实现，哪些是把实现超集写回原型。",
+    "reasonableSync": [
+      {
+        "area": "员工列表筛选 chips + 搜索框",
+        "why": "既有 e2e AC-6.1 依赖（emp-filter-* / 搜索框），且真实实现已有；同步进原型让原型可验证，不改变列表行 4 列结构。"
+      },
+      {
+        "area": "配置页头部：状态胶囊 + 沙箱胶囊 + 上下文 + 健康；三 tab 详情头统一",
+        "why": "原型 3e4afc4 的配置页已有沙箱胶囊与上下文入口，记忆/对话 tab 的详情头是补回与配置页同构的入口；属把既有设计约束同步到子 tab。"
+      },
+      {
+        "area": "设置页 4 tab 真实过滤（auto/flow/conn/pref）",
+        "why": "需求 AC 文本按 4 tab 归位，真实实现本就按 tab 过滤；原型 7 组同屏无法验证过滤行为。"
+      },
+      {
+        "area": "仪表盘空态卡 + 本周概览三指标 + 异常区块文案/红框",
+        "why": "真实实现结构（异常区块在原型 3e4afc4 已存在，文案/结构与真实一致）；同步让原型与产品同构。"
+      },
+      {
+        "area": "会话页 /tasks：新建任务、统计行、无 debug 标注、行元信息、服务端分页",
+        "why": "需求 T-D1 / AC-27.x 要求的真实页面行为（服务端分页/筛选/搜索/改模型），原型 3e4afc4 只有静态 2 行。"
+      },
+      {
+        "area": "记忆 tab 检索按钮 / 章节 chips / 文件计数；对话 tab 置顶按钮 / 用户气泡 / 工具卡参数结果复制耗时",
+        "why": "真实页面既有控件形态与信息层级，属实现细节同步；不改变原型既有区块归属。"
+      }
+    ],
+    "implementationSupersetWrittenBack": [
+      {
+        "area": "上下文检查器抽屉内容（预览/沙箱/渠道/记忆文件/最近活动等 6+ 注入块）",
+        "why": "真实实现内容明显多于原型 3e4afc4 的 L1/L3/CTX/MEM + 生效工具/MCP；aa1159e 把超集写回原型（宽度已收敛回 420）。评审关注：原型是否应保留精简版。"
+      },
+      {
+        "area": "健康抽屉 4 项卡片（details 明细、单项测试 测试模型/测试渠道、动作文案）",
+        "why": "原型 3e4afc4 只有 4 项胶囊 + 查看/去测试 + 单行说明；aa1159e 把实现的明细/测试能力写回原型。"
+      },
+      {
+        "area": "配置页 MCP 卡逐工具清单（只读/写工具逐项勾选 + 描述）",
+        "why": "原型 3e4afc4 是单行 server + 「只读 2」/「写工具 L2」胶囊；真实实现每个 server 展开逐工具清单，属实现超集写回原型。"
+      },
+      {
+        "area": "配置页右栏归并「运行与安全」与卡片数量/顺序、草稿提示移到 h2 右侧",
+        "why": "原型 3e4afc4 右栏是运行与安全单卡（沙箱 + 渠道健康 + 最近活动）；aa1159e 为贴合真实实现的「执行配置 / 渠道绑定 / 渠道健康 / 准入白名单 / 最近活动」拆分，把实现结构写回原型（同时头部补齐沙箱/上下文）。"
+      }
+    ]
+  },
+  "metrics": {
+    "list": {
+      "h1FontSizePx": 16,
+      "rowColumns": 4,
+      "readyWithoutLark": true,
+      "webOnlyChannelSummary": "Web 对话 · 沙箱开"
+    },
+    "config": {
+      "headerSandboxPill": true,
+      "headerContextEntry": true
+    },
+    "contextDrawer": {
+      "widthPx": 420
+    },
+    "sessions": {
+      "sourceBadgesPerRow": 1
+    },
+    "tasks": {
+      "desktopReachable": true
+    }
+  }
+}

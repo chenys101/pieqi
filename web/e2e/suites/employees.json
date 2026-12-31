@@ -1,0 +1,19 @@
+{
+  "name": "employees",
+  "description": "员工 P1 显式验收套件（真实二进制 + 隔离 PIEQI_HOME）：tokens 门禁 + parity 门禁 + 全部 employees*.spec.mjs。不进入 playwright 默认/impact 套件，须经 run-sandbox.mjs --suite employees 或 run-host.mjs --suite employees 显式运行。",
+  "specs": [
+    "web/e2e/employees.spec.mjs",
+    "web/e2e/employees-abnormal.spec.mjs",
+    "web/e2e/employees-activity.spec.mjs",
+    "web/e2e/employees-chat.spec.mjs",
+    "web/e2e/employees-config.spec.mjs",
+    "web/e2e/employees-context.spec.mjs",
+    "web/e2e/employees-health.spec.mjs",
+    "web/e2e/employees-mcp.spec.mjs",
+    "web/e2e/employees-memory.spec.mjs",
+    "web/e2e/employees-role-template.spec.mjs",
+    "web/e2e/employees-sessions.spec.mjs",
+    "web/e2e/employees-tokens.spec.mjs",
+    "web/e2e/employees-parity.spec.mjs"
+  ]
+}

@@ -14,6 +14,7 @@
 //
 // 用法（沙箱任务内，cwd=worktree）：
 //   node web/e2e/run-sandbox.mjs --spec web/e2e/employees.spec.mjs [--spec ...] [--out report.md] [--port 3200]
+//   node web/e2e/run-sandbox.mjs --suite employees --bin build/pieqi.new.exe   # 显式套件入口（清单 web/e2e/suites/employees.json）
 //
 // 退出码：0=全部通过，1=有 spec 失败或参数错误，2=环境未就绪（浏览器未配置/哈希不符/缺二进制）。
 
@@ -21,6 +22,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { e2eBrowserManifest, formatEvidenceTable, sha256File } from './lib/isolated-host.mjs'
+import { loadSuite, checkSuiteCoverage } from './lib/suites.mjs'
 
 const argv = process.argv.slice(2)
 const specs = []
@@ -28,6 +30,7 @@ let out = ''
 let port = '3200'
 let home = ''
 let bin = ''
+const suites = []
 
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i]
@@ -36,13 +39,31 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === '--port' && argv[i + 1]) port = argv[++i]
   else if (a === '--home' && argv[i + 1]) home = argv[++i]
   else if (a === '--bin' && argv[i + 1]) bin = argv[++i]
+  else if (a === '--suite' && argv[i + 1]) suites.push(argv[++i])
   else {
     console.error(`未知参数: ${a}`)
     process.exit(1)
   }
 }
+for (const name of suites) {
+  try {
+    if (name === 'employees') {
+      const cov = checkSuiteCoverage(name)
+      if (!cov.ok) {
+        console.error(`[SUITE ${name}] 覆盖不一致：缺登记=${cov.missing.join(', ') || '无'} 多余=${cov.extra.join(', ') || '无'}`)
+        process.exit(1)
+      }
+    }
+    const s = loadSuite(name)
+    console.log(`[SUITE ${name}] ${s.relative.length} 个 spec：${s.relative.join(', ')}`)
+    specs.push(...s.specs)
+  } catch (e) {
+    console.error(String(e.message || e))
+    process.exit(1)
+  }
+}
 if (specs.length === 0) {
-  console.error('至少需要一个 --spec <path>')
+  console.error('至少需要一个 --spec <path> 或 --suite <name>')
   process.exit(1)
 }
 

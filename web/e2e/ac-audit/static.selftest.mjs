@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { auditStaticEntry, verdictOf, mergeRows, summarize } from './static.mjs'
+import { auditStaticEntry, verdictOf, mergeRows, summarize, auditAcceptanceReport } from './static.mjs'
 import { loadOutcomeSnapshot } from './outcome.mjs'
 import { entryFromAc, parseAcBlocks, stepsFromBlock, MISSING_BLOCK } from '../../scripts/ac-gate.mjs'
 
@@ -272,3 +272,55 @@ test('验法块：@375 @1264 生成两个视口 step', () => {
   assert.deepEqual(steps.map((s) => s.viewport.height), [667, 625])
 })
 
+
+
+test('验收报告：缺改前红/指标表/原始输出分别拦截', () => {
+  const good = `# 验收报告
+
+| 指标 | 原型 | 真实页 |
+|---|---|---|
+| h1 | 16px | 16px |
+
+## 改前红
+原始输出：
+\`\`\`text
+[FAIL] h1=18px
+\`\`\`
+`
+  assert.equal(auditAcceptanceReport(good).pass, true)
+  assert.ok(auditAcceptanceReport(good.replace('改前红', '背景')).violations.some((v) => v.includes('改前红')))
+  assert.ok(
+    auditAcceptanceReport(good.replace('| 指标 | 原型 | 真实页 |', '| 指标 | 值 |')).violations.some((v) =>
+      v.includes('指标表'),
+    ),
+  )
+  assert.ok(
+    auditAcceptanceReport(good.replace(/```[\s\S]*?```/, '')).violations.some((v) => v.includes('原始输出代码块')),
+  )
+  assert.ok(auditAcceptanceReport(good.replace('原始输出：', '结果：')).violations.some((v) => v.includes('原始输出')))
+})
+
+test('规则8：UI 类 AC 的 assert 缺少数值几何时拦截', () => {
+  const r = auditStaticEntry({
+    ...base,
+    text: '列表页 h1 字号 16px',
+    assert: 'h1Visible',
+  })
+  assert.equal(r.pass, false)
+  assert.ok(r.violations.some((v) => v.includes('规则8')))
+})
+
+test('规则8：UI 类 AC 的 assert 含 px/width/列数时放行', () => {
+  const okPx = auditStaticEntry({
+    ...base,
+    text: '列表页 h1 字号 16px',
+    assert: "parseFloat(style.fontSize) === 16 && style.fontSize === '16px'",
+  })
+  assert.equal(okPx.pass, true)
+  const okCols = auditStaticEntry({
+    ...base,
+    text: '列表 4 列布局',
+    assert: 'cols.length === 4',
+  })
+  assert.equal(okCols.pass, true)
+})

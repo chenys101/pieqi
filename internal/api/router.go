@@ -314,6 +314,8 @@ func (s *Server) Register(r gin.IRouter) {
 		api.POST("/requirements/:id/git/merge", s.mergeRequirementGit)
 		api.POST("/requirements/:id/cleanup", s.cleanupRequirementWorktrees)
 		api.GET("/requirements/:id/metrics", s.getRequirementMetrics)
+		api.POST("/requirements/:id/rework", s.recordRequirementRework)
+		api.GET("/requirements/:id/review", s.getRequirementReview)
 		api.POST("/issues/:id/confirm-fix", s.confirmIssueFix)
 		api.POST("/issues/:id/resolve", s.resolveIssue)
 

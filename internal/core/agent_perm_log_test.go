@@ -138,9 +138,9 @@ func TestPermissionLifecycleLogs(t *testing.T) {
 		}
 	})
 
-	t.Run("失败：超时必须留证（并把 waited 与 timeout 一起记下）", func(t *testing.T) {
+	t.Run("到提醒间隔必须留证（timeout_notice，不拒绝）", func(t *testing.T) {
 		core, logs := observer.New(zap.InfoLevel)
-		// 极短超时以便测试快速触发
+		// 极短提醒间隔以便测试快速触发（总上限保持默认 24h）
 		pw, taskID := newObservedPermWire(t, core, 30*time.Millisecond)
 		fa := pw.adapter.(*fakePermAdapter)
 
@@ -149,19 +149,19 @@ func TestPermissionLifecycleLogs(t *testing.T) {
 
 		deadline := time.Now().Add(3 * time.Second)
 		for time.Now().Before(deadline) {
-			if len(logs.FilterMessage("approval TIMED OUT (no human decision within timeout)").All()) > 0 {
+			if len(logs.FilterMessage("approval timeout notice (still waiting for human decision)").All()) > 0 {
 				break
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
-		timedOut := logs.FilterMessage("approval TIMED OUT (no human decision within timeout)").All()
-		if len(timedOut) != 1 {
-			t.Fatalf("超时日志应有 1 条，实际 %d（%v）", len(timedOut), logMessages(logs))
+		notices := logs.FilterMessage("approval timeout notice (still waiting for human decision)").All()
+		if len(notices) != 1 {
+			t.Fatalf("提醒日志应有 1 条，实际 %d（%v）", len(notices), logMessages(logs))
 		}
-		ctx := timedOut[0].ContextMap()
-		for _, k := range []string{"shown_at", "timed_out_at", "waited", "timeout"} {
+		ctx := notices[0].ContextMap()
+		for _, k := range []string{"task", "req", "waited", "timeout", "max_wait", "remaining"} {
 			if _, ok := ctx[k]; !ok {
-				t.Fatalf("超时日志缺少字段 %q：%v", k, ctx)
+				t.Fatalf("提醒日志缺少字段 %q：%v", k, ctx)
 			}
 		}
 	})

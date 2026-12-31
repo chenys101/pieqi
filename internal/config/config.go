@@ -246,7 +246,8 @@ type PieqiConfig struct {
 	SkillsDirs              []string      `mapstructure:"skills_dirs"`     // 空 = 默认 ~/.claude/skills
 	PermissionMode          string        `mapstructure:"permission_mode"` // 默认 "bypassPermissions"，hook 真正拦截
 	CleanupWorktrees        bool          `mapstructure:"cleanup_worktrees"`
-	HookTimeout             time.Duration `mapstructure:"hook_timeout"`               // hook 等决策上限，Phase 0 验证后定
+	HookTimeout             time.Duration `mapstructure:"hook_timeout"`               // 审批等待提醒间隔（审批卡 / PreToolUse hook）；到点发提醒不拒绝
+	ApprovalMaxWait         time.Duration `mapstructure:"approval_max_wait"`          // 审批等待总上限；到上限以 approval timeout 终止（归 infra）
 	HookTools               []string      `mapstructure:"hook_tools"`                 // PreToolUse 拦截的工具名，默认 Bash/Write/Edit/NotebookEdit
 	MaxConcurrentPerProject int           `mapstructure:"max_concurrent_per_project"` // 每项目并发上限，默认 4
 	BotsDir                 string        `mapstructure:"bots_dir"`                   // IM 机器人绑定记录目录；空 = ~/.pieqi/bots
@@ -626,6 +627,9 @@ func Load(configPath string) (*Config, error) {
 	// 而非"卡住"，30 分钟太容易误伤；超时后 agent 收 Deny、任务继续跑，代价却已经付出。
 	// 2h 覆盖一个午休/一段会议，超时前 5 分钟会经 IM 提醒一次（core.PermissionWire）。
 	v.SetDefault("pieqi.hook_timeout", "2h")
+	// 2026-12-31（S2c）：hook_timeout 改为提醒间隔（到点只提醒、不 Deny，保持 waiting_input）；
+	// 新增 approval_max_wait 作为有界等待总上限，默认 24h（隔夜可处理，同时给会话占用上界）。
+	v.SetDefault("pieqi.approval_max_wait", "24h")
 	v.SetDefault("pieqi.hook_tools", []string{"Bash", "Write", "Edit", "NotebookEdit"})
 	v.SetDefault("pieqi.max_concurrent_per_project", 4)
 	v.SetDefault("pieqi.worktree_base", "") // 空 = 仓库外同级 <RepoPath>.worktrees（WorktreeManager）

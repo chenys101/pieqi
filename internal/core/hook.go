@@ -14,9 +14,14 @@ import (
 type HookService struct {
 	mu         sync.Mutex
 	pending    map[pendingKey]*pendingDecision
-	timeout    time.Duration
+	timeout    time.Duration // 提醒间隔（pieqi.hook_timeout）
+	maxWait    time.Duration // 等待总上限（pieqi.approval_max_wait；<=0 用 DefaultApprovalMaxWait）
+	now        func() time.Time
+	schedule   permScheduler
 	onPending  func(taskID, toolUseID, toolName, summary string)
 	onDecision func(taskID, decisionID, toolName, decision, reason string)
+	// onTimeoutNotice 提醒/到期通知（S2c）：kind = reminder | expired。
+	onTimeoutNotice func(taskID, decisionID, toolName, summary, kind string, waited, maxWait time.Duration)
 }
 
 type pendingKey struct {
@@ -43,7 +48,28 @@ func NewHookService(timeout time.Duration) *HookService {
 	return &HookService{
 		pending:  make(map[pendingKey]*pendingDecision),
 		timeout:  timeout,
+		maxWait:  DefaultApprovalMaxWait,
+		now:      time.Now,
+		schedule: defaultPermSchedule,
 	}
+}
+
+// SetApprovalMaxWait 设置审批等待总上限（<=0 忽略）。
+func (h *HookService) SetApprovalMaxWait(d time.Duration) {
+	if h == nil || d <= 0 {
+		return
+	}
+	h.mu.Lock()
+	h.maxWait = d
+	h.mu.Unlock()
+}
+
+// SetOnTimeoutNotice 注册审批提醒/到期回调（与 PermissionWire 的 timeout_notice 语义一致）。
+func (h *HookService) SetOnTimeoutNotice(fn func(taskID, decisionID, toolName, summary, kind string, waited, maxWait time.Duration)) {
+	if h == nil {
+		return
+	}
+	h.onTimeoutNotice = fn
 }
 
 func (h *HookService) SetOnPending(fn func(taskID, toolUseID, toolName, summary string)) {
@@ -154,25 +180,86 @@ func (h *HookService) RegisterPending(p HookPayload) HookResult {
 		h.onPending(p.TaskID, decisionID, p.ToolName, p.Summary)
 	}
 
-	timer := time.NewTimer(h.timeout)
-	defer timer.Stop()
+	// S2c：到提醒间隔只发通知、保持等待（不 Deny）；达总上限才 Deny 并落显式
+	// approval timeout（infra 分类），与 PermissionWire 语义一致。
+	h.mu.Lock()
+	interval := h.timeout
+	if interval <= 0 {
+		interval = defaultPermissionTimeout
+	}
+	maxWait := h.maxWait
+	if maxWait <= 0 {
+		maxWait = DefaultApprovalMaxWait
+	}
+	nowFn := h.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	sched := h.schedule
+	if sched == nil {
+		sched = defaultPermSchedule
+	}
+	h.mu.Unlock()
 
-	select {
-	case choice := <-pd.choiceCh:
-		if choice == "approve" {
-			h.notifyDecision(p.TaskID, decisionID, p.ToolName, "allow", "user approved")
-			return HookResult{PermissionDecision: "allow", Reason: "user approved"}
+	start := nowFn()
+	deadline := start.Add(maxWait)
+	timerCh := make(chan struct{}, 1)
+	var timer permTimer
+	schedule := func(d time.Duration) {
+		if d <= 0 {
+			return
 		}
-		h.notifyDecision(p.TaskID, decisionID, p.ToolName, "deny", "user denied")
-		return HookResult{PermissionDecision: "deny", Reason: "user denied"}
-	case <-timer.C:
-		h.mu.Lock()
-		if cur, ok := h.pending[key]; ok && cur == pd {
-			delete(h.pending, key)
+		timer = sched(d, func() {
+			select {
+			case timerCh <- struct{}{}:
+			default:
+			}
+		})
+	}
+	first := interval
+	if maxWait < first {
+		first = maxWait
+	}
+	schedule(first)
+
+	for {
+		select {
+		case choice := <-pd.choiceCh:
+			if timer != nil {
+				timer.Stop()
+			}
+			if choice == "approve" {
+				h.notifyDecision(p.TaskID, decisionID, p.ToolName, "allow", "user approved")
+				return HookResult{PermissionDecision: "allow", Reason: "user approved"}
+			}
+			h.notifyDecision(p.TaskID, decisionID, p.ToolName, "deny", "user denied")
+			return HookResult{PermissionDecision: "deny", Reason: "user denied"}
+		case <-timerCh:
+			now := nowFn()
+			if now.Before(deadline) {
+				waited := now.Sub(start)
+				if h.onTimeoutNotice != nil {
+					h.onTimeoutNotice(p.TaskID, decisionID, p.ToolName, p.Summary, "reminder", waited, maxWait)
+				}
+				next := interval
+				if rem := deadline.Sub(now); rem < next {
+					next = rem
+				}
+				schedule(next)
+				continue
+			}
+			h.mu.Lock()
+			if cur, ok := h.pending[key]; ok && cur == pd {
+				delete(h.pending, key)
+			}
+			h.mu.Unlock()
+			waited := now.Sub(start)
+			h.notifyDecision(p.TaskID, decisionID, p.ToolName, "deny", errApprovalTimeoutPrefix)
+			if h.onTimeoutNotice != nil {
+				h.onTimeoutNotice(p.TaskID, decisionID, p.ToolName, p.Summary, "expired", waited, maxWait)
+			}
+			return HookResult{PermissionDecision: "deny", Reason: errApprovalTimeoutPrefix}
 		}
-		h.mu.Unlock()
-		h.notifyDecision(p.TaskID, decisionID, p.ToolName, "deny", "decision timeout")
-		return HookResult{PermissionDecision: "deny", Reason: "decision timeout"}
 	}
 }
 

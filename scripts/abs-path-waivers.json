@@ -1,0 +1,197 @@
+{
+  "_comment": "P5 绝对路径静态扫描的显式豁免基线（Go 侧读取本文件 go 段，Node 侧读取 js/shell 段）。新增命中不得直接加豁免，先尝试运行时解析；确需豁免必须写清 file + reason。",
+  "go": [
+    {
+      "file": "cmd/pieqi/sandbox_setup_cli.go",
+      "reason": "CLI flag 帮助文案记录历史默认安装位 C:/ProgramData/pqsrt；实际安装目录由 -install-dir 运行时传入，不参与路径解析"
+    }
+  ],
+  "js": [
+    {
+      "file": "docs/ui-design/prototype/_measure.mjs",
+      "reason": "历史原型校验脚本（本地一次性截图/量测工具，非产品运行时代码）；待随原型归档迁移"
+    },
+    {
+      "file": "docs/ui-design/prototype/_verify-employees.mjs",
+      "reason": "历史原型校验脚本（本地一次性截图/量测工具，非产品运行时代码）；待随原型归档迁移"
+    },
+    {
+      "file": "docs/ui-design/prototype/_verify-start-action.mjs",
+      "reason": "历史原型校验脚本（本地一次性截图/量测工具，非产品运行时代码）；待随原型归档迁移"
+    },
+    {
+      "file": "docs/ui-design/prototype/_verify.mjs",
+      "reason": "历史原型校验脚本（本地一次性截图/量测工具，非产品运行时代码）；待随原型归档迁移"
+    },
+    {
+      "file": "web/e2e/interaction/new-task-entry.spec.ts",
+      "reason": "e2e 用例/夹具占位路径（测试输入样例，非运行时数据根）"
+    },
+    {
+      "file": "web/e2e/interaction/new-task-hint.spec.ts",
+      "reason": "e2e 用例/夹具占位路径（测试输入样例，非运行时数据根）"
+    },
+    {
+      "file": "web/e2e/layout/fixture.spec.ts",
+      "reason": "e2e 用例/夹具占位路径（测试输入样例，非运行时数据根）"
+    },
+    {
+      "file": "web/e2e/lib/report.spec.ts",
+      "reason": "e2e 用例/夹具占位路径（测试输入样例，非运行时数据根）"
+    },
+    {
+      "file": "web/e2e/mock-api.mjs",
+      "reason": "e2e mock 夹具占位路径（非真实数据根）"
+    },
+    {
+      "file": "web/src/app/router.spec.ts",
+      "reason": "单测夹具占位路径（Windows/Unix 路径解析与展示用例输入，非运行时数据根）"
+    },
+    {
+      "file": "web/src/features/approval/components/ApprovalOutOfLease.spec.ts",
+      "reason": "单测夹具占位路径（Windows/Unix 路径解析与展示用例输入，非运行时数据根）"
+    },
+    {
+      "file": "web/src/features/dashboard/insight.spec.ts",
+      "reason": "单测夹具占位路径（Windows/Unix 路径解析与展示用例输入，非运行时数据根）"
+    },
+    {
+      "file": "web/src/features/employees/EmployeeConfig.vue",
+      "reason": "输入框示例占位文案（产品提示文本，非运行时路径解析）"
+    },
+    {
+      "file": "web/src/features/requirement/newRequirementTarget.spec.ts",
+      "reason": "单测夹具占位路径（Windows/Unix 路径解析与展示用例输入，非运行时数据根）"
+    },
+    {
+      "file": "web/src/features/sandbox/SandboxFailureNotice.spec.ts",
+      "reason": "单测夹具占位路径（Windows/Unix 路径解析与展示用例输入，非运行时数据根）"
+    },
+    {
+      "file": "web/src/features/sandbox/messages.spec.ts",
+      "reason": "单测夹具占位路径（Windows/Unix 路径解析与展示用例输入，非运行时数据根）"
+    },
+    {
+      "file": "web/src/features/sandbox/redact.spec.ts",
+      "reason": "单测夹具占位路径（Windows/Unix 路径解析与展示用例输入，非运行时数据根）"
+    },
+    {
+      "file": "web/src/features/session/components/PlannedStartPanel.spec.ts",
+      "reason": "单测夹具占位路径（Windows/Unix 路径解析与展示用例输入，非运行时数据根）"
+    },
+    {
+      "file": "web/src/features/session/useSessionPageDowngrade.spec.ts",
+      "reason": "单测夹具占位路径（Windows/Unix 路径解析与展示用例输入，非运行时数据根）"
+    },
+    {
+      "file": "web/src/features/settings/components/BotExecForm.vue",
+      "reason": "输入框示例占位文案（产品提示文本，非运行时路径解析）"
+    },
+    {
+      "file": "web/src/features/task/components/taskListWindow.spec.ts",
+      "reason": "单测夹具占位路径（Windows/Unix 路径解析与展示用例输入，非运行时数据根）"
+    },
+    {
+      "file": "web/src/features/task/useNewTaskForm.spec.ts",
+      "reason": "单测夹具占位路径（Windows/Unix 路径解析与展示用例输入，非运行时数据根）"
+    },
+    {
+      "file": "web/src/features/timeline/markdownImages.spec.ts",
+      "reason": "单测夹具占位路径（Windows/Unix 路径解析与展示用例输入，非运行时数据根）"
+    },
+    {
+      "file": "web/src/layouts/sidebarNewRequirement.spec.ts",
+      "reason": "单测夹具占位路径（Windows/Unix 路径解析与展示用例输入，非运行时数据根）"
+    },
+    {
+      "file": "web/src/pages/NewRequirementPage.vue",
+      "reason": "输入框示例占位文案（产品提示文本，非运行时路径解析）"
+    },
+    {
+      "file": "web/src/pages/NewTaskPage.vue",
+      "reason": "输入框示例占位文案（产品提示文本，非运行时路径解析）"
+    },
+    {
+      "file": "web/src/pages/RequirementsPage.spec.ts",
+      "reason": "单测夹具占位路径（Windows/Unix 路径解析与展示用例输入，非运行时数据根）"
+    },
+    {
+      "file": "web/src/pages/SettingsPage.vue",
+      "reason": "输入框示例占位文案（产品提示文本，非运行时路径解析）"
+    },
+    {
+      "file": "web/src/pages/newRequirementPageUx.spec.ts",
+      "reason": "单测夹具占位路径（Windows/Unix 路径解析与展示用例输入，非运行时数据根）"
+    },
+    {
+      "file": "web/src/services/api/clientAdapt.spec.ts",
+      "reason": "单测夹具占位路径（Windows/Unix 路径解析与展示用例输入，非运行时数据根）"
+    },
+    {
+      "file": "web/src/services/api/requirementsSandbox.spec.ts",
+      "reason": "单测夹具占位路径（Windows/Unix 路径解析与展示用例输入，非运行时数据根）"
+    },
+    {
+      "file": "web/src/services/api/tasksCreate.spec.ts",
+      "reason": "单测夹具占位路径（Windows/Unix 路径解析与展示用例输入，非运行时数据根）"
+    },
+    {
+      "file": "web/src/services/websocket/normalizer.spec.ts",
+      "reason": "单测夹具占位路径（Windows/Unix 路径解析与展示用例输入，非运行时数据根）"
+    },
+    {
+      "file": "web/src/stores/approval.spec.ts",
+      "reason": "单测夹具占位路径（Windows/Unix 路径解析与展示用例输入，非运行时数据根）"
+    },
+    {
+      "file": "web/src/stores/session.spec.ts",
+      "reason": "单测夹具占位路径（Windows/Unix 路径解析与展示用例输入，非运行时数据根）"
+    },
+    {
+      "file": "web/src/stores/sessionSnapshot.spec.ts",
+      "reason": "单测夹具占位路径（Windows/Unix 路径解析与展示用例输入，非运行时数据根）"
+    },
+    {
+      "file": "web/src/stores/task.spec.ts",
+      "reason": "单测夹具占位路径（Windows/Unix 路径解析与展示用例输入，非运行时数据根）"
+    },
+    {
+      "file": "web/src/utils/format.spec.ts",
+      "reason": "单测夹具占位路径（Windows/Unix 路径解析与展示用例输入，非运行时数据根）"
+    }
+  ],
+  "shell": [
+    {
+      "file": "scripts/verify_pool_long_idle.ps1",
+      "reason": "Windows 沙箱探针/验证脚本：ProgramData/srt-win 系统安装位与临时探针根为既有运维约定"
+    },
+    {
+      "file": "scripts/windows/g10-revoke-probe.ps1",
+      "reason": "Windows 沙箱探针/验证脚本：ProgramData/srt-win 系统安装位与临时探针根为既有运维约定"
+    },
+    {
+      "file": "scripts/windows/g13-negative-probe.ps1",
+      "reason": "Windows 沙箱探针/验证脚本：ProgramData/srt-win 系统安装位与临时探针根为既有运维约定"
+    },
+    {
+      "file": "scripts/windows/g3b1-network-deny-probe.ps1",
+      "reason": "Windows 沙箱探针/验证脚本：ProgramData/srt-win 系统安装位与临时探针根为既有运维约定"
+    },
+    {
+      "file": "scripts/windows/g4-cross-task-probe.ps1",
+      "reason": "Windows 沙箱探针/验证脚本：ProgramData/srt-win 系统安装位与临时探针根为既有运维约定"
+    },
+    {
+      "file": "scripts/windows/g9-junction-probe.ps1",
+      "reason": "Windows 沙箱探针/验证脚本：ProgramData/srt-win 系统安装位与临时探针根为既有运维约定"
+    },
+    {
+      "file": "scripts/windows/m56-prod-real-gate.ps1",
+      "reason": "Windows 沙箱探针/验证脚本：ProgramData/srt-win 系统安装位与临时探针根为既有运维约定"
+    },
+    {
+      "file": "scripts/windows/m56-real-gate.ps1",
+      "reason": "Windows 沙箱探针/验证脚本：ProgramData/srt-win 系统安装位与临时探针根为既有运维约定"
+    }
+  ]
+}

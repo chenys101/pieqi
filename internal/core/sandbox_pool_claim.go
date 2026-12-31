@@ -522,6 +522,7 @@ func claimProbeCheck(stage string) error {
 func (tr *TaskRunner) bindPoolClaimedWires(task *model.Task, adapter agent.AgentAdapter) {
 	dh := WireContentDelta(adapter, tr.bus, tr.store, task.ID)
 	ph := WirePermission(adapter, tr.bus, tr.store, task.ID, tr.notify, tr.permTimeout, tr.autoApproveList(), tr.logger)
+	tr.configurePermissionWire(ph)
 	ph.SetAuditSink(tr.auditSinkRef())
 	ph.SetTrustedRecipes(tr.trustedRecipesList())
 	ph.SetLocalExecuteAutoApprove(tr.localExecuteAutoApprove())
