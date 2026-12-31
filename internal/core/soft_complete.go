@@ -63,6 +63,11 @@ func isInfraFailure(errMsg string) bool {
 		// approval timeout：审批等待达总上限的显式终止（S2c），不是测试结论，
 		// 不派生 fix/issue 空转。
 		errApprovalTimeoutPrefix,
+		// 锁等待超时（项目执行锁 / 仓库会话锁排队有界后 fail-closed）：
+		// 前面有长任务并非测试结论，不派生 fix/issue 空转。
+		"project lock timeout",
+		"获取项目执行锁失败",
+		"项目执行锁等待超时",
 	} {
 		if strings.HasPrefix(s, p) {
 			return true
@@ -102,6 +107,8 @@ var infraKeywords = []string{
 	"sandbox_account_locked",
 	"sandbox_doctor_unhealthy",
 	"sandbox_repo_session_busy",
+	"sandbox_repo_session_timeout",
+	"sandbox_repo_session_canceled",
 	"sandbox_init_failed",
 	"sandbox_denied",
 	"token_probe_failed",
@@ -114,6 +121,25 @@ var infraKeywords = []string{
 	"cannot find module providing package",
 	"go: downloading",
 	"read-only file system",
+	// 网络瞬断/不可达（git fetch / 网关连接失败属环境没跑起来）
+	"dial tcp",
+	"connection refused",
+	"connection reset",
+	"no such host",
+	"network is unreachable",
+	"i/o timeout",
+	"broken pipe",
+	"tls handshake timeout",
+}
+
+// isInfraTaskFailure 是任务级 infra 判据的唯一入口：
+// 错误文本与结构化 FailureClass 都从同一 isInfraFailure 口径派生，
+// 不再在调用点另写「只认 2 个枚举」的第二套分类器。
+func isInfraTaskFailure(t *model.Task) bool {
+	if t == nil {
+		return false
+	}
+	return isInfraFailure(t.Error) || isInfraFailure(t.EffectiveFailureClass())
 }
 
 // infraStatusCodes 是「单独成词」才认的 HTTP 状态码——

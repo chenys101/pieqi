@@ -33,7 +33,9 @@ const (
 	// RepoSessionCodeHostGitBlocked host git write rejected while a sandbox session is active.
 	RepoSessionCodeHostGitBlocked = "sandbox_repo_session_active"
 	// DefaultRepoSessionLockTimeout default queue/wait limit for a second session.
-	DefaultRepoSessionLockTimeout = 30 * time.Second
+	// 同仓会话锁改为排队等待（不再 30s 直接 fail-closed）；上限保留，超时仍
+	// 返回 sandbox_repo_session_busy 并携带持有者 task id（不无限挂起）。
+	DefaultRepoSessionLockTimeout = 10 * time.Minute
 	repoSessionPollInterval       = 20 * time.Millisecond
 	repoSessionMetaOffset         = 16
 	repoSessionMetaMaxBytes       = 4096

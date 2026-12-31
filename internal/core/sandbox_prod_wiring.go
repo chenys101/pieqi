@@ -181,7 +181,7 @@ type SandboxWiringOptions struct {
 	// LeaseTTL / LeaseMaxUses 可选：自动生成租约的 TTL（整秒）/次数上限；默认 0。
 	LeaseTTL     time.Duration
 	LeaseMaxUses int
-	// RepoSessionLockTimeout same-repo session lock wait limit (<=0 uses default 30s).
+	// RepoSessionLockTimeout same-repo session lock wait limit (<=0 uses default 10m queue wait).
 	RepoSessionLockTimeout time.Duration
 	// SandboxIdleTTL idle sandbox resource destruction TTL (<=0 uses DefaultSandboxIdleTTL 15m,
 	// aligned with ACP idle reaper / pieqi.acp.idle_timeout).
