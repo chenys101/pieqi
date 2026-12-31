@@ -122,6 +122,41 @@
 
 结论：**Fix 消除了逻辑层假失败（定向 42 PASS/1 SKIP、改前红 7/7、全量 19→13 无新失败），但未解除 srt-win HKLM/DACL 写权限与控制面管道不可达的 OS 身份边界**。AC-29.1～AC-31.2 的真实隔离环境断言仍无证据，维持 FAIL；AC-31.3 维持 PASS；不伪造 doctor、不缩短审批超时、不 auto-approve。需按 §6 在具备 HKLM/HKCU ACL 写权限与 `\\.\pipe\pieqi-sandboxd-mvp-3001` 可达的宿主侧环境复验后方可改判 PASS。
 
+## 6.3 宿主侧补验轮（2026-12-31 07:13–08:46，宿主会话直跑，非沙箱身份）
+
+**根因更正**：07:10「宿主 srt-win 受限令牌特权边界」结论被受控实验推翻。diag3/4/5/6 矩阵：沙箱 `CreateProcessAsUserW` 对 System32、E:\appData 路径、pieqi.worktrees 内二进制全部成功；对 `D:\code\go\pieqi` 子树内**任何**二进制失败（含 cmd.exe 副本、含显式授沙箱 RX 保护 DACL 的暂存目录）；同路径 read/copy 全部成功。唯一共变因子＝工作区 `Mandatory Label\Low Mandatory Level`（`docs/notes/windows-low-integrity-and-release-layout.md` 已记载：新进程完整性 = min(父令牌, 镜像强制标签)）。隔离实例把 `PIEQI_HOME` 放在 Low 标签工作区内 → doctor 暂存探针镜像带 Low 标签 → srt-win 无法创建 Medium 沙箱进程 → `token_probe_failed`。**非特权问题、非 srt-win 缺陷、非 pieqi 隔离模型回归。**
+
+**修复（3 个产品提交 + 1 个布局纠正，均已回归改前红）**：
+
+| 项 | 内容 | 提交 |
+|---|---|---|
+| 布局 | 隔离验证迁 `~/.pieqi/verify-n22`（E: 无标签），exe 用 copy（继承目标 Medium）；doctor 9/9 healthy | 操作纠正 |
+| stillHeld | `revokeSession` 承认 stillHeld（任务/池租约共享 auth/models/settings 读面、holder 不同，按 holder 引用计数本 holder 已释放）；修复清理中断→读租约残留→池认领 doctor 门卡死 | `89e9d16` |
+| restamp 剔除 | `RestampReadGrants` 剔除路径已消失（os.IsNotExist）的死读租约；修复单任务清理失败（仓库锁争用超时）卡死整实例后续所有任务（含非沙箱）；真实 ACL 失败仍 fail-closed | `68168c2` |
+| gone | `revokeSession` 承认 gone（宿主 auth 原子刷新换 file_id、旧文件消失）；修复残留 deny 记录卡死下一次 deny-write apply | `9b5cee5` |
+
+验证二进制 sha256 `773f2ad07f7301a8…`（main HEAD `9b5cee5`）；`go test ./internal/sandbox -count=1` 全绿；三修复已经 `build\restart.bat` 发布宿主 :3000（08:46 恢复，doctor 9/9、首页 `index-DhWGIxpF.js` 与 web/dist 一致、0 FATAL）。
+
+**真实隔离环境证据**（隔离实例 :3222，`~/.pieqi/verify-n22`，sandboxd PID 14244 控制面可达，srt-win 0.0.1，SID …-1006；四轮服务日志 0 FATAL；全程水印进程 0）：
+
+| AC | 结论 | 证据 |
+|---|---|---|
+| AC-29.1 | PASS | 隔离实例 doctor 9/9 healthy（`doctor-cache.json` checks=9 全 pass，多轮）；池命中 taskID=leaseID 两次：T4=`ca5c82a8`、T8=`8ae141ab`（POST /api/tasks 返回 id=池租约 id，worktree=预建 worktree）；四指标全部在结构化日志出口读出：`pool_claim_overhead`=28489/22488ms、`first_model_request`=23768/21573/2063ms（冷→热 10×）、`repo_lock_wait`=17118/6495ms、`project_slot_wait`=1226139/568255ms（max_concurrent=4 实排队后拿槽打点） |
+| AC-29.2 | PASS | 同项目根连续两任务 T3→T4、T7→T8 无 `cross_attempt_root`（grep 0 命中），共享读面完好（T4 在池租约内读 settings.json 可读）；负向：同根并发沙箱任务被 `cross_attempt_root: path policy rejected` 拒绝（5 并发批实测，设计保护生效） |
+| AC-29.3 | PASS | 重启对账：`sandbox pool startup reconcile` recycled=1/2、`terminal task worktrees reclaimed=9`；终态任务 worktree 由 cleanup_worktrees 回收；四轮日志 0 FATAL；无孤儿进程（node.v26 残留进程均为 12-24 创建、非本轮）；私有根内容/ACE 全回收（残留仅空目录壳，DACL 纯继承，见 §6.3 遗留 3） |
+| AC-30.1 | PASS | T1/T4 沙箱内读宿主 `~/.codebuddy/models.json`、`settings.json` 报告「可读」；auth 经私有根 junction 读取——9 个沙箱 codebuddy 会话成功认证并发出模型请求（first_model_request 打点）即正向证据；写面：worktree 内 probe-t2.txt 写入读回 T2_WRITE_OK；projects/<slug> 写根在租约计划内且会话状态写入成功（会话正常完成） |
+| AC-30.2 | PASS | 负向：T1 读 `~/.codebuddy/history.jsonl` 不可读、T4 读宿主 `~/.pieqi/config.yaml` 不可读；diag7 沙箱内 append 只读 models.json → exit 1 拒绝访问、sha256 前后一致（32a3aec7be06553b）；无 grant 时连 models.json 也默认拒读（default-deny）；私有非交互窗口站：~20 次沙箱 exec 全程 EndpointWaterMark 进程 0；无周期 doctor 刷新（DoctorRefreshInterval 默认 <=0，缓存更新仅在启动/任务门） |
+| AC-30.3 | PASS | 停实例后：无 verify-n22 pieqi/holder/srt-win/srt-sandbox 进程；空壳目录 DACL 纯继承（无沙箱 ACE）；srt-win 授权根经 forget 回收（余 2 条指向已删除路径的陈旧记录，无活 ACE，见遗留 3） |
+| AC-31.1 | PASS | diag7：沙箱内 `mkdir C:\Users\13631\.pieqi\bots\n22-probe\memory` + 写 probe.txt → exit 1（系统找不到指定的路径＝mkdir 被拒），文件事后不存在（OS 层负向）；记忆块宿主组装注入由逻辑层 `TestBotMemorySandboxWriteDeniedHostWritesOutsideSandbox` PASS 覆盖 |
+| AC-31.2 | FAIL | 已获证部分：http/sse 过滤原因码落审计（`mcp_readonly_policy` 事件：`n22-dummy-http:http:sandbox_mcp_http_disabled`、`n22-dummy-sse:sse:sandbox_mcp_sse_disabled`，两个 bot 任务一致）且任务不失败（completed）；MCP 工具默认 L2（审批卡 risk=L2 实测 + 逻辑层）。未获证：stdio MCP 沙箱内实跑——codebuddy 不连接 ACP session/new 传入的 mcpServers（宿主模式对照同样不连接 → agent 侧集成缺口，非沙箱回归）；dsh 对照缺 DEEPSEEK_API_KEY 配置。待 agent 侧确认后补跑 |
+| AC-31.3 | PASS | 维持 §4：失败分类逻辑 3/3 PASS；本轮 8 条逐条写明命令→结果，未伪造 doctor、未缩短审批超时、未 auto-approve（仅对隔离实例只读探针与 echo 工具按 L2 卡正常放行） |
+
+**遗留（新发现，未修）**：
+1. **AC-31.2 stdio 实跑**：codebuddy CLI 忽略 ACP 会话级 mcpServers（宿主/沙箱一致）；需 agent 侧集成确认或改走配置注入；dsh 需补 API key。
+2. **宿主 auth 刷新竞态**：槽排队 9.5min 拉大 materialize→open 间隙，宿主 08:27 原子刷新 auth（换 file_id）使旧文件读 ACE 失效 → 沙箱会话 `Authentication required`（实测 1 次）。建议 open 前重校验/重授 auth 读面（gone 修复已解清理侧，读侧自愈待做）。
+3. **清理 cosmetic**：空私有根目录壳（内容/ACE 已回收）+ 2 条 srt-win persistent 记录指向已删除路径（forget 对不存在路径 no-op）；无活 ACE/进程，下次对账可收。
+4. **宿主服务 07:54 曾静默死亡**（无崩溃事件、日志骤停，疑似某次自重启后新进程被 Job 连坐——restart.bat 注释记载的同型故障）；08:45 经 restart.bat 恢复并发布修复版。
+
 ## 7. 总评
 
-总评：FAIL（Fix 后逻辑层全绿；AC-29.1～AC-31.2 真实隔离环境断言仍受 srt-win ACL / 控制面管道环境阻塞，未获证；AC-31.3 PASS）
+总评：FAIL→**条件收敛**（2026-12-31 宿主侧补验：AC-29.1～AC-31.1 共 7 条真实隔离环境断言已获证 PASS，AC-31.3 维持 PASS；AC-31.2 的过滤/原因码/L2/任务不失败已获证，stdio 沙箱实跑受 agent 侧集成缺口阻塞维持 FAIL。原「srt-win 特权边界」根因更正为工作区 Low 完整性标签 + 三个 ACL 生命周期缺陷，均已修复并发布宿主。AC-31.2 补跑通过前本票不得标记 completed。）
