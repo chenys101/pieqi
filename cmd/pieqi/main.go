@@ -210,10 +210,16 @@ func main() {
 	// 默认仓库外同级 <RepoPath>.worktrees/<task>；use_worktrees=false 则 cwd=项目根。
 	wm := core.NewWorktreeManager(logger, cfg.Pieqi.WorktreeBase)
 	hooks := core.NewHookService(cfg.Pieqi.HookTimeout)
+	approvalMaxWait := cfg.Pieqi.ApprovalMaxWait
+	if approvalMaxWait <= 0 {
+		approvalMaxWait = core.DefaultApprovalMaxWait
+	}
+	hooks.SetApprovalMaxWait(approvalMaxWait)
 	skills := core.NewSkillScanner(logger, cfg.Pieqi.SkillsDirs)
 	commands := core.NewCommandScanner(logger, nil)
 
-	hookTimeoutSec := int(cfg.Pieqi.HookTimeout / time.Second)
+	// hook 子进程必须活到总上限（提醒间隔到点不再 Deny），否则 Claude 会在总上限前杀掉 hook。
+	hookTimeoutSec := int(approvalMaxWait / time.Second)
 
 	// 全局偏好（跨任务 / 跨项目 / 跨 agent）：审批自动放行 / 免打扰 / 事件保留上限。
 	//
@@ -259,6 +265,7 @@ func main() {
 	)
 	var sandboxRuntime *core.SandboxRuntime
 	runner.SetUseWorktrees(cfg.Pieqi.UseWorktrees)
+	runner.SetApprovalMaxWait(approvalMaxWait)
 	// 项目级执行锁（UC-6）：bot 对话任务在 ProjectPath 原地执行，同一项目同一时刻
 	// 只允许一个 turn（OS 文件锁，跨进程有效；锁文件在 <dataRoot>/locks/）。
 	runner.SetProjectLock(core.NewProjectLock(dataRoot, logger), core.DefaultProjectLockTimeout)

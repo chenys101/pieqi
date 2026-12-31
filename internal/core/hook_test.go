@@ -68,12 +68,13 @@ func TestHookService_DenyFlow(t *testing.T) {
 
 func TestHookService_Timeout(t *testing.T) {
 	h := NewHookService(50 * time.Millisecond)
+	h.SetApprovalMaxWait(120 * time.Millisecond)
 	r := h.RegisterPending(HookPayload{TaskID: "t3", ToolName: "Bash", ToolUseID: "c3"})
 	if r.PermissionDecision != "deny" {
 		t.Fatalf("timeout decision=%s, want deny", r.PermissionDecision)
 	}
-	if r.Reason != "decision timeout" {
-		t.Fatalf("reason=%s", r.Reason)
+	if r.Reason != "approval timeout" {
+		t.Fatalf("reason=%s, want approval timeout", r.Reason)
 	}
 }
 
@@ -107,7 +108,9 @@ func TestHookService_OnPendingCallback(t *testing.T) {
 	h.SetOnPending(func(taskID, toolUseID, toolName, summary string) {
 		called <- [4]string{taskID, toolUseID, toolName, summary}
 	})
-	go func() { h.RegisterPending(HookPayload{TaskID: "t5", ToolUseID: "c5", ToolName: "Write", Summary: "write file"}) }()
+	go func() {
+		h.RegisterPending(HookPayload{TaskID: "t5", ToolUseID: "c5", ToolName: "Write", Summary: "write file"})
+	}()
 	select {
 	case args := <-called:
 		if args[0] != "t5" || args[1] != "c5" || args[2] != "Write" || args[3] != "write file" {

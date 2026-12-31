@@ -34,25 +34,9 @@ import (
 
 // defaultPermissionTimeout WirePermission 未显式配置超时时的兜底。
 //
-// 生产值来自 pieqi.hook_timeout（默认 2h，见 config.SetDefault）；这里只是"配置给了
-// 非正数"时的安全网，与默认值保持一致，避免两条真相。
+// 生产值来自 pieqi.hook_timeout（默认 2h，见 config.SetDefault）；S2c 起它是**提醒间隔**
+// （到点发提醒但不拒绝），总等待上限见 approval_max_wait / DefaultApprovalMaxWait。
 const defaultPermissionTimeout = 2 * time.Hour
-
-// permReminderLead 超时前多久提醒。只有长超时才排提醒：
-// delay = timeout - min(lead, timeout/2)，即短超时按一半算，不会出现负数或与弹卡挤在一起。
-const permReminderLead = 5 * time.Minute
-
-// permReminderDelay 计算提醒定时器的延时；<=0 表示不排提醒。
-func permReminderDelay(timeout time.Duration) time.Duration {
-	if timeout <= 0 {
-		return 0
-	}
-	lead := permReminderLead
-	if half := timeout / 2; half < lead {
-		lead = half
-	}
-	return timeout - lead
-}
 
 // 审批决策的三种判定结果（PermissionWire.Resolve / resolveLocked 的返回值）。
 //
@@ -90,8 +74,12 @@ type PermissionWire struct {
 	store   *TaskStore
 	taskID  string
 	notify  func(*model.Task, string)
-	timeout time.Duration
-	logger  *zap.Logger
+	timeout time.Duration // 提醒间隔（pieqi.hook_timeout）
+	maxWait time.Duration // 等待总上限（pieqi.approval_max_wait；<=0 用 DefaultApprovalMaxWait）
+	// now/schedule 可注入时钟与定时器（S2c 测试用 fake 时钟/定时器）。
+	now      func() time.Time
+	schedule permScheduler
+	logger   *zap.Logger
 
 	// auditSink 独立审计通道（M2-12a，默认 nil = 不改变现状）。
 	// G3-A 策略事件放行/拒绝前同步落库；写失败 fail-closed。
@@ -182,6 +170,9 @@ type PermissionWire struct {
 	// 在释放 pw.mu 之后调用，避免与 tool wire 锁顺序纠缠。
 	onApproved func(toolCallID string)
 
+	// onApprovalExpired 审批等待达总上限（approval timeout）时回调（TaskRunner 走 failTask）。
+	onApprovalExpired func(taskID, reqID, toolTitle string, waited, maxWait time.Duration)
+
 	// scopedSessions 沙箱 OutOfLease 的 scoped session（M0-0 §6 / M3-1）：
 	// approve_session / approve_turn 在 OutOfLease 上批准的 scope 只在同一 Attempt +
 	// TTL 内自动放行同一 (CanonicalOp, Resources)，不跨 Attempt，不扩大 scope。
@@ -235,15 +226,16 @@ type permPending struct {
 	segments        []model.DecisionSegment  // 复合命令分段风险（len<2 时为空）
 	summary         string                   // 决策摘要（buildPermSummary 结果），排队提升时复用
 	options         []agent.PermissionOption // 记录的 ACP 选项，供 Resolve 映射 approve/deny
-	timer           *time.Timer              // 超时定时器；到期调 adapter.Deny
-	remind          *time.Timer              // 超时前提醒定时器（IM）；与 timer 同生共灭
-	done            bool                     // 已被 Resolve 或超时处理（先到先得，另一方放弃）
+	timer           permTimer                // 总等待上限定时器；到期以 approval timeout 终止
+	remind          permTimer                // 提醒定时器（每隔 timeout 提醒，不拒绝）；与 timer 同生共灭
+	done            bool                     // 已被 Resolve 或到期处理（先到先得，另一方放弃）
 	// shownAt 是本请求**真正展示给用户**的时刻（show() 里赋值）。
 	//
 	// 为什么需要它（而不是复用 setWaitingApproval 的时间）：排队中的请求不会被立刻展示，
 	// 它可能等前一张卡处理完才提升。用"入队时刻"算等待时长会把队列等待也算进去，
 	// 掩盖"卡片到底什么时候才可见"。只用于日志与诊断。
-	shownAt time.Time
+	shownAt  time.Time
+	deadline time.Time // shownAt + maxWait（总等待上限）
 }
 
 // WirePermission 把一个 AgentAdapter 的 OnPermissionRequest 回调接到任务状态机 + EventBus + IM 通知。
@@ -253,7 +245,7 @@ type permPending struct {
 //  2. task 置 waiting_input，建 Decision{Kind:approval, Options:[approve,deny]}，store.Update 持久化；
 //  3. Publish task_updated（PWA 经前端 renderDetail 弹审批卡片）；
 //  4. notify 回调往 IM 原渠道推送「需要决策」（仿 notifyWaitingInput 文案）；
-//  5. 启动超时定时器：到期 adapter.Deny + IM 通知超时 + task 回 running。
+//  5. 启动定时器：每隔 timeout 发提醒（不拒绝）；达 maxWait 以 approval timeout 终止。
 //
 // notify 为 nil 表示无 IM 渠道（HTTP/CLI 来源），跳过 IM 推送。
 // timeout<=0 时取 defaultPermissionTimeout（2h，见 pieqi.hook_timeout）。
@@ -275,6 +267,9 @@ func WirePermission(adapter agent.AgentAdapter, bus *EventBus, store *TaskStore,
 		taskID:          taskID,
 		notify:          notify,
 		timeout:         timeout,
+		maxWait:         DefaultApprovalMaxWait,
+		now:             time.Now,
+		schedule:        defaultPermSchedule,
 		logger:          logger,
 		pending:         make(map[string]*permPending),
 		sessionAlways:   make(map[string]struct{}),
@@ -1233,8 +1228,8 @@ func (pw *PermissionWire) show(reqID, toolTitle, toolKind, summary string, segme
 	// IM 原渠道推送「需要决策」。
 	pw.notifyApproval(updated)
 
-	// 启动超时定时器：到期 Deny + IM 通知超时 + task 回 running/提升下一个。
-	shownAt := time.Now()
+	// 启动定时器：每隔 timeout 发提醒（不 Deny），达 maxWait 才以 approval timeout 终止。
+	shownAt := pw.nowTime()
 	pw.mu.Lock()
 	if pw.closed {
 		pw.mu.Unlock()
@@ -1242,16 +1237,18 @@ func (pw *PermissionWire) show(reqID, toolTitle, toolKind, summary string, segme
 	}
 	if entry, ok := pw.pending[reqID]; ok {
 		entry.shownAt = shownAt // 只有真正展示的这一条才记时刻（排队提升也走这里）
+		maxWait := pw.effectiveMaxWaitLocked()
+		entry.deadline = shownAt.Add(maxWait)
+		sched := pw.scheduleLocked()
 		if entry.timer == nil {
-			entry.timer = time.AfterFunc(pw.timeout, func() {
+			entry.timer = sched(maxWait, func() {
 				pw.handleTimeout(reqID)
 			})
 		}
-		// 超时前提醒：2h 的超时里人可能一直没看屏幕，只在到点才发"已自动拒绝"太晚。
-		// 提醒与超时同生共灭（Resolve / Unwire / 超时都要 Stop，见 stopPermTimersLocked）。
+		// 提醒与总上限同生共灭（Resolve / Unwire / 到期都要 Stop，见 stopPermTimers）。
 		if entry.remind == nil {
-			if d := permReminderDelay(pw.timeout); d > 0 {
-				entry.remind = time.AfterFunc(d, func() {
+			if d := permReminderDelay(pw.timeout, maxWait); d > 0 {
+				entry.remind = sched(d, func() {
 					pw.handleReminder(reqID)
 				})
 			}
@@ -1679,10 +1676,68 @@ func stopPermTimers(e *permPending) {
 	}
 }
 
-// handleReminder 超时前提醒：只提醒，不推进任何状态。
+// SetApprovalMaxWait 设置审批等待总上限（<=0 忽略，保持默认 24h）。
+func (pw *PermissionWire) SetApprovalMaxWait(d time.Duration) {
+	if pw == nil || d <= 0 {
+		return
+	}
+	pw.mu.Lock()
+	pw.maxWait = d
+	pw.mu.Unlock()
+}
+
+// SetOnApprovalExpired 注入审批达总上限时的回调（TaskRunner 用于走 failTask 全链路）。
+// nil 时 wire 自身把任务落 failed（测试/独立使用兜底）。
+func (pw *PermissionWire) SetOnApprovalExpired(fn func(taskID, reqID, toolTitle string, waited, maxWait time.Duration)) {
+	if pw == nil {
+		return
+	}
+	pw.mu.Lock()
+	pw.onApprovalExpired = fn
+	pw.mu.Unlock()
+}
+
+func (pw *PermissionWire) nowTime() time.Time {
+	pw.mu.Lock()
+	defer pw.mu.Unlock()
+	return pw.nowLocked()
+}
+
+func (pw *PermissionWire) nowLocked() time.Time {
+	if pw.now != nil {
+		return pw.now()
+	}
+	return time.Now()
+}
+
+func (pw *PermissionWire) effectiveMaxWaitLocked() time.Duration {
+	if pw.maxWait > 0 {
+		return pw.maxWait
+	}
+	return DefaultApprovalMaxWait
+}
+
+func (pw *PermissionWire) scheduleLocked() permScheduler {
+	if pw.schedule != nil {
+		return pw.schedule
+	}
+	return defaultPermSchedule
+}
+
+// permReminderDelay 计算首次提醒延时：提醒间隔即 hook_timeout；若间隔不短于总上限则不排提醒
+// （总上限定时器直接生效）。返回 <=0 表示不排提醒。
+func permReminderDelay(interval, maxWait time.Duration) time.Duration {
+	if interval <= 0 || maxWait <= 0 || interval >= maxWait {
+		return 0
+	}
+	return interval
+}
+
+// handleReminder 到提醒间隔：只发提醒/通知（timeout_notice），不 Deny、不推进状态。
 //
-// 为什么单独一条定时器：2h 的窗口里"到点才说已自动拒绝"等于没说。提醒走与超时
-// 同一个 notify 通道，带剩余时长与工具名，让不看面板的人也能判断要不要现在处理。
+// 与旧语义的差别：旧版在 timeout 到点就 Deny + 回 running，导致 agent 对端取消整轮
+// （prompt cancelled）并在夜间空转；现在任务保持 waiting_input（进程活），按间隔重复提醒，
+// 直到用户处理或达到总上限（handleTimeout）。
 func (pw *PermissionWire) handleReminder(reqID string) {
 	pw.mu.Lock()
 	entry, ok := pw.pending[reqID]
@@ -1690,29 +1745,51 @@ func (pw *PermissionWire) handleReminder(reqID string) {
 		pw.mu.Unlock()
 		return
 	}
-	left := pw.timeout - time.Since(entry.shownAt)
-	toolTitle := entry.toolTitle
-	pw.mu.Unlock()
-
-	if left <= 0 {
+	now := pw.nowLocked()
+	if now.Before(entry.shownAt) {
+		now = entry.shownAt
+	}
+	maxWait := pw.effectiveMaxWaitLocked()
+	elapsed := now.Sub(entry.shownAt)
+	remaining := maxWait - elapsed
+	if remaining <= 0 {
+		pw.mu.Unlock()
 		return // 已到点，交给 handleTimeout
 	}
+	toolTitle := entry.toolTitle
+	reqSnap := entry.req
+	interval := pw.timeout
+	sched := pw.scheduleLocked()
+	if interval > 0 && remaining > interval {
+		entry.remind = sched(interval, func() {
+			pw.handleReminder(reqID)
+		})
+	} else {
+		entry.remind = nil
+	}
+	pw.mu.Unlock()
+
+	msg := fmt.Sprintf("审批等待已超过 %s，仍在等待人工决定（不自动拒绝）；最晚 %s 后以 approval timeout 终止",
+		humanDuration(elapsed), humanDuration(remaining))
+	pw.emitTimeoutNotice(reqSnap, "reminder", elapsed, maxWait, msg)
+	pw.logger.Warn("approval timeout notice (still waiting for human decision)",
+		zap.String("task", pw.taskID),
+		zap.String("req", reqID),
+		zap.String("tool", toolTitle),
+		zap.Duration("waited", elapsed),
+		zap.Duration("timeout", pw.timeout),
+		zap.Duration("max_wait", maxWait),
+		zap.Duration("remaining", remaining),
+	)
 	t, ok := pw.store.Get(pw.taskID)
 	if !ok || t == nil {
 		return
 	}
-	pw.logger.Warn("approval approaching timeout (reminder sent)",
-		zap.String("task", pw.taskID),
-		zap.String("req", reqID),
-		zap.String("tool", toolTitle),
-		zap.Duration("left", left),
-		zap.Duration("timeout", pw.timeout),
-	)
-	pw.notifyReminder(t, toolTitle, left)
+	pw.notifyReminder(t, toolTitle, elapsed, remaining)
 }
 
-// notifyReminder 经 IM 提醒"审批快超时"。与 notifyTimeout 同门禁：无 IM 来源就不推。
-func (pw *PermissionWire) notifyReminder(t *model.Task, toolTitle string, left time.Duration) {
+// notifyReminder 经 IM 提醒"审批仍在等待"（不再声称自动拒绝）。
+func (pw *PermissionWire) notifyReminder(t *model.Task, toolTitle string, elapsed, remaining time.Duration) {
 	if pw.notify == nil || t == nil || t.OriginChannel == "" || t.OriginChatID == "" {
 		return
 	}
@@ -1720,8 +1797,27 @@ func (pw *PermissionWire) notifyReminder(t *model.Task, toolTitle string, left t
 	if s := strings.TrimSpace(toolTitle); s != "" {
 		tool = "（" + s + "）"
 	}
-	pw.notify(t, fmt.Sprintf("⏳ 任务 #%s 的审批%s还有 %s 超时，超时将自动拒绝",
-		shortID(t.ID), tool, humanDuration(left)))
+	pw.notify(t, fmt.Sprintf("⏳ 任务 #%s 的审批%s已等待 %s 仍未处理，任务保持等待；最晚 %s 后以 approval timeout 终止",
+		shortID(t.ID), tool, humanDuration(elapsed), humanDuration(remaining)))
+}
+
+// emitTimeoutNotice 记录 timeout_notice 事件（结构化载荷，向后兼容的新增事件类型）。
+func (pw *PermissionWire) emitTimeoutNotice(req agent.PermissionRequest, kind string, waited, maxWait time.Duration, msg string) {
+	pw.emitTaskEvent(model.TaskEvent{
+		Type:      model.EventApprovalTimeoutNotice,
+		ToolName:  req.ToolTitle,
+		ToolUseID: req.ToolCallID,
+		Text:      msg,
+		Input: eventPayload(model.ApprovalTimeoutNoticePayload{
+			ReqID:          req.ReqID,
+			ToolUseID:      req.ToolCallID,
+			ToolName:       req.ToolTitle,
+			Kind:           kind,
+			WaitedSeconds:  int64(waited / time.Second),
+			MaxWaitSeconds: int64(maxWait / time.Second),
+			Message:        msg,
+		}),
+	})
 }
 
 // humanDuration 把剩余时长压成人话：>=1 分钟按分钟向上取整，否则按秒（最小 1 秒）。
@@ -1736,7 +1832,11 @@ func humanDuration(d time.Duration) string {
 	return fmt.Sprintf("%d 秒", s)
 }
 
-// handleTimeout 超时定时器回调：Deny agent + IM 通知超时 + task 回 running。
+// handleTimeout 达总等待上限（approval_max_wait）：显式以 approval timeout 终止任务。
+//
+// 与旧语义的差别：旧版把 hook_timeout 当上限，到点即 Deny + 回 running，agent 对端
+// 取消整轮（prompt cancelled）。现在 hook_timeout 只负责提醒（handleReminder），
+// 只有这里才 Deny（释放 agent 进程）、清掉全部挂起审批，并以 infra 错误 failed。
 // 先到先得：若已被 Resolve 处理则放弃。
 func (pw *PermissionWire) handleTimeout(reqID string) {
 	pw.mu.Lock()
@@ -1745,57 +1845,94 @@ func (pw *PermissionWire) handleTimeout(reqID string) {
 		pw.mu.Unlock()
 		return
 	}
+	now := pw.nowLocked()
+	if now.Before(entry.shownAt) {
+		now = entry.shownAt
+	}
+	maxWait := pw.effectiveMaxWaitLocked()
+	waited := now.Sub(entry.shownAt)
 	entry.done = true
-	delete(pw.pending, reqID)
-	stopPermTimers(entry)
-	// 超时即"已拒绝"：记进 settled，这样用户**事后**点那张卡（它还在屏幕上，
-	// 应用也还没收到 task_updated）时，得到的是"这一条已经超时被拒了"，
-	// 而不是 2026-10-23 那次会话里刷屏的 no pending。
-	pw.rememberSettledLocked(reqID, entry.toolTitle, entry.toolKind, entry.recipes, PermResolveDenied, true)
+	// 任务即将 failed：清掉所有挂起审批（含排队项），停表并收集 reqID 统一 Deny，
+	// 避免 agent 进程挂在 channel 上、或留下可点的僵尸卡。
+	var denyIDs []string
+	for id, e := range pw.pending {
+		e.done = true
+		stopPermTimers(e)
+		denyIDs = append(denyIDs, id)
+		pw.rememberSettledLocked(id, e.toolTitle, e.toolKind, e.recipes, PermResolveDenied, id == reqID)
+		delete(pw.pending, id)
+	}
+	pw.queue = nil
+	pw.displayed = ""
 	shownAt := entry.shownAt
-	fpRecipes := append([]string(nil), entry.recipes...)
-	toolKind, summary := entry.toolKind, entry.summary
+	toolTitle := entry.toolTitle
 	reqSnap := entry.req
 	pw.mu.Unlock()
-	if auditErr := pw.auditDecisionForReq(reqSnap, model.PermissionDecisionTimeoutDeny, model.DenialSourcePolicy, "decision timeout"); auditErr != nil {
+
+	if auditErr := pw.auditDecisionForReq(reqSnap, model.PermissionDecisionTimeoutDeny, model.DenialSourcePolicy, errApprovalTimeoutPrefix); auditErr != nil {
 		pw.logAuditFailure(reqSnap, auditErr)
 	}
-	pw.emitDecisionForReq(reqSnap, model.PermissionDecisionTimeoutDeny, model.DenialSourcePolicy, "decision timeout")
+	pw.emitDecisionForReq(reqSnap, model.PermissionDecisionTimeoutDeny, model.DenialSourcePolicy, errApprovalTimeoutPrefix)
 
-	// ── 审批生命周期日志③（失败）：超时 ─────────────────────────────────────
-	// 这条是"卡片还在、点下去却没反应"的**直接前因**：超时把 pending 摘掉了，
-	// 而 CurrentDecision 由 advance→backToRunning 清理（若推进失败则残留）。
-	// 记 waited 便于与 idle_timeout（会话回收阈值）对照 —— 两者若接近，
-	// 说明"人还没点，会话先被 reaper 关了"。
-	pw.logger.Warn("approval TIMED OUT (no human decision within timeout)",
+	pw.logger.Warn("approval timeout expired (max wait reached)",
 		zap.String("task", pw.taskID),
 		zap.String("req", reqID),
 		zap.Time("shown_at", shownAt),
-		zap.Time("timed_out_at", time.Now()),
-		zap.Duration("waited", time.Since(shownAt)),
+		zap.Time("timed_out_at", now),
+		zap.Duration("waited", waited),
 		zap.Duration("timeout", pw.timeout),
+		zap.Duration("max_wait", maxWait),
 	)
 
-	// Deny agent（→ Cancelled），让 RequestPermission 不再死等。
-	if err := pw.callAdapterDeny(reqID); err != nil {
-		// best-effort：即便 Deny 失败也继续推进本地状态，避免 task 永久卡住。
+	// 达上限才 Deny：释放挂在 RequestPermission 上的 agent 进程。
+	for _, id := range denyIDs {
+		_ = pw.callAdapterDeny(id)
 	}
 
-	// 记入超时冷却：同指纹短时再来直接 deny（打断连锁）。
-	pw.armTimeoutCooldown(fpRecipes, toolKind, summary)
+	errMsg := approvalTimeoutError(maxWait, toolTitle)
+	pw.emitTimeoutNotice(reqSnap, "expired", waited, maxWait, errMsg)
 
-	// 推进：有排队审批则提升下一个继续展示，否则 task 回 running。
-	updated, applied := pw.advance(reqID)
-	if applied {
-		pw.notifyTimeout(updated)
-	} else {
-		// 推进失败 = CurrentDecision 可能残留（卡片还在但 pending 已空）。
-		// 强制清掉死卡，再留证 —— 一周日志里 "could not advance" 后前端仍显示旧卡。
-		pw.logger.Warn("approval timeout could not advance; forcing clear of CurrentDecision",
-			zap.String("task", pw.taskID), zap.String("req", reqID))
-		if cleared, ok := pw.forceClearDecision(reqID); ok {
-			pw.notifyTimeout(cleared)
+	if t, ok := pw.store.Get(pw.taskID); ok && t != nil {
+		pw.notifyTimeout(t, maxWait)
+	}
+
+	pw.mu.Lock()
+	hook := pw.onApprovalExpired
+	pw.mu.Unlock()
+	if hook != nil {
+		hook(pw.taskID, reqID, toolTitle, waited, maxWait)
+		return
+	}
+	pw.failTaskApprovalTimeout(errMsg)
+}
+
+// failTaskApprovalTimeout 无 TaskRunner 回调时的兜底：把任务落 failed 并清卡。
+func (pw *PermissionWire) failTaskApprovalTimeout(errMsg string) {
+	if pw.store == nil {
+		return
+	}
+	applied := false
+	updated, err := pw.store.Update(pw.taskID, func(t *model.Task) bool {
+		if t.Status == model.TaskCompleted || t.Status == model.TaskFailed || t.Status == model.TaskCancelled {
+			return false
 		}
+		t.Status = model.TaskFailed
+		t.Error = errMsg
+		t.CurrentDecision = nil
+		now := time.Now()
+		t.FinishedAt = &now
+		applied = true
+		return true
+	})
+	if !applied || updated == nil {
+		return
+	}
+	if err != nil {
+		pw.logger.Warn("persist approval timeout failure failed (publishing anyway)",
+			zap.String("task", pw.taskID), zap.Error(err))
+	}
+	if pw.bus != nil {
+		pw.bus.Publish(Event{Type: "task_updated", TaskID: pw.taskID, Task: updated})
 	}
 }
 
@@ -2043,12 +2180,12 @@ func (pw *PermissionWire) notifyApproval(t *model.Task) {
 	pw.notify(t, text)
 }
 
-// notifyTimeout 往 IM 原渠道推送「审批超时已自动拒绝」。
-func (pw *PermissionWire) notifyTimeout(t *model.Task) {
+// notifyTimeout 往 IM 原渠道推送「审批等待达总上限，任务已终止」。
+func (pw *PermissionWire) notifyTimeout(t *model.Task, maxWait time.Duration) {
 	if pw.notify == nil || t == nil || t.OriginChannel == "" || t.OriginChatID == "" {
 		return
 	}
-	text := fmt.Sprintf("⌛ 任务 #%s 审批超时，已自动拒绝", shortID(t.ID))
+	text := fmt.Sprintf("⌛ 任务 #%s 审批等待超过 %s，已终止（approval timeout）", shortID(t.ID), humanDuration(maxWait))
 	pw.notify(t, text)
 }
 

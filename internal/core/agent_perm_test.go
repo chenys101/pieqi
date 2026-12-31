@@ -360,87 +360,103 @@ func TestWirePermission_ResolveDenyNoRejectOption(t *testing.T) {
 	waitForStatus(t, store, taskID, model.TaskRunning, time.Second)
 }
 
-// TestWirePermission_Timeout 超时 → adapter.Deny 被调 + IM notify 超时 + task 回 running。
+// TestWirePermission_Timeout 到提醒间隔只提醒不拒绝（保持 waiting_input）；
+// 达总上限才以 approval timeout 终止任务并 Deny 一次释放 agent。
 func TestWirePermission_Timeout(t *testing.T) {
 	fa, _, sub, store, taskID, pw, notifyTexts := setupPermWire(t, 50*time.Millisecond)
 	defer pw.Unwire()
+	pw.SetApprovalMaxWait(200 * time.Millisecond)
 
 	fa.emitPerm(permReq("req-T", "Bash", "execute", standardOptions()))
 	waitForStatus(t, store, taskID, model.TaskWaitingInput, time.Second)
 
-	// 等待超时触发（带裕量）。
-	waitForStatus(t, store, taskID, model.TaskRunning, time.Second)
-
-	if got := fa.denyCount(); got != 1 {
-		t.Errorf("deny calls=%d after timeout, want 1", got)
+	// 到提醒间隔：仍 waiting_input、不 Deny、不 failed。
+	waitFor(t, time.Second, "reminder notify", func() bool {
+		for _, txt := range *notifyTexts {
+			if strings.Contains(txt, "已等待") || strings.Contains(txt, "保持等待") {
+				return true
+			}
+		}
+		return false
+	})
+	if got := fa.denyCount(); got != 0 {
+		t.Fatalf("deny calls=%d after reminder, want 0", got)
 	}
 	tt, _ := store.Get(taskID)
-	if tt.Status != model.TaskRunning {
-		t.Errorf("status=%q, want running after timeout", tt.Status)
+	if tt.Status != model.TaskWaitingInput || tt.CurrentDecision == nil {
+		t.Fatalf("after reminder status=%q decision=%+v, want waiting_input kept", tt.Status, tt.CurrentDecision)
+	}
+
+	// 达总上限：failed + approval timeout + 清卡 + Deny 一次。
+	waitForStatus(t, store, taskID, model.TaskFailed, 2*time.Second)
+	tt, _ = store.Get(taskID)
+	if !strings.HasPrefix(tt.Error, "approval timeout") {
+		t.Fatalf("Error=%q, want prefix approval timeout", tt.Error)
 	}
 	if tt.CurrentDecision != nil {
-		t.Errorf("CurrentDecision not cleared after timeout: %+v", tt.CurrentDecision)
+		t.Fatalf("CurrentDecision not cleared after max wait: %+v", tt.CurrentDecision)
+	}
+	if got := fa.denyCount(); got != 1 {
+		t.Errorf("deny calls=%d after max wait, want 1", got)
 	}
 
-	// 超时应再发一次 task_updated（running）。
+	// 应再发一次 task_updated（failed）。
 	evs := drainEvents(sub, 80*time.Millisecond)
-	sawRunningUpdate := false
+	sawFailedUpdate := false
 	for _, ev := range evs {
-		if ev.Type == "task_updated" && ev.Task != nil && ev.Task.Status == model.TaskRunning {
-			sawRunningUpdate = true
+		if ev.Type == "task_updated" && ev.Task != nil && ev.Task.Status == model.TaskFailed {
+			sawFailedUpdate = true
 		}
 	}
-	if !sawRunningUpdate {
-		t.Errorf("no task_updated(running) after timeout: %+v", evs)
+	if !sawFailedUpdate {
+		t.Errorf("no task_updated(failed) after max wait: %+v", evs)
 	}
 
-	// IM notify 应含超时文案。
+	// IM notify 应含终止文案。
 	found := false
 	for _, txt := range *notifyTexts {
-		if strings.Contains(txt, "超时") {
+		if strings.Contains(txt, "approval timeout") || strings.Contains(txt, "已终止") {
 			found = true
 			break
 		}
 	}
 	if !found {
-		t.Errorf("no timeout notify text in %v", *notifyTexts)
+		t.Errorf("no expired notify text in %v", *notifyTexts)
 	}
 }
 
-// TestPermReminderDelay 提醒延时：长超时留 5 分钟提前量，短超时按一半（不能为负或等于超时）。
+// TestPermReminderDelay 提醒延时：提醒间隔即 hook_timeout；间隔不短于总上限则不排提醒。
 func TestPermReminderDelay(t *testing.T) {
 	cases := []struct {
-		timeout, want time.Duration
+		interval, maxWait, want time.Duration
 	}{
-		{0, 0},
-		{-time.Minute, 0},
-		{2 * time.Hour, 2*time.Hour - 5*time.Minute},
-		{10 * time.Minute, 5 * time.Minute},
-		{4 * time.Minute, 2 * time.Minute},
-		{120 * time.Millisecond, 60 * time.Millisecond},
+		{0, time.Hour, 0},
+		{-time.Minute, time.Hour, 0},
+		{2 * time.Hour, 24 * time.Hour, 2 * time.Hour},
+		{2 * time.Hour, 2 * time.Hour, 0},
+		{3 * time.Hour, 2 * time.Hour, 0},
+		{120 * time.Millisecond, time.Minute, 120 * time.Millisecond},
 	}
 	for _, c := range cases {
-		if got := permReminderDelay(c.timeout); got != c.want {
-			t.Errorf("permReminderDelay(%v)=%v want %v", c.timeout, got, c.want)
+		if got := permReminderDelay(c.interval, c.maxWait); got != c.want {
+			t.Errorf("permReminderDelay(%v,%v)=%v want %v", c.interval, c.maxWait, got, c.want)
 		}
 	}
 }
 
-// TestWirePermission_ReminderBeforeTimeout 超时前提醒只发 IM，不推进状态：
-// 提醒到达后任务必须仍在 waiting_input，随后才按原样超时。
-//
-// 为什么要钉这条：提醒如果误走了 handleTimeout 的推进逻辑，用户会看到卡片突然消失、
-// 任务回 running（而 agent 已经收到 Deny）——比不提醒更糟。
+// TestWirePermission_ReminderBeforeTimeout 到提醒间隔只发 IM 提醒，不推进状态：
+// 提醒到达后任务必须仍在 waiting_input，随后仍可正常批准。
 func TestWirePermission_ReminderBeforeTimeout(t *testing.T) {
 	fa, _, _, store, taskID, pw, notifyTexts := setupPermWire(t, 120*time.Millisecond)
 	defer pw.Unwire()
+	pw.SetApprovalMaxWait(time.Minute)
 
 	fa.emitPerm(permReq("req-R", "Bash", "execute", standardOptions()))
 	waitForStatus(t, store, taskID, model.TaskWaitingInput, time.Second)
 
 	waitFor(t, time.Second, "reminder notify", func() bool {
 		for _, txt := range *notifyTexts {
-			if strings.Contains(txt, "还有") && strings.Contains(txt, "超时") {
+			if strings.Contains(txt, "已等待") && strings.Contains(txt, "保持等待") {
 				return true
 			}
 		}
@@ -451,38 +467,40 @@ func TestWirePermission_ReminderBeforeTimeout(t *testing.T) {
 		t.Fatalf("status=%q after reminder, want 仍 waiting_input", tt.Status)
 	}
 	if tt.CurrentDecision == nil {
-		t.Fatalf("reminder 清掉了 CurrentDecision（应只在超时时清）")
+		t.Fatalf("reminder 清掉了 CurrentDecision（应只在达上限时清）")
 	}
 	// 提醒不碰 adapter：Deny 仍未发生。
 	if got := fa.denyCount(); got != 0 {
 		t.Fatalf("deny calls=%d after reminder, want 0", got)
 	}
 
-	// 随后仍要正常超时。
+	// 提醒后仍可正常批准。
+	if err := pw.Resolve("req-R", "approve"); err != nil {
+		t.Fatalf("Resolve after reminder: %v", err)
+	}
 	waitForStatus(t, store, taskID, model.TaskRunning, time.Second)
-	if got := fa.denyCount(); got != 1 {
-		t.Fatalf("deny calls=%d after timeout, want 1", got)
+	if got := fa.approveCount(); got != 1 {
+		t.Fatalf("approve calls=%d, want 1", got)
 	}
 }
 
-// TestWirePermission_ResolveAfterTimeout 超时后再 Resolve：**幂等**（不报错、不驱动 adapter）。
+// TestWirePermission_ResolveAfterTimeout 达总上限后再 Resolve：**幂等**（不报错、不驱动 adapter）。
 //
-// 为什么不报错（2026-10-23 改）：超时已经 Deny 过一次，agent 早就收到"拒绝"了。
-// 用户此刻点那张还在屏幕上的卡，得到 409 no pending 只会让他再点几次 —— 而真相是
-// "这一条已经超时被拒了"。Resolve 成功返回，但不再动 adapter 状态，也不改变结论。
+// 达上限时已 Deny 一次并落 settled，用户事后点那张卡得到"已超时终止"，不再报 no pending。
 func TestWirePermission_ResolveAfterTimeout(t *testing.T) {
 	fa, _, _, store, taskID, pw, _ := setupPermWire(t, 50*time.Millisecond)
 	defer pw.Unwire()
+	pw.SetApprovalMaxWait(50 * time.Millisecond)
 
 	fa.emitPerm(permReq("req-RT", "Bash", "execute", standardOptions()))
-	waitForStatus(t, store, taskID, model.TaskRunning, time.Second) // 等超时把 task 置回 running
+	waitForStatus(t, store, taskID, model.TaskFailed, time.Second)
 
 	if err := pw.Resolve("req-RT", "approve"); err != nil {
-		t.Fatalf("超时后的重复投递应当幂等成功，实际: %v", err)
+		t.Fatalf("达上限后的重复投递应当幂等成功，实际: %v", err)
 	}
-	// 超时已 Deny 一次，Resolve 不应再驱动 adapter。
+	// 达上限已 Deny 一次，Resolve 不应再驱动 adapter。
 	if got := fa.denyCount(); got != 1 {
-		t.Errorf("deny calls=%d, want 1 (only timeout)", got)
+		t.Errorf("deny calls=%d, want 1 (only at max wait)", got)
 	}
 	if got := fa.approveCount(); got != 0 {
 		t.Errorf("approve calls=%d, want 0", got)
@@ -1228,36 +1246,41 @@ func TestWirePermission_ConcurrentQueuePromotes(t *testing.T) {
 	}
 }
 
-// TestWirePermission_QueueTimeoutPromotesNext 展示中的请求超时 → Deny 它并提升队首下一个继续展示；
-// 下一个仍可正常 Resolve。验证排队请求不会因前一个超时而丢失。
+// TestWirePermission_QueueTimeoutPromotesNext 展示中的请求到提醒间隔仍保留（不拒绝、不提升）；
+// 达总上限则任务显式 failed（approval timeout）并清理/Deny 全部挂起请求（含排队项）。
 func TestWirePermission_QueueTimeoutPromotesNext(t *testing.T) {
 	fa, _, _, store, taskID, pw, _ := setupPermWire(t, 50*time.Millisecond)
 	defer pw.Unwire()
+	pw.SetApprovalMaxWait(150 * time.Millisecond)
 
 	fa.emitPerm(permReq("req-A", "Bash", "execute", standardOptions()))
 	fa.emitPerm(permReq("req-B", "Write", "edit", standardOptions()))
 	waitForDecision(t, store, taskID, "req-A", time.Second)
 
-	// 等 A 超时：A 被 Deny，B 被提升为当前卡（task 不回 running）。
-	waitForDecision(t, store, taskID, "req-B", time.Second)
-	if got := fa.denyCount(); got != 1 {
-		t.Fatalf("deny calls=%d after A timeout, want 1", got)
+	// 到提醒间隔：A 仍在展示，不 Deny、不提升 B、任务仍 waiting_input。
+	time.Sleep(80 * time.Millisecond)
+	if got := fa.denyCount(); got != 0 {
+		t.Fatalf("deny calls=%d after reminder, want 0", got)
 	}
 	tt, _ := store.Get(taskID)
 	if tt.Status != model.TaskWaitingInput {
-		t.Fatalf("status=%q, want waiting_input (req-B promoted after A timeout)", tt.Status)
+		t.Fatalf("status=%q after reminder, want waiting_input", tt.Status)
+	}
+	if tt.CurrentDecision == nil || tt.CurrentDecision.ID != "req-A" {
+		t.Fatalf("CurrentDecision=%+v after reminder, want req-A kept", tt.CurrentDecision)
 	}
 
-	// B 仍可正常批准 → 回 running。
-	if err := pw.Resolve("req-B", "approve"); err != nil {
-		t.Fatalf("Resolve B: %v", err)
+	// 达总上限：任务 failed，A/B 都被 Deny 释放，卡片清空。
+	waitForStatus(t, store, taskID, model.TaskFailed, 2*time.Second)
+	if got := fa.denyCount(); got != 2 {
+		t.Fatalf("deny calls=%d after max wait, want 2 (A+B)", got)
 	}
-	waitForStatus(t, store, taskID, model.TaskRunning, time.Second)
-	if got := fa.approveCount(); got != 1 {
-		t.Fatalf("approve calls=%d, want 1 (B)", got)
+	tt, _ = store.Get(taskID)
+	if tt.CurrentDecision != nil {
+		t.Fatalf("CurrentDecision not cleared: %+v", tt.CurrentDecision)
 	}
-	if got := fa.denyCount(); got != 1 {
-		t.Fatalf("deny calls=%d, want 1 (only A timed out)", got)
+	if !strings.HasPrefix(tt.Error, "approval timeout") {
+		t.Fatalf("Error=%q, want prefix approval timeout", tt.Error)
 	}
 }
 
@@ -1463,32 +1486,28 @@ func TestWirePermission_AutoApprovedIsRemembered(t *testing.T) {
 	}
 }
 
-// TestWirePermission_TimeoutCooldownDeniesSameFingerprint 超时后短冷却内同配方再请求 → 直接 deny，不弹卡。
-func TestWirePermission_TimeoutCooldownDeniesSameFingerprint(t *testing.T) {
+// TestWirePermission_TimeoutReminderDoesNotDenySameFingerprint 到提醒间隔不 Deny，
+// 也不应开超时冷却（旧语义的"同指纹短时再来直接 deny"随"超时不 Deny"一并退出）。
+func TestWirePermission_TimeoutReminderDoesNotDenySameFingerprint(t *testing.T) {
 	fa, _, _, store, taskID, pw, _ := setupPermWire(t, 40*time.Millisecond)
 	defer pw.Unwire()
+	pw.SetApprovalMaxWait(time.Minute)
 
 	fa.emitPerm(permReqCmd("req-cd1", "Bash", "execute", "go test ./internal/core -count=1", standardOptions()))
-	waitForStatus(t, store, taskID, model.TaskRunning, time.Second)
-	deniesAfterTimeout := fa.denyCount()
-	if deniesAfterTimeout < 1 {
-		t.Fatalf("timeout denyCount=%d, want >=1", deniesAfterTimeout)
+	waitForStatus(t, store, taskID, model.TaskWaitingInput, time.Second)
+	time.Sleep(120 * time.Millisecond) // 越过提醒间隔
+	if got := fa.denyCount(); got != 0 {
+		t.Fatalf("deny calls=%d after reminder, want 0", got)
 	}
 
 	fa.emitPerm(permReqCmd("req-cd2", "Bash", "execute", "go test ./internal/agent -run Foo", standardOptions()))
-	deadline := time.Now().Add(400 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		if fa.denyCount() > deniesAfterTimeout {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if fa.denyCount() <= deniesAfterTimeout {
-		t.Fatal("同指纹再请求应被冷却 deny")
+	time.Sleep(120 * time.Millisecond)
+	if got := fa.denyCount(); got != 0 {
+		t.Fatalf("same fingerprint must not be denied after reminder, deny=%d", got)
 	}
 	tt, _ := store.Get(taskID)
-	if tt.Status == model.TaskWaitingInput || tt.CurrentDecision != nil {
-		t.Fatalf("冷却 deny 不应弹卡: status=%q decision=%+v", tt.Status, tt.CurrentDecision)
+	if tt.Status != model.TaskWaitingInput || tt.CurrentDecision == nil || tt.CurrentDecision.ID != "req-cd1" {
+		t.Fatalf("first card must stay displayed: status=%q decision=%+v", tt.Status, tt.CurrentDecision)
 	}
 }
 

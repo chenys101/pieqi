@@ -136,6 +136,9 @@ const (
 	EventPermissionEvaluation TaskEventType = "permission_evaluation"
 	// PermissionDecision 最终决策（auto/manual/policy/timeout），免审也产并标 decision=auto。
 	EventPermissionDecision TaskEventType = "permission_decision"
+	// ApprovalTimeoutNotice 审批等待超时提醒/到期通知（S2c：到提醒间隔只通知不拒绝；
+	// 达总上限才终止）。追加类型，旧前端忽略未知事件类型，保持向后兼容。
+	EventApprovalTimeoutNotice TaskEventType = "timeout_notice"
 )
 
 // DenialSource 拒绝/判定来源（沙箱 v5 冻结枚举）。
@@ -222,6 +225,18 @@ type PermissionDecisionPayload struct {
 	Source      DenialSource `json:"source,omitempty"`
 	Reason      string       `json:"reason,omitempty"`
 	ReadOnly    bool         `json:"read_only,omitempty"`
+}
+
+// ApprovalTimeoutNoticePayload 是 EventApprovalTimeoutNotice 的结构化载荷。
+// Kind: reminder（到提醒间隔，继续等待）| expired（达总上限，任务终止）。
+type ApprovalTimeoutNoticePayload struct {
+	ReqID          string `json:"req_id,omitempty"`
+	ToolUseID      string `json:"tool_use_id,omitempty"`
+	ToolName       string `json:"tool_name,omitempty"`
+	Kind           string `json:"kind"` // reminder | expired
+	WaitedSeconds  int64  `json:"waited_seconds"`
+	MaxWaitSeconds int64  `json:"max_wait_seconds"`
+	Message        string `json:"message,omitempty"`
 }
 
 // ModelSwitchPayload 是 EventModelSwitch 的 Input 结构化载荷。

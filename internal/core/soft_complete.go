@@ -32,7 +32,9 @@ const (
 //
 // 第二层（2026-12-11）：配额/鉴权/上下文超限从 agent 层以自由文本返回，没有固定前缀，
 // 只能按正文标记兜底。实测 R4 test 票 5bcda768 报
-//   agent run: acp: prompt: code -32003: Quota exceeded: 429 ... 17:48:07 重置
+//
+//	agent run: acp: prompt: code -32003: Quota exceeded: 429 ... 17:48:07 重置
+//
 // 被当成真实失败，派生 18 条 AC 全红的 blocker Issue + 跑不起来的 fix 票 ee7c0763。
 func isInfraFailure(errMsg string) bool {
 	s := strings.TrimSpace(errMsg)
@@ -58,6 +60,9 @@ func isInfraFailure(errMsg string) bool {
 		// runner 已限额自动续跑；用尽才落此错——归 infra，不派 issue/fix 票
 		//（2026-12-30 用户钉死；覆盖旧「不算 infra」判据）。
 		"prompt cancelled",
+		// approval timeout：审批等待达总上限的显式终止（S2c），不是测试结论，
+		// 不派生 fix/issue 空转。
+		errApprovalTimeoutPrefix,
 	} {
 		if strings.HasPrefix(s, p) {
 			return true
