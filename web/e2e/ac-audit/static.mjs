@@ -168,3 +168,35 @@ export function summarize(rows) {
   }
   return { ...counts, blocked, total: rows.length, evidence, runtime }
 }
+
+/**
+ * 验收报告结构检查（规则 7 的延伸，不另造体系）：
+ * 任何验收报告必须同时具备「真实页 vs 原型指标表 + 改前红 + 原始输出」。
+ * 缺任一必填结构即拦截；只做结构/可识别证据检查，不评价内容真伪。
+ */
+export function auditAcceptanceReport(md) {
+  const text = String(md ?? '')
+  const violations = []
+  const lines = text.split(/\r?\n/)
+  const hasMetricTable = lines.some(
+    (l) => /^\s*\|/.test(l) && l.includes('原型') && /真实页|真实/.test(l),
+  )
+  if (!hasMetricTable) {
+    violations.push('缺「真实页 vs 原型」指标表：表头行需同时含「原型」与「真实页」')
+  }
+  if (!/改前红/.test(text)) {
+    violations.push('缺「改前红」必填章节')
+  }
+  if (!/原始输出/.test(text)) {
+    violations.push('缺「原始输出」标注')
+  }
+  const blocks = [...text.matchAll(/```[^\n]*\n([\s\S]*?)```/g)]
+    .map((m) => m[1].trim())
+    .filter(Boolean)
+  if (!blocks.length) {
+    violations.push('缺原始输出代码块（改前红必须贴原始输出）')
+  } else if (!/(FAIL|PASS|exit=|条断言|h1|列数|字号|reach=)/.test(blocks.join('\n'))) {
+    violations.push('原始输出代码块缺少可识别证据（FAIL/PASS/exit=/量测值）')
+  }
+  return { pass: violations.length === 0, violations, codeBlocks: blocks.length }
+}

@@ -402,3 +402,26 @@ export function reachesOf(step) {
   const r = step.reach
   return Array.isArray(r) ? r : [r]
 }
+
+/**
+ * e2e 验收豁免唯一落点（唯一读取方：web/e2e/ac-audit/waiver-check.mjs）。
+ *
+ * 用途：employees*.spec.mjs 的 viewport / 期望文本变更若没有对应 waiver，
+ * 后置检查直接拦截——防止为了过测试悄悄改视口或放宽断言。
+ * 字段必填：{ spec, viewport, reason, approver, commit }
+ *   spec      受影响的 spec 相对路径（web/e2e/employees*.spec.mjs）
+ *   viewport  涉及视口，如 "1366x768" / "390x844" / "all"
+ *   reason    为什么必须改期望/视口
+ *   approver  批准人/批准来源
+ *   commit    引入该变更的提交（7-40 位 hex，须存在于仓库）
+ */
+export const WAIVERS = [
+  {
+    spec: 'web/e2e/employees-sessions.spec.mjs',
+    viewport: '1366x768',
+    reason:
+      'P0 Q4 按任务要求补 1366×768 桌面 /tasks 可达与筛选/搜索/分页/行内改模型断言（只增不减，未放宽既有 390 断言）',
+    approver: '用户（P0 质量门禁任务指令）',
+    commit: '5f64ef3',
+  },
+]
