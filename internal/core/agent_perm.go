@@ -992,6 +992,31 @@ func (pw *PermissionWire) autoApproves(kind string) (hit bool, byTurn bool) {
 //
 // 复合命令取「每一段都覆盖」：用户只批过 `go test` 时，`Remove-Item x; go test` 仍弹卡。
 func (pw *PermissionWire) sessionRecipesCover(req agent.PermissionRequest) bool {
+	// 有 shell 命令原文时按**真实分段**（recipe + 段档位）判定：
+	// 不能拿配方指纹（"sed"/"echo"）直接 ClassifyShellCommand —— 指纹丢写标志与
+	// 重定向，会把 `sed -i` / `echo x > f` / `echo $(...)` 误判成只读并自动放行。
+	if cmd := commandFromPermRawInput(req.RawInput); cmd != "" {
+		segs, ok := agent.ClassifyShellCommandSegments(cmd)
+		if !ok {
+			// 不安全重定向 / 命令替换 / 危险原文：不得按段免审。
+			return false
+		}
+		pw.mu.Lock()
+		defer pw.mu.Unlock()
+		for _, seg := range segs {
+			if _, hit := pw.sessionRecipes[seg.Recipe]; hit {
+				continue
+			}
+			if _, hit := pw.trustedRecipes[seg.Recipe]; hit {
+				continue
+			}
+			if _, hit := pw.autoApprove[seg.Kind]; hit {
+				continue
+			}
+			return false
+		}
+		return true
+	}
 	recipes := recipesFromPermission(req)
 	if len(recipes) == 0 {
 		return false
@@ -1004,13 +1029,6 @@ func (pw *PermissionWire) sessionRecipesCover(req agent.PermissionRequest) bool 
 		}
 		if _, ok := pw.trustedRecipes[r]; ok {
 			continue
-		}
-		// 段本身能被分档到 settings 免审 kind（如 `cd`/`ls` → read）也算覆盖，
-		// 否则 `cd web; curl …` 在只记了 curl 后仍过不了。
-		if kind, ok := agent.ClassifyShellCommand(r); ok {
-			if _, hit := pw.autoApprove[kind]; hit {
-				continue
-			}
 		}
 		return false
 	}

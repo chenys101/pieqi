@@ -39,6 +39,40 @@ func ClassifyShellSegments(command string) []ShellSegment {
 	return out
 }
 
+// CommandSegment 分段分类结果：配方指纹 + 该段档位（供 core 配方级免审判定）。
+type CommandSegment struct {
+	Recipe string
+	Kind   string
+}
+
+// ClassifyShellCommandSegments 按与 ClassifyShellCommand 相同的安全闸切段，
+// 返回每段的 (recipe, kind)。含不安全重定向 / 命令替换 / 危险原文时 ok=false
+// （调用方不得再按段做免审判定，保守侧维持人工）。
+//
+// 与配方指纹的区别：kind 由真实段文本判定，保留写标志（`sed -i` → execute）
+// 与重定向闸，避免只拿 recipe（"sed"/"echo"）误判为只读。
+func ClassifyShellCommandSegments(command string) ([]CommandSegment, bool) {
+	cmd := strings.TrimSpace(command)
+	if cmd == "" {
+		return nil, false
+	}
+	if hasUnsafeRedirection(cmd) || permissionReqHasUnsafeText(cmd) {
+		return nil, false
+	}
+	var out []CommandSegment
+	for _, seg := range splitSegments(cmd) {
+		seg = strings.TrimSpace(seg)
+		if seg == "" {
+			continue
+		}
+		out = append(out, CommandSegment{Recipe: recipeForSegment(seg), Kind: segmentKind(seg)})
+	}
+	if len(out) == 0 {
+		return nil, false
+	}
+	return out, true
+}
+
 // segmentDisplayKind 单段给人看的档位：先扫危险原文，再走 segmentKind。
 func segmentDisplayKind(seg string) string {
 	if permissionReqHasUnsafeText(seg) {
