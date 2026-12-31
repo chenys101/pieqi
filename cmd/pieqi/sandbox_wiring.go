@@ -88,6 +88,10 @@ type sandboxWiringDeps struct {
 	// HostEnv 可选：宿主环境快照（默认 os.Environ()）；测试注入隔离 USERPROFILE/LOCALAPPDATA。
 	HostEnv []string
 	Now     func() time.Time
+	// SandboxdProbe / SandboxdEnsure 控制面自愈测试接缝（nil 时真实环境用生产默认：
+	// 按配置管道 Dial 探测 + 拉起同目录 sandboxd.exe）。
+	SandboxdProbe  func(ctx context.Context) error
+	SandboxdEnsure func(ctx context.Context) error
 }
 
 func defaultSandboxTrustVerifier() sandbox.TrustVerifier {
@@ -768,6 +772,17 @@ func assembleSandboxRuntimeForServerWithDeps(ctx context.Context, cfg *config.Co
 	// 抹掉所有已物化任务的读租约（私有根 auth/models/settings 不可读）。仅对默认真实
 	// 探针装配启动独立 holder；注入 fake probes/config 的测试不启动子进程。
 	useRealDoctorProbes := deps.DoctorProbes == nil && deps.DoctorProbeBuilder == nil && deps.DoctorRealProbeConfig == nil
+	// 控制面（sandboxd）自愈接线：测试可经 deps 注入 fake；真实环境（无 fake 探针/
+	// fake ACL backend）按配置管道探测并在不可达时拉起同目录 sandboxd.exe。
+	if deps.SandboxdProbe != nil || deps.SandboxdEnsure != nil {
+		opts.SandboxdProbe = deps.SandboxdProbe
+		opts.SandboxdEnsure = deps.SandboxdEnsure
+		opts.SandboxdWatchdogInterval = core.DefaultSandboxdWatchdogInterval
+	} else if useRealDoctorProbes && deps.ACLBackendFactory == nil && deps.ACLRunner == nil && strings.TrimSpace(doctorCfg.ControlPlanePipeName) != "" {
+		opts.SandboxdProbe = newSandboxdControlPlaneProbe(doctorCfg.ControlPlanePipeName)
+		opts.SandboxdEnsure = newSandboxdEnsurer(dataRoot, execPath, doctorCfg.ControlPlanePipeName, logger)
+		opts.SandboxdWatchdogInterval = core.DefaultSandboxdWatchdogInterval
+	}
 	var holderCloser func()
 	if useRealDoctorProbes {
 		holderExe := strings.TrimSpace(execPath)

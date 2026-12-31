@@ -75,3 +75,21 @@ sandboxd 日志在 `%USERPROFILE%\.pieqi\sandbox\sandboxd.err.log`。
 
 - 只关登录自启：删除 `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\pieqi-stack.cmd`。
 - 运行位临时绕过沙箱：`config.yaml` 设 `sandbox.enabled: false` 并重启（会关闭全部沙箱能力，不推荐）。
+
+## 6. 2026-12-31 补丁：Explorer 转发 + 日志 + 运行时自愈
+
+当日 sandboxd 两次退出（11:18 / ~15:33）：都是硬杀（`lifecycle-state.json` 残留 `running`、无 WER、
+无日志），之后所有沙箱任务 `controlplane.reachable` 超时 fail-fast；其中 15:33 那次是上一个
+WorkBuddy 对话 `15:02` 用 `cmd //c sandboxd-detached.cmd` 拉起 sandboxd——`start /min` 不脱离
+Windows Job，对话运行时释放（15:33:39）时被连带终止。
+
+- `build/ensure-sandboxd.ps1`：拉起通道改为 `explorer.exe sandboxd-detached.cmd`（挂到常驻用户
+  shell 下，脱离调用方 Job；与 `restart.bat` 启动 pieqi 同一通道）；幂等重写 launcher 并把
+  sandboxd 的 stdout/stderr 追加重定向到 `%USERPROFILE%\.pieqi\sandbox\sandboxd.log`。
+- pieqi 运行时（`internal/core/sandboxd_selfheal.go` + `cmd/pieqi/sandboxd_ensure*.go`）：
+  - `ensureDoctorFresh`：doctor 因 `controlplane_timeout` / `controlplane_unreachable` 判不健康时，
+    自动拉起同目录 `sandboxd.exe`（配置 `<dataRoot>/sandbox/sandboxd.json`，日志同上）并复验一次，
+    成功则任务继续；失败保持 fail-closed；两次拉起间有 10s 冷却。
+  - 后台看门狗（默认 20s，`AttachTaskRunner` 启动、`Close` 停止）：轻量 Dial 控制面管道，不可达
+    即尝试拉起，避免「sandboxd 死了但无任务触发 → 长期失联」。
+  - 自愈钩子由 `SandboxdProbe` / `SandboxdEnsure` 注入，测试用 fake，nil 禁用。

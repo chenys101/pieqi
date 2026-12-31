@@ -154,6 +154,13 @@ type SandboxWiringOptions struct {
 	// DoctorCacheTTL 可选：doctor 结果缓存 TTL；<=0 使用 doctor 默认值(5m)，
 	// 上限 doctor.MaxCacheTTL(1h)。调大可减少任务热路径触发的真实 srt-win 探针频率。
 	DoctorCacheTTL time.Duration
+	// SandboxdProbe / SandboxdEnsure 控制面（sandboxd）自愈钩子（2026-12-31）：
+	// Probe 轻量探测控制面管道可达性；Ensure 负责拉起本机 sandboxd 并等待就绪。
+	// 两者均注入时生效（生产由 cmd/pieqi 注入；测试注入 fake）；nil 禁用自愈，
+	// 保持原 fail-closed 语义。SandboxdWatchdogInterval<=0 用默认周期。
+	SandboxdProbe            func(ctx context.Context) error
+	SandboxdEnsure           func(ctx context.Context) error
+	SandboxdWatchdogInterval time.Duration
 	// DoctorAuditSink 覆盖 doctor 审计 sink（默认写 AuditStore）。
 	DoctorAuditSink doctor.AuditSink
 	// Provider 直接注入 fs-helper provider；否则用 ProviderFactory / ProviderBuilder / HelperExe 构造
@@ -240,6 +247,17 @@ type SandboxRuntime struct {
 	doctorRefreshStop          chan struct{}
 	doctorRefreshWG            sync.WaitGroup
 	doctorRefreshInterval      time.Duration
+	// 控制面（sandboxd）自愈：probe/ensure 由 cmd/pieqi 注入，nil 表示禁用（测试默认）。
+	sandboxdProbe            func(context.Context) error
+	sandboxdEnsure           func(context.Context) error
+	sandboxdWatchdogInterval time.Duration
+	sandboxdNow              func() time.Time
+	sandboxdHealCooldownDur  time.Duration
+	sandboxdHealMu           sync.Mutex
+	sandboxdLastHeal         time.Time
+	sandboxdWatchdogMu       sync.Mutex
+	sandboxdWatchdogStop     chan struct{}
+	sandboxdWatchdogWG       sync.WaitGroup
 	// Phase 2 预热租约池：nil = 未启用（flag 默认关闭）。
 	pool        *PreparedLeasePool
 	poolSize    int
@@ -650,6 +668,10 @@ func AssembleSandboxRuntime(ctx context.Context, opts SandboxWiringOptions) (*Sa
 		idleTTL:                    idleTTL,
 		cancelSettleTO:             settleTO,
 		doctorRefreshInterval:      opts.DoctorRefreshInterval,
+		sandboxdProbe:              opts.SandboxdProbe,
+		sandboxdEnsure:             opts.SandboxdEnsure,
+		sandboxdWatchdogInterval:   opts.SandboxdWatchdogInterval,
+		sandboxdNow:                opts.Now,
 		extraCloser:                opts.ExtraCloser,
 	}
 	if opts.PoolEnabled && opts.PoolSize > 0 {
@@ -772,6 +794,7 @@ func (rt *SandboxRuntime) Close() error {
 	extraCloser := rt.extraCloser
 	rt.mu.Unlock()
 	rt.stopDoctorCacheRefresher()
+	rt.stopSandboxdWatchdog()
 	rt.stopIdleReaper()
 	rt.stopPoolProvisioner()
 	rt.recyclePoolLeasesOnShutdown()
@@ -928,6 +951,8 @@ func (rt *SandboxRuntime) AttachTaskRunner(tr *TaskRunner) {
 	if rt.doctorRefreshInterval > 0 {
 		rt.startDoctorCacheRefresher()
 	}
+	// 控制面自愈看门狗：SandboxdProbe/SandboxdEnsure 均注入时启动（生产默认启用）。
+	rt.startSandboxdWatchdog()
 }
 
 // PermissionSandbox 返回审批链用的沙箱判定 backend：Manager=持久租约管理器，
@@ -1649,6 +1674,14 @@ func (rt *SandboxRuntime) ensureDoctorFresh(ctx context.Context) error {
 	// RestampReadGrants 走内存 + DACL 检查快路径，不发 ACL 命令）。
 	docStart := time.Now()
 	rep, docErr := doc.EnsureFresh(ctx, false)
+	if (docErr != nil || !doctorReportHealthy(rep)) && doctorReportControlPlaneDown(rep) && rt.sandboxdEnsure != nil {
+		// 控制面（sandboxd）掉线导致 doctor 不健康：先尝试自愈拉起一次再复验，
+		// 避免 sandboxd 被意外终止后每个沙箱任务都在启动前 fail-fast（2026-12-31）。
+		// 自愈失败保持原 fail-closed 语义；不伪造探针结果。
+		if rt.tryHealSandboxd(ctx) {
+			rep, docErr = doc.EnsureFresh(ctx, false)
+		}
+	}
 	docElapsed := time.Since(docStart)
 	rt.mu.Lock()
 	rt.lastReport = rep

@@ -4,6 +4,15 @@
 # controlplane.reachable 要 dial 本地命名管道；sandboxd 没跑 → doctor unhealthy →
 # pieqi fail-closed 拒绝启动（:3000 起不来）。机器重启/进程退出后需要有人把它拉起来。
 #
+# 2026-12-31：拉起通道改为 Explorer 转发（explorer.exe <sandboxd-detached.cmd>）：
+#   - 在 WorkBuddy/Agent 会话等带 Job 的调用方里，直接 cmd/start 拉起的 sandboxd 会
+#     继承调用方 Job，调用会话结束/运行时释放时被连坐硬杀（表现为状态文件残留
+#     running、无日志、之后所有沙箱任务 controlplane_timeout）。
+#   - Explorer 转发把新进程挂到常驻用户 shell 下，脱离调用方 Job（与 build\restart.bat
+#     经 explorer 启动 pieqi 的方式一致）。
+#   - sandboxd 的 stdout/stderr 追加重定向到 %USERPROFILE%\.pieqi\sandbox\sandboxd.log，
+#     下次退出可查原因。
+#
 # 用法：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File build\ensure-sandboxd.ps1
 #   ... -CheckOnly      # 只检查不拉起（preflight / 诊断）
@@ -74,16 +83,27 @@ $runDir = Join-Path $env:USERPROFILE '.pieqi\bin'
 $detached = Join-Path $runDir 'sandboxd-detached.cmd'
 $exe = Join-Path $runDir 'sandboxd.exe'
 $sbxConfig = Join-Path $env:USERPROFILE '.pieqi\sandbox\sandboxd.json'
+$logPath = Join-Path $env:USERPROFILE '.pieqi\sandbox\sandboxd.log'
 
 Say ("ensure-sandboxd: sandboxd 不可达 (pipe={0})，尝试拉起 ..." -f $PipeName)
-if (Test-Path -LiteralPath $detached) {
-    & cmd /c "`"$detached`""
-} elseif (Test-Path -LiteralPath $exe -and (Test-Path -LiteralPath $sbxConfig)) {
-    Start-Process -FilePath $exe -ArgumentList @('run', '--config', $sbxConfig) -WindowStyle Hidden
-} else {
-    Write-Host ("ensure-sandboxd: 缺少启动件: {0} / {1}" -f $detached, $exe)
+if (-not (Test-Path -LiteralPath $exe) -or -not (Test-Path -LiteralPath $sbxConfig)) {
+    Write-Host ("ensure-sandboxd: 缺少启动件: {0} / {1}" -f $exe, $sbxConfig)
     exit 1
 }
+if (-not (Test-Path -LiteralPath $runDir)) { New-Item -ItemType Directory -Force -Path $runDir | Out-Null }
+
+# 规范 launcher（幂等重写）：stdout/stderr 追加到日志，统一经 Explorer 转发脱离 Job。
+# 路径用 %~dp0..\sandbox\... 相对 bin 解析（纯 ASCII，兼容中文用户名）。
+$launcher = @(
+    '@echo off',
+    'cd /d "%~dp0"',
+    'start "" /min cmd /c ""%~dp0sandboxd.exe" run --config "%~dp0..\sandbox\sandboxd.json" >> "%~dp0..\sandbox\sandboxd.log" 2>&1"'
+)
+Set-Content -LiteralPath $detached -Value ($launcher -join "`r`n") -Encoding ASCII -NoNewline
+
+# 经 Explorer 转发（ShellExecute）挂到常驻用户 shell 下：直接 Start-Process/cmd 拉起的
+# sandboxd 会继承调用方 Job，调用会话结束被连坐硬杀。
+& explorer.exe $detached
 
 $deadline = (Get-Date).AddSeconds($WaitSec)
 while ((Get-Date) -lt $deadline) {
@@ -94,5 +114,5 @@ while ((Get-Date) -lt $deadline) {
     }
 }
 Write-Host ("ensure-sandboxd: 拉起失败：{0}s 内 pipe 仍不可达 ({1})" -f $WaitSec, $PipeName)
-Write-Host '  诊断：pieqi sandbox doctor；查看 %USERPROFILE%\.pieqi\sandbox\sandboxd.err.log'
+Write-Host ("  诊断：pieqi sandbox doctor；查看 sandboxd 日志 {0}" -f $logPath)
 exit 1
