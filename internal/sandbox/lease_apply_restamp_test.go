@@ -148,3 +148,102 @@ func TestLeaseApplyService_RevokeTaskWithContextBoundsSlowBackend(t *testing.T) 
 		t.Fatal("撤销超时后仍 ValidateApplied 成功，会把半撤销状态当成可用")
 	}
 }
+
+// grantReadFailBackend 在 GrantRead 上可注入失败（fail 开关），其余复用 FakeACLBackend。
+type grantReadFailBackend struct {
+	*FakeACLBackend
+	fail bool
+	err  error
+}
+
+func (b *grantReadFailBackend) GrantRead(principal, path string) error {
+	if b.fail {
+		return b.err
+	}
+	return b.FakeACLBackend.GrantRead(principal, path)
+}
+
+// 回归（N22 真实隔离补验 2026-12-31）：任务终态后私有根被清理、但清理链路曾失败
+// （仓库会话锁争用 → revoke 超时）留下残留读租约。RestampReadGrants 必须剔除路径
+// 已不存在的死租约，而不是让全局 doctor 门对后续所有任务永久 fail-closed。
+func TestLeaseApplyService_RestampReadGrantsPrunesVanishedRoot(t *testing.T) {
+	base := t.TempDir()
+	work := filepath.Join(base, "work")
+	private := filepath.Join(base, "private")
+	for _, d := range []string{work, private} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	task := planTestTask("t-vanish", 1, work)
+	plan, _, err := PlanLeaseForTask(task, LeasePlanPolicy{
+		SecretDenies: func(*model.Task) ([]DenySpec, error) { return nil, nil },
+		ReadRoots:    func(*model.Task) ([]string, error) { return []string{private}, nil },
+	})
+	if err != nil {
+		t.Fatalf("PlanLeaseForTask: %v", err)
+	}
+	reg := NewAttemptRegistry()
+	if err := reg.Activate(NewAttemptIdentity(task.EffectiveLogicalTaskID(), task.ID, 1)); err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewMemoryLeaseManagerWithAttempts(nil, reg)
+	backend := &grantReadFailBackend{FakeACLBackend: NewFakeACLBackend(), err: errors.New("acl backend down")}
+	svc := NewLeaseApplyService(mgr, backend)
+	svc.Attempts = reg
+	if _, err := svc.MaterializePlanWithSecrets(plan, nil); err != nil {
+		t.Fatalf("materialize: %v", err)
+	}
+	// 私有根已随任务清理消失（残留记录仍在）。
+	if err := os.RemoveAll(private); err != nil {
+		t.Fatal(err)
+	}
+	backend.fail = true
+	if err := svc.RestampReadGrants(); err != nil {
+		t.Fatalf("vanished read root must be pruned, not fail the global doctor gate: %v", err)
+	}
+	// 死租约已剔除：再次 restamp 不触发任何 GrantRead（后端注入了必失败）。
+	if err := svc.RestampReadGrants(); err != nil {
+		t.Fatalf("second restamp after prune: %v", err)
+	}
+	if svc.IsPlanMaterialized(plan) {
+		t.Fatal("pruned lease must not count as materialized")
+	}
+}
+
+// 路径仍在时，真实 ACL 失败仍须 fail-closed（剔除只针对路径已消失的死租约）。
+func TestLeaseApplyService_RestampReadGrantsRealFailureStillFailsClosed(t *testing.T) {
+	base := t.TempDir()
+	work := filepath.Join(base, "work")
+	private := filepath.Join(base, "private")
+	for _, d := range []string{work, private} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	task := planTestTask("t-realfail", 1, work)
+	plan, _, err := PlanLeaseForTask(task, LeasePlanPolicy{
+		SecretDenies: func(*model.Task) ([]DenySpec, error) { return nil, nil },
+		ReadRoots:    func(*model.Task) ([]string, error) { return []string{private}, nil },
+	})
+	if err != nil {
+		t.Fatalf("PlanLeaseForTask: %v", err)
+	}
+	reg := NewAttemptRegistry()
+	if err := reg.Activate(NewAttemptIdentity(task.EffectiveLogicalTaskID(), task.ID, 1)); err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewMemoryLeaseManagerWithAttempts(nil, reg)
+	backend := &grantReadFailBackend{FakeACLBackend: NewFakeACLBackend(), err: errors.New("acl backend down")}
+	svc := NewLeaseApplyService(mgr, backend)
+	svc.Attempts = reg
+	if _, err := svc.MaterializePlanWithSecrets(plan, nil); err != nil {
+		t.Fatalf("materialize: %v", err)
+	}
+	// 抹掉读 ACE 迫使 restamp 真正发起 GrantRead（路径仍在 → 不允许剔除）。
+	backend.RevokeHolderSessionReads()
+	backend.fail = true
+	if err := svc.RestampReadGrants(); err == nil {
+		t.Fatal("real GrantRead failure on an existing path must stay fail-closed")
+	}
+}

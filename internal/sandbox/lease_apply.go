@@ -539,6 +539,14 @@ func (s *LeaseApplyService) RestampReadGrants() error {
 		if path == "" {
 			continue
 		}
+		// 路径已不存在（任务终态后私有根被清理，但清理链路曾失败——如仓库会话锁
+		// 争用导致 revoke 超时——留下残留记录）：死租约永远无法重授，剔除记录而不是
+		// 让全局 doctor 门对后续所有任务永久 fail-closed（N22 真实隔离补验实测：
+		// 一个失败任务的残留读租约卡死整实例）。真实 ACL 失败仍走下方 fail-closed。
+		if _, statErr := os.Stat(path); statErr != nil && os.IsNotExist(statErr) {
+			delete(s.materialized, id)
+			continue
+		}
 		// 仍存在则保留幂等快路径（不发 ACL 命令）；只有被外部 holder 级 revoke
 		// 抹掉的读授权才重新 GrantRead。
 		if canInspect && inspector.HasReadGrant(g.Principal, path) {
