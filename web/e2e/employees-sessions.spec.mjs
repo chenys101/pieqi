@@ -156,7 +156,7 @@ async function main() {
     check('AC-27.1', p3.sessions.length === 2 && p3.has_more === false, `末页 sessions=${p3.sessions.length} hasMore=${p3.has_more}`)
 
     browser = await launchE2EBrowser()
-    // /tasks 是移动端专用路由（router.ts:35，>768px 重定向 /dashboard），用 390×844 真机视口。
+    // /tasks 桌面与移动共用路由（router.ts：已取消桌面重定向守卫）；390 移动视口先验。
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } })
     const page = await ctx.newPage()
     const pageErrors = []
@@ -382,6 +382,98 @@ async function main() {
     await page.waitForURL(`**/sessions/${SPECIAL_ID}`)
     await page.locator('[data-testid="session-timeline"]').waitFor({ timeout: 15_000 })
     check('AC-27.2', new URL(page.url()).pathname === `/sessions/${SPECIAL_ID}`, `跳转会话页 path=${new URL(page.url()).pathname}`)
+
+    // ---- 1366×768 桌面 /tasks：可达 + 筛选/搜索/分页/行内改模型可操作（Q4 验收纪律） ----
+    const dctx = await browser.newContext({ viewport: { width: 1366, height: 768 } })
+    const dpage = await dctx.newPage()
+    const dErrors = []
+    dpage.on('pageerror', (e) => dErrors.push(String(e)))
+    dpage.on('console', (m) => {
+      if (m.type() === 'error') dErrors.push(m.text())
+    })
+    let dPatchBody = null
+    dpage.on('request', (req) => {
+      const u = new URL(req.url())
+      if (u.pathname === `/api/sessions/${SPECIAL_ID}` && req.method() === 'PATCH') {
+        try {
+          dPatchBody = req.postDataJSON()
+        } catch {
+          dPatchBody = null
+        }
+      }
+    })
+    await dpage.route('**/api/agents/no-such-agent/models', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          agent: 'no-such-agent',
+          current: 'model-b',
+          models: [
+            { value: 'model-a', name: '模型 A' },
+            { value: 'model-b', name: '模型 B' },
+          ],
+          modes: [],
+        }),
+      }),
+    )
+    await dpage.goto(`${base}/tasks`, { waitUntil: 'networkidle' })
+    const desktopLoaded = await dpage
+      .waitForFunction(() => document.querySelectorAll('[data-testid="session-row"]').length === 10, { timeout: 8000 })
+      .then(() => true)
+      .catch(() => false)
+    const desktopReach = new URL(dpage.url()).pathname
+    check(
+      'AC-6.2',
+      desktopLoaded && desktopReach === '/tasks',
+      `桌面 /tasks @1366×768 reach=${desktopReach}（期望桌面可达 /tasks）`,
+    )
+    if (desktopLoaded && desktopReach === '/tasks') {
+      await dpage.locator('[data-testid="session-filter-bot"]').selectOption(BOT_B)
+      await dpage.waitForFunction(() => document.querySelector('[data-testid="session-stats"]')?.textContent?.includes('共 6 条'))
+      const dFilterRows = await dpage
+        .locator('[data-testid="session-row"]')
+        .evaluateAll((els) => els.map((el) => el.getAttribute('data-bot-id')))
+      check(
+        'AC-27.2',
+        dFilterRows.length === 6 && dFilterRows.every((id) => id === BOT_B),
+        `桌面 筛选员工 rows=${dFilterRows.length} 全为 ${BOT_B}`,
+      )
+      await dpage.locator('[data-testid="session-filter-bot"]').selectOption('')
+      await dpage.waitForFunction(() => document.querySelector('[data-testid="session-stats"]')?.textContent?.includes('共 22 条'))
+      await dpage.locator('[data-testid="session-search"]').fill(SPECIAL_ID)
+      await dpage.waitForFunction(() => {
+        const rows = document.querySelectorAll('[data-testid="session-row"]')
+        return rows.length === 1 && rows[0].getAttribute('data-session-id') === 's-special-id'
+      })
+      check('AC-27.2', true, '桌面 搜索 ID 命中 s-special-id')
+      const dModel = dpage.locator('[data-testid="session-row"] [data-testid="session-model"]')
+      const dBefore = await dModel.inputValue()
+      await dModel.selectOption('model-a')
+      await dpage.waitForFunction(() =>
+        document.querySelector('[data-testid="session-row"]')?.getAttribute('data-model') === 'model-a',
+      )
+      check(
+        'AC-27.2',
+        dBefore === 'model-b' && dPatchBody?.model === 'model-a',
+        `桌面 行内改模型 ${dBefore}→model-a PATCH body=${JSON.stringify(dPatchBody)}`,
+      )
+      await dpage.locator('[data-testid="session-search"]').fill('')
+      await dpage.waitForFunction(() => document.querySelectorAll('[data-testid="session-row"]').length === 10)
+      await dpage.locator('[data-testid="session-page-next"]').click()
+      await dpage.waitForFunction(() => document.querySelector('[data-testid="session-page-info"]')?.textContent?.includes('第 2 / 3 页'))
+      const dPageInfo = (await dpage.locator('[data-testid="session-page-info"]').textContent()).replace(/\s+/g, ' ')
+      check('AC-27.2', dPageInfo.includes('第 2 / 3 页'), `桌面 分页下一页=${dPageInfo}`)
+      const dOv = await overflow(dpage)
+      check('AC-27.2', dOv.doc <= 0 && dOv.body <= 0, `桌面 @1366 无横向溢出=${JSON.stringify(dOv)}`)
+      check(
+        'AC-27.2',
+        dErrors.length === 0,
+        `桌面页面 JS 异常/控制台错误=${dErrors.length}${dErrors.length ? ': ' + dErrors.slice(0, 3).join(' | ') : ''}`,
+      )
+    } else {
+      check('AC-27.2', false, '桌面 /tasks 不可达，筛选/搜索/分页/行内改模型未执行')
+    }
   } finally {
     if (browser) await browser.close()
     if (srv) srv.child.kill()
