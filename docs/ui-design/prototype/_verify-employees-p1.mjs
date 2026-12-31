@@ -120,7 +120,7 @@ const otherOwner = L ? L.previewFor('c1', 'web:other') : []
 ok(JSON.stringify(otherOwner) !== JSON.stringify(c1) && otherOwner.some((b) => /不注入/.test(b.text)), 'owner 不匹配时不注入 PERSONAL（不串台）')
 ok(html.includes('data-testid="emp-context"') && html.includes('data-testid="chat-panel"') && html.includes('data-testid="chat-conv-list"'), '检查器 / 对话面板 / 会话列表选择器存在')
 ok(html.includes('data-conv="c1"') && html.includes('data-conv="c2"'), '原型含同员工两个会话入口 c1 / c2')
-ok(html.includes('只读聚合 · 预览与注入逐字一致'), '检查器标注只读与预览=注入')
+ok(html.includes('只读聚合') && html.includes('预览与注入逐字一致'), '检查器标注只读与预览=注入')
 
 /* ============ 4. tokenAudit 全视图 + 深色（M3 / AC-6.1 / AC-6.3） ============ */
 console.log('=== 4. tokenAudit ===')

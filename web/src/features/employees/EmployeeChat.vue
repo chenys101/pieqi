@@ -751,7 +751,7 @@ async function exportTrajectory(): Promise<void> {
 // ---------- 状态 / 生命周期 ----------
 const readyState = computed(() => {
   if (props.bot.disabled) return { text: '已停用', cls: 'bg-surface-muted text-text-tertiary' }
-  if (props.bot.exec_config.agent && props.bot.exec_config.project_path && props.bot.app_id) {
+  if (props.bot.exec_config.agent && props.bot.exec_config.project_path) {
     return { text: '就绪', cls: 'bg-success/10 text-success' }
   }
   return { text: '待配置', cls: 'bg-warning/10 text-warning' }
@@ -797,7 +797,7 @@ onBeforeUnmount(() => {
       <div class="flex items-center gap-2">
         <h2 class="text-[13px] font-bold text-text">会话</h2>
         <span class="flex-1" />
-        <Button size="sm" variant="ghost" data-testid="chat-new" @click="newConversation">新建会话</Button>
+        <Button size="sm" variant="ghost" class="!px-2 !py-1 !text-[11px]" data-testid="chat-new" @click="newConversation">新建会话</Button>
       </div>
       <p class="text-[11px] text-text-tertiary">
         员工：{{ bot.name }} · owner：{{ DEFAULT_OWNER }}
@@ -844,7 +844,7 @@ onBeforeUnmount(() => {
             </div>
             <button
               type="button"
-              class="shrink-0 rounded-full border border-border px-2 py-0.5 text-[11px]"
+              class="shrink-0 rounded-full border border-border px-2 py-0 leading-[18px] text-[11px]"
               :class="pinned.has(c.id) ? 'border-accent text-accent' : 'text-text-tertiary hover:text-text'"
               data-testid="chat-pin"
               :aria-pressed="pinned.has(c.id)"
@@ -868,12 +868,12 @@ onBeforeUnmount(() => {
         <span v-if="selectedConv" class="truncate text-[13px] text-text-secondary" data-testid="chat-title">
           {{ selectedConv.title }}
         </span>
-        <span class="rounded-full px-2 py-0.5 text-[11px]" :class="readyState.cls" data-testid="chat-ready-badge">
+        <span class="rounded-full px-2 py-0 leading-[18px] text-[11px]" :class="readyState.cls" data-testid="chat-ready-badge">
           {{ readyState.text }}
         </span>
         <span
           v-if="bot.exec_config.sandbox"
-          class="rounded-full bg-info/10 px-2 py-0.5 text-[11px] text-info"
+          class="rounded-full bg-info/10 px-2 py-0 leading-[18px] text-[11px] text-info"
           data-testid="chat-sandbox-badge"
         >沙箱</span>
         <span class="min-w-0 truncate text-[11px] text-text-tertiary" data-testid="chat-session-id">
@@ -890,8 +890,8 @@ onBeforeUnmount(() => {
           <option value="">默认模型</option>
           <option v-for="m in modelOptions" :key="m.value" :value="m.value">{{ m.name }}</option>
         </select>
-        <Button size="sm" variant="ghost" data-testid="open-context-btn" @click="openContext">上下文</Button>
-        <Button size="sm" variant="ghost" :loading="trajectoryLoading" data-testid="chat-trajectory" @click="openTrajectory">
+        <Button size="sm" variant="ghost" class="!px-2 !py-1 !text-[11px]" data-testid="open-context-btn" @click="openContext">上下文</Button>
+        <Button size="sm" variant="ghost" class="!px-2 !py-1 !text-[11px]" :loading="trajectoryLoading" data-testid="chat-trajectory" @click="openTrajectory">
           轨迹
         </Button>
       </header>
@@ -909,7 +909,7 @@ onBeforeUnmount(() => {
         <p v-else-if="detailErr" class="text-[11px] text-error" data-testid="chat-detail-err">{{ detailErr }}</p>
         <div
           v-else-if="!messages.length && !approvals.length"
-          class="rounded-md border border-dashed border-border px-3 py-6 text-center text-[11px] text-text-tertiary"
+          class="rounded-md border border-dashed border-border px-3 py-5 text-center text-[11px] text-text-tertiary"
           data-testid="chat-empty"
         >
           还没有对话。在下方输入消息开始与「{{ bot.name }}」对话。
@@ -930,9 +930,9 @@ onBeforeUnmount(() => {
             :data-status="m.status"
           >
             <div class="flex flex-wrap items-center gap-2 text-[11px] text-text-tertiary">
-              <span class="rounded-full bg-surface-muted px-2 py-0.5 text-text-secondary">{{ m.sourceLabel }}</span>
+              <span class="rounded-full bg-surface-muted px-2 py-0 leading-[18px] text-text-secondary">{{ m.sourceLabel }}</span>
               <span
-                class="rounded-full px-2 py-0.5"
+                class="rounded-full px-2 py-0 leading-[18px]"
                 :class="m.status === 'completed' ? 'bg-success/10 text-success' : m.status === 'failed' ? 'bg-error/10 text-error' : 'bg-info/10 text-info'"
                 data-testid="chat-status-badge"
               >
@@ -941,7 +941,7 @@ onBeforeUnmount(() => {
               <span class="flex-1" />
               <button
                 type="button"
-                class="rounded-full border border-border px-2 py-0.5 text-[11px] text-text-secondary hover:text-text"
+                class="rounded-full border border-border px-2 py-0 leading-[18px] text-[11px] text-text-secondary hover:text-text"
                 data-testid="chat-copy"
                 @click="copyMessage(m)"
               >
@@ -954,7 +954,7 @@ onBeforeUnmount(() => {
               <div v-if="seg.kind === 'thinking'" data-testid="chat-thinking">
                 <button
                   type="button"
-                  class="flex w-full items-center gap-2 rounded-md border border-border-subtle bg-surface px-2 py-1.5 text-left text-[11px] text-text-secondary hover:text-text"
+                  class="flex w-full items-center gap-2 rounded-md border border-border-subtle bg-surface px-2 py-1 text-left text-[11px] text-text-secondary hover:text-text"
                   :aria-expanded="expandedThinking.has(`${m.id}:${si}`)"
                   data-testid="chat-thinking-toggle"
                   @click="toggleThinking(`${m.id}:${si}`)"
@@ -981,7 +981,7 @@ onBeforeUnmount(() => {
                 <div class="flex flex-wrap items-center gap-2">
                   <span class="truncate font-mono text-[13px] font-semibold text-text">{{ seg.toolName }}</span>
                   <span
-                    class="rounded-full px-2 py-0.5 text-[11px]"
+                    class="rounded-full px-2 py-0 leading-[18px] text-[11px]"
                     :class="seg.status === 'error' ? 'bg-error/10 text-error' : seg.status === 'done' ? 'bg-success/10 text-success' : 'bg-info/10 text-info'"
                     data-testid="chat-tool-status"
                   >
@@ -991,7 +991,7 @@ onBeforeUnmount(() => {
                   <span class="flex-1" />
                   <button
                     type="button"
-                    class="rounded-full border border-border px-2 py-0.5 text-[11px] text-text-secondary hover:text-text"
+                    class="rounded-full border border-border px-2 py-0 leading-[18px] text-[11px] text-text-secondary hover:text-text"
                     data-testid="chat-tool-copy"
                     @click="copyToolCard(seg)"
                   >
@@ -999,7 +999,7 @@ onBeforeUnmount(() => {
                   </button>
                   <button
                     type="button"
-                    class="rounded-full border border-border px-2 py-0.5 text-[11px] text-accent hover:underline"
+                    class="rounded-full border border-border px-2 py-0 leading-[18px] text-[11px] text-accent hover:underline"
                     data-testid="chat-tool-open"
                     @click="openToolDetail(seg, m)"
                   >
@@ -1038,7 +1038,7 @@ onBeforeUnmount(() => {
         >
           <div class="flex flex-wrap items-center gap-2">
             <span class="text-[13px] font-semibold text-text">需要授权</span>
-            <span class="rounded-full bg-warning/15 px-2 py-0.5 text-[11px] text-warning">
+            <span class="rounded-full bg-warning/15 px-2 py-0 leading-[18px] text-[11px] text-warning">
               {{ a.risk }} · {{ RISK_LABELS[a.risk] }}
             </span>
             <span v-if="a.decision.tool_name" class="truncate font-mono text-[11px] text-text-secondary">
@@ -1056,6 +1056,7 @@ onBeforeUnmount(() => {
             <Button
               variant="primary"
               size="sm"
+              class="!px-2 !py-1 !text-[11px]"
               :loading="decidingKey === `${a.task.id}:approve`"
               :disabled="!!decidingKey"
               data-testid="approval-approve"
@@ -1066,6 +1067,7 @@ onBeforeUnmount(() => {
             <Button
               variant="danger"
               size="sm"
+              class="!px-2 !py-1 !text-[11px]"
               :loading="decidingKey === `${a.task.id}:deny`"
               :disabled="!!decidingKey"
               data-testid="approval-deny"
@@ -1083,7 +1085,7 @@ onBeforeUnmount(() => {
         <div v-if="approvalErr" class="flex flex-col gap-2 rounded-md bg-error/10 px-3 py-2" data-testid="chat-approval-err-box">
           <p class="text-[11px] text-error" data-testid="chat-approval-err">{{ approvalErr }}</p>
           <div v-if="approvalAction" class="flex items-center gap-2">
-            <Button size="sm" variant="ghost" data-testid="chat-approval-action" @click="goAction(approvalAction)">
+            <Button size="sm" variant="ghost" class="!px-2 !py-1 !text-[11px]" data-testid="chat-approval-action" @click="goAction(approvalAction)">
               {{ approvalAction.label }}
             </Button>
           </div>
@@ -1102,13 +1104,14 @@ onBeforeUnmount(() => {
             <Button
               v-if="errorCard.action"
               size="sm"
+              class="!px-2 !py-1 !text-[11px]"
               variant="primary"
               data-testid="chat-error-action"
               @click="goAction(errorCard.action)"
             >
               {{ errorCard.action.label }}
             </Button>
-            <Button size="sm" variant="ghost" @click="errorCard = null">关闭</Button>
+            <Button size="sm" variant="ghost" class="!px-2 !py-1 !text-[11px]" @click="errorCard = null">关闭</Button>
           </div>
         </div>
       </div>
@@ -1128,7 +1131,7 @@ onBeforeUnmount(() => {
         <div class="mt-2 flex flex-wrap items-center gap-2">
           <button
             type="button"
-            class="rounded-full border border-border px-2 py-0.5 text-[11px] text-text-secondary hover:border-accent hover:text-accent disabled:opacity-50"
+            class="rounded-full border border-border px-2 py-0 leading-[18px] text-[11px] text-text-secondary hover:border-accent hover:text-accent disabled:opacity-50"
             data-testid="chat-suggest"
             :disabled="suggestLoading"
             @click="useSuggestion"
@@ -1151,6 +1154,7 @@ onBeforeUnmount(() => {
             id="chatSend"
             variant="primary"
             size="sm"
+            class="!px-2 !py-1 !text-[11px]"
             :loading="sending"
             :disabled="inputOver"
             data-testid="chat-send-btn"
@@ -1181,6 +1185,7 @@ onBeforeUnmount(() => {
           <span class="flex-1" />
           <Button
             size="sm"
+            class="!px-2 !py-1 !text-[11px]"
             :loading="trajectoryBusy"
             data-testid="trajectory-download"
             @click="exportTrajectory"
@@ -1204,10 +1209,10 @@ onBeforeUnmount(() => {
           >
             <div class="flex flex-wrap items-center gap-2 text-[11px] text-text-tertiary">
               <span class="font-semibold text-text">{{ seg.index }} · {{ seg.title }}</span>
-              <span class="rounded-full bg-surface-muted px-2 py-0.5" data-testid="trajectory-seg-duration">
+              <span class="rounded-full bg-surface-muted px-2 py-0 leading-[18px]" data-testid="trajectory-seg-duration">
                 耗时 {{ formatDurationMs(seg.duration_ms) }}
               </span>
-              <span v-if="seg.superseded" class="rounded-full bg-warning/10 px-2 py-0.5 text-warning">
+              <span v-if="seg.superseded" class="rounded-full bg-warning/10 px-2 py-0 leading-[18px] text-warning">
                 superseded
               </span>
             </div>
@@ -1226,7 +1231,7 @@ onBeforeUnmount(() => {
         <div class="flex flex-wrap items-center gap-2 text-[11px] text-text-tertiary">
           <span class="font-mono text-[13px] font-semibold text-text">{{ toolDetail.tool.toolName }}</span>
           <span
-            class="rounded-full px-2 py-0.5"
+            class="rounded-full px-2 py-0 leading-[18px]"
             :class="toolDetail.tool.status === 'error' ? 'bg-error/10 text-error' : 'bg-success/10 text-success'"
             data-testid="tool-detail-status"
           >
@@ -1243,8 +1248,8 @@ onBeforeUnmount(() => {
           <pre class="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-md border border-border-subtle bg-surface-subtle px-3 py-2 font-mono text-[11px]" :class="toolDetail.tool.isError ? 'text-error' : 'text-text-secondary'" data-testid="tool-detail-result">{{ toolDetail.tool.result || '（无结果）' }}</pre>
         </div>
         <div class="flex items-center gap-2">
-          <Button size="sm" data-testid="tool-detail-copy" @click="copyToolDetail">{{ toolCopyMsg || '复制' }}</Button>
-          <Button size="sm" variant="ghost" data-testid="tool-detail-close" @click="toolDetail = null">关闭</Button>
+          <Button size="sm" class="!px-2 !py-1 !text-[11px]" data-testid="tool-detail-copy" @click="copyToolDetail">{{ toolCopyMsg || '复制' }}</Button>
+          <Button size="sm" variant="ghost" class="!px-2 !py-1 !text-[11px]" data-testid="tool-detail-close" @click="toolDetail = null">关闭</Button>
         </div>
       </div>
     </Modal>

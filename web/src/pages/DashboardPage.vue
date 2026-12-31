@@ -59,8 +59,8 @@ const empty = computed(() => !approvalStore.pending.length && !insight.value.has
   <div class="h-full overflow-y-auto">
     <div class="mx-auto max-w-4xl space-y-5 px-4 py-5 md:px-6">
       <header>
-        <h1 class="text-lg font-semibold text-text">仪表盘</h1>
-        <p class="mt-0.5 text-xs text-muted">
+        <h1 class="text-[16px] font-semibold text-text">仪表盘</h1>
+        <p class="mt-1 text-[11px] text-muted">
           <template v-if="approvalStore.pending.length">
             {{ approvalStore.pending.length }} 项待你决策
           </template>

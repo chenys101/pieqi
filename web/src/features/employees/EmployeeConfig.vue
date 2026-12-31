@@ -457,18 +457,19 @@ function sourceCount(name: string, a: BotActivityStatsDto): number {
 
 <template>
   <div data-testid="emp-config-draft" :data-dirty="dirty ? 'true' : 'false'">
-    <div class="grid items-start gap-4 min-[821px]:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
+    <div class="grid items-start gap-4 min-[821px]:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+      <!-- 左列：角色模板与提示词 / 执行配置 / 工具（MCP） -->
       <div class="flex min-w-0 flex-col gap-3.5">
         <div class="flex flex-col gap-3 rounded-lg border border-border-subtle bg-surface p-4 shadow-xs">
-          <h2 class="flex items-center text-[13px] font-bold text-text">
+          <h2 class="flex items-center gap-2 text-[13px] font-bold text-text">
             角色模板与提示词
             <span class="flex-1" />
             <span
               class="text-[11px] font-normal"
-              :class="promptOver ? 'text-error' : 'text-text-tertiary'"
-              data-testid="emp-prompt-counter"
+              :class="dirty ? 'text-warning' : 'text-text-tertiary'"
+              data-testid="emp-save-hint"
             >
-              {{ promptCount }} / {{ PROMPT_MAX }}
+              {{ dirty ? '有未保存的修改。' : feedback || '无未保存改动' }}
             </span>
           </h2>
           <label class="flex flex-col gap-1 text-[11px] font-semibold text-text-secondary">
@@ -476,6 +477,7 @@ function sourceCount(name: string, a: BotActivityStatsDto): number {
             <Select
               :model-value="templateSelection"
               aria-label="角色模板"
+              select-class="!pr-5 !text-[13px]"
               data-testid="role-template"
               :disabled="promptLoading || templates.length === 0"
               @update:model-value="onPickTemplate"
@@ -483,39 +485,44 @@ function sourceCount(name: string, a: BotActivityStatsDto): number {
               <option value="">自定义（未选用模板）</option>
               <option v-for="t in templates" :key="t.id" :value="t.id">{{ templateLabel(t) }}</option>
             </Select>
-            <span class="font-normal text-text-tertiary">
-              预置 3 个模板（人设 / 职责 / 工具引导）。选用只改草稿，保存后才生效，取消配置会回滚。
-            </span>
           </label>
-          <Textarea
-            :model-value="draft.prompt"
-            :rows="6"
-            :disabled="promptLoading"
-            :invalid="promptOver"
-            aria-label="角色提示词"
-            data-testid="emp-prompt"
-            @update:model-value="onPromptInput"
-          />
+          <label class="flex flex-col gap-1 text-[11px] font-semibold text-text-secondary">
+            提示词（≤ 2000 字）
+            <Textarea
+              :model-value="draft.prompt"
+              :rows="5"
+              :disabled="promptLoading"
+              :invalid="promptOver"
+              class="!text-[13px]"
+              aria-label="角色提示词"
+              data-testid="emp-prompt"
+              @update:model-value="onPromptInput"
+            />
+          </label>
           <p v-if="promptOver" class="text-[11px] text-error" data-testid="emp-prompt-err">
             提示词超长：{{ promptCount }} 字 > 上限 {{ PROMPT_MAX }} 字，保存会被拒绝。
           </p>
-          <p class="text-[11px] text-text-tertiary">
-            L3 员工层：注入到该员工的每次任务。全局规则（L1）与项目 AGENTS.md（L2）不在此编辑。上限 2000 字。
-          </p>
+          <span
+            class="text-[11px]"
+            :class="promptOver ? 'text-error' : 'text-text-tertiary'"
+            data-testid="emp-prompt-counter"
+          >
+            {{ promptCount }} / {{ PROMPT_MAX }}
+          </span>
         </div>
 
         <div class="flex flex-col gap-3 rounded-lg border border-border-subtle bg-surface p-4 shadow-xs">
           <h2 class="text-[13px] font-bold text-text">执行配置</h2>
           <label class="flex flex-col gap-1 text-[11px] font-semibold text-text-secondary">
             执行引擎
-            <Select v-model="draft.agent" aria-label="执行引擎" data-testid="emp-agent">
+            <Select v-model="draft.agent" aria-label="执行引擎" select-class="!pr-5 !text-[13px]" data-testid="emp-agent">
               <option value="">未配置</option>
               <option v-for="a in AGENTS" :key="a" :value="a">{{ a }}</option>
             </Select>
           </label>
           <label class="flex flex-col gap-1 text-[11px] font-semibold text-text-secondary">
             模型
-            <Select v-model="draft.model" aria-label="模型">
+            <Select v-model="draft.model" aria-label="模型" select-class="!pr-5 !text-[13px]">
               <option v-for="m in MODELS" :key="m" :value="m">{{ m || '继承引擎默认' }}</option>
             </Select>
           </label>
@@ -524,12 +531,12 @@ function sourceCount(name: string, a: BotActivityStatsDto): number {
             <Input
               v-model="draft.path"
               :invalid="!!pathErr"
-              placeholder="绝对路径，如 D:\code\go\sta"
+              class="!text-[13px]"
+              placeholder="绝对路径，如 D:/code/go/sta"
               aria-label="项目路径"
               data-testid="emp-path"
             />
             <span v-if="pathErr" class="text-[11px] font-normal text-error" data-testid="emp-path-err">{{ pathErr }}</span>
-            <span class="font-normal text-text-tertiary">员工在此目录内干活（bot 任务不建 worktree）。为空 = 未配置，入口拒绝建任务。</span>
           </label>
           <div class="flex items-center justify-between gap-2.5">
             <div>
@@ -538,17 +545,14 @@ function sourceCount(name: string, a: BotActivityStatsDto): number {
             </div>
             <Switch v-model="draft.conv" label="多轮续接" />
           </div>
-          <div class="flex items-center justify-between gap-2.5">
-            <div>
-              <div class="text-[13px] font-medium text-text">沙箱模式</div>
-              <div class="text-[11px] text-text-tertiary">租约内免审直跑；越界走文字审批。项目根首次 ACL 较慢，默认关。</div>
-            </div>
-            <Switch v-model="draft.sandbox" label="沙箱模式" data-testid="emp-sandbox" />
-          </div>
         </div>
 
         <div class="flex flex-col gap-2.5 rounded-lg border border-border-subtle bg-surface p-4 shadow-xs">
-          <h2 class="text-[13px] font-bold text-text">工具（MCP）</h2>
+          <h2 class="flex items-center gap-2 text-[13px] font-bold text-text">
+            工具（MCP）
+            <span class="flex-1" />
+            <span class="text-[11px] font-normal text-text-tertiary">写工具不可勾为只读</span>
+          </h2>
           <div v-if="mcpServers.length" class="flex flex-col gap-2" data-testid="mcp-bindings">
             <div
               v-for="s in mcpServers"
@@ -560,7 +564,7 @@ function sourceCount(name: string, a: BotActivityStatsDto): number {
               <label class="flex items-start gap-2 text-[13px] text-text">
                 <input
                   type="checkbox"
-                  class="mt-0.5"
+                  class="mt-1"
                   :checked="draft.mcp.includes(s.id)"
                   :aria-label="`绑定 MCP ${s.name}`"
                   data-testid="mcp-bind"
@@ -574,14 +578,14 @@ function sourceCount(name: string, a: BotActivityStatsDto): number {
                 </span>
               </label>
 
-              <div class="mt-1.5 flex flex-col gap-1 pl-5" data-testid="mcp-tools">
+              <div class="mt-1 flex flex-col gap-1 pl-5" data-testid="mcp-tools">
                 <div v-if="mcpReadonlyTools(s).length" data-testid="mcp-readonly-tools">
                   <div class="text-[11px] text-text-tertiary">只读工具白名单（只读展示，不可编辑）</div>
-                  <ul class="mt-0.5 flex flex-col gap-1">
+                  <ul class="mt-1 flex flex-col gap-1">
                     <li
                       v-for="t in mcpToolRows(s).filter((x) => x.kind === 'readonly')"
                       :key="t.name"
-                      class="flex items-center gap-1.5 text-[11px]"
+                      class="flex items-center gap-2 text-[11px]"
                       data-testid="mcp-readonly-tool"
                       :data-tool="t.name"
                     >
@@ -601,11 +605,11 @@ function sourceCount(name: string, a: BotActivityStatsDto): number {
                 </div>
                 <div v-if="mcpWriteTools(s).length" data-testid="mcp-write-tools">
                   <div class="text-[11px] text-text-tertiary">写操作工具（不可勾为只读，默认 L2 审批）</div>
-                  <ul class="mt-0.5 flex flex-col gap-1">
+                  <ul class="mt-1 flex flex-col gap-1">
                     <li
                       v-for="t in mcpToolRows(s).filter((x) => x.kind === 'write')"
                       :key="t.name"
-                      class="flex items-center gap-1.5 text-[11px]"
+                      class="flex items-center gap-2 text-[11px]"
                       data-testid="mcp-write-tool"
                       :data-tool="t.name"
                     >
@@ -635,112 +639,118 @@ function sourceCount(name: string, a: BotActivityStatsDto): number {
           <p v-else class="text-[11px] text-text-tertiary" data-testid="mcp-empty">
             尚未注册 MCP 服务，请先到设置 → MCP 服务添加。
           </p>
-          <p class="text-[11px] text-text-tertiary">绑定改动只入草稿；写工具不可自动免审（默认 L2）。</p>
         </div>
       </div>
 
+      <!-- 右列：运行与安全 / 渠道绑定 / 准入白名单 -->
       <div class="flex min-w-0 flex-col gap-3.5">
+        <div class="flex flex-col gap-3 rounded-lg border border-border-subtle bg-surface p-4 shadow-xs">
+          <h2 class="text-[13px] font-bold text-text">运行与安全</h2>
+          <div class="flex items-center justify-between gap-2.5">
+            <div>
+              <div class="text-[13px] font-medium text-text">沙箱模式</div>
+              <div class="text-[11px] text-text-tertiary">仅 stdio MCP 放行，http/sse 过滤记原因码</div>
+            </div>
+            <Switch v-model="draft.sandbox" label="沙箱模式" data-testid="emp-sandbox" />
+          </div>
+
+          <div class="flex flex-col gap-2" data-testid="emp-channel-health">
+            <div class="flex items-center gap-2">
+              <span class="text-[13px] font-medium text-text">渠道健康</span>
+              <span class="flex-1" />
+              <span
+                class="rounded-full border px-2 py-0 text-[11px] font-medium leading-[18px]"
+                :class="{
+                  'border-success/30 bg-success/10 text-success': healthTone === 'success',
+                  'border-error/30 bg-error/10 text-error': healthTone === 'error',
+                  'border-warning/30 bg-warning/10 text-warning': healthTone === 'warning',
+                  'border-border bg-surface-muted text-text-tertiary': healthTone === 'neutral',
+                }"
+                data-testid="emp-health-status"
+              >
+                {{ healthLoading ? '读取中' : healthStatusText }}
+              </span>
+            </div>
+            <p v-if="healthErr" class="text-[11px] text-error">渠道健康加载失败：{{ healthErr }}</p>
+            <template v-else-if="health">
+              <div class="text-[13px] text-text">{{ health.message }}</div>
+              <div class="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-text-tertiary">
+                <span>模式：{{ healthModeText }}</span>
+                <span>重连窗口：{{ health.reconnect_window_label || '—' }}</span>
+                <span>窗口内重连：{{ health.recent_reconnects }} 次</span>
+              </div>
+            </template>
+            <p v-else-if="!healthLoading" class="text-[11px] text-text-tertiary">暂无渠道健康数据。</p>
+          </div>
+
+          <div class="flex flex-col gap-2" data-testid="emp-activity">
+            <div class="text-[13px] font-medium text-text">最近活动</div>
+            <p v-if="activityErr" class="text-[11px] text-error">最近活动加载失败：{{ activityErr }}</p>
+            <template v-else-if="activity">
+              <div class="flex flex-wrap items-baseline gap-2">
+                <span class="text-[16px] font-bold text-text" data-testid="emp-activity-rate">{{ formatRate(activity.success_rate) }}%</span>
+                <span class="text-[11px] text-text-tertiary" data-testid="emp-activity-window">
+                  成功率 · 近 {{ activity.window }} 条（成功 {{ activity.success }} / 共 {{ activity.total }}）
+                </span>
+              </div>
+              <div class="flex flex-wrap gap-1.5" data-testid="emp-activity-badges">
+                <span
+                  v-for="b in activity.source_badges"
+                  :key="b"
+                  class="rounded-full border border-border bg-surface-muted px-2 py-0 text-[11px] leading-[18px] text-text-secondary"
+                >
+                  {{ b }} {{ sourceCount(b, activity) }}
+                </span>
+                <span v-if="activity.source_badges.length === 0" class="text-[11px] text-text-tertiary">暂无来源</span>
+              </div>
+              <p class="text-[11px] text-text-tertiary" data-testid="emp-activity-no-debug">
+                Web 对话与飞书同口径计入统计，无 debug 隔离。
+              </p>
+            </template>
+            <p v-else-if="!activityLoading" class="text-[11px] text-text-tertiary">暂无最近活动。</p>
+          </div>
+        </div>
+
         <div class="flex flex-col gap-2.5 rounded-lg border border-border-subtle bg-surface p-4 shadow-xs">
           <h2 class="text-[13px] font-bold text-text">渠道绑定</h2>
-          <div class="flex items-center gap-2.5 rounded-md border border-border-subtle bg-surface-subtle px-3 py-2.5">
+          <div class="flex items-center gap-2.5 rounded-md border border-border-subtle bg-surface-subtle px-3 py-2">
             <div class="min-w-0 flex-1">
               <div class="text-[13px] font-semibold text-text">{{ bot.app_id ? '飞书 · 已绑定' : '未绑定渠道' }}</div>
               <div class="text-[11px] text-text-tertiary">
                 {{ bot.app_id ? `app_id: ${bot.app_id}（secret 不回显）` : '绑定前飞书消息不会建任务' }}
               </div>
             </div>
-            <Button size="sm" data-testid="emp-bind-go" @click="router.push('/settings')">
+            <Button size="sm" class="!px-2 !py-1 !text-[11px]" data-testid="emp-bind-go" @click="router.push('/settings')">
               {{ bot.app_id ? '重新绑定' : '扫码绑定' }}
             </Button>
           </div>
-          <p class="text-[11px] text-text-tertiary">凭证只存本机凭据文件，永不进 API 响应与本页。绑定流程在设置页。</p>
-        </div>
-
-        <div class="flex flex-col gap-2 rounded-lg border border-border-subtle bg-surface p-4 shadow-xs" data-testid="emp-channel-health">
-          <h2 class="flex items-center text-[13px] font-bold text-text">
-            渠道健康
-            <span class="flex-1" />
-            <span
-              class="rounded-full border px-2 py-0.5 text-[11px] font-medium"
-              :class="{
-                'border-success/30 bg-success/10 text-success': healthTone === 'success',
-                'border-error/30 bg-error/10 text-error': healthTone === 'error',
-                'border-warning/30 bg-warning/10 text-warning': healthTone === 'warning',
-                'border-border bg-surface-muted text-text-tertiary': healthTone === 'neutral',
-              }"
-              data-testid="emp-health-status"
-            >
-              {{ healthLoading ? '读取中' : healthStatusText }}
-            </span>
-          </h2>
-          <p v-if="healthErr" class="text-[11px] text-error">渠道健康加载失败：{{ healthErr }}</p>
-          <template v-else-if="health">
-            <div class="text-[13px] text-text">{{ health.message }}</div>
-            <div class="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-text-tertiary">
-              <span>模式：{{ healthModeText }}</span>
-              <span>重连窗口：{{ health.reconnect_window_label || '—' }}</span>
-              <span>窗口内重连：{{ health.recent_reconnects }} 次</span>
-            </div>
-          </template>
-          <p v-else-if="!healthLoading" class="text-[11px] text-text-tertiary">暂无渠道健康数据。</p>
         </div>
 
         <div class="flex flex-col gap-2.5 rounded-lg border border-border-subtle bg-surface p-4 shadow-xs">
           <h2 class="text-[13px] font-bold text-text">准入白名单</h2>
           <div class="flex flex-wrap gap-1.5" data-testid="emp-wl">
-            <span v-for="u in draft.users" :key="u" class="flex items-center gap-1 rounded-full bg-surface-muted py-0.5 pl-2.5 pr-1 text-[11px] text-text">
+            <span v-for="u in draft.users" :key="u" class="flex items-center gap-1 rounded-full bg-surface-muted py-0 pl-2 pr-1 text-[11px] text-text">
               {{ u }}
-              <button class="px-0.5 text-text-tertiary hover:text-error" :aria-label="`移除 ${u}`" @click="delUser(u)">×</button>
+              <button class="px-1 text-text-tertiary hover:text-error" :aria-label="`移除 ${u}`" @click="delUser(u)">×</button>
             </span>
             <span v-if="draft.users.length === 0" class="text-[11px] text-text-tertiary">名单为空 = 无人可用（管理员豁免）。</span>
           </div>
           <div class="flex gap-1.5">
-            <Input v-model="newUser" placeholder="飞书 open_id，回车添加" aria-label="添加白名单 open_id" @keyup.enter="addUser" />
-            <Button size="sm" @click="addUser">添加</Button>
+            <Input v-model="newUser" class="!text-[13px]" placeholder="飞书 open_id，回车添加" aria-label="添加白名单 open_id" @keyup.enter="addUser" />
+            <Button size="sm" class="!px-2 !py-1 !text-[11px]" @click="addUser">添加</Button>
           </div>
-          <p class="text-[11px] text-text-tertiary">默认拒绝：名单为空 = 无人可用（绑定管理员豁免）。</p>
-        </div>
-
-        <div class="flex flex-col gap-2 rounded-lg border border-border-subtle bg-surface p-4 shadow-xs" data-testid="emp-activity">
-          <h2 class="text-[13px] font-bold text-text">最近活动</h2>
-          <p v-if="activityErr" class="text-[11px] text-error">最近活动加载失败：{{ activityErr }}</p>
-          <template v-else-if="activity">
-            <div class="flex flex-wrap items-baseline gap-2">
-              <span class="text-[16px] font-bold text-text" data-testid="emp-activity-rate">{{ formatRate(activity.success_rate) }}%</span>
-              <span class="text-[11px] text-text-tertiary" data-testid="emp-activity-window">
-                成功率 · 近 {{ activity.window }} 条（成功 {{ activity.success }} / 共 {{ activity.total }}）
-              </span>
-            </div>
-            <div class="flex flex-wrap gap-1.5" data-testid="emp-activity-badges">
-              <span
-                v-for="b in activity.source_badges"
-                :key="b"
-                class="rounded-full border border-border bg-surface-muted px-2 py-0.5 text-[11px] text-text-secondary"
-              >
-                {{ b }} {{ sourceCount(b, activity) }}
-              </span>
-              <span v-if="activity.source_badges.length === 0" class="text-[11px] text-text-tertiary">暂无来源</span>
-            </div>
-            <p class="text-[11px] text-text-tertiary" data-testid="emp-activity-no-debug">
-              Web 对话与飞书同口径计入统计，无 debug 隔离。
-            </p>
-          </template>
-          <p v-else-if="!activityLoading" class="text-[11px] text-text-tertiary">暂无最近活动。</p>
         </div>
       </div>
     </div>
 
     <div class="mt-4 flex flex-wrap items-center gap-2.5">
-      <span class="text-[11px] text-text-tertiary" data-testid="emp-save-hint">
-        {{ dirty ? '有未保存的修改。' : feedback || '无未保存改动。' }}
-      </span>
       <span v-if="saveError" class="text-[11px] text-error" data-testid="emp-save-err">{{ saveError }}</span>
-      <div class="flex-1" />
-      <Button size="sm" variant="ghost" data-testid="emp-disable" @click="toggleDisabled">
+      <span class="flex-1" />
+      <Button size="sm" variant="ghost" class="!px-2 !py-1 !text-[11px]" data-testid="emp-disable" @click="toggleDisabled">
         {{ bot.disabled ? '启用' : '停用' }}
       </Button>
-      <Button variant="ghost" data-testid="emp-config-cancel" @click="cancelDraft">取消</Button>
-      <Button variant="primary" :loading="saving" data-testid="emp-save" @click="save">保存配置</Button>
+      <Button variant="ghost" class="!px-3 !py-2 !text-[13px]" data-testid="emp-config-cancel" @click="cancelDraft">取消</Button>
+      <Button variant="primary" class="!px-3 !py-2 !text-[13px]" :loading="saving" data-testid="emp-save" @click="save">保存配置</Button>
     </div>
 
     <Modal :open="confirmOpen" @close="cancelConfirm">
@@ -751,8 +761,8 @@ function sourceCount(name: string, a: BotActivityStatsDto): number {
           <li v-for="(line, i) in confirmImpact" :key="i">{{ line }}</li>
         </ul>
         <div class="flex justify-end gap-2">
-          <Button variant="ghost" data-testid="cfm-cancel" @click="cancelConfirm">取消</Button>
-          <Button variant="danger" data-testid="cfm-ok" @click="okConfirm">确认</Button>
+          <Button variant="ghost" class="!px-3 !py-2 !text-[13px]" data-testid="cfm-cancel" @click="cancelConfirm">取消</Button>
+          <Button variant="danger" class="!px-3 !py-2 !text-[13px]" data-testid="cfm-ok" @click="okConfirm">确认</Button>
         </div>
       </div>
     </Modal>

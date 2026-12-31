@@ -159,9 +159,67 @@ textarea.inp{min-height:96px;resize:vertical}
 .kv{display:flex;gap:8px;font-size:11px}
 .kv .k{color:var(--text-tertiary);min-width:72px}
 .stat{font-size:20px;font-weight:700}
-.abnormal{border:1px solid var(--warning-line);background:var(--warning-bg);border-radius:8px;padding:12px 16px;display:flex;flex-direction:column;gap:8px}
+.abnormal{border:1px solid rgba(180,23,24,.28);background:var(--surface);border-radius:8px;padding:16px;display:flex;flex-direction:column;gap:8px}
 .abnormal .ab-head{display:flex;align-items:center;gap:8px}
 .abnormal .ab-head .sp{flex:1}
+
+
+/* ---- P1 收敛补充：与真实 /employees 页同构（2026-12-31） ---- */
+.sp{flex:1}
+.narrow{max-width:896px;margin:0 auto;display:flex;flex-direction:column;gap:16px;width:100%}
+.narrow-settings{max-width:760px;margin:0 auto;display:flex;flex-direction:column;gap:16px;width:100%}
+.seg-tabs{display:inline-flex;gap:4px;background:var(--surface-inset);border-radius:8px;padding:4px;align-self:flex-start}
+.seg-tabs button{border:0;background:none;border-radius:6px;padding:4px 12px;font-size:13px;color:var(--text-secondary)}
+.seg-tabs button[aria-selected="true"]{background:var(--surface);font-weight:700;color:var(--text);box-shadow:var(--shadow-xs)}
+.seg-ctl{display:flex;gap:4px;background:var(--surface-inset);border-radius:6px;padding:4px;width:100%}
+.seg-ctl button{flex:1;border:0;background:none;border-radius:6px;padding:4px 12px;font-size:13px;color:var(--text-secondary)}
+.seg-ctl button.on{background:var(--surface);font-weight:700;color:var(--text);box-shadow:var(--shadow-xs)}
+.insight-card{display:grid;grid-template-columns:1.7fr 1fr 1.2fr;gap:1px;background:var(--border);border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.insight-cell{background:var(--surface);padding:12px 16px}
+.btn.ghost.plain{border-color:transparent;background:transparent}
+.btn.sec{border:1px solid var(--border);background:var(--surface);color:var(--text-secondary)}
+.flow-default{border:1px solid rgba(110,65,205,.3);background:var(--accent-bg);border-radius:8px;padding:8px 12px}
+.dash-card{border:1px dashed var(--border);border-radius:8px;padding:12px 16px;background:var(--surface)}
+.filter-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.chip{display:inline-flex;align-items:center;gap:4px;font-size:11px;padding:4px 8px;border-radius:999px;border:1px solid var(--border);background:var(--surface);color:var(--text-secondary)}
+.chip.on{border-color:var(--accent);background:var(--accent-bg);color:var(--accent);font-weight:700}
+.search{margin-left:auto;width:180px;padding:4px 8px;font-size:11px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text)}
+.stack{display:flex;flex-direction:column;gap:8px}
+.server{border:1px solid var(--border-subtle);border-radius:8px;padding:8px 12px;background:var(--surface-subtle);display:flex;flex-direction:column;gap:4px}
+.server-head{display:flex;align-items:flex-start;gap:8px;font-size:13px}
+.server-tools{display:flex;flex-direction:column;gap:4px;padding-left:20px}
+.tool-line{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--text-secondary)}
+.section-label{font-size:13px;font-weight:700}
+.set-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--border-subtle)}
+.set-row .set-t{font-size:13px;font-weight:700}
+.set-row .set-d{font-size:11px;color:var(--text-tertiary)}
+.set-row.locked{background:var(--surface-subtle);border-radius:6px;padding:12px}
+.meta-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:11px;color:var(--text-tertiary)}
+.pill{display:inline-flex;align-items:center;border-radius:999px;padding:0 8px;font-size:11px;line-height:18px;border:1px solid var(--border);background:var(--surface);color:var(--text-secondary)}
+.pill.ok{border-color:transparent;background:var(--success-bg);color:var(--success)}
+.pill.warn{border-color:transparent;background:var(--warning-bg);color:var(--warning)}
+.pill.sandbox{border-color:transparent;background:var(--accent-bg);color:var(--accent)}
+.pill.err{border-color:transparent;background:var(--danger-bg);color:var(--danger)}
+.chat-grid{display:grid;grid-template-columns:260px minmax(0,1fr);gap:16px;align-items:start}
+.conv-row{display:flex;align-items:center;gap:8px;padding:8px 12px;border:1px solid var(--border-subtle);border-radius:8px;background:var(--surface)}
+.conv-row.on{border-color:var(--accent);background:var(--accent-bg)}
+.conv-col{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}
+.conv-title{font-size:13px;font-weight:700}
+.user-bubble{align-self:flex-end;max-width:85%;background:var(--accent);color:#fff;border-radius:8px;padding:8px 12px;font-size:13px;white-space:pre-wrap}
+.msg-card{border:1px solid var(--border-subtle);border-radius:8px;background:var(--surface-subtle);padding:12px;display:flex;flex-direction:column;gap:8px}
+.seg-row{display:flex;width:100%;align-items:center;gap:8px;border:1px solid var(--border-subtle);border-radius:6px;background:var(--surface);padding:4px 8px;font-size:11px;color:var(--text-secondary)}
+.tool-box{display:flex;flex-direction:column;gap:4px;border:1px solid var(--border-subtle);border-radius:6px;background:var(--surface);padding:8px 12px}
+.composer textarea{min-height:72px;resize:none}
+.kv-row{display:flex;flex-wrap:wrap;gap:8px;font-size:11px;color:var(--text-tertiary)}
+.stat-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.stat-cell{border:1px solid var(--border-subtle);border-radius:8px;padding:12px;background:var(--surface)}
+.stat-num{font-size:20px;font-weight:700}
+.bar-chart{display:flex;align-items:flex-end;gap:4px;height:28px;margin-top:8px}
+.bar-chart span{flex:1;background:var(--accent-bg);border-radius:6px 6px 0 0}
+.bar-chart span.on{background:var(--accent)}
+.drawer-mask{position:fixed;inset:0;z-index:45;background:var(--overlay)}
+.card-empty{border:1px solid var(--border-subtle);border-radius:8px;background:var(--surface);padding:12px 16px;font-size:13px;color:var(--text-secondary)}
+.viewport.is-mobile .chat-grid{grid-template-columns:1fr}
 
 /* ---- 移动底栏（与 BottomNav.vue 同源：3 项 / 57h / 10.5px） ---- */
 .m-nav{display:none}
@@ -202,19 +260,26 @@ textarea.inp{min-height:96px;resize:vertical}
           <button class="btn primary" data-act="new-emp">新建员工</button>
         </div>
         <div class="banner" id="cfgBanner">1 名员工待配置</div>
-        <div class="card" style="padding:0">
+        <div class="filter-row">
+          <button class="chip on" data-act="emp-filter">全部 <span>3</span></button>
+          <button class="chip" data-act="emp-filter">就绪 <span>2</span></button>
+          <button class="chip" data-act="emp-filter">待配置 <span>1</span></button>
+          <button class="chip" data-act="emp-filter">已停用 <span>0</span></button>
+          <input class="search" placeholder="搜索员工名称" aria-label="搜索员工名称">
+        </div>
+        <div class="card" style="padding:0" data-testid="emp-list">
           <button class="emp-row" data-act="open-emp" data-emp="e1">
             <span class="avatar">派</span>
             <span class="emp-name">数据问答 · 小派</span><span class="badge ok">就绪</span><span class="sp"></span>
             <span class="muted">飞书 · 沙箱开</span>
           </button>
           <button class="emp-row" data-act="open-emp" data-emp="e2">
-            <span class="avatar a2">钉</span>
+            <span class="avatar">钉</span>
             <span class="emp-name">代码审查 · 小钉</span><span class="badge ok">就绪</span><span class="sp"></span>
             <span class="muted">Web 对话 · 沙箱开</span>
           </button>
           <button class="emp-row" data-act="open-emp" data-emp="e3">
-            <span class="avatar a3">助</span>
+            <span class="avatar">助</span>
             <span class="emp-name">需求助手 · 小助</span><span class="badge warn">待配置</span><span class="sp"></span>
             <span class="muted">未绑定渠道</span>
           </button>
@@ -243,6 +308,7 @@ textarea.inp{min-height:96px;resize:vertical}
                 <div class="field">
                   <label for="roleTemplate">角色模板</label>
                   <select class="inp" id="roleTemplate" data-testid="role-template">
+                    <option value="" selected>自定义（未选用模板）</option>
                     <option value="qa">数据问答（人设 / 职责 / 工具引导）</option>
                     <option value="review">代码审查（人设 / 职责 / 工具引导）</option>
                     <option value="req">需求助手（人设 / 职责 / 工具引导）</option>
@@ -251,18 +317,63 @@ textarea.inp{min-height:96px;resize:vertical}
                 <div class="field">
                   <label for="promptInp">提示词（≤ 2000 字）</label>
                   <textarea class="inp" id="promptInp">你是数据问答员工，只依据工具返回的数字回答；无溯源不下结论。</textarea>
-                  <span class="muted" id="promptCounter">48 / 2000</span>
+                  <span class="muted" id="promptCounter">30 / 2000</span>
                 </div>
               </div>
+
+              <div class="card panel">
+                <h2>执行配置</h2>
+                <div class="field">
+                  <label for="cfgAgent">执行引擎</label>
+                  <select class="inp" id="cfgAgent">
+                    <option value="">未配置</option>
+                    <option value="dsh" selected>dsh</option>
+                    <option value="codebuddy">codebuddy</option>
+                    <option value="claude">claude</option>
+                    <option value="qoder">qoder</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="cfgModel">模型</label>
+                  <select class="inp" id="cfgModel">
+                    <option value="" selected>继承引擎默认</option>
+                    <option value="group/free-ds-flash">group/free-ds-flash</option>
+                    <option value="group/pro">group/pro</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="cfgPath">项目路径</label>
+                  <input class="inp" id="cfgPath" value="D:/code/go/sta" placeholder="绝对路径，如 D:/code/go/sta">
+                </div>
+                <div class="sw-row">
+                  <div><div class="sw-t">多轮续接</div><div class="sw-d">按 会话 → 话题 续接，失败不终结话题</div></div>
+                  <button class="switch" role="switch" aria-checked="true" data-act="toggle-conv"></button>
+                </div>
+              </div>
+
               <div class="card panel">
                 <h2>工具（MCP） <span class="sp"></span><span class="muted">写工具不可勾为只读</span></h2>
-                <div data-testid="mcp-bindings">
-                  <div class="row"><input type="checkbox" id="mcpSta" checked><label for="mcpSta">sta-stocks（stdio · 只读工具：query_holdings / get_quote）</label><span class="sp"></span><span class="badge ok">只读 2</span></div>
-                  <div class="row" style="margin-top:8px"><input type="checkbox" id="mcpFs"><label for="mcpFs">files-ops（stdio · 写工具：write_file）</label><span class="sp"></span><span class="badge warn">写工具 L2</span></div>
+                <div class="stack" data-testid="mcp-bindings">
+                  <div class="server">
+                    <label class="server-head"><input type="checkbox" id="mcpSta" checked><span><strong>sta-stocks</strong> <span class="muted">（stdio · 启用）</span></span></label>
+                    <div class="server-tools">
+                      <div class="muted">只读工具白名单（只读展示，不可编辑）</div>
+                      <div class="tool-line"><input type="checkbox" checked disabled><span>query_holdings</span><span style="color:var(--success)">只读</span></div>
+                      <div class="tool-line"><input type="checkbox" checked disabled><span>get_quote</span><span style="color:var(--success)">只读</span></div>
+                    </div>
+                  </div>
+                  <div class="server">
+                    <label class="server-head"><input type="checkbox" id="mcpFs"><span><strong>files-ops</strong> <span class="muted">（stdio · 启用）</span></span></label>
+                    <div class="server-tools">
+                      <div class="muted">写操作工具（不可勾为只读，默认 L2 审批）</div>
+                      <div class="tool-line"><input type="checkbox" disabled><span>write_file</span><span class="muted">写工具 · 不可设为只读</span></div>
+                    </div>
+                  </div>
                 </div>
                 <div class="muted" data-testid="mcp-empty" hidden>尚未注册 MCP 服务，请先到设置 → MCP 服务添加。</div>
               </div>
             </div>
+
             <div class="col">
               <div class="card panel">
                 <h2>运行与安全</h2>
@@ -271,23 +382,42 @@ textarea.inp{min-height:96px;resize:vertical}
                   <button class="switch" id="swSandbox" role="switch" aria-checked="true" data-act="toggle-sandbox"></button>
                 </div>
                 <div class="field">
-                  <label>渠道健康</label>
-                  <div class="kv"><span class="k">飞书</span><span>长连接正常 · 最近重连 0 次</span></div>
-                  <div class="kv"><span class="k">Web 对话</span><span>同口径计入统计（无隔离来源）</span></div>
+                  <div class="meta-row"><span class="section-label">渠道健康</span><span class="sp"></span><span class="pill warn">未接入运行态</span></div>
+                  <div style="font-size:13px">渠道已配置但未接入运行态</div>
+                  <div class="kv-row"><span>模式：—</span><span>重连窗口：最近 15 分钟</span><span>窗口内重连：0 次</span></div>
                 </div>
-                <div class="field">
-                  <label>最近活动</label>
-                  <div data-testid="emp-activity">
-                    <div class="kv"><span class="k">成功率</span><span>92%（近 25 条）</span></div>
-                    <div class="tag-list" style="margin-top:4px"><span class="badge">Web 对话 8</span><span class="badge">飞书 17</span></div>
-                    <div class="muted" style="margin-top:4px">Web 对话与飞书同口径计入统计，无隔离来源。</div>
+                <div class="field" data-testid="emp-activity">
+                  <div class="section-label">最近活动</div>
+                  <div style="display:flex;align-items:baseline;gap:8px"><span style="font-size:16px;font-weight:700">100%</span><span class="muted">成功率 · 近 20 条（成功 3 / 共 3）</span></div>
+                  <div class="tag-list"><span class="badge">Web 对话 2</span><span class="badge">飞书 1</span></div>
+                  <div class="muted">Web 对话与飞书同口径计入统计，无 debug 隔离。</div>
+                </div>
+              </div>
+
+              <div class="card panel">
+                <h2>渠道绑定</h2>
+                <div class="row">
+                  <div style="min-width:0;flex:1">
+                    <div style="font-size:13px;font-weight:700">飞书 · 已绑定</div>
+                    <div class="muted">app_id: cli_e2e_app（secret 不回显）</div>
                   </div>
+                  <button class="btn ghost sm" data-act="bind-go">重新绑定</button>
+                </div>
+              </div>
+
+              <div class="card panel">
+                <h2>准入白名单</h2>
+                <div class="tag-list"><span class="tag">ou_admin <span class="muted">×</span></span></div>
+                <div class="row">
+                  <input class="inp" placeholder="飞书 open_id，回车添加" aria-label="添加白名单 open_id">
+                  <button class="btn ghost sm" data-act="wl-add">添加</button>
                 </div>
               </div>
             </div>
           </div>
-          <div class="page-head" style="margin-top:12px">
+          <div class="page-head" style="margin-top:16px">
             <span class="sp"></span>
+            <button class="btn ghost sm" data-act="emp-disable">停用</button>
             <button class="btn ghost" data-act="cfg-cancel" data-testid="emp-config-cancel">取消</button>
             <button class="btn primary" data-act="cfg-save">保存配置</button>
           </div>
@@ -297,34 +427,60 @@ textarea.inp{min-height:96px;resize:vertical}
       <!-- 记忆 -->
       <section id="view-memory" data-view="memory" hidden>
         <div class="page-head">
-          <button class="btn ghost sm" data-act="tab" data-tab="config">返回配置</button>
-          <h1>记忆</h1><span class="sp"></span>
+          <button class="btn ghost sm" data-act="nav" data-view="list">返回</button>
+          <h1>数据问答 · 小派</h1><span class="badge ok">就绪</span><span class="badge sandbox">沙箱</span>
+          <span class="sp"></span>
+          <button class="btn ghost sm" data-act="open-context">上下文</button>
+          <button class="btn ghost sm" data-act="open-health">健康</button>
+        </div>
+        <div class="tabs">
+          <button data-act="tab" data-tab="config" aria-selected="false">配置</button>
+          <button data-act="tab" data-tab="memory" aria-selected="true">记忆</button>
+          <button data-act="tab" data-tab="chat" aria-selected="false">对话</button>
+        </div>
+        <div class="page-head" style="margin-bottom:12px">
+          <h2 class="section-label" style="margin:0">记忆</h2>
+          <span class="muted">按 ## 章节编辑；多匹配 / 无匹配拒绝写入</span>
+          <span class="sp"></span>
           <button class="btn ghost sm" data-act="mem-export">导出 ZIP</button>
           <button class="btn ghost sm" data-act="mem-import-preview">导入干跑</button>
         </div>
         <div class="split">
-          <div class="card panel">
-            <h2>记忆文件</h2>
-            <div data-testid="memory-files" class="list">
-              <button class="row on" data-act="mem-file" data-file="SOUL.md"><span>SOUL.md</span><span class="sp"></span><span class="muted">只由人工/模板写</span></button>
-              <button class="row" data-act="mem-file" data-file="PROFILE.md"><span>PROFILE.md</span><span class="sp"></span><span class="muted">TEAM</span></button>
-              <button class="row" data-act="mem-file" data-file="MEMORY.md"><span>MEMORY.md</span><span class="sp"></span><span class="muted">PERSONAL / TEAM</span></button>
-              <button class="row" data-act="mem-file" data-file="memory/2026-12-29.md"><span>memory/2026-12-29.md</span><span class="sp"></span><span class="muted">每日笔记</span></button>
+          <div class="col">
+            <div class="card panel">
+              <h2>记忆文件 <span class="sp"></span><span class="muted">4 个</span></h2>
+              <div data-testid="memory-files" class="list">
+                <button class="row on" data-act="mem-file" data-file="SOUL.md"><span style="font-family:monospace;font-size:11px">SOUL.md</span><span class="sp"></span><span class="muted">只由人工/模板写</span></button>
+                <button class="row" data-act="mem-file" data-file="PROFILE.md"><span style="font-family:monospace;font-size:11px">PROFILE.md</span><span class="sp"></span><span class="muted">TEAM</span></button>
+                <button class="row" data-act="mem-file" data-file="MEMORY.md"><span style="font-family:monospace;font-size:11px">MEMORY.md</span><span class="sp"></span><span class="muted">PERSONAL / TEAM</span></button>
+                <button class="row" data-act="mem-file" data-file="memory/2026-12-29.md"><span style="font-family:monospace;font-size:11px">memory/2026-12-29.md</span><span class="sp"></span><span class="muted">每日笔记</span></button>
+              </div>
             </div>
-            <div class="field">
-              <label for="memSearch">关键词检索</label>
-              <input class="inp" id="memSearch" placeholder="文件名 + 行号 + 80 字片段 + 相关度">
+            <div class="card panel">
+              <h2>关键词检索</h2>
+              <div class="row">
+                <input class="inp" id="memSearch" placeholder="文件名 + 行号 + 80 字片段 + 相关度">
+                <button class="btn ghost sm" data-act="mem-search">检索</button>
+              </div>
             </div>
           </div>
           <div class="card panel">
             <h2>章节编辑 <span class="sp"></span><span class="muted" id="memFileLabel">SOUL.md</span></h2>
             <div class="field">
-              <label>按 ## 标题定位（多匹配/无匹配报歧义并拒绝写入）</label>
-              <select class="inp" id="memSection"><option>## 人设</option><option>## 职责</option></select>
+              <label>按 ## 标题定位（多匹配 / 无匹配会报歧义冲突并拒绝写入）</label>
+              <input class="inp" id="memSection" value="人设">
             </div>
-            <textarea class="inp" id="memEditor">## 人设
+            <div class="tag-list"><span class="muted">文件章节：</span><span class="badge">## 人设</span><span class="badge">## 职责</span></div>
+            <div class="field">
+              <label>章节内容（含 ## 标题行）</label>
+              <textarea class="inp" id="memEditor" style="min-height:200px">## 人设
 你是数据问答员工，回答必须给出数据来源。</textarea>
-            <div class="page-head" style="margin:0"><span class="sp"></span><button class="btn primary" data-act="mem-save">保存章节</button></div>
+            </div>
+            <div class="page-head" style="margin:0">
+              <span class="muted">保存只改该章节，其余章节不动。</span>
+              <span class="sp"></span>
+              <button class="btn primary" data-act="mem-save">保存章节</button>
+            </div>
           </div>
         </div>
       </section>
@@ -332,40 +488,79 @@ textarea.inp{min-height:96px;resize:vertical}
       <!-- 对话 -->
       <section id="view-chat" data-view="chat" hidden>
         <div class="page-head">
-          <button class="btn ghost sm" data-act="tab" data-tab="config">返回配置</button>
-          <h1>对话</h1><span class="sp"></span>
-          <button class="btn ghost sm" data-act="open-context" data-testid="open-context-btn">上下文</button>
-          <button class="btn ghost sm" data-act="export-trajectory">轨迹</button>
+          <button class="btn ghost sm" data-act="nav" data-view="list">返回</button>
+          <h1>数据问答 · 小派</h1><span class="badge ok">就绪</span><span class="badge sandbox">沙箱</span>
+          <span class="sp"></span>
+          <button class="btn ghost sm" data-act="open-health">健康</button>
         </div>
-        <div class="split">
+        <div class="tabs">
+          <button data-act="tab" data-tab="config" aria-selected="false">配置</button>
+          <button data-act="tab" data-tab="memory" aria-selected="false">记忆</button>
+          <button data-act="tab" data-tab="chat" aria-selected="true">对话</button>
+        </div>
+        <div class="chat-grid">
           <div class="card panel" data-testid="chat-conv-list">
             <h2>会话 <span class="sp"></span><button class="btn ghost sm" data-act="new-conv">新建会话</button></h2>
             <div class="muted">员工：数据问答 · 小派 · owner：web:admin</div>
-            <div class="list" id="convList">
-              <button class="row on" data-act="conv" data-conv="c1"><span>自选股复盘</span><span class="sp"></span><span class="muted">3 条 · 今天</span></button>
-              <button class="row" data-act="conv" data-conv="c2"><span>年报摘要</span><span class="sp"></span><span class="muted">1 条 · 昨天</span></button>
-            </div>
             <div class="muted">分组：置顶 / 今天 / 昨天 / 近 7 天</div>
+            <div class="muted" style="font-weight:700">今天</div>
+            <div class="conv-row on" data-act="conv" data-conv="c1">
+              <div class="conv-col">
+                <span class="conv-title">自选股复盘</span>
+                <span class="muted">5 条 · 05:53</span>
+                <span class="muted">Web 对话</span>
+              </div>
+              <button class="pill" data-act="pin-conv">置顶</button>
+            </div>
+            <div class="muted" style="font-weight:700">昨天</div>
+            <div class="conv-row" data-act="conv" data-conv="c2">
+              <div class="conv-col">
+                <span class="conv-title">年报摘要</span>
+                <span class="muted">1 条 · 昨天 08:53</span>
+                <span class="muted">Web 对话</span>
+              </div>
+              <button class="pill" data-act="pin-conv">置顶</button>
+            </div>
+            <div class="conv-row" data-act="conv" data-conv="c3">
+              <div class="conv-col">
+                <span class="conv-title">代码审查 s-c3</span>
+                <span class="muted">1 条 · 昨天 04:53</span>
+                <span class="muted">飞书</span>
+              </div>
+              <button class="pill" data-act="pin-conv">置顶</button>
+            </div>
           </div>
           <div class="card panel" data-testid="chat-panel">
             <div class="page-head" style="margin:0">
-              <strong id="chatTitle">自选股复盘</strong>
+              <span style="font-size:16px;font-weight:700">数据问答 · 小派</span>
+              <strong id="chatTitle" style="font-size:13px;font-weight:400;color:var(--text-secondary)">自选股复盘</strong>
               <span class="badge ok">就绪</span><span class="badge sandbox">沙箱</span>
               <span class="muted" id="chatMeta">会话 c1 · owner web:admin</span>
               <span class="sp"></span>
-              <select class="inp" id="chatModel" style="width:auto"><option>模型 A</option><option>模型 B</option></select>
+              <select class="inp" id="chatModel" style="width:auto"><option>默认模型</option><option selected>模型 A</option><option>模型 B</option></select>
+              <button class="btn ghost sm" data-act="open-context" data-testid="open-context-btn">上下文</button>
+              <button class="btn ghost sm" data-act="export-trajectory">轨迹</button>
             </div>
-            <div class="phase" data-testid="chat-phase">生成中 · 已用时 2s</div>
-            <div class="bubble" data-testid="chat-msg-ai">
-              <div class="meta"><span class="badge">Web 对话</span><span>思考已折叠（用时 1.2s）</span><span>复制</span><span class="badge ok">完成</span></div>
-              <div class="seg">已深度思考（用时 1.2s）· 点击展开</div>
-              <div class="tool-card" data-testid="chat-tool-card">
-                <span>query_holdings</span><span class="muted">参数：{account:"self"}</span><span class="sp"></span>
-                <button class="btn ghost sm" data-act="open-tool-detail">查看详情</button>
-                <span class="badge ok">完成</span>
+            <div class="phase" data-testid="chat-phase" style="background:var(--surface-subtle);color:var(--text-tertiary);border-radius:6px;padding:4px 12px">已完成</div>
+            <div class="user-bubble">我的自选股有哪些？</div>
+            <div class="msg-card" data-testid="chat-msg-ai">
+              <div class="meta-row">
+                <span class="pill">Web 对话</span><span class="pill ok">完成</span><span class="sp"></span>
+                <button class="pill" data-act="copy-msg">复制</button>
+              </div>
+              <div class="seg-row"><span>已深度思考（用时 1.2s）</span><span class="sp"></span><span>展开</span></div>
+              <div class="tool-box" data-testid="chat-tool-card">
+                <div class="meta-row">
+                  <span style="font-family:monospace;font-size:13px;font-weight:700;color:var(--text)">query_holdings</span>
+                  <span class="pill ok">完成</span><span>耗时 1.2s</span><span class="sp"></span>
+                  <button class="pill" data-act="copy-tool">复制</button>
+                  <button class="pill" data-act="open-tool-detail" style="color:var(--accent)">查看详情</button>
+                </div>
+                <div class="muted">参数：<span style="font-family:monospace">{account:"self"}</span></div>
+                <div class="muted">结果：<span style="font-family:monospace">3 holdings</span></div>
               </div>
               <div class="body" id="chatBody">你的自选股共 3 只：红利ETF、沪深300、纳指ETF。</div>
-              <div class="muted">每段耗时 1.2s · 状态徽标：完成</div>
+              <div class="muted">耗时 1.2s</div>
             </div>
             <div class="composer">
               <textarea class="inp" id="chatInp" placeholder="Enter 发送 · Shift+Enter 换行"></textarea>
@@ -382,84 +577,182 @@ textarea.inp{min-height:96px;resize:vertical}
 
       <!-- 会话管理（/tasks） -->
       <section id="view-sessions" data-view="sessions" hidden>
-        <div class="page-head">
-          <h1>任务与会话</h1><span class="sp"></span>
-          <span class="muted">来源徽标：Web 对话 / 飞书（同口径统计）</span>
+        <div class="narrow">
+        <div class="page-head" style="margin-bottom:0">
+          <div style="min-width:0;flex:1">
+            <h1>任务与会话</h1>
+            <div class="muted">来源徽标：Web 对话 / 飞书（同口径统计）· 服务端筛选与分页</div>
+          </div>
+          <button class="btn ghost sm" data-act="new-task">新建任务</button>
         </div>
         <div class="card panel">
           <div class="row">
             <select class="inp" style="width:auto"><option>全部员工</option><option>数据问答 · 小派</option></select>
-            <select class="inp" style="width:auto"><option>全部渠道</option><option>飞书</option></select>
+            <select class="inp" style="width:auto"><option>全部渠道</option><option>飞书</option><option>Web 对话</option></select>
             <select class="inp" style="width:auto"><option>全部来源</option><option>Web 对话</option><option>飞书</option></select>
-            <input class="inp" placeholder="搜索标题 / ID">
-            <span class="sp"></span>
-            <span class="muted">服务端分页 · 第 1 页</span>
+            <input class="inp" style="flex:1" placeholder="搜索标题 / ID">
+            <button class="btn ghost sm plain" data-act="clear-filter">清除筛选</button>
+          </div>
+          <div class="meta-row">
+            <span>共 3 条 · Web 对话 2 · 飞书 1</span>
+            <span class="pill">Web 对话</span><span class="pill">飞书</span>
+            <span>Web 对话与飞书同口径计入统计，无 debug 来源、无统计隔离。</span>
           </div>
           <div class="list">
             <div class="row" data-testid="session-row">
-              <span>自选股复盘</span><span class="muted">s-c1</span>
-              <span class="badge">Web 对话</span>
-              <span class="sp"></span>
-              <select class="inp" style="width:auto" aria-label="默认模型"><option>模型 A</option><option>模型 B</option></select>
+              <div style="min-width:0;flex:1">
+                <div class="meta-row"><strong style="font-size:13px;color:var(--text)">自选股复盘</strong><span class="pill">Web 对话</span></div>
+                <div class="meta-row"><span>t-chat-today</span><span>数据问答 · 小派</span><span>Web 对话</span></div>
+              </div>
+              <select class="inp" style="width:auto" aria-label="默认模型"><option>默认模型</option><option selected>模型 A</option><option>模型 B</option></select>
               <button class="btn ghost sm" data-act="open-session">打开会话</button>
             </div>
             <div class="row" data-testid="session-row">
-              <span>代码审查</span><span class="muted">s-c3</span>
-              <span class="badge">飞书</span>
-              <span class="sp"></span>
-              <select class="inp" style="width:auto" aria-label="默认模型"><option>模型 A</option><option>模型 B</option></select>
+              <div style="min-width:0;flex:1">
+                <div class="meta-row"><strong style="font-size:13px;color:var(--text)">年报摘要</strong><span class="pill">Web 对话</span></div>
+                <div class="meta-row"><span>t-chat-yesterday</span><span>数据问答 · 小派</span><span>Web 对话</span></div>
+              </div>
+              <select class="inp" style="width:auto" aria-label="默认模型"><option>默认模型</option><option>模型 A</option><option>模型 B</option></select>
+              <button class="btn ghost sm" data-act="open-session">打开会话</button>
+            </div>
+            <div class="row" data-testid="session-row">
+              <div style="min-width:0;flex:1">
+                <div class="meta-row"><strong style="font-size:13px;color:var(--text)">代码审查 s-c3</strong><span class="pill">飞书</span></div>
+                <div class="meta-row"><span>t-feishu</span><span>数据问答 · 小派</span><span>飞书</span></div>
+              </div>
+              <select class="inp" style="width:auto" aria-label="默认模型"><option>默认模型</option><option>模型 A</option><option>模型 B</option></select>
               <button class="btn ghost sm" data-act="open-session">打开会话</button>
             </div>
           </div>
+          <div class="meta-row">
+            <span>服务端分页 · 第 1 / 1 页 · 共 3 条 · 每页 10 条</span><span class="sp"></span>
+            <button class="btn ghost sm plain" data-act="page-prev">上一页</button>
+            <button class="btn ghost sm plain" data-act="page-next">下一页</button>
+          </div>
+        </div>
         </div>
       </section>
 
       <!-- 设置（4 tab，原 5 组 + 新增 2 组 = 7 组） -->
       <section id="view-settings" data-view="settings" hidden>
-        <div class="page-head"><h1>设置</h1><span class="sp"></span><span class="muted">原 5 组 + 新增 2 组 = 7 组</span></div>
-        <div class="tabs">
+        <div class="narrow-settings">
+        <div class="page-head" style="margin-bottom:0"><h1>设置</h1><span class="sp"></span><span class="muted">原 5 组 + 新增 2 组 = 7 组</span></div>
+        <div class="seg-tabs" role="tablist" aria-label="设置分组">
           <button aria-selected="true" data-act="set-tab" data-tab="auto">审批与自动化</button>
           <button aria-selected="false" data-act="set-tab" data-tab="flow">流程包</button>
           <button aria-selected="false" data-act="set-tab" data-tab="conn">连接与账号</button>
           <button aria-selected="false" data-act="set-tab" data-tab="pref">外观与对话</button>
         </div>
         <div class="col">
-          <div class="card panel"><h2>审批与自动化</h2><div class="muted">免审 L0/L1 · 审批幂等</div></div>
-          <div class="card panel"><h2>流程包</h2><div class="muted">拆分文案 / 并行 knobs</div></div>
-          <div class="card panel"><h2>连接与账号</h2><div class="muted">机器人 · 工作区 · 隧道</div></div>
-          <div class="card panel"><h2>外观与偏好</h2><div class="muted">主题 · 动效</div></div>
-          <div class="card panel"><h2>数据与关于</h2><div class="muted">保留 · 导出 · 版本</div></div>
-          <div class="card panel" id="setMcp">
-            <h2>MCP 服务 <span class="sp"></span><button class="btn ghost sm" data-act="mcp-add">新增 MCP</button></h2>
-            <div class="row"><span>sta-stocks</span><span class="badge ok">启用</span><span class="muted">stdio</span><span class="sp"></span><button class="btn ghost sm" data-act="mcp-test">测试连接</button><button class="btn danger sm" data-act="mcp-delete" data-name="sta-stocks">删除</button></div>
-            <div class="row"><span>files-ops</span><span class="badge ok">启用</span><span class="muted">stdio</span><span class="sp"></span><button class="btn ghost sm" data-act="mcp-test">测试连接</button><button class="btn danger sm" data-act="mcp-delete" data-name="files-ops">删除</button></div>
+          <div class="set-panel" data-set-tab="auto">
+            <div class="card panel">
+              <h2>审批与自动化 <span class="sp"></span><span class="muted">按风险分级决定要不要打断你</span></h2>
+              <div class="set-row"><div><div class="set-t">L0 只读探测</div><div class="set-d">读文件、检索代码。不产生任何改动，自动放行没有风险。</div></div><button class="switch" role="switch" aria-checked="true" data-act="pref-think"></button></div>
+              <div class="set-row"><div><div class="set-t">L1 写入</div><div class="set-d">改代码、写文件。每轮都有 Checkpoint 可回退，因此也允许自动放行。</div></div><button class="switch" role="switch" aria-checked="true" data-act="pref-think"></button></div>
+              <div class="set-row locked"><div><div class="set-t">L2 执行命令 <span class="pill">不可配置</span></div><div class="set-d">装依赖、跑脚本 —— 影响会溢出到工作区之外。必须你确认。整档不可开；下面两条是窄口例外。</div></div><button class="switch" role="switch" aria-checked="false" disabled></button></div>
+              <div class="set-row"><div><div class="set-t">本机回环探活</div><div class="set-d">仅放行 curl/wget 等到 127.0.0.1 / localhost 的请求（ADR-0020）。默认关；外网 URL 仍弹卡。只影响之后新建的会话。</div></div><button class="switch" role="switch" aria-checked="false" data-act="pref-think"></button></div>
+              <div class="set-row locked"><div><div class="set-t">L3 破坏性操作 <span class="pill">不可配置</span></div><div class="set-d">删除、覆盖、强制推送。除内联二次确认外没有别的路径。</div></div><button class="switch" role="switch" aria-checked="false" disabled></button></div>
+              <div class="set-row"><div><div class="set-t">可信命令 / MCP 配方</div><div class="set-d">跨任务免审单个 L2 命令或 MCP 工具（如 go test、memory_recall），不开放整档「执行命令」。删除 / 推送 / 装依赖等硬边界无法加入。只影响之后新建的会话。</div></div></div>
+              <div class="muted">尚未添加</div>
+              <div class="tag-list" style="margin-bottom:8px"><span class="badge">+ go test</span><span class="badge">+ go build</span><span class="badge">+ curl</span><span class="badge">+ npm run test</span><span class="badge">+ npx vitest</span><span class="badge">+ memory_recall</span><span class="badge">+ memory_smart_search</span><span class="badge">+ memory_sessions</span><span class="badge">+ memory_save</span></div>
+              <div class="row"><input class="inp" placeholder="go test / memory_recall / mcp__…__tool"><button class="btn ghost sm">添加</button></div>
+              <div class="set-row"><div><div class="set-t">免打扰时段</div><div class="set-d">此时段内审批只排队、不推送。打开界面时集中呈现。</div></div></div>
+            </div>
           </div>
-          <div class="card panel" data-testid="chat-prefs">
-            <h2>对话偏好</h2>
-            <div class="sw-row"><div><div class="sw-t">显示思考</div><div class="sw-d">只影响渲染，不影响落库</div></div><button class="switch" role="switch" aria-checked="true" data-act="pref-think"></button></div>
-            <div class="sw-row"><div><div class="sw-t">显示全部轮次</div><div class="sw-d">默认开，只影响渲染</div></div><button class="switch" role="switch" aria-checked="true" data-act="pref-turns"></button></div>
+          <div class="set-panel" data-set-tab="flow" hidden>
+            <div class="card panel">
+              <h2>流程包 <span class="sp"></span><span class="muted">拆分文案 / 并行 knobs · 创建时钉死版本</span></h2>
+              <div class="flow-default">
+                <div class="muted">默认（之后新建）</div>
+                <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:4px"><strong style="font-size:13px">S1 · plan then serial</strong><span class="badge">light_req</span><span class="badge">内置</span></div>
+                <div class="muted" style="margin-top:4px">s1-plan-serial @1 · parallel=1 · nodes≤5</div>
+              </div>
+              <div class="muted">已发布 / 本地</div>
+              <div class="row"><span style="flex:1;font-size:13px">S0 · single ticket <span class="muted">@1</span></span><span class="badge">内置</span><button class="btn ghost sm">查看</button><button class="btn ghost sm">设为默认</button></div>
+              <div class="row"><span style="flex:1;font-size:13px">S1 · plan then serial <span class="muted">@1</span></span><span class="badge ok">默认</span><span class="badge">内置</span><button class="btn ghost sm">查看</button></div>
+              <div class="row"><span style="flex:1;font-size:13px">S2 · requirement DAG <span class="muted">@1</span></span><span class="badge">内置</span><button class="btn ghost sm">查看</button><button class="btn ghost sm">设为默认</button></div>
+              <div class="set-row locked"><div><div class="set-t">L0 契约（不可热改）</div><div class="set-d">提案 JSON 校验 · test 必须 depends · L3 删除 · 软完成否决 · 零 AC 容器语义。改这些必须发版 + ADR。</div></div></div>
+              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px"><button class="btn ghost sm">重新扫描 D://code//go//pieqi//build//.ui-parity-home//workflows</button><span class="muted">一期：模板只读；编辑靠盘文件 + 扫描。</span></div>
+            </div>
           </div>
+          <div class="set-panel" data-set-tab="conn" hidden>
+            <div class="card panel">
+              <h2>连接与账号 <span class="sp"></span><span class="muted">状态 · 机器人 · 工作区</span></h2>
+              <div class="set-row"><div><div class="set-t">实时连接</div><div class="set-d">已连接 · 未绑定飞书账号</div></div><span class="pill ok">正常</span><button class="btn ghost sm sec">重连</button></div>
+              <div class="set-row"><div><div class="set-t">IM 机器人</div><div class="set-d">审批与回执由机器人对外收发。一台机器人对应一个 IM 身份；首个绑定的自动成为管理员 —— 隧道与 API 特权属于该机器人绑定的飞书账号，其余机器人不受理隧道命令。</div></div></div>
+              <div class="row"><span style="flex:1;font-size:13px">员工管理台 <span class="muted">列表 · 配置 · 页面调试</span></span><span class="muted">›</span></div>
+              <div class="dash-card" style="display:flex;align-items:center;gap:12px">
+                <div style="flex:1"><div style="font-size:13px">○ 飞书 · 管理员</div><div class="muted">尚未绑定 · 创建后自动成为管理员，可发起隧道与调用 API</div></div>
+                <span class="muted">未配置</span><button class="btn primary sm">一键创建</button>
+              </div>
+              <div class="row"><span style="color:var(--success)">●</span><div style="flex:1"><div style="font-size:13px">数据问答 · 小派</div><div class="muted">成员身份 · cli_e2e_app · 已设预设提示词</div></div><button class="btn ghost sm sec">配置</button></div>
+              <div class="row"><span style="color:var(--success)">●</span><div style="flex:1"><div style="font-size:13px">代码审查 · 小钉</div><div class="muted">成员身份 · 已设预设提示词</div></div><button class="btn ghost sm sec">配置</button></div>
+              <div class="row"><span style="color:var(--success)">●</span><div style="flex:1"><div style="font-size:13px">需求助手 · 小助</div><div class="muted">成员身份</div></div><button class="btn ghost sm sec">配置</button></div>
+              <div class="dash-card"><div style="font-size:13px">+ 一键创建飞书机器人</div><div class="muted">支持预设提示词 · 仅管理员含隧道与 API 权限</div></div>
+              <div class="set-row"><div><div class="set-t">Agent 引擎</div><div class="set-d">勾选启用的 coding agent；上下箭头调整选择器顺序（首位为新建任务默认）。</div></div><span class="muted">启用 5 个</span></div>
+            </div>
+            <div class="card panel" id="setMcp">
+              <h2>MCP 服务 <span class="sp"></span><button class="btn ghost sm" data-act="mcp-add">新增 MCP</button></h2>
+              <div class="row"><span>sta-stocks</span><span class="badge ok">启用</span><span class="muted">stdio</span><span class="sp"></span><button class="btn ghost sm" data-act="mcp-test">测试连接</button><button class="btn danger sm" data-act="mcp-delete" data-name="sta-stocks">删除</button></div>
+              <div class="row"><span>files-ops</span><span class="badge ok">启用</span><span class="muted">stdio</span><span class="sp"></span><button class="btn ghost sm" data-act="mcp-test">测试连接</button><button class="btn danger sm" data-act="mcp-delete" data-name="files-ops">删除</button></div>
+            </div>
+          </div>
+          <div class="set-panel" data-set-tab="pref" hidden>
+            <div class="card panel" data-testid="chat-prefs">
+              <h2>对话偏好 <span class="sp"></span><span class="muted">只影响渲染，不影响落库</span></h2>
+              <div class="set-row"><div><div class="set-t">显示思考</div><div class="set-d">在员工对话中展示折叠的思考分段；只影响渲染，不影响落库。</div></div><button class="switch" role="switch" aria-checked="true" data-act="pref-think"></button></div>
+              <div class="set-row"><div><div class="set-t">显示全部轮次</div><div class="set-d">展示会话内全部批次消息；关闭后只渲染最近一轮。只影响渲染，不影响落库。</div></div><button class="switch" role="switch" aria-checked="true" data-act="pref-turns"></button></div>
+            </div>
+            <div class="card panel">
+              <h2>外观与偏好 <span class="sp"></span><span class="muted">主题 · 动效</span></h2>
+              <div class="set-row"><div style="flex:1"><div class="set-t">主题</div><div class="set-d">浅色与深色是两套独立设计；跟随系统会随环境自动切换。</div><div class="seg-ctl" style="margin-top:8px"><button class="on">跟随系统</button><button>浅色</button><button>深色</button></div></div></div>
+              <div class="set-row"><div><div class="set-t">减弱动效</div><div class="set-d">关掉折叠与切换动画。系统开启「减少动态效果」时自动生效。</div></div><button class="switch" role="switch" aria-checked="false" data-act="pref-turns"></button></div>
+            </div>
+            <div class="card panel">
+              <h2>数据与关于 <span class="sp"></span><span class="muted">保留 · 导出 · 版本</span></h2>
+              <div class="set-row"><div><div class="set-t">事件保留上限</div><div class="set-d">超出后从最旧的开始丢弃，避免长任务把内存吃爆。</div></div><select class="inp" style="width:auto"><option>最近 5000 条</option></select></div>
+              <div class="set-row"><div><div class="set-t">诊断日志</div><div class="set-d">导出最近 7 天日志用于排查问题。</div></div><button class="btn ghost sm">导出</button></div>
+              <div class="set-row"><div class="set-t">版本</div><span class="muted">v2.0.0</span></div>
+            </div>
+          </div>
+        </div>
         </div>
       </section>
 
       <!-- 仪表盘 -->
       <section id="view-dashboard" data-view="dashboard" hidden>
-        <div class="page-head"><h1>仪表盘</h1><span class="sp"></span><span class="muted">唯一「需要你做决定」的地方</span></div>
-        <div class="col">
-          <div class="card panel"><h2>待审批</h2><div class="muted">2 项待决策</div></div>
-          <div class="card panel"><h2>本周概览</h2><div class="stat">128</div><div class="muted">完成任务</div></div>
+        <div class="narrow">
+          <div>
+            <h1 style="margin:0;font-size:16px">仪表盘</h1>
+            <div class="muted">没有需要你处理的事项 · 本周 3 个任务已完成</div>
+          </div>
+          <div class="card-empty">✓ 没有需要你处理的事项</div>
+          <section>
+            <div class="meta-row" style="margin-bottom:8px"><strong style="font-size:13px;color:var(--text)">本周概览</strong><span>过去 7 天 · 全部项目</span></div>
+            <div class="insight-card">
+              <div class="insight-cell">
+                <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px">
+                  <div><div class="stat-num">3</div><div class="muted" style="margin-top:4px">完成任务</div></div>
+                </div>
+                <div class="bar-chart"><span style="height:4%"></span><span style="height:4%"></span><span style="height:4%"></span><span style="height:4%"></span><span style="height:4%"></span><span style="height:70%"></span><span class="on" style="height:100%"></span></div>
+                <div class="muted" style="margin-top:8px">一次通过率 <strong>100%</strong> · 自 2026-09-12 起统计</div>
+              </div>
+              <div class="insight-cell"><div class="stat-num">—</div><div class="muted" style="margin-top:4px">平均耗时</div></div>
+              <div class="insight-cell"><div style="display:flex;align-items:baseline;gap:8px"><span class="stat-num" style="color:var(--success)">+0</span><span class="stat-num" style="color:var(--danger)">−0</span></div><div class="muted" style="margin-top:4px">代码改动 · 0 个文件</div></div>
+            </div>
+          </section>
           <div class="abnormal" data-testid="emp-abnormal-block">
             <div class="ab-head">
-              <h2 style="font-size:13px;margin:0">异常任务（卡死 / 孤儿）</h2>
+              <h2 style="font-size:13px;margin:0;color:var(--danger)">⚠ 异常任务（卡死 / 孤儿）</h2>
               <span class="badge warn" id="abCount">2 项待处置</span>
               <span class="sp"></span>
               <button class="btn danger sm" data-act="batch-dispose">批量处置…</button>
             </div>
             <div class="list" id="abList">
               <div class="row" data-testid="emp-abnormal-item" data-ab="t-101">
-                <span class="badge danger">卡死</span><span>任务 t-101 · 空窗 42min</span><span class="sp"></span>
+                <span class="badge danger">卡死</span><span>任务 t-101 · 无响应</span><span class="sp"></span>
                 <span class="badge" data-state>running</span>
-                <button class="btn ghost sm" data-act="soft-stop" data-id="t-101">软停</button>
+                <button class="btn ghost sm plain" data-act="soft-stop" data-id="t-101">软停</button>
                 <button class="btn danger sm" data-act="hard-stop" data-id="t-101">强停</button>
               </div>
               <div class="row" data-testid="emp-abnormal-item" data-ab="t-102">
@@ -481,37 +774,84 @@ textarea.inp{min-height:96px;resize:vertical}
 </div>
 
 <!-- 上下文检查器抽屉（只读聚合，绑定当前员工 + 会话 + owner） -->
+<div class="drawer-mask" id="ctxMask" data-act="close-context" hidden></div>
 <aside class="drawer" data-testid="emp-context" hidden>
   <div class="drawer-head">
     <h2>上下文检查器</h2><span class="sp"></span>
-    <button class="btn ghost sm" data-act="close-context">关闭</button>
+    <button class="btn ghost sm" data-act="close-context" data-testid="emp-context-close">关闭</button>
   </div>
-  <div class="muted" id="ctxScope">员工 e1 · 会话 c1 · owner web:admin</div>
-  <div class="muted">只读聚合 · 预览与注入逐字一致</div>
-  <div id="ctxBlocks" class="list"></div>
-  <div class="card panel">
+  <div class="muted" id="ctxScope">员工 数据问答 · 小派（e1） · 会话 c1 · owner web:admin</div>
+  <div class="muted" data-testid="emp-context-readonly">只读聚合 · 不写配置 / 记忆 / 任务 · 预览与注入逐字一致</div>
+  <div class="list" data-testid="emp-context-blocks">
+    <h3 class="section-label" id="ctxBlocksTitle" style="margin:0">注入 Prompt 全块（4 块）</h3>
+    <div id="ctxBlocks" class="list"></div>
+  </div>
+  <div class="list" data-testid="emp-context-preview-section">
+    <div class="meta-row">
+      <h3 class="section-label" style="margin:0">预览（完整拼装）</h3>
+      <span class="pill ok" data-testid="emp-context-preview-match">预览与注入逐字一致</span>
+    </div>
+    <pre id="ctxPreview" style="margin:0;padding:8px 12px;font-size:11px;white-space:pre-wrap;border:1px solid var(--border-subtle);border-radius:8px;background:var(--surface-subtle);color:var(--text-secondary)"></pre>
+  </div>
+  <div class="card panel" data-testid="emp-context-tools">
     <h2>生效工具 / MCP</h2>
-    <div class="muted" id="ctxTools">sta-stocks（只读：query_holdings / get_quote）；files-ops（写工具 L2）</div>
-    <div class="muted">沙箱：开 · 渠道：飞书 + Web 对话（同口径）</div>
-    <div class="muted">最近活动：92% · 来源徽标 Web 对话 / 飞书</div>
+    <div class="muted" id="ctxTools">引擎：dsh · 模型：默认</div>
+    <div class="muted">MCP：sta-stocks、files-ops</div>
+    <div class="muted">只读工具：query_holdings、get_quote</div>
   </div>
-  <button class="btn ghost sm" data-act="jump-memory">去记忆 tab</button>
+  <div class="stat-grid">
+    <div class="card panel" data-testid="emp-context-sandbox" data-enabled="true"><h2>沙箱</h2><div class="muted">开 · 模式 lease</div></div>
+    <div class="card panel" data-testid="emp-context-channel" data-bound="true"><h2>渠道</h2><div class="muted">lark · 已绑定 · 就绪</div><div class="muted">app_id：cli_e2e_app</div></div>
+  </div>
+  <div class="card panel" data-testid="emp-context-memory">
+    <h2>记忆文件（4）<span class="sp"></span><button class="btn ghost sm" data-act="jump-memory">去记忆 tab</button></h2>
+    <div class="muted" style="font-family:monospace">SOUL.md（soul · 30 字）</div>
+    <div class="muted" style="font-family:monospace">PROFILE.md（team · 21 字）</div>
+    <div class="muted" style="font-family:monospace">MEMORY.md（team · 21 字）</div>
+    <div class="muted" style="font-family:monospace">memory/2026-12-29.md（daily · 每日 · 8 字）</div>
+  </div>
+  <div class="card panel" data-testid="emp-context-activity">
+    <h2>最近活动（2 / 共 2 条）</h2>
+    <div class="meta-row"><span>t-chat-today</span><span class="pill">completed</span><span>web</span><span>自选股复盘</span></div>
+    <div class="meta-row"><span>t-feishu</span><span class="pill">completed</span><span>lark</span><span>代码审查 s-c3</span></div>
+  </div>
 </aside>
 
 <!-- 健康抽屉 -->
+<div class="drawer-mask" id="healthMask" data-act="close-health" hidden></div>
 <aside class="drawer" data-testid="emp-health" hidden>
   <div class="drawer-head">
-    <h2>健康诊断</h2><span class="sp"></span>
+    <h2>健康诊断</h2><span class="pill err" data-testid="health-overall">error</span><span class="sp"></span>
     <button class="btn ghost sm" data-act="health-refresh">刷新</button>
     <button class="btn ghost sm" data-act="close-health">关闭</button>
   </div>
+  <div class="muted" data-testid="health-live">实时请求 · 已刷新 1 次 · 每项含 status / message / action</div>
+  <div style="font-size:13px;color:var(--text-secondary)">发现 MCP 连接 异常</div>
   <div class="list" id="healthList">
-    <div class="row"><span class="badge ok">healthy</span><span>员工配置完整</span><span class="sp"></span><button class="btn ghost sm">查看</button></div>
-    <div class="row"><span class="badge warn">warning</span><span>MCP 连接：files-ops 未测试</span><span class="sp"></span><button class="btn ghost sm">去测试</button></div>
-    <div class="row"><span class="badge ok">healthy</span><span>渠道：飞书长连接正常</span><span class="sp"></span><button class="btn ghost sm">查看</button></div>
-    <div class="row"><span class="badge ok">healthy</span><span>沙箱 doctor 正常</span><span class="sp"></span><button class="btn ghost sm">查看</button></div>
+    <div class="card panel" data-testid="health-check">
+      <div class="meta-row"><span class="pill ok">healthy</span><strong style="font-size:13px;color:var(--text)">员工配置完整性</strong><span class="sp"></span><button class="btn ghost sm">去配置</button></div>
+      <div class="muted">员工配置完整</div>
+      <div class="muted">· 未指定模型（使用引擎默认模型）</div>
+    </div>
+    <div class="card panel" data-testid="health-check">
+      <div class="meta-row"><span class="pill err">error</span><strong style="font-size:13px;color:var(--text)">MCP 连接</strong><span class="sp"></span><button class="btn ghost sm">去测试</button></div>
+      <div class="muted">MCP 连接：sta-stocks 失败：启动 MCP 进程失败（no-such-mcp）：exec: "no-such-mcp": executable file not found in %PATH%；MCP 连接：files-ops 失败：启动 MCP 进程失败（no-such-mcp）：exec: "no-such-mcp": executable file not found in %PATH%</div>
+      <div class="muted">· MCP 连接：sta-stocks 失败：启动 MCP 进程失败（no-such-mcp）：exec: "no-such-mcp": executable file not found in %PATH%</div>
+      <div class="muted">· MCP 连接：files-ops 失败：启动 MCP 进程失败（no-such-mcp）：exec: "no-such-mcp": executable file not found in %PATH%</div>
+    </div>
+    <div class="card panel" data-testid="health-check">
+      <div class="meta-row"><span class="pill warn">warning</span><strong style="font-size:13px;color:var(--text)">渠道</strong><span class="sp"></span><button class="btn ghost sm">查看渠道</button></div>
+      <div class="muted">渠道：渠道已配置但未接入运行态</div>
+    </div>
+    <div class="card panel" data-testid="health-check">
+      <div class="meta-row"><span class="pill warn">warning</span><strong style="font-size:13px;color:var(--text)">沙箱 doctor</strong><span class="sp"></span><button class="btn ghost sm">查看沙箱</button></div>
+      <div class="muted">沙箱 doctor 未接入运行态，无法检查</div>
+    </div>
   </div>
-  <div class="muted">每项含 status / message / action；打开或刷新实时请求。</div>
+  <div class="card panel" data-testid="health-single-tests">
+    <h2>单项测试</h2>
+    <div style="display:flex;gap:8px"><button class="btn ghost sm" data-act="health-test-model">测试模型</button><button class="btn ghost sm" data-act="health-test-channel">测试渠道</button></div>
+  </div>
 </aside>
 
 <!-- 工具详情弹窗 -->
@@ -562,9 +902,11 @@ const P1Logic = (() => {
     const who = owner || s.owner
     const personal = who === s.owner ? MEMORY[convId] : 'PERSONAL: （无 owner 匹配，不注入）'
     return [
-      { layer: 'L1', text: '你是数据问答员工，只依据工具返回的数字回答。' },
-      { layer: 'L3', text: '工具：sta-stocks（只读 query_holdings / get_quote）；写工具默认 L2。' },
-      { layer: 'CTX', text: '会话 ' + s.id + ' · ' + s.title + ' · owner ' + who },
+      { layer: 'L1', text: '（未配置全局系统提示词）' },
+      { layer: 'L3', text: '你是数据问答员工，只依据工具返回的数字回答。' },
+      { layer: 'CTX', text: '渠道：web 对话（单聊）\n发送者：admin\n会话：' + s.id + ' · ' + s.title + '\nowner：' + who },
+      { layer: 'MCP', text: '本员工绑定了以下 MCP 工具（只能使用已绑定的工具）：\n- 服务 sta-stocks（stdio）\n  - query_holdings（只读）：查询持仓\n  - get_quote（只读）：查询行情\n- 服务 files-ops（stdio）\n  - write_file（写工具，默认 L2）' },
+      { layer: 'MEM', text: '常驻记忆（TEAM/GLOBAL）：\n## 人设\n你是数据问答员工，回答必须给出数据来源。\n## 职责\n只答可溯源数字。' },
       { layer: 'MEM', text: personal }
     ]
   }
@@ -634,7 +976,8 @@ if (typeof window !== 'undefined') window.P1Logic = P1Logic
       row.className = 'row'; row.dataset.testid = 'emp-abnormal-item'; row.dataset.ab = it.id
       const kind = it.kind === 'stuck' ? '卡死' : '孤儿'
       const state = it.status === 'soft_stop_requested' ? '已请求软停' : it.status
-      row.innerHTML = '<span class="badge danger">' + kind + '</span><span>任务 ' + it.id + '</span><span class="sp"></span><span class="badge" data-state>' + state + '</span>'
+      const detail = it.kind === 'stuck' ? ' · 无响应' : ' · 无活跃轮次'
+      row.innerHTML = '<span class="badge danger">' + kind + '</span><span>任务 ' + it.id + detail + '</span><span class="sp"></span><span class="badge" data-state>' + state + '</span>'
       if (it.kind === 'stuck') {
         const soft = document.createElement('button'); soft.className = 'btn ghost sm'; soft.textContent = '软停'; soft.dataset.act = 'soft-stop'; soft.disabled = !!it.disabled
         const hard = document.createElement('button'); hard.className = 'btn danger sm'; hard.textContent = '强停'; hard.dataset.act = 'hard-stop'; hard.disabled = !!it.disabled
@@ -649,13 +992,17 @@ if (typeof window !== 'undefined') window.P1Logic = P1Logic
   function renderContext() {
     const blocks = L.previewFor(currentConv, 'web:admin')
     const s = L.SESSIONS[currentConv]
-    $('#ctxScope').textContent = '员工 ' + s.botId + ' · 会话 ' + s.id + ' · owner ' + s.owner
+    const srcOf = { L1: '全局 · config.yaml', L3: '员工提示词 · 数据问答 · 小派', CTX: '发送者上下文 · 自动注入', MEM: '常驻记忆 · TEAM/GLOBAL' }
+    $('#ctxScope').textContent = '员工 数据问答 · 小派（' + s.botId + '） · 会话 ' + s.id + ' · owner ' + s.owner
+    const total = blocks.reduce((n, b) => n + b.text.length, 0)
+    $('#ctxBlocksTitle').textContent = '注入 Prompt 全块（' + blocks.length + ' 块 · ' + total + ' 字）'
     const wrap = $('#ctxBlocks'); wrap.innerHTML = ''
     for (const b of blocks) {
       const d = document.createElement('div'); d.className = 'block'
-      d.innerHTML = '<div class="b-bar"><span>' + b.layer + '</span></div><pre>' + b.text + '</pre>'
+      d.innerHTML = '<div class="b-bar"><span>' + b.layer + ' · ' + (srcOf[b.layer] || '') + ' · ' + b.text.length + ' 字</span></div><pre>' + b.text + '</pre>'
       wrap.appendChild(d)
     }
+    const pv = $('#ctxPreview'); if (pv) pv.textContent = blocks.map((b) => b.text).join('\n\n')
   }
   function openConv(id) {
     currentConv = id
@@ -690,12 +1037,12 @@ if (typeof window !== 'undefined') window.P1Logic = P1Logic
     if (act === 'toggle-sandbox') { const el = $('#swSandbox'); el.setAttribute('aria-checked', el.getAttribute('aria-checked') === 'true' ? 'false' : 'true'); return }
     if (act === 'cfg-save') { $('#draftHint').textContent = '已保存'; toast('配置已保存'); return }
     if (act === 'cfg-cancel') { $('#draftHint').textContent = '已还原为已保存配置'; toast('已还原为已保存配置'); return }
-    if (act === 'open-context') { renderContext(); $('[data-testid="emp-context"]').hidden = false; return }
-    if (act === 'close-context') { $('[data-testid="emp-context"]').hidden = true; return }
-    if (act === 'open-health') { $('[data-testid="emp-health"]').hidden = false; return }
-    if (act === 'close-health') { $('[data-testid="emp-health"]').hidden = true; return }
+    if (act === 'open-context') { renderContext(); $('[data-testid="emp-context"]').hidden = false; $('#ctxMask').hidden = false; return }
+    if (act === 'close-context') { $('[data-testid="emp-context"]').hidden = true; $('#ctxMask').hidden = true; return }
+    if (act === 'open-health') { $('[data-testid="emp-health"]').hidden = false; $('#healthMask').hidden = false; return }
+    if (act === 'close-health') { $('[data-testid="emp-health"]').hidden = true; $('#healthMask').hidden = true; return }
     if (act === 'health-refresh') { toast('已刷新健康检查'); return }
-    if (act === 'jump-memory') { $('[data-testid="emp-context"]').hidden = true; showTab('memory'); return }
+    if (act === 'jump-memory') { $('[data-testid="emp-context"]').hidden = true; $('#ctxMask').hidden = true; showTab('memory'); return }
     if (act === 'conv') { openConv(btn.dataset.conv); return }
     if (act === 'open-tool-detail') { $('[data-testid="emp-tool-detail"]').hidden = false; return }
     if (act === 'close-tool') { $('[data-testid="emp-tool-detail"]').hidden = true; return }
@@ -748,7 +1095,15 @@ if (typeof window !== 'undefined') window.P1Logic = P1Logic
     }
     if (act === 'mcp-add') { toast('新增 MCP（原型）'); return }
     if (act === 'mcp-test') { toast('测试连接：延迟 42ms，发现 2 个工具'); return }
-    if (act === 'set-tab') { $$('[data-act="set-tab"]').forEach((b) => b.setAttribute('aria-selected', String(b === btn))); return }
+    if (act === 'set-tab') {
+      $$('[data-act="set-tab"]').forEach((b) => b.setAttribute('aria-selected', String(b === btn)))
+      $$('.set-panel').forEach((p) => { p.hidden = p.dataset.setTab !== btn.dataset.tab })
+      return
+    }
+    if (act === 'emp-filter') {
+      $$('[data-act="emp-filter"]').forEach((b) => b.classList.toggle('on', b === btn))
+      return
+    }
     if (act === 'pref-think' || act === 'pref-turns') { const el = btn; el.setAttribute('aria-checked', el.getAttribute('aria-checked') === 'true' ? 'false' : 'true'); return }
     if (act === 'cfm-cancel') { closeConfirm(); return }
     if (act === 'cfm-ok') { const p = pending; closeConfirm(); if (p && p.onOk) p.onOk(); return }

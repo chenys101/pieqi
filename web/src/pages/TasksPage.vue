@@ -246,14 +246,14 @@ async function onModelChange(s: SessionItemDto, e: Event): Promise<void> {
             来源徽标：Web 对话 / 飞书（同口径统计）· 服务端筛选与分页
           </p>
         </div>
-        <Button size="sm" data-testid="sessions-new-task" @click="router.push('/tasks/new')">新建任务</Button>
+        <Button size="sm" class="!px-2 !py-1 !text-[11px]" data-testid="sessions-new-task" @click="router.push('/tasks/new')">新建任务</Button>
       </div>
 
       <div class="mt-4 flex flex-col gap-2 rounded-lg border border-border-subtle bg-surface p-4 shadow-xs">
         <div class="flex flex-wrap items-center gap-2">
           <select
             v-model="botId"
-            class="h-8 w-full rounded-[var(--radius-sm)] border border-border bg-surface-subtle px-2.5 text-[11px] text-text focus-visible:border-accent focus-visible:outline-none sm:w-auto sm:min-w-[160px]"
+            class="h-8 w-full rounded-[var(--radius-sm)] border border-border bg-surface-subtle px-2 text-[11px] text-text focus-visible:border-accent focus-visible:outline-none sm:w-auto sm:min-w-[160px]"
             aria-label="按员工筛选"
             data-testid="session-filter-bot"
           >
@@ -262,7 +262,7 @@ async function onModelChange(s: SessionItemDto, e: Event): Promise<void> {
           </select>
           <select
             v-model="channel"
-            class="h-8 w-full rounded-[var(--radius-sm)] border border-border bg-surface-subtle px-2.5 text-[11px] text-text focus-visible:border-accent focus-visible:outline-none sm:w-auto sm:min-w-[130px]"
+            class="h-8 w-full rounded-[var(--radius-sm)] border border-border bg-surface-subtle px-2 text-[11px] text-text focus-visible:border-accent focus-visible:outline-none sm:w-auto sm:min-w-[130px]"
             aria-label="按渠道筛选"
             data-testid="session-filter-channel"
           >
@@ -271,7 +271,7 @@ async function onModelChange(s: SessionItemDto, e: Event): Promise<void> {
           </select>
           <select
             v-model="source"
-            class="h-8 w-full rounded-[var(--radius-sm)] border border-border bg-surface-subtle px-2.5 text-[11px] text-text focus-visible:border-accent focus-visible:outline-none sm:w-auto sm:min-w-[130px]"
+            class="h-8 w-full rounded-[var(--radius-sm)] border border-border bg-surface-subtle px-2 text-[11px] text-text focus-visible:border-accent focus-visible:outline-none sm:w-auto sm:min-w-[130px]"
             aria-label="按来源筛选"
             data-testid="session-filter-source"
           >
@@ -283,12 +283,13 @@ async function onModelChange(s: SessionItemDto, e: Event): Promise<void> {
               v-model="q"
               type="search"
               size="sm"
+              class="!px-2 !text-[11px]"
               placeholder="搜索标题 / ID"
               aria-label="搜索标题或 ID"
               data-testid="session-search"
             />
           </label>
-          <Button size="sm" variant="ghost" data-testid="session-clear-filter" @click="clearFilters">清除筛选</Button>
+          <Button size="sm" variant="ghost" class="!px-2 !py-1 !text-[11px]" data-testid="session-clear-filter" @click="clearFilters">清除筛选</Button>
         </div>
 
         <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-text-tertiary">
@@ -299,7 +300,7 @@ async function onModelChange(s: SessionItemDto, e: Event): Promise<void> {
             <span
               v-for="b in sourceBadges"
               :key="b"
-              class="rounded-full border border-border bg-surface-muted px-2 py-0.5 text-[11px] text-text-secondary"
+              class="rounded-full border border-border bg-surface-muted px-2 py-0 leading-[18px] text-[11px] text-text-secondary"
             >
               {{ b }}
             </span>
@@ -326,7 +327,7 @@ async function onModelChange(s: SessionItemDto, e: Event): Promise<void> {
           <div
             v-for="s in sessions"
             :key="s.id"
-            class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border-subtle bg-surface px-3 py-2.5 shadow-xs"
+            class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border-subtle bg-surface px-3 py-2 shadow-xs"
             data-testid="session-row"
             :data-session-id="s.id"
             :data-bot-id="s.bot_id"
@@ -339,17 +340,11 @@ async function onModelChange(s: SessionItemDto, e: Event): Promise<void> {
               <div class="flex flex-wrap items-center gap-1.5">
                 <span class="truncate text-[13px] font-semibold text-text" data-testid="session-title">{{ s.title || s.id }}</span>
                 <span
-                  class="rounded-full border border-border bg-surface-muted px-2 py-0.5 text-[11px] text-text-secondary"
+                  class="rounded-full border border-border bg-surface-muted px-2 py-0 text-[11px] leading-[18px] text-text-secondary"
                   data-testid="session-source-badge"
-                >
-                  {{ badgeText(s) }}
-                </span>
-                <span
-                  v-if="s.source === 'web' || s.source === 'lark'"
-                  class="text-[11px] text-text-tertiary"
                   :data-source-kind="s.source"
                 >
-                  {{ s.source === 'web' ? 'Web 对话' : '飞书' }}
+                  {{ badgeText(s) }}
                 </span>
               </div>
               <div class="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-text-tertiary">
@@ -372,7 +367,7 @@ async function onModelChange(s: SessionItemDto, e: Event): Promise<void> {
             </select>
 
             <RouterLink
-              class="rounded-md border border-border px-2.5 py-1 text-[11px] font-medium text-text hover:bg-elevated"
+              class="rounded-md border border-border px-2 py-1 text-[11px] font-medium text-text hover:bg-elevated"
               :to="`/sessions/${s.id}`"
               data-testid="session-open"
             >
@@ -389,6 +384,7 @@ async function onModelChange(s: SessionItemDto, e: Event): Promise<void> {
           <Button
             size="sm"
             variant="ghost"
+            class="!px-2 !py-1 !text-[11px]"
             :disabled="page <= 1 || loading"
             data-testid="session-page-prev"
             @click="goPage(page - 1)"
@@ -398,6 +394,7 @@ async function onModelChange(s: SessionItemDto, e: Event): Promise<void> {
           <Button
             size="sm"
             variant="ghost"
+            class="!px-2 !py-1 !text-[11px]"
             :disabled="(!hasMore && page >= totalPages) || loading"
             data-testid="session-page-next"
             @click="goPage(page + 1)"

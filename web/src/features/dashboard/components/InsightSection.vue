@@ -38,9 +38,9 @@ const deltaText = computed(() => {
 <template>
   <section>
     <div class="mb-2 flex items-baseline gap-2">
-      <h2 class="text-sm font-semibold text-text">本周概览</h2>
+      <h2 class="text-[13px] font-semibold text-text">本周概览</h2>
       <!-- 口径写在标题行而不是图里，"过去 7 天"是解读这三个数字的唯一依据 -->
-      <span class="text-xs text-muted">过去 7 天 · 全部项目</span>
+      <span class="text-[11px] text-muted">过去 7 天 · 全部项目</span>
     </div>
 
     <div
@@ -50,10 +50,10 @@ const deltaText = computed(() => {
       <div class="col-span-2 bg-surface px-3.5 py-3 md:col-span-1">
         <div class="flex items-start justify-between gap-2">
           <div>
-            <div class="text-2xl font-semibold tabular-nums text-text">{{ insight.completedCount }}</div>
-            <div class="mt-0.5 text-xs text-muted">完成任务</div>
+            <div class="text-[20px] font-semibold tabular-nums text-text">{{ insight.completedCount }}</div>
+            <div class="mt-0.5 text-[11px] text-muted">完成任务</div>
           </div>
-          <span v-if="deltaText" class="shrink-0 text-xs tabular-nums text-text-secondary">{{ deltaText }}</span>
+          <span v-if="deltaText" class="shrink-0 text-[11px] tabular-nums text-text-secondary">{{ deltaText }}</span>
         </div>
         <!-- 7 天迷你柱状图：今天那根实色，其余淡色（一眼看出"今天到哪了"） -->
         <div class="mt-2 flex h-8 items-end gap-1" aria-hidden="true">
@@ -71,7 +71,7 @@ const deltaText = computed(() => {
              这是从哪天开始数的。 -->
         <div
           v-if="insight.oneShotRate !== null || insight.completedCount"
-          class="mt-1.5 text-xs text-muted"
+          class="mt-1.5 text-[11px] text-muted"
           data-testid="one-shot-rate"
         >
           一次通过率
@@ -84,21 +84,21 @@ const deltaText = computed(() => {
 
       <!-- ② 平均耗时 -->
       <div class="bg-surface px-3.5 py-3">
-        <div class="text-2xl font-semibold tabular-nums text-text">
+        <div class="text-[20px] font-semibold tabular-nums text-text">
           <template v-if="insight.avgMinutes !== null">{{ insight.avgMinutes }}</template>
           <template v-else>—</template>
-          <span v-if="insight.avgMinutes !== null" class="ml-0.5 text-sm font-normal text-muted">分钟</span>
+          <span v-if="insight.avgMinutes !== null" class="ml-0.5 text-[13px] font-normal text-muted">分钟</span>
         </div>
-        <div class="mt-0.5 text-xs text-muted">平均耗时</div>
+        <div class="mt-0.5 text-[11px] text-muted">平均耗时</div>
       </div>
 
       <!-- ③ 代码改动 -->
       <div class="bg-surface px-3.5 py-3">
         <div class="flex flex-wrap items-baseline gap-1.5">
-          <span class="text-2xl font-semibold tabular-nums text-success">+{{ fmt(insight.diff.additions) }}</span>
-          <span class="text-2xl font-semibold tabular-nums text-error">−{{ fmt(insight.diff.deletions) }}</span>
+          <span class="text-[20px] font-semibold tabular-nums text-success">+{{ fmt(insight.diff.additions) }}</span>
+          <span class="text-[20px] font-semibold tabular-nums text-error">−{{ fmt(insight.diff.deletions) }}</span>
         </div>
-        <div class="mt-0.5 text-xs text-muted">代码改动 · {{ insight.diff.files }} 个文件</div>
+        <div class="mt-0.5 text-[11px] text-muted">代码改动 · {{ insight.diff.files }} 个文件</div>
       </div>
     </div>
   </section>

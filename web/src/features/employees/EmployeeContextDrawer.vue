@@ -102,7 +102,7 @@ function jumpMemory(): void {
       @click.self="emit('close')"
     >
       <aside
-        class="flex h-full w-full max-w-[560px] flex-col gap-3 overflow-y-auto border-l border-border bg-surface p-4 shadow-lg"
+        class="flex h-full w-full max-w-[420px] flex-col gap-3 overflow-y-auto border-l border-border bg-surface p-4 shadow-lg"
         role="dialog"
         aria-modal="true"
         aria-label="上下文检查器"
@@ -114,7 +114,7 @@ function jumpMemory(): void {
         <header class="flex items-center gap-2">
           <h2 class="text-[16px] font-bold text-text">上下文检查器</h2>
           <span class="flex-1" />
-          <Button size="sm" variant="ghost" data-testid="emp-context-close" @click="emit('close')">
+          <Button size="sm" variant="ghost" class="!px-2 !py-1 !text-[11px]" data-testid="emp-context-close" @click="emit('close')">
             关闭
           </Button>
         </header>
@@ -159,14 +159,14 @@ function jumpMemory(): void {
               <h3 class="text-[13px] font-semibold text-text">预览（完整拼装）</h3>
               <span
                 v-if="previewMatches"
-                class="rounded-full bg-success/10 px-2 py-0.5 text-[11px] text-success"
+                class="rounded-full bg-success/10 px-2 py-0 leading-[18px] text-[11px] text-success"
                 data-testid="emp-context-preview-match"
               >
                 预览与注入逐字一致
               </span>
               <span
                 v-else-if="preview && preview.prompt"
-                class="rounded-full bg-warning/10 px-2 py-0.5 text-[11px] text-warning"
+                class="rounded-full bg-warning/10 px-2 py-0 leading-[18px] text-[11px] text-warning"
                 data-testid="emp-context-preview-match"
                 data-match="false"
               >
@@ -240,7 +240,7 @@ function jumpMemory(): void {
                 记忆文件（{{ context.memory.count }}）
               </h3>
               <span class="flex-1" />
-              <Button size="sm" variant="ghost" data-testid="context-jump-memory" @click="jumpMemory">
+              <Button size="sm" variant="ghost" class="!px-2 !py-1 !text-[11px]" data-testid="context-jump-memory" @click="jumpMemory">
                 去记忆 tab
               </Button>
             </div>
@@ -273,7 +273,7 @@ function jumpMemory(): void {
                 :data-status="a.status"
               >
                 <span class="font-mono text-text">{{ a.id }}</span>
-                <span class="rounded-full bg-surface-muted px-2 py-0.5">{{ a.status }}</span>
+                <span class="rounded-full bg-surface-muted px-2 py-0 leading-[18px]">{{ a.status }}</span>
                 <span v-if="a.origin_channel" class="text-text-tertiary">{{ a.origin_channel }}</span>
                 <span class="min-w-0 truncate">{{ a.title || a.summary || '' }}</span>
               </li>

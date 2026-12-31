@@ -250,6 +250,15 @@ async function main() {
     check('JS-0', pageErrors.length === 0, `页面 JS 异常/控制台错误=${pageErrors.length}${pageErrors.length ? ': ' + pageErrors.slice(0, 3).join(' | ') : ''}`)
     for (const [name, m] of Object.entries(measurements)) {
       check('AC-6.4', !!m && m.fonts.length > 0 && m.paddings.length > 0 && m.radii.length > 0, `真实页面实测有数据：${name}`)
+      // token 收敛必须是 FAIL 断言（此前 classify 只打印不拦截 → 偏差不会被门禁拦住）。
+      const { fontOut, padBad, radiusBad } = classify(m)
+      const fontUnconverged = fontOut.filter((x) => !String(x.status).startsWith('例外'))
+      const navBad = m.navFonts.filter((x) => x.value !== NAV_FONT_EXCEPTION)
+      check(
+        'AC-6.3',
+        fontUnconverged.length === 0 && padBad.length === 0 && radiusBad.length === 0 && navBad.length === 0,
+        `真实页面 token 收敛：${name} 字号越界=${fontUnconverged.map((x) => x.value + 'px×' + x.count).join(',') || '无'} padding越界=${padBad.map((x) => x.value + 'px×' + x.count).join(',') || '无'} 圆角越界=${radiusBad.map((x) => x.value + 'px×' + x.count).join(',') || '无'}`,
+      )
     }
     console.log('\nREPORT_JSON ' + JSON.stringify(measurements))
   } finally {

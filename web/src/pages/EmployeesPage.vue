@@ -7,6 +7,7 @@ import Button from '@/components/ui/Button.vue'
 import EmployeeList from '@/features/employees/EmployeeList.vue'
 import EmployeeConfig from '@/features/employees/EmployeeConfig.vue'
 import EmployeeChat from '@/features/employees/EmployeeChat.vue'
+import EmployeeContextDrawer from '@/features/employees/EmployeeContextDrawer.vue'
 import EmployeeHealthDrawer from '@/features/employees/EmployeeHealthDrawer.vue'
 import EmployeeMemory from '@/features/employees/EmployeeMemory.vue'
 import { useNotificationStore } from '@/stores/notification'
@@ -21,10 +22,15 @@ const loadError = ref('')
 const selectedId = ref<string | null>(null)
 const tab = ref<'config' | 'memory' | 'chat'>('config')
 const healthOpen = ref(false)
+const headContextOpen = ref(false)
 
 const selected = computed(() => bots.value.find((b) => b.id === selectedId.value) ?? null)
 watch(selectedId, () => {
   healthOpen.value = false
+  headContextOpen.value = false
+})
+watch(tab, () => {
+  headContextOpen.value = false
 })
 
 async function reload() {
@@ -70,30 +76,52 @@ async function onCreate(payload: { name: string; tpl: string }) {
 
 function statusLabel(b: BotDto): { text: string; cls: string } {
   if (b.disabled) return { text: '已停用', cls: 'bg-surface-muted text-text-tertiary' }
-  if (b.exec_config.agent && b.exec_config.project_path && b.app_id)
+  // 就绪判据与列表一致：引擎 + 项目路径即可（Web 对话不依赖飞书绑定）。
+  if (b.exec_config.agent && b.exec_config.project_path)
     return { text: '就绪', cls: 'bg-success/10 text-success' }
   return { text: '待配置', cls: 'bg-warning/10 text-warning' }
 }
 </script>
 
 <template>
-  <div class="mx-auto w-full max-w-[1100px] px-4 py-5 md:px-6">
-    <p v-if="loading" class="text-xs text-text-tertiary">加载员工列表…</p>
-    <p v-else-if="loadError" class="text-xs text-error">员工列表加载失败：{{ loadError }}</p>
+  <div class="mx-auto w-full max-w-[1100px] px-4 py-5 md:px-5">
+    <p v-if="loading" class="text-[11px] text-text-tertiary">加载员工列表…</p>
+    <p v-else-if="loadError" class="text-[11px] text-error">员工列表加载失败：{{ loadError }}</p>
 
     <EmployeeList v-else-if="!selected" :bots="bots" @open="(id) => (selectedId = id)" @create="onCreate" />
 
     <section v-else aria-label="员工详情">
       <div class="mb-3 flex flex-wrap items-center gap-2.5">
-        <Button size="sm" data-testid="emp-back" @click="selectedId = null">← 返回</Button>
-        <h1 class="flex items-center gap-2 text-base font-bold text-text">
+        <Button size="sm" class="!px-2 !py-1 !text-[11px]" data-testid="emp-back" @click="selectedId = null">返回</Button>
+        <h1 class="flex items-center gap-2 text-[16px] font-bold text-text">
           {{ selected.name }}
-          <span class="rounded-full px-2 py-0.5 text-[11px] font-normal" :class="statusLabel(selected).cls" data-testid="emp-det-status">
+          <span
+            class="rounded-full px-2 py-0 text-[11px] font-normal leading-[18px]"
+            :class="statusLabel(selected).cls"
+            data-testid="emp-det-status"
+          >
             {{ statusLabel(selected).text }}
+          </span>
+          <span
+            v-if="selected.exec_config.sandbox"
+            class="rounded-full bg-accent/10 px-2 py-0 text-[11px] font-normal leading-[18px] text-accent"
+            data-testid="emp-det-sandbox"
+          >
+            沙箱
           </span>
         </h1>
         <span class="flex-1" />
-        <Button size="sm" variant="ghost" data-testid="emp-health-open" @click="healthOpen = true">健康</Button>
+        <Button
+          v-if="tab !== 'chat'"
+          size="sm"
+          variant="ghost"
+          class="!px-2 !py-1 !text-[11px]"
+          data-testid="emp-head-context"
+          @click="headContextOpen = true"
+        >
+          上下文
+        </Button>
+        <Button size="sm" variant="ghost" class="!px-2 !py-1 !text-[11px]" data-testid="emp-health-open" @click="healthOpen = true">健康</Button>
       </div>
       <div class="mb-4 flex gap-0.5 border-b border-border" role="tablist">
         <button
@@ -130,6 +158,14 @@ function statusLabel(b: BotDto): { text: string; cls: string } {
       <EmployeeConfig v-if="tab === 'config'" :bot="selected" @saved="reload" />
       <EmployeeMemory v-else-if="tab === 'memory'" :bot="selected" />
       <EmployeeChat v-else :bot="selected" @go-memory="tab = 'memory'" />
+      <EmployeeContextDrawer
+        v-if="selected"
+        :open="headContextOpen"
+        :bot="selected"
+        owner-key="web:admin"
+        @close="headContextOpen = false"
+        @go-memory="tab = 'memory'"
+      />
       <EmployeeHealthDrawer v-if="selected" :open="healthOpen" :bot="selected" @close="healthOpen = false" />
     </section>
   </div>

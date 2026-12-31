@@ -22,7 +22,7 @@ const bannerClass = {
     <!-- 全局横幅：debug 模式 / 未绑定（方案 §35） -->
     <div
       v-if="appStore.banner"
-      class="shrink-0 border-b px-4 py-1.5 text-center text-xs"
+      class="shrink-0 border-b px-4 py-1 text-center text-[11px]"
       :class="bannerClass[appStore.banner.tone]"
     >
       {{ appStore.banner.message }}

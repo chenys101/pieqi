@@ -13,6 +13,8 @@ withDefaults(
     invalid?: boolean
     size?: 'sm' | 'md'
     ariaLabel?: string
+    /** 追加到原生 select 上的类（根 div 上的 class 不落到 select，字号/内边距覆盖用这个） */
+    selectClass?: string
   }>(),
   { size: 'md', invalid: false, disabled: false },
 )
@@ -35,6 +37,7 @@ function onChange(e: Event) {
       :class="[
         size === 'sm' ? 'h-8 pl-2.5 text-[12.5px]' : 'h-9 pl-3 text-sm',
         'rounded-[var(--radius-sm)]',
+        selectClass || '',
         invalid
           ? 'border-error focus-visible:border-error focus-visible:ring-error/30'
           : 'border-border hover:border-border-strong focus-visible:border-accent',

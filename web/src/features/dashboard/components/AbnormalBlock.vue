@@ -136,7 +136,7 @@ function askBatchDispose() {
         异常任务（卡死 / 孤儿）
       </h2>
       <span
-        class="rounded-full border border-warning/30 bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning"
+        class="rounded-full border border-warning/30 bg-warning/10 px-2 py-0 leading-[18px] text-[11px] font-medium text-warning"
         data-testid="abnormal-count"
       >
         {{ items.length }} 项待处置
@@ -165,13 +165,13 @@ function askBatchDispose() {
         :data-ab="it.id"
         :data-kind="it.kind"
       >
-        <span class="rounded-full border border-error/30 bg-error/10 px-2 py-0.5 text-[11px] font-medium text-error">
+        <span class="rounded-full border border-error/30 bg-error/10 px-2 py-0 leading-[18px] text-[11px] font-medium text-error">
           {{ abnormalKindLabel(it) }}
         </span>
         <span class="text-[13px] text-text">{{ abnormalDetailText(it) }}</span>
         <span class="flex-1" />
         <span
-          class="rounded-full border px-2 py-0.5 text-[11px]"
+          class="rounded-full border px-2 py-0 leading-[18px] text-[11px]"
           :class="
             abnormalStateLabel(it) === '已请求软停'
               ? 'border-warning/30 bg-warning/10 text-warning'

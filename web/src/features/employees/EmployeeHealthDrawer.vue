@@ -155,17 +155,17 @@ function runAction(action: { label: string; route: string }): void {
           <h2 class="text-[16px] font-bold text-text">健康诊断</h2>
           <span
             v-if="health"
-            class="rounded-full border px-2 py-0.5 text-[11px] font-medium"
+            class="rounded-full border px-2 py-0 leading-[18px] text-[11px] font-medium"
             :class="statusTone(health.status)"
             data-testid="health-overall"
           >
             {{ statusText(health.status) }}
           </span>
           <span class="flex-1" />
-          <Button size="sm" variant="ghost" :loading="loading" data-testid="health-refresh" @click="refresh">
+          <Button size="sm" variant="ghost" class="!px-2 !py-1 !text-[11px]" :loading="loading" data-testid="health-refresh" @click="refresh">
             刷新
           </Button>
-          <Button size="sm" variant="ghost" data-testid="health-close" @click="emit('close')">关闭</Button>
+          <Button size="sm" variant="ghost" class="!px-2 !py-1 !text-[11px]" data-testid="health-close" @click="emit('close')">关闭</Button>
         </header>
 
         <p class="text-[11px] text-text-tertiary" data-testid="health-live">
@@ -190,7 +190,7 @@ function runAction(action: { label: string; route: string }): void {
             >
               <div class="flex items-center gap-2">
                 <span
-                  class="rounded-full border px-2 py-0.5 text-[11px] font-medium"
+                  class="rounded-full border px-2 py-0 leading-[18px] text-[11px] font-medium"
                   :class="statusTone(c.status)"
                   data-testid="health-check-status"
                 >
@@ -201,6 +201,7 @@ function runAction(action: { label: string; route: string }): void {
                 <Button
                   v-if="c.action"
                   size="sm"
+                  class="!px-2 !py-1 !text-[11px]"
                   variant="ghost"
                   data-testid="health-check-action"
                   @click="runAction(c.action)"
@@ -220,10 +221,10 @@ function runAction(action: { label: string; route: string }): void {
         <section class="flex flex-col gap-2 rounded-md border border-border-subtle bg-surface p-3" data-testid="health-single-tests">
           <h3 class="text-[13px] font-bold text-text">单项测试</h3>
           <div class="flex flex-wrap items-center gap-2">
-            <Button size="sm" :loading="modelTesting" data-testid="health-test-model" @click="runModelTest">
+            <Button size="sm" class="!px-2 !py-1 !text-[11px]" :loading="modelTesting" data-testid="health-test-model" @click="runModelTest">
               测试模型
             </Button>
-            <Button size="sm" :loading="channelTesting" data-testid="health-test-channel" @click="runChannelTest">
+            <Button size="sm" class="!px-2 !py-1 !text-[11px]" :loading="channelTesting" data-testid="health-test-channel" @click="runChannelTest">
               测试渠道
             </Button>
           </div>

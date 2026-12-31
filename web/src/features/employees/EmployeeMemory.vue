@@ -476,10 +476,10 @@ watch(
       <h2 class="text-[13px] font-bold text-text">记忆</h2>
       <span class="text-[11px] text-text-tertiary">按 ## 章节编辑；多匹配 / 无匹配拒绝写入</span>
       <span class="flex-1" />
-      <Button size="sm" variant="ghost" :disabled="empty || listLoading" data-testid="mem-export" @click="doExport">
+      <Button size="sm" variant="ghost" class="!px-2 !py-1 !text-[11px]" :disabled="empty || listLoading" data-testid="mem-export" @click="doExport">
         导出 ZIP
       </Button>
-      <Button size="sm" variant="ghost" data-testid="mem-import-open" @click="openImport">导入干跑</Button>
+      <Button size="sm" variant="ghost" class="!px-2 !py-1 !text-[11px]" data-testid="mem-import-open" @click="openImport">导入干跑</Button>
     </div>
 
     <div class="grid items-start gap-4 min-[821px]:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]">
@@ -525,11 +525,12 @@ watch(
             <Input
               v-model="searchQuery"
               size="sm"
+              class="!px-2 !text-[13px]"
               placeholder="文件名 + 行号 + 80 字片段 + 相关度"
               aria-label="记忆关键词检索"
               data-testid="mem-search-input"
             />
-            <Button type="submit" size="sm" :loading="searchLoading" data-testid="mem-search-btn">检索</Button>
+            <Button type="submit" size="sm" class="!px-2 !py-1 !text-[11px]" :loading="searchLoading" data-testid="mem-search-btn">检索</Button>
           </form>
           <p v-if="searchErr" class="text-[11px] text-error" data-testid="mem-search-err">{{ searchErr }}</p>
           <p
@@ -571,7 +572,7 @@ watch(
 
         <div
           v-if="!selectedFile && !listLoading && !listErr"
-          class="rounded-md border border-dashed border-border px-3 py-8 text-center text-[11px] text-text-tertiary"
+          class="rounded-md border border-dashed border-border px-3 py-5 text-center text-[11px] text-text-tertiary"
           data-testid="mem-editor-empty"
         >
           还没有可编辑的记忆文件。
@@ -592,6 +593,7 @@ watch(
               <Input
                 :model-value="heading"
                 size="sm"
+                class="!px-2 !text-[13px]"
                 list="mem-heading-list"
                 placeholder="章节标题（如：人设 / 职责）"
                 aria-label="章节标题"
@@ -610,7 +612,7 @@ watch(
                 v-for="(s, i) in sortedSections"
                 :key="`${s.heading}:${i}`"
                 type="button"
-                class="rounded-full border border-border px-2 py-0.5 text-[11px] text-text-secondary hover:bg-surface-muted"
+                class="rounded-full border border-border px-2 py-0 leading-[18px] text-[11px] text-text-secondary hover:bg-surface-muted"
                 data-testid="mem-section-chip"
                 :data-heading="s.heading"
                 @click="onHeadingInput(s.heading)"
@@ -624,6 +626,7 @@ watch(
               <Textarea
                 v-model="editor"
                 :rows="12"
+                class="!text-[13px]"
                 aria-label="章节内容"
                 data-testid="mem-editor"
               />
@@ -635,6 +638,7 @@ watch(
               <span class="flex-1" />
               <Button
                 variant="primary"
+                class="!px-3 !py-2 !text-[13px]"
                 :loading="saving"
                 :disabled="!canSave"
                 data-testid="mem-save"
