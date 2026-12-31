@@ -31,7 +31,8 @@
     "audit:ac:test": "node --test e2e/ac-audit/static.selftest.mjs",
     "audit:doc:test": "node --test scripts/doc-validate.selftest.mjs",
     "audit:e2e:waiver": "node e2e/ac-audit/waiver-check.mjs",
-    "audit:ac:report": "node e2e/ac-audit/static-cli.mjs --report"
+    "audit:ac:report": "node e2e/ac-audit/static-cli.mjs --report",
+    "check:abs-path": "node scripts/check-abs-paths.mjs"
   },
   "dependencies": {
     "dompurify": "^3.4.15",
