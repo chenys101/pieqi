@@ -83,6 +83,9 @@ func (s *RequirementStore) PublishPlan(requirementID, actor string) (*model.Plan
 	if err := CanPublish(r.PlanDraft); err != nil {
 		return nil, err
 	}
+	if err := checkPlanUnresolvedGate(r, r.PlanDraft); err != nil {
+		return nil, err
+	}
 	now := time.Now()
 	next := 1
 	for _, rev := range r.PlanRevisions {

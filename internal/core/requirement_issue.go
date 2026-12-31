@@ -401,6 +401,9 @@ func (s *RequirementStore) MarkDone(requirementID string) (*model.Requirement, e
 	if err := s.checkMarkDoneGates(r); err != nil {
 		return nil, err
 	}
+	if err := s.checkAcceptanceGate(r); err != nil {
+		return nil, err
+	}
 	outcome := DeriveRequirementOutcome(r, tasksInRequirement(ts, requirementID))
 	if outcome == nil || !outcome.CanMarkDone {
 		return nil, fmt.Errorf("requirement not ready to mark done")

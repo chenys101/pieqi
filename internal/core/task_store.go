@@ -645,3 +645,21 @@ func describeBadJSON(b []byte) string {
 	}
 	return "JSON 解析失败"
 }
+
+// ListByRequirement 按 requirement_id 过滤的完整副本（含事件流，复盘卡/审计用）。
+func (s *TaskStore) ListByRequirement(requirementID string) []*model.Task {
+	if s == nil || requirementID == "" {
+		return nil
+	}
+	s.mu.RLock()
+	out := make([]*model.Task, 0)
+	for _, t := range s.tasks {
+		if t.RequirementID != requirementID {
+			continue
+		}
+		out = append(out, snapshot(t))
+	}
+	s.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out
+}

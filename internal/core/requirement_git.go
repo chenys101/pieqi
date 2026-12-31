@@ -161,6 +161,10 @@ func MergeRequirementBranch(ctx context.Context, repoPath, integrationBranch str
 
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
+	if err := CheckConflictMarkersInRef(ctx, repoPath, branch); err != nil {
+		res.Message = "集成分支存在冲突标记，拒绝合入：" + err.Error()
+		return res, err
+	}
 	msg := "merge requirement " + branch
 	out, err := runGit(ctx, repoPath, "merge", "--no-ff", "--no-edit", "-m", msg, branch)
 	if err != nil {
@@ -244,6 +248,10 @@ func MergeTaskBranch(ctx context.Context, repoPath, taskBranch string, target ..
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
+	if err := CheckConflictMarkersInRef(ctx, repoPath, branch); err != nil {
+		res.Message = "任务分支存在冲突标记，拒绝合入：" + err.Error()
+		return res, err
+	}
 	msg := "merge task " + branch + " into " + targetBranch
 	out, err := runGit(ctx, repoPath, "merge", "--no-ff", "--no-edit", "-m", msg, fullRef)
 	if err != nil {
