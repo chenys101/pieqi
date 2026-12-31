@@ -67,14 +67,27 @@ func TestFilterMCPServersForSandbox(t *testing.T) {
 		t.Fatalf("non-sandbox filter changed behavior: %+v", nonSandbox)
 	}
 
-	// 既有出口映射保持 stdio 形状（非沙箱原样映射全部）。
+	// 出口映射按传输各归其位：stdio→Stdio、http→Http、sse→Sse（N22 补验修正：
+	// 历史曾全部塞成 Stdio、command=URL，agent 侧 spawn URL 必失败）。
 	acpServers := toACPMcpServers(nonSandbox.Allowed)
 	if len(acpServers) != len(servers) {
 		t.Fatalf("toACPMcpServers=%d, want %d", len(acpServers), len(servers))
 	}
-	for _, s := range acpServers {
-		if s.Stdio == nil || s.Stdio.Name == "" {
-			t.Fatalf("expected stdio mapping preserved: %+v", s)
+	for i, s := range acpServers {
+		name := nonSandbox.Allowed[i].Name
+		switch MCPServerResolvedTransport(nonSandbox.Allowed[i]) {
+		case MCPTransportHTTP:
+			if s.Http == nil || s.Http.Name != name {
+				t.Fatalf("http must map to Http variant: %+v", s)
+			}
+		case MCPTransportSSE:
+			if s.Sse == nil || s.Sse.Name != name {
+				t.Fatalf("sse must map to Sse variant: %+v", s)
+			}
+		default:
+			if s.Stdio == nil || s.Stdio.Name != name {
+				t.Fatalf("stdio must map to Stdio variant: %+v", s)
+			}
 		}
 	}
 
@@ -204,12 +217,17 @@ func TestMCPServersACPMappingAndFilter(t *testing.T) {
 	if env["PIEQI_OWNER_IDENTITY"] != "ou_alice" || env["STA_TOKEN"] != "secret" {
 		t.Fatalf("stdio env mapping wrong: %+v", stdio.Env)
 	}
-	// 非沙箱保持既有出口形状：全部映射为 stdio（Url 作为命令兼容旧行为）。
-	if acpServers[1].Stdio == nil || acpServers[1].Stdio.Command != "http://127.0.0.1:60711/mcp" {
-		t.Fatalf("http legacy stido mapping wrong: %+v", acpServers[1])
+	// 非沙箱：http/sse 走 ACP 标准 type+url 变体（历史曾全部塞成 Stdio、command=URL，
+	// agent 把 URL 当可执行文件 spawn 必失败；N22 补验后修正）。stdio 带 alwaysLoad
+	// 让 agent 立即装载并原生索引工具。
+	if stdio.Meta["alwaysLoad"] != true {
+		t.Fatalf("stdio must carry _meta.alwaysLoad=true: %+v", stdio.Meta)
 	}
-	if acpServers[2].Stdio == nil || acpServers[2].Stdio.Command != "http://127.0.0.1:60711/sse" {
-		t.Fatalf("sse legacy stido mapping wrong: %+v", acpServers[2])
+	if acpServers[1].Http == nil || acpServers[1].Http.Name != "web-docs" || acpServers[1].Http.Url != "http://127.0.0.1:60711/mcp" {
+		t.Fatalf("http must map to Http variant with url: %+v", acpServers[1])
+	}
+	if acpServers[2].Sse == nil || acpServers[2].Sse.Name != "sse-docs" || acpServers[2].Sse.Url != "http://127.0.0.1:60711/sse" {
+		t.Fatalf("sse must map to Sse variant with url: %+v", acpServers[2])
 	}
 
 	// 沙箱过滤：仅 stdio 放行，http/sse 记录原因码；任务不因此失败（过滤返回结果而非错误）。

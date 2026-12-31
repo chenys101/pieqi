@@ -2755,6 +2755,18 @@ func toACPMcpServers(in []MCPServer) []acp.McpServer {
 	}
 	out := make([]acp.McpServer, 0, len(in))
 	for _, s := range in {
+		switch MCPServerResolvedTransport(s) {
+		case MCPTransportHTTP:
+			out = append(out, acp.McpServer{Http: &acp.McpServerHttpInline{
+				Name: s.Name, Url: s.URL, Headers: []acp.HttpHeader{},
+			}})
+			continue
+		case MCPTransportSSE:
+			out = append(out, acp.McpServer{Sse: &acp.McpServerSseInline{
+				Name: s.Name, Url: s.URL, Headers: []acp.HttpHeader{},
+			}})
+			continue
+		}
 		cmd := strings.TrimSpace(s.Command)
 		if cmd == "" {
 			cmd = s.URL
@@ -2774,6 +2786,10 @@ func toACPMcpServers(in []MCPServer) []acp.McpServer {
 			Command: cmd,
 			Args:    args,
 			Env:     env,
+			// bot 绑定的 stdio server 要求工具原生可调用：codebuddy 认 _meta.alwaysLoad
+			// 立即装载并索引工具（否则 dynamic server 工具不进 ToolSearch 索引，
+			// agent 只能绕道裸 JSON-RPC，N22 补验实测）。
+			Meta: map[string]any{"alwaysLoad": true},
 		}})
 	}
 	return out

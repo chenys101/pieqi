@@ -55,8 +55,9 @@ func TestDefaultMultiAgentChain_MCPWireEndToEnd(t *testing.T) {
 	}
 	var params struct {
 		McpServers []struct {
-			Name    string `json:"name"`
-			Command string `json:"command"`
+			Name    string         `json:"name"`
+			Command string         `json:"command"`
+			Meta    map[string]any `json:"_meta"`
 		} `json:"mcpServers"`
 	}
 	found := false
@@ -74,6 +75,86 @@ func TestDefaultMultiAgentChain_MCPWireEndToEnd(t *testing.T) {
 	}
 	if len(params.McpServers) != 1 || params.McpServers[0].Name != "n22-echo-stdio" || params.McpServers[0].Command != "node" {
 		t.Fatalf("mcpServers lost on the wire: %+v（OpenParams/openACPSession 透传缺口回归）", params.McpServers)
+	}
+	if params.McpServers[0].Meta["alwaysLoad"] != true {
+		t.Fatalf("stdio server must carry _meta.alwaysLoad=true for native tool indexing: %+v", params.McpServers[0].Meta)
+	}
+}
+
+// TestDefaultMultiAgentChain_MCPMixedTransportsOnWire 非沙箱模式三种传输各归其位：
+// stdio 带 alwaysLoad；http/sse 用 ACP 标准 type+url（历史缺陷：全部塞成 Stdio、
+// command=URL，agent 侧把 URL 当可执行文件 spawn 必失败）。
+func TestDefaultMultiAgentChain_MCPMixedTransportsOnWire(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	capture := filepath.Join(t.TempDir(), "acp-capture.jsonl")
+	t.Setenv(fakeACPHelperEnv, "1")
+	t.Setenv("PIEQI_FAKE_ACP_CAPTURE", capture)
+
+	const agentName = "mcp-mixed-test-agent"
+	RegisterSessionProvider(agentName, func(ctx context.Context, p OpenParams) (AgentSession, error) {
+		return openACPSession(ctx, config.ACPConfig{
+			AgentType:    "fake-acp",
+			SpawnCommand: []string{exe, "-test.run=^TestFakeACPHelperProcess$"},
+			InitTimeout:  15 * time.Second,
+		}, p)
+	})
+	mgr := NewMultiAgentSessionManager([]string{agentName}, agentName, ManagerConfig{}, nil)
+	defer func() { _ = mgr.CloseAll() }()
+
+	mcp := []MCPServer{
+		{Name: "echo-stdio", Transport: "stdio", Command: "node", Args: []string{"server.js"}},
+		{Name: "dummy-http", Transport: "http", URL: "http://127.0.0.1:9/mcp"},
+		{Name: "dummy-sse", Transport: "sse", URL: "http://127.0.0.1:9/sse"},
+	}
+	sb, _, err := mgr.Open(context.Background(), "task-mcp-mixed", "proj-mcp-mixed", SessionConfig{
+		Cwd: t.TempDir(), TaskID: "task-mcp-mixed", MCP: mcp,
+	})
+	if err != nil {
+		t.Fatalf("mixed chain Open: %v", err)
+	}
+	defer func() { _ = sb.Close(context.Background()) }()
+
+	raw, err := os.ReadFile(capture)
+	if err != nil {
+		t.Fatalf("read capture: %v", err)
+	}
+	var params struct {
+		McpServers []struct {
+			Name    string         `json:"name"`
+			Type    string         `json:"type"`
+			Url     string         `json:"url"`
+			Command string         `json:"command"`
+			Meta    map[string]any `json:"_meta"`
+		} `json:"mcpServers"`
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.HasPrefix(line, "session/new ") {
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "session/new ")), &params); err != nil {
+				t.Fatalf("parse session/new params: %v", err)
+			}
+		}
+	}
+	if len(params.McpServers) != 3 {
+		t.Fatalf("non-sandbox wire must carry all 3 servers, got %+v", params.McpServers)
+	}
+	byName := map[string]int{}
+	for i, s := range params.McpServers {
+		byName[s.Name] = i
+	}
+	stdio := params.McpServers[byName["echo-stdio"]]
+	if stdio.Command != "node" || stdio.Meta["alwaysLoad"] != true {
+		t.Fatalf("stdio entry wrong: %+v", stdio)
+	}
+	http := params.McpServers[byName["dummy-http"]]
+	if http.Type != "http" || http.Url != "http://127.0.0.1:9/mcp" || http.Command != "" {
+		t.Fatalf("http entry must use type+url, not stdio command: %+v", http)
+	}
+	sse := params.McpServers[byName["dummy-sse"]]
+	if sse.Type != "sse" || sse.Url != "http://127.0.0.1:9/sse" || sse.Command != "" {
+		t.Fatalf("sse entry must use type+url, not stdio command: %+v", sse)
 	}
 }
 
@@ -123,7 +204,8 @@ func TestDefaultMultiAgentChain_MCPSandboxFilterOnWire(t *testing.T) {
 	}
 	var params struct {
 		McpServers []struct {
-			Name string `json:"name"`
+			Name string         `json:"name"`
+			Meta map[string]any `json:"_meta"`
 		} `json:"mcpServers"`
 	}
 	for _, line := range strings.Split(string(raw), "\n") {
@@ -135,5 +217,8 @@ func TestDefaultMultiAgentChain_MCPSandboxFilterOnWire(t *testing.T) {
 	}
 	if len(params.McpServers) != 1 || params.McpServers[0].Name != "echo-stdio" {
 		t.Fatalf("sandbox wire must carry only stdio MCP, got %+v", params.McpServers)
+	}
+	if params.McpServers[0].Meta["alwaysLoad"] != true {
+		t.Fatalf("sandbox stdio entry must carry alwaysLoad: %+v", params.McpServers[0].Meta)
 	}
 }
