@@ -1251,7 +1251,14 @@ func (rt *SandboxRuntime) leasePlanPolicy(specs []sandbox.DenySpec) sandbox.Leas
 			if task == nil || !task.IsSandbox() {
 				return nil, nil
 			}
-			return rt.codeBuddySharedPaths(task)
+			shared, err := rt.codeBuddySharedPaths(task)
+			if err != nil {
+				return nil, err
+			}
+			// 宿主级只读根（Go 模块缓存 / cursor CLI 目录）跨任务共享，租约里必须标
+			// Shared 才能与并发的池预置/其他沙箱任务共存，否则撞 cross_attempt_root。
+			shared = append(shared, rt.sharedReadRootsForLease(task)...)
+			return shared, nil
 		},
 		Layout: func(task *model.Task) (sandbox.LayoutKind, error) {
 			return sandboxTaskLayout(task, false)

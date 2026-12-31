@@ -175,3 +175,65 @@ func TestSandboxReadRoots_MissingHostGoModCacheFallsBackAndOmitted(t *testing.T)
 		t.Fatalf("GOMODCACHE fallback=%q must be under private tmp %q", got, te.TmpDir)
 	}
 }
+
+// 2026-12-31：GOMODCACHE 只读根是 host 级共享资源。池预置租约与冷启动任务并发物化时，
+// 两个 Attempt 都会拿到同一 GOMODCACHE 读根 grant；若未标 Shared，第二个会撞
+// cross_attempt_root（edd526f7 失败根因）。这里验证它标了 Shared 且两个计划可共存登记。
+func TestSandboxLeasePlan_GoModCacheReadRootIsSharedAndCoexists(t *testing.T) {
+	base := t.TempDir()
+	workDir := filepath.Join(base, "repo")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hostMod := filepath.Join(base, "host-mod")
+	if err := os.MkdirAll(hostMod, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rt := &SandboxRuntime{
+		dataRoot: filepath.Join(base, "data"),
+		hostEnv:  []string{"GOMODCACHE=" + hostMod, "USERPROFILE=" + filepath.Join(base, "home")},
+	}
+	policy := rt.leasePlanPolicy(nil)
+	reg := sandbox.NewAttemptRegistry()
+	for _, id := range []string{"pool-lease-1", "task-cold-1"} {
+		task := &model.Task{
+			ID: id, LogicalTaskID: id, Attempt: 1,
+			SandboxMode:  model.SandboxModeSandbox,
+			ProjectPath:  workDir,
+			WorktreePath: workDir,
+			Agent:        "codex", // 非 codebuddy：只验证 host 级共享读根
+		}
+		plan, _, err := sandbox.PlanLeaseForTask(task, policy)
+		if err != nil {
+			t.Fatalf("plan %s: %v", id, err)
+		}
+		foundModGrant := false
+		for _, g := range plan.Grants {
+			if strings.EqualFold(filepath.Clean(g.Resource.Value), filepath.Clean(hostMod)) {
+				foundModGrant = true
+				if !g.Shared {
+					t.Fatalf("%s: GOMODCACHE grant must be Shared=true: %+v", id, g)
+				}
+			}
+		}
+		if !foundModGrant {
+			t.Fatalf("%s: plan missing GOMODCACHE read grant", id)
+		}
+		ai := sandbox.NewAttemptIdentity(task.LogicalTaskID, task.ID, task.Attempt)
+		if err := reg.Activate(ai); err != nil {
+			t.Fatalf("activate %s: %v", id, err)
+		}
+		for _, g := range plan.Grants {
+			gi := sandbox.NewAttemptIdentity(g.LogicalTaskID, g.TaskID, g.Attempt)
+			var cerr error
+			if g.Shared {
+				_, cerr = reg.ClaimSharedRoot(gi, g.Resource.Value, sandbox.ResolveOptions{})
+			} else {
+				_, cerr = reg.ClaimRoot(gi, g.Resource.Value, sandbox.ResolveOptions{})
+			}
+			if cerr != nil {
+				t.Fatalf("%s: claim grant %s (shared=%v): %v", id, g.Resource.Value, g.Shared, cerr)
+			}
+		}
+	}
+}
