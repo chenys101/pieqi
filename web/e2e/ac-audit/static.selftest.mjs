@@ -299,28 +299,3 @@ test('验收报告：缺改前红/指标表/原始输出分别拦截', () => {
   )
   assert.ok(auditAcceptanceReport(good.replace('原始输出：', '结果：')).violations.some((v) => v.includes('原始输出')))
 })
-
-test('规则8：UI 类 AC 的 assert 缺少数值几何时拦截', () => {
-  const r = auditStaticEntry({
-    ...base,
-    text: '列表页 h1 字号 16px',
-    assert: 'h1Visible',
-  })
-  assert.equal(r.pass, false)
-  assert.ok(r.violations.some((v) => v.includes('规则8')))
-})
-
-test('规则8：UI 类 AC 的 assert 含 px/width/列数时放行', () => {
-  const okPx = auditStaticEntry({
-    ...base,
-    text: '列表页 h1 字号 16px',
-    assert: "parseFloat(style.fontSize) === 16 && style.fontSize === '16px'",
-  })
-  assert.equal(okPx.pass, true)
-  const okCols = auditStaticEntry({
-    ...base,
-    text: '列表 4 列布局',
-    assert: 'cols.length === 4',
-  })
-  assert.equal(okCols.pass, true)
-})

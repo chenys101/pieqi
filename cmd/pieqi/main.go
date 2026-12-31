@@ -73,6 +73,10 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "sandbox-holder" {
 		os.Exit(runSandboxHolder(os.Args[2:]))
 	}
+	// review-metrics 子命令（M1）：需求复盘卡（只读 SQLite + git，不启动服务）
+	if len(os.Args) > 1 && os.Args[1] == "review-metrics" {
+		os.Exit(runReviewMetrics(os.Args[2:]))
+	}
 
 	// --- 加载配置 ---
 	cfgPath := "config.yaml"

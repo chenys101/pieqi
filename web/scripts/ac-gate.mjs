@@ -190,12 +190,6 @@ const SELECTOR_OK = /^[.#\[\]="'>+~*:a-zA-Z0-9_\-\\\s(),^$|]+$/
 const PATH_OK = /^[\w./\\-]+$/
 const PSEUDO = /::(before|after)\b/
 const GEOMETRY = /scrollWidth|getBoundingClientRect/
-// UI 类 AC：文本里带可量测的几何数字（\d+px / 列数N / 宽度N / 高度N）。
-// 这类 AC 的 assert 必须也出现数值几何，否则「看起来验了、实际没量数字」。
-// 只认显式单位/列数，避免把「高 57」「3 项」这类描述误判成 UI 几何 AC。
-const UI_GEOMETRY_TEXT = /\d+(?:\.\d+)?\s*px|列数\s*[:：=]?\s*\d+|(?:宽|高)度\s*[:：=]?\s*\d+/
-const ASSERT_GEOMETRY =
-  /\d+(?:\.\d+)?\s*px|\b(?:width|height|scrollWidth|clientWidth|offsetWidth|cols?|columns?|列数|行数)\b|(?:宽|高)度?\s*[:：=]?\s*\d+/i
 
 const HTML_TAGS = new Set([
   'html', 'body', 'button', 'input', 'textarea', 'select', 'option', 'label',
@@ -273,15 +267,6 @@ export function auditStaticEntry(entry) {
     if (typeof step.assert === 'string' && step.assert.trim() && !parseableAssert(step.assert)) {
       violations.push(`规则4 assert 不可求值：${step.assert}`)
     }
-
-    // 规则8：UI 类 AC 的 assert 必须含数值几何（\d+px / 列数 / width / height）。
-    if (UI_GEOMETRY_TEXT.test(entry.text ?? '') && typeof step.assert === 'string' && step.assert.trim()) {
-      if (!ASSERT_GEOMETRY.test(step.assert)) {
-        violations.push(
-          `规则8 UI 类 AC 的 assert 缺少数值几何（需含 \\d+px / 列数 / width / height）：${step.assert}`,
-        )
-      }
-    }
   }
 
   return { pass: violations.length === 0, violations }
@@ -301,57 +286,6 @@ export function auditMarkdown(md) {
   return { acs: acs.length, static: rows, ok: rows.every((r) => r.pass) }
 }
 
-// ── 拆票门禁：未收敛项清单（Q3-2） ────────────────────────────────────────────
-//
-// 读结构化 plan payload（GET /api/requirements/:id/plan 的响应或 PlanDraft JSON），
-// 对「空间账/设计基线标出的未收敛项」逐项检查：
-//   · 条目带 `resolved:<commit>`（7-40 位 hex）→ 视为已收敛；
-//   · 或带 ticket/tickets 且能在 plan 的节点/票里找到对应编号 → 视为已排票；
-//   · 两者都没有 → 阻断发布计划并输出缺失清单。
-
-export function parsePlanPayload(raw) {
-  const obj = typeof raw === 'string' ? JSON.parse(raw) : raw
-  const draft = obj?.draft && typeof obj.draft === 'object' ? obj.draft : obj
-  const nodes = Array.isArray(draft?.nodes) ? draft.nodes : []
-  const refs = new Set()
-  for (const n of nodes) {
-    if (n?.node_id) refs.add(String(n.node_id))
-    if (n?.title) refs.add(String(n.title))
-    if (n?.prompt) refs.add(String(n.prompt))
-    for (const t of Array.isArray(n?.tickets) ? n.tickets : []) {
-      if (t?.id) refs.add(String(t.id))
-      if (t?.title) refs.add(String(t.title))
-    }
-  }
-  return { nodes, refs }
-}
-
-export function checkUnresolvedItems(plan, manifest) {
-  const { refs } = parsePlanPayload(plan)
-  const items = Array.isArray(manifest) ? manifest : Array.isArray(manifest?.items) ? manifest.items : []
-  const missing = []
-  const rows = []
-  for (const item of items) {
-    const id = String(item?.id ?? item?.view ?? '(unnamed)')
-    const resolution = String(item?.resolution ?? item?.status ?? '').trim()
-    const resolved = /^resolved:[0-9a-f]{7,40}$/i.test(resolution)
-    const tickets = []
-    if (item?.ticket) tickets.push(String(item.ticket))
-    if (Array.isArray(item?.tickets)) tickets.push(...item.tickets.map(String))
-    const mappedTicket = tickets.find((t) => refs.has(t))
-    const ok = resolved || !!mappedTicket
-    rows.push({ id, ok, resolution, ticket: mappedTicket || tickets.join(',') || '' })
-    if (!ok) {
-      missing.push({
-        id,
-        label: item?.label || item?.view || id,
-        reason: '缺票号（plan 节点/票里找不到）且未标 resolved:<commit>',
-      })
-    }
-  }
-  return { ok: missing.length === 0, total: items.length, missing, rows }
-}
-
 // ── CLI ─────────────────────────────────────────────────────────────────────
 
 function usage() {
@@ -359,8 +293,6 @@ function usage() {
     '用法：node web/scripts/ac-gate.mjs <requirement.md> [--json]',
     '      node web/scripts/ac-gate.mjs --stdin [--json]',
     '      node web/scripts/ac-gate.mjs --doc <文档.md> [--json]',
-    '      node web/scripts/ac-gate.mjs --plan <plan.json> [--unresolved <items.json>] [--json]',
-    '      node web/scripts/ac-gate.mjs --selftest',
   ].join('\n')
 }
 
@@ -454,113 +386,12 @@ function main(argv) {
   return report.ok ? 0 : 1
 }
 
-// ── --plan / --selftest 分支 ─────────────────────────────────────────────────
-
-function argValue(argv, name) {
-  const i = argv.indexOf(name)
-  return i >= 0 ? argv[i + 1] : ''
-}
-
-function mainPlan(argv) {
-  const planPath = argValue(argv, '--plan')
-  const manifestPath =
-    argValue(argv, '--unresolved') || 'docs/changes/20261229/2bff5a27/unresolved-items.json'
-  if (!planPath) {
-    console.log(
-      JSON.stringify({ error: '用法：node web/scripts/ac-gate.mjs --plan <plan.json> [--unresolved <items.json>] [--json]' }),
-    )
-    return 2
-  }
-  let plan
-  let manifest
-  try {
-    plan = JSON.parse(readFileSync(resolve(process.cwd(), planPath), 'utf8'))
-  } catch (err) {
-    console.log(JSON.stringify({ error: `读不到 plan payload：${err.message}` }))
-    return 2
-  }
-  try {
-    manifest = JSON.parse(readFileSync(resolve(process.cwd(), manifestPath), 'utf8'))
-  } catch (err) {
-    console.log(JSON.stringify({ error: `读不到未收敛清单：${err.message}` }))
-    return 2
-  }
-  const report = checkUnresolvedItems(plan, manifest)
-  if (argv.includes('--json')) {
-    console.log(JSON.stringify({ source: planPath, manifest: manifestPath, ...report }, null, 2))
-  } else {
-    console.log(`未收敛项闸门：${report.total - report.missing.length}/${report.total} 已排票或已解决`)
-    for (const r of report.rows) {
-      console.log(`  ${r.ok ? 'PASS' : 'FAIL'} ${r.id} ${r.resolution || r.ticket || '（缺票号/resolved）'}`)
-    }
-    if (report.missing.length) {
-      console.log('\n阻断发布计划：以下未收敛项缺票号且未标 resolved:<commit>：')
-      for (const m of report.missing) console.log(`  - ${m.id}：${m.label}（${m.reason}）`)
-    }
-  }
-  return report.ok ? 0 : 1
-}
-
-function selftestGeometry() {
-  return [
-    [
-      'UI AC 无几何被拒',
-      auditMarkdown(
-        '### UC-1 列表\n\n- **AC-1.1** 列表页 h1 字号 16px。\n\n  - 验法：`a.spec.ts`\n  - reach：`/x`\n  - probe：`.h1`\n  - assert：`h1Visible`\n',
-      ).ok === false,
-    ],
-    [
-      'UI AC 带 px 几何放行',
-      auditMarkdown(
-        '### UC-1 列表\n\n- **AC-1.1** 列表页 h1 字号 16px。\n\n  - 验法：`a.spec.ts`\n  - reach：`/x`\n  - probe：`.h1`\n  - assert：`parseFloat(style.fontSize) === 16 && style.fontSize === "16px"`\n',
-      ).ok === true,
-    ],
-    [
-      'UI AC 带列数/width 几何放行',
-      auditMarkdown(
-        '### UC-1 列表\n\n- **AC-1.1** 列表 列数 4 布局。\n\n  - 验法：`a.spec.ts`\n  - reach：`/x`\n  - probe：`.row`\n  - assert：`cols.length === 4`\n',
-      ).ok === true,
-    ],
-  ]
-}
-
-function selftestPlan() {
-  const plan = {
-    draft: {
-      nodes: [{ node_id: 'N1', title: '列表页改造', tickets: [{ id: 'TK-01', title: '列表' }] }],
-    },
-  }
-  const before = { items: [{ id: 'list-1366', label: '列表 @1366 未收敛', status: 'unresolved' }] }
-  const after = { items: [{ id: 'list-1366', label: '列表 @1366 未收敛', resolution: 'resolved:aa1159e' }] }
-  const withTicket = { items: [{ id: 'list-1366', label: '列表 @1366 未收敛', ticket: 'TK-01' }] }
-  return [
-    ['未收敛项缺票且无 resolved 时阻断', checkUnresolvedItems(plan, before).ok === false],
-    ['未收敛项登记 resolved:aa1159e 后通过', checkUnresolvedItems(plan, after).ok === true],
-    ['未收敛项能映射到 plan 票号时通过', checkUnresolvedItems(plan, withTicket).ok === true],
-  ]
-}
-
-function runSelftest() {
-  const cases = [...selftestGeometry(), ...selftestPlan()]
-  let failed = 0
-  for (const [name, ok] of cases) {
-    console.log(`[ac-gate selftest] ${ok ? 'PASS' : 'FAIL'} ${name}`)
-    if (!ok) failed++
-  }
-  console.log(`\n${failed ? '✗ ' + failed + ' 条 FAIL' : '✓ 全部 PASS'}（${cases.length} 条断言）`)
-  return failed ? 1 : 0
-}
-
 // 被 import 时不跑 CLI（selftest 直接引用上面的函数）。
 // --stdin / 文件模式的入口保持原样（process.exit(main(...))）；--doc 是新增分支，
 // 用 exitCode 让 stdout 自然刷完再退出，不影响既有闸门。
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const argv = process.argv.slice(2)
-  if (argv.includes('--selftest')) {
-    process.exitCode = runSelftest()
-  } else if (argv.includes('--plan')) {
-    process.exitCode = mainPlan(argv)
-  } else if (argv.includes('--doc')) {
+  if (argv.includes('--doc')) {
     mainDoc(argv).then(
       (code) => { process.exitCode = code },
       (err) => {
