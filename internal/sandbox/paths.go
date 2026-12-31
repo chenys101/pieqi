@@ -47,7 +47,9 @@ type PathSpec struct {
 func DefaultPathSpecs() []PathSpec {
 	return []PathSpec{
 		{Key: "go_cache", From: "go_env", KeyName: "GOCACHE", Mode: "rw"},
-		{Key: "go_mod", From: "go_env", KeyName: "GOMODCACHE", Mode: "rw"},
+		// go_mod 仅用于机器级快照口径（不参与任务租约）：任务 GOMODCACHE 以宿主缓存
+		// 只读复用（ResolveHostGoModCache），不授予写；故快照也标 r。
+		{Key: "go_mod", From: "go_env", KeyName: "GOMODCACHE", Mode: "r"},
 		{Key: "go_root", From: "go_env", KeyName: "GOROOT", Mode: "r"},
 		{Key: "npm_cache", From: "npm_config", KeyName: "cache", Mode: "rw"},
 		{Key: "npm_prefix", From: "npm_config", KeyName: "prefix", Mode: "r"},

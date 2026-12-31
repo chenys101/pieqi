@@ -63,6 +63,11 @@ func (rt *SandboxRuntime) taskReadRoots(task *model.Task, createPrivate bool) ([
 		}
 	}
 	out := []string{root}
+	// 宿主 Go 模块缓存只读租约根：与 BuildTaskEnv 共用 ResolveHostGoModCache 口径
+	// （同一 hostEnv 快照），仅存在且为目录时加入；解析不出/不存在 fail-closed 不授予。
+	if dir := sandbox.ResolveExistingHostGoModCache(rt.hostEnv); dir != "" {
+		out = append(out, dir)
+	}
 	if isCodeBuddySandboxTask(task) {
 		paths, err := rt.codeBuddyHostPaths()
 		if err != nil {

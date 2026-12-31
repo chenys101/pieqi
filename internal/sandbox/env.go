@@ -168,6 +168,57 @@ func envLookup(hostEnv []string, key string) (string, bool) {
 	return "", false
 }
 
+// ResolveHostGoModCache 按宿主环境快照解析 Go 模块缓存目录：
+// GOMODCACHE → GOPATH/pkg/mod → USERPROFILE/HOME/go/pkg/mod。
+// 返回空串表示宿主未配置且无法推导（由调用方决定回退/不授权）。
+//
+// BuildTaskEnv 与任务只读租约根共用本函数，保证同一 hostEnv 下两处解析结果一致；
+// 只读租约根不得依赖 BuildTaskEnv 的返回值（调用时序上 ReadRoots 早于 BuildTaskEnv）。
+func ResolveHostGoModCache(hostEnv []string) string {
+	if v, ok := envLookup(hostEnv, "GOMODCACHE"); ok {
+		if s := strings.TrimSpace(v); s != "" {
+			return filepath.Clean(s)
+		}
+	}
+	if gp, ok := envLookup(hostEnv, "GOPATH"); ok {
+		if s := strings.TrimSpace(gp); s != "" {
+			return filepath.Clean(filepath.Join(s, "pkg", "mod"))
+		}
+	}
+	// 服务进程通常没显式设 GOMODCACHE/GOPATH（go env 按默认推导），按 Go 默认规则
+	// 从宿主 USERPROFILE/HOME 推 %USERPROFILE%\go\pkg\mod。
+	hostHome := ""
+	if v, ok := envLookup(hostEnv, "USERPROFILE"); ok {
+		hostHome = strings.TrimSpace(v)
+	}
+	if hostHome == "" {
+		if v, ok := envLookup(hostEnv, "HOME"); ok {
+			hostHome = strings.TrimSpace(v)
+		}
+	}
+	if hostHome == "" {
+		return ""
+	}
+	return filepath.Clean(filepath.Join(hostHome, "go", "pkg", "mod"))
+}
+
+// ResolveExistingHostGoModCache 返回宿主 GOMODCACHE，且仅当它存在并且是目录。
+// 只读租约根走 fail-closed：解析不出 / 不存在 / 不是目录一律返回空串（不授予读）。
+func ResolveExistingHostGoModCache(hostEnv []string) string {
+	p := ResolveHostGoModCache(hostEnv)
+	if p == "" {
+		return ""
+	}
+	st, err := os.Stat(p)
+	if err != nil || !st.IsDir() {
+		return ""
+	}
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	return filepath.Clean(p)
+}
+
 // quoteGitConfigValue quotes a value for a git config file. Double-quoted
 // values use git's config escape syntax, so Windows paths keep their
 // backslashes and can be parsed back to the exact original path.
@@ -363,31 +414,7 @@ func BuildTaskEnv(opts TaskEnvOptions) (*TaskEnv, error) {
 		return nil, fmt.Errorf("sandbox env: mkdir go cache: %w", err)
 	}
 	add("GOCACHE", goCacheDir)
-	goModCache := ""
-	if v, ok := envLookup(hostEnv, "GOMODCACHE"); ok {
-		goModCache = strings.TrimSpace(v)
-	}
-	if goModCache == "" {
-		if gp, ok := envLookup(hostEnv, "GOPATH"); ok && strings.TrimSpace(gp) != "" {
-			goModCache = filepath.Join(strings.TrimSpace(gp), "pkg", "mod")
-		}
-	}
-	// 服务进程通常没显式设 GOMODCACHE/GOPATH（go env 按默认推导），按 Go 默认规则
-	// 从宿主 USERPROFILE/HOME 推 %USERPROFILE%\go\pkg\mod。
-	if goModCache == "" {
-		hostHome := ""
-		if v, ok := envLookup(hostEnv, "USERPROFILE"); ok {
-			hostHome = strings.TrimSpace(v)
-		}
-		if hostHome == "" {
-			if v, ok := envLookup(hostEnv, "HOME"); ok {
-				hostHome = strings.TrimSpace(v)
-			}
-		}
-		if hostHome != "" {
-			goModCache = filepath.Join(hostHome, "go", "pkg", "mod")
-		}
-	}
+	goModCache := ResolveHostGoModCache(hostEnv)
 	if goModCache == "" {
 		goModCache = filepath.Join(tmpDir, "go-mod")
 	} else if st, serr := os.Stat(goModCache); serr != nil || !st.IsDir() {

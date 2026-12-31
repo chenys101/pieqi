@@ -100,6 +100,15 @@ var infraKeywords = []string{
 	"sandbox_init_failed",
 	"sandbox_denied",
 	"token_probe_failed",
+	// Go 模块缓存环境错误（缺失模块 / 只读 GOMODCACHE 下 go 下载失败）：
+	// 属环境没跑起来，不是测试结论，不派生 fix/issue 空转。
+	"gomodcache",
+	"module cache",
+	"missing go.sum entry",
+	"module lookup disabled",
+	"cannot find module providing package",
+	"go: downloading",
+	"read-only file system",
 }
 
 // infraStatusCodes 是「单独成词」才认的 HTTP 状态码——
