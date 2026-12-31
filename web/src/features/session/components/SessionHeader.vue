@@ -174,7 +174,7 @@ function goTask(id: string) {
 }
 function goAllTasks() {
   closePopovers()
-  void router.push('/tasks')
+  void router.push('/tasks/browser')
 }
 
 /**

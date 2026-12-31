@@ -32,6 +32,12 @@ const routes: RouteRecordRaw[] = [
     path: '/tasks',
     component: () => import('@/pages/TasksPage.vue'),
   },
+  // 移动端任务浏览器页（项目手风琴）：底栏「任务」的落地页。
+  // `/tasks` 是员工 P1-D 的会话管理页，移动端仍需要按项目浏览任务的入口。
+  {
+    path: '/tasks/browser',
+    component: () => import('@/pages/TaskBrowserPage.vue'),
+  },
   // 新建任务页：复用详情页骨架，仅多项目选择（放 /tasks/:id 前避免被吞）
   //
   // `?project=<绝对路径>` = **从任务详情页带着当前任务的项目进来**（用户 2026-10-24 要求：
