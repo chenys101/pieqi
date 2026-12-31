@@ -827,6 +827,7 @@ func TestFakeACPHelperProcess(t *testing.T) {
 		var req struct {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
 		}
 		if err := json.Unmarshal(line, &req); err != nil || len(req.ID) == 0 {
 			continue // 非法消息 / 通知：无 id 不需应答
@@ -836,6 +837,14 @@ func TestFakeACPHelperProcess(t *testing.T) {
 		case "initialize":
 			result = `{"protocolVersion":1,"agentCapabilities":{},"authMethods":[]}`
 		case "session/new", "session/load", "session/resume":
+			// 可选捕获：把收到的 session 参数原样落盘，供线路透传回归断言
+			// （MCP 是否真上了 mcpServers 线路，N22 补验根因回归）。
+			if cap := os.Getenv("PIEQI_FAKE_ACP_CAPTURE"); cap != "" {
+				if f, ferr := os.OpenFile(cap, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); ferr == nil {
+					fmt.Fprintf(f, "%s %s\n", req.Method, string(req.Params))
+					_ = f.Close()
+				}
+			}
 			result = `{"sessionId":"fake-sess"}`
 		case "session/prompt":
 			result = `{"stopReason":"end_turn"}`

@@ -759,6 +759,23 @@ func (a *ACPAgent) NewSession(ctx context.Context, cfg SessionConfig) (string, e
 		a.logger.Warn("sandbox mcp servers filtered (stdio only)", fields...)
 	}
 	mcpServers := toACPMcpServers(mcpFilter.Allowed)
+	// 诊断锚点：MCP 是否真的上了 session/new 线路（N22 补验曾遇「审计有 plan、
+	// agent 侧 dynamic 为空」的背离，靠这条日志定位是 pieqi 没发还是 agent 没收）。
+	if a.logger != nil {
+		names := make([]string, 0, len(mcpServers))
+		for _, s := range mcpServers {
+			if s.Stdio != nil {
+				names = append(names, s.Stdio.Name)
+			}
+		}
+		a.logger.Debug("acp mcp wire",
+			zap.String("agent_type", a.cfg.AgentType),
+			zap.Bool("sandbox", cfg.Sandbox),
+			zap.Int("cfg_mcp", len(cfg.MCP)),
+			zap.Int("allowed", len(mcpFilter.Allowed)),
+			zap.Int("rejected", len(mcpFilter.Rejected)),
+			zap.Strings("wire_stdio", names))
+	}
 	// 工作目录同样必须在 spawn 前落定：它决定子进程的 cwd，
 	// 也就是 dsh 沙箱眼里的 workspaceRoot（见 acpWorkDir 的完整说明）。
 	a.workDir = cfg.Cwd

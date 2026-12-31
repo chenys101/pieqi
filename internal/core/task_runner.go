@@ -1879,6 +1879,13 @@ func (tr *TaskRunner) ensureACPSession(ctx context.Context, task *model.Task, re
 	if len(mcpPlan.Servers) > 0 {
 		cfg.MCP = mcpPlan.Servers
 	}
+	tr.logger.Debug("acp session config mcp",
+		zap.String("task", task.ID),
+		zap.String("agent", task.Agent),
+		zap.Bool("sandbox", task.IsSandbox()),
+		zap.Int("plan_servers", len(mcpPlan.Servers)),
+		zap.Int("cfg_mcp", len(cfg.MCP)),
+		zap.String("resume_from", resumeFrom))
 	// M2-9a/9d：沙箱任务注入 Filesystem Service 适配器；缺 provider 时 nil，
 	// ACP 宿主代写 fail-closed（不回退 M0-5 裸写或宿主 home）。
 	if fs := tr.sandboxFilesystem(task); fs != nil {

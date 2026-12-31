@@ -159,6 +159,10 @@ type OpenParams struct {
 	SandboxEnv []string
 	// SandboxFS 透传给 SessionConfig.SandboxFS（2.5：默认多 agent 链路全链透传）。
 	SandboxFS SandboxFileSystem
+	// MCP 透传给 SessionConfig.MCP（员工 P1-B：bot 绑定的 MCP server 清单）。
+	// 漏传会让 ACP session/new 的 mcpServers 恒为空 —— 审计有 plan、agent 侧
+	// dynamic 为空，工具静默不可用（N22 补验实测根因）。
+	MCP []MCPServer
 	// TransportFactory 可选：ACP 传输工厂（沙箱注入 SandboxPipeTransport）。
 	TransportFactory transport.Factory
 	// Attempt 透传给 SessionConfig.Attempt（执行身份 Attempt 分量）。
