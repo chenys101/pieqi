@@ -492,3 +492,19 @@ func TestSrtWinACLBackend_RevokeSessionUnknownStatusStillFails(t *testing.T) {
 		t.Fatal("unknown revoke status must fail closed")
 	}
 }
+
+// 回归（N22 补验 08:29）：宿主原子刷新 auth token 后旧文件消失，srt-win 报 gone；
+// holder 级 revoke 必须视为成功释放，否则残留 deny 记录卡死下一次 deny-write apply。
+func TestSrtWinACLBackend_RevokeSessionAcceptsGone(t *testing.T) {
+	entries := []map[string]string{{"path": `C:\host\auth\old-file`, "status": "gone"}}
+	out, _ := json.Marshal(entries)
+	runner := &g10Runner{revokeOut: string(out)}
+	ad := NewSrtWinACLBackend("srt-win.exe", "1234", "S-1-test", runner)
+	readDir := `C:\repo\read`
+	if err := ad.GrantRead("attempt:t1:1", readDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := ad.RevokeRead("attempt:t1:1", readDir); err != nil {
+		t.Fatalf("holder-scoped revoke must accept gone (granted file legitimately vanished): %v", err)
+	}
+}

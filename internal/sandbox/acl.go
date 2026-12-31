@@ -696,7 +696,10 @@ func (s *SrtWinACLBackend) revokeSession(ctx context.Context, op, path string) e
 	// revoke 这是成功释放而非失败：任务租约与预热池租约共享 auth/models/settings 读面，
 	// 一方清理时另一方仍在持有属常态。此前漏认该状态会让共享读面清理报错，残留读租约
 	// 进而卡死后续池认领的 doctor 门（restamp 命中已删除的任务私有根）。
-	if _, perr := parseSrtWinStatuses(stdout, "revoked", "absent", "stillHeld"); perr != nil {
+	// gone = 被授权文件已不存在（宿主合法原子刷新 auth token 换 file_id，旧文件消失）：
+	// 路径都没了，本 holder 的访问权自然无从谈起，同样是成功释放；漏认会让清理报错、
+	// 残留 deny 记录进而卡死下一次物化的 deny-write apply（N22 补验 08:29 实测）。
+	if _, perr := parseSrtWinStatuses(stdout, "revoked", "absent", "stillHeld", "gone"); perr != nil {
 		return &ACLError{Code: ACLCodeBackendFailure, Op: op, Path: path, Detail: "invalid revoke output: " + perr.Error(), Err: perr}
 	}
 	return nil
