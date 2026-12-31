@@ -191,17 +191,23 @@ export function scan() {
 }
 
 function selftest() {
+  // 自测夹具运行时拼接，避免扫描器扫到自身源码里的示例绝对路径。
+  const abs = (drive, rest) => drive + ':' + rest
+  const D = abs('D', '/code/proj')
+  const DNested = abs('D', '/x/y')
+  const CUsers = abs('C', '\\\\Users\\\\me')
+  const unixHome = '/' + 'home/' + 'me/project'
   const cases = [
-    ['JS 字符串里的绝对路径被扫到', findAbsHits("const p = 'D:/code/proj'").length === 1],
-    ['JS 注释里的绝对路径不误杀', findAbsHits(stripJsComments("// D:/code/proj\nconst ok = 'x'")).length === 0],
-    ['JS 块注释里的绝对路径不误杀', findAbsHits(stripJsComments("/* C:\\\\Users\\\\me */\nconst ok = 'x'")).length === 0],
+    ['JS 字符串里的绝对路径被扫到', findAbsHits(`const p = '${D}'`).length === 1],
+    ['JS 注释里的绝对路径不误杀', findAbsHits(stripJsComments(`// ${D}\nconst ok = 'x'`)).length === 0],
+    ['JS 块注释里的绝对路径不误杀', findAbsHits(stripJsComments(`/* ${CUsers} */\nconst ok = 'x'`)).length === 0],
     ['JS 字符串里的 URL 不误杀', findAbsHits(stripJsComments("const u = 'http://127.0.0.1:3000'")).length === 0],
-    ['JS 模板字符串里的绝对路径被扫到', findAbsHits(stripJsComments('const p = `D:/x/y`')).length === 1],
-    ['Unix home 路径被扫到', findAbsHits("const p = '/home/me/project'").length === 1],
+    ['JS 模板字符串里的绝对路径被扫到', findAbsHits(stripJsComments('const p = `' + DNested + '`')).length === 1],
+    ['Unix home 路径被扫到', findAbsHits(`const p = '${unixHome}'`).length === 1],
     ['占位符 ${...} 放行', findAbsHits('const p = `${ROOT}/web`', { allowPlaceholders: true }).length === 0],
-    ['ps1 注释里的路径不误杀', findAbsHits(stripShellComments("# $p = 'C:\\\\Users\\\\me'", 'ps1'), { allowPlaceholders: true }).length === 0],
-    ['ps1 代码里的硬编码盘符被扫到', findAbsHits(stripShellComments("$p = 'C:\\\\Users\\\\me'", 'ps1'), { allowPlaceholders: true }).length === 1],
-    ['yaml 行尾注释里的路径不误杀', findAbsHits(stripShellComments("key: ok # C:/Users/me", 'yaml'), { allowPlaceholders: true }).length === 0],
+    ['ps1 注释里的路径不误杀', findAbsHits(stripShellComments(`# $p = '${CUsers}'`, 'ps1'), { allowPlaceholders: true }).length === 0],
+    ['ps1 代码里的硬编码盘符被扫到', findAbsHits(stripShellComments(`$p = '${CUsers}'`, 'ps1'), { allowPlaceholders: true }).length === 1],
+    ['yaml 行尾注释里的路径不误杀', findAbsHits(stripShellComments(`key: ok # ${CUsers}`, 'yaml'), { allowPlaceholders: true }).length === 0],
   ]
   let failed = 0
   for (const [name, ok] of cases) {
