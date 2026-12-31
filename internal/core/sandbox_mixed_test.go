@@ -8,6 +8,7 @@ import (
 
 	"pieqi/internal/agent"
 	"pieqi/internal/model"
+	"pieqi/internal/sandbox"
 )
 
 func mixedTask(id, repo string, sandbox bool, status model.TaskStatus) *model.Task {
@@ -293,5 +294,119 @@ func TestSandboxRepoSessionBusy_PlannedSkippedNotActivated(t *testing.T) {
 	}
 	if started != 2 {
 		t.Fatalf("started=%d, want 2 after gate cleared", started)
+	}
+}
+
+// TestSandboxMixedMode_ResumeRejectedSynchronously 续问遇到混合模式冲突必须在 ResumeRich
+// 同步返回结构化错误：不写 user 事件、不改任务状态、不入队。
+func TestSandboxMixedMode_ResumeRejectedSynchronously(t *testing.T) {
+	repo := t.TempDir()
+	tr, store, _, _ := newTestTaskRunner(t)
+	tr.SetClaudeTransport(agent.TransportPrint)
+	sb, err := store.Create(&model.Task{
+		ID: "sb-completed", ProjectID: "p", ProjectPath: repo, WorktreePath: repo,
+		Prompt: "p", Agent: agent.AgentClaude, SandboxMode: model.SandboxModeSandbox,
+		Status: model.TaskCompleted,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Create(mixedTask("plain-active", repo, false, model.TaskWaitingInput)); err != nil {
+		t.Fatal(err)
+	}
+	err = tr.ResumeRich(sb.ID, "follow up", "", nil)
+	var me *SandboxMixedModeError
+	if !errors.As(err, &me) {
+		t.Fatalf("ResumeRich err=%v, want *SandboxMixedModeError", err)
+	}
+	if me.ConflictTaskID != "plain-active" {
+		t.Fatalf("conflict task=%q, want plain-active", me.ConflictTaskID)
+	}
+	got, _ := store.Get(sb.ID)
+	if got == nil || got.Status != model.TaskCompleted {
+		t.Fatalf("status=%v, want completed (unchanged)", got)
+	}
+	if len(got.Events) != 0 {
+		t.Fatalf("events=%+v, want none (no user event appended on reject)", got.Events)
+	}
+}
+
+// TestSandboxMixedMode_ResumeRunConflictPreservesSandboxAttempt 异步门禁再次命中时
+// 不得销毁续问任务保活的沙箱 attempt（会话/租约/私有根），冲突结束后仍可续问。
+func TestSandboxMixedMode_ResumeRunConflictPreservesSandboxAttempt(t *testing.T) {
+	store, dataRoot := newWiringTestStore(t)
+	t.Setenv("PIEQI_HOME", dataRoot)
+	work := t.TempDir()
+	_, spec := newAutoLeaseSecretDir(t)
+	backend := sandbox.NewFakeACLBackend()
+	rt, err := AssembleSandboxRuntime(context.Background(), autoLeaseWiringOpts(store, dataRoot, backend, autoLeaseTestPolicy(spec)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	runner := newWiringRunner(store)
+	rt.AttachTaskRunner(runner)
+
+	task := makeAutoLeaseTask(t, store, work)
+	if _, err := store.Update(task.ID, func(x *model.Task) bool {
+		x.Status = model.TaskRunning
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.EnsureTaskReady(context.Background(), task); err != nil {
+		t.Fatalf("EnsureTaskReady: %v", err)
+	}
+	runner.failTask(task.ID, "initial fail")
+	if len(rt.leases.Plan().Grants) != 4 || !backend.HasPrincipal(sandbox.AttemptPrincipal(task.ID, 1)) {
+		t.Fatalf("precondition: retained resources missing")
+	}
+	if _, err := store.Create(&model.Task{
+		ID: "plain-active", ProjectID: "p-off", ProjectPath: work, WorktreePath: work,
+		Prompt: "p", Agent: agent.AgentClaude, SandboxMode: model.SandboxModeOff,
+		Status: model.TaskWaitingInput,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cur, _ := store.Get(task.ID)
+	runner.run(context.Background(), cur, "续问")
+	if got, _ := store.Get(task.ID); got == nil {
+		t.Fatal("task disappeared")
+	}
+	if len(rt.leases.Plan().Grants) != 4 || !backend.HasPrincipal(sandbox.AttemptPrincipal(task.ID, 1)) ||
+		!rt.secrets.HasHolder(sandbox.SecretHolder(task.ID, 1)) {
+		t.Fatalf("mixed-mode conflict destroyed retained sandbox resources: plan=%+v entries=%+v", rt.leases.Plan(), backend.Entries())
+	}
+	if ph := runner.SandboxLifecyclePhase(task.ID); ph != string(sandboxPhaseIdle) {
+		t.Fatalf("phase after gate reject=%q want idle", ph)
+	}
+}
+
+// TestSandboxMixedMode_ConcurrentRepoModeAllowsMixedAndParallel 个人并发模式：
+// 混合模式互斥与同仓单沙箱会话锁都放行，且不取仓库会话锁。
+func TestSandboxMixedMode_ConcurrentRepoModeAllowsMixedAndParallel(t *testing.T) {
+	repo := t.TempDir()
+	tr, store, _, _ := newTestTaskRunner(t)
+	tr.SetAllowConcurrentRepo(true)
+	sb, err := store.Create(mixedTask("sb-run", repo, true, model.TaskRunning))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Create(mixedTask("plain-run", repo, false, model.TaskWaitingInput)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tr.sandboxMixedModeGate(sb); err != nil {
+		t.Fatalf("concurrent mode mixed gate err=%v, want nil", err)
+	}
+	if err := tr.sandboxRepoSessionBusyGate(sb); err != nil {
+		t.Fatalf("concurrent mode repo-busy gate err=%v, want nil", err)
+	}
+	rt := &SandboxRuntime{allowConcurrentRepo: true}
+	other := mixedTask("sb-run-2", repo, true, model.TaskRunning)
+	for _, tk := range []*model.Task{sb, other} {
+		newly, err := rt.acquireRepoSessionLock(context.Background(), tk)
+		if err != nil || newly {
+			t.Fatalf("concurrent acquireRepoSessionLock task=%s newly=%v err=%v, want false/nil", tk.ID, newly, err)
+		}
 	}
 }

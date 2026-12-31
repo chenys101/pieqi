@@ -109,8 +109,13 @@ type SandboxConfig struct {
 	// "沙箱外连必须被 WFP 拒绝"，放开后必然 FAIL 并让 doctor 判 unhealthy →
 	// 启动/任务前置门 fail-closed）；需同时提权执行 `srt-win wfp uninstall`
 	// 移除 WFP 出站过滤。默认 false = 保持阻断（探针照常注册）。
-	AllowNetworkEgress bool                  `mapstructure:"allow_network_egress"`
-	G3CAudit           SandboxG3CAuditConfig `mapstructure:"g3c_audit"`
+	AllowNetworkEgress bool `mapstructure:"allow_network_egress"`
+	// AllowConcurrentRepo 个人开发并发模式（默认 true）：同一仓库允许多个沙箱会话
+	// 与非沙箱会话并行执行（project_root / worktree 布局均可）。true 时放开
+	// 混合模式互斥、同仓单沙箱会话锁、员工项目执行锁与 W2 cross-task 冻结；
+	// false = 严格模式（同仓异模式/多沙箱会话互斥）。仅在个人受信任环境开启。
+	AllowConcurrentRepo bool                  `mapstructure:"allow_concurrent_repo"`
+	G3CAudit            SandboxG3CAuditConfig `mapstructure:"g3c_audit"`
 	// Paths / Overrides 路径发现规格（M2-1）；为空时使用 internal/sandbox 默认探测清单。
 	Paths     map[string]SandboxPathSpec `mapstructure:"paths"`
 	Overrides map[string]string          `mapstructure:"overrides"`
@@ -643,6 +648,7 @@ func Load(configPath string) (*Config, error) {
 	v.SetDefault("sandbox.pool_enabled", false)
 	v.SetDefault("sandbox.pool_size", 1)
 	v.SetDefault("sandbox.pool_ttl", "10m")
+	v.SetDefault("sandbox.allow_concurrent_repo", true)
 	v.SetDefault("agents.claude.transport", "sdk-bridge")
 	v.SetDefault("agents.claude.bridge.base_url", "http://127.0.0.1:18790")
 	v.SetDefault("agents.claude.bridge.auto_start", true)

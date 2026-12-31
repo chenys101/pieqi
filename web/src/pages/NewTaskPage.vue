@@ -32,6 +32,7 @@ const {
   presetActive,
   presetUsesCustom,
   creating,
+  submitError,
   defaultProjectPath,
   showProjectPicker,
   usingDefaultPath,
@@ -213,9 +214,14 @@ const {
       <div class="border-t border-border bg-surface/80 px-3 py-2.5 backdrop-blur md:px-4" data-testid="composer-bar">
         <ContentColumn :resizable="false">
           <div class="w-full" data-testid="composer-inner">
+            <div v-if="submitError" class="mb-1.5 flex items-start gap-1.5 rounded-md border border-error/40 bg-error/10 px-2 py-1 text-[11.5px] text-error" role="alert" data-testid="new-task-submit-error">
+              <span class="shrink-0 font-semibold">未正常提交</span>
+              <span class="min-w-0 flex-1 break-words">{{ submitError }}（内容已保留，可修改后重试）</span>
+            </div>
             <PromptInput
               v-model="prompt"
               :rows="3"
+              :invalid="!!submitError"
               aria-label="任务描述"
               placeholder="描述要做什么… 输入 / 触发命令/Skill，Ctrl+Enter 创建"
               @submit="submit"

@@ -68,10 +68,14 @@ export function useNewTaskForm(initialProjectPath: () => string) {
    */
   const presetUsesCustom = ref(false)
   const creating = ref(false)
+  /** 上次创建失败原因；非空 = 在输入框上方显示「未正常提交」标志，输入内容保留可改。 */
+  const submitError = ref('')
 
   /**
-   * 运行环境（沙箱）选择。**默认关且未触碰**：只有用户显式操作过才发给后端，
-   * 否则请求体里连 sandbox_enabled 键都不带 —— 后端据此走全局默认（三态语义）。
+   * 运行环境（沙箱）选择。初始关、未触碰不发字段；服务端设置读回后按
+   * `sandbox_enabled_default`（config.yaml sandbox.enabled）对齐显示，避免后端默认开
+   * 而界面恒显关。只有用户显式操作过才发给后端，否则请求体里连 sandbox_enabled 键都
+   * 不带 —— 后端据此走全局默认（三态语义）。
    * 这里不建独立 store / 状态机：三个 ref 只是新建页的创建时输入，
    * 实际生效布局由后端固化到 sandbox_layout，运行期不可切换。
    */
@@ -219,7 +223,10 @@ export function useNewTaskForm(initialProjectPath: () => string) {
   // 那仍然是完整可用的路径 —— 一个可选的便利不该在半路拦住"新建任务"这条主流程。
   onMounted(async () => {
     try {
-      defaultProjectPath.value = (await getSettings()).default_project_path || ''
+      const s = await getSettings()
+      defaultProjectPath.value = s.default_project_path || ''
+      // 后端全局默认开沙箱时开关也要显示为开；用户在设置读回前已手动切过则以用户为准。
+      if (!sandboxTouched.value) sandboxOn.value = !!s.sandbox_enabled_default
     } catch {
       defaultProjectPath.value = ''
     } finally {
@@ -401,6 +408,7 @@ export function useNewTaskForm(initialProjectPath: () => string) {
       return
     }
     creating.value = true
+    submitError.value = ''
     try {
       // 图片是**按轮**载荷（同 model），只在这一次创建时发出，不落库
       // （落库的只有"这条消息带了几张图"的元数据，见 model.TaskEvent.Images）。
@@ -421,7 +429,9 @@ export function useNewTaskForm(initialProjectPath: () => string) {
       sessionStore.setThinking(task.id, true)
       router.push(`/sessions/${task.id}`)
     } catch (err) {
-      notify.error(err instanceof Error ? err.message : '创建失败')
+      const msg = err instanceof Error ? err.message : '创建失败'
+      submitError.value = msg
+      notify.error(msg)
     } finally {
       creating.value = false
     }
@@ -431,6 +441,7 @@ export function useNewTaskForm(initialProjectPath: () => string) {
     prompt,
     images,
     imagePicker,
+    submitError,
     mode,
     selectedPath,
     customPath,

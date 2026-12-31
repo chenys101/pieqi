@@ -128,10 +128,26 @@ func checkSandboxMixedMode(tasks []*model.Task, task *model.Task) error {
 
 // sandboxMixedModeGate 以 store 当前任务快照校验混合模式互斥（nil-safe）。
 func (tr *TaskRunner) sandboxMixedModeGate(task *model.Task) error {
-	if tr == nil || tr.store == nil || task == nil {
+	if tr == nil || tr.concurrentRepoAllowed() || tr.store == nil || task == nil {
 		return nil
 	}
 	return checkSandboxMixedMode(tr.store.List(), task)
+}
+
+// releaseSandboxIdleOnGateReject 混合模式门禁拒绝后恢复沙箱生命周期状态。
+//
+// 终态任务续问时 beginSandboxTurn 已把 idle 改成 running，但随后 failTask 因
+// 「终态→终态」被 transition 拦截，不会走 onSandboxTerminal；若不还原成 idle，
+// 空闲回收器会永远跳过该任务的保留资源。这里只还原状态，不销毁资源——冲突是
+// 临时的调度拒绝，冲突任务结束后仍可续问。
+func (tr *TaskRunner) releaseSandboxIdleOnGateReject(task *model.Task) {
+	if tr == nil || task == nil || !task.IsSandbox() {
+		return
+	}
+	switch task.Status {
+	case model.TaskCompleted, model.TaskFailed, model.TaskCancelled:
+		tr.onSandboxTerminal(task, task.Status)
+	}
 }
 
 // SandboxRepoSessionBusyError 同仓已有活跃沙箱会话时的结构化错误（调度门禁用）。
@@ -158,7 +174,7 @@ func (e *SandboxRepoSessionBusyError) Error() string {
 // 唤醒），而不是让它启动后再失败。非沙箱候选直接放行；planned/终态不计入占用
 // （与 mixedModeStatusActive 同口径）。
 func (tr *TaskRunner) sandboxRepoSessionBusyGate(task *model.Task) error {
-	if tr == nil || tr.store == nil || task == nil || !task.IsSandbox() {
+	if tr == nil || tr.concurrentRepoAllowed() || tr.store == nil || task == nil || !task.IsSandbox() {
 		return nil
 	}
 	repo := mixedModeRepoKey(task)

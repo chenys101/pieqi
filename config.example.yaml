@@ -170,6 +170,10 @@ sandbox:
   # 沙箱外连被拒，放开后必然 FAIL → doctor unhealthy → 启动/任务前置门 fail-closed）；
   # 需同时由管理员执行 `srt-win.exe wfp uninstall` 移除 WFP 出站过滤。
   allow_network_egress: false
+  # 个人开发并发模式（默认 true）：同仓允许多个沙箱/非沙箱会话同时运行，
+  # 放开混合模式互斥、同仓单沙箱会话锁、员工项目执行锁与 W2 cross-task 冻结。
+  # 仅个人受信任环境开启；多用户/不可信场景请设为 false（严格互斥）。
+  allow_concurrent_repo: true
   # M5-6 真实 doctor 探针 controlplane.reachable 要 dial 的本地命名管道名
   # （\\.\pipe\...；通常由 sandboxd daemon / M5-3 安装器生成并经
   # PIEQI_SANDBOX_CONTROL_PIPE_NAME 注入）。默认空 = enabled=true 启动装配

@@ -701,6 +701,7 @@ func assembleSandboxRuntimeForServerWithDeps(ctx context.Context, cfg *config.Co
 		DoctorHolderPID:            doctorCfg.HolderPID,
 		DoctorProbeTimeout:         doctorCfg.ProbeTimeout,
 		AllowNetworkEgress:         cfg.Sandbox.AllowNetworkEgress,
+		AllowConcurrentRepo:        cfg.Sandbox.AllowConcurrentRepo,
 		HelperExe:                  helperExe,
 		HelperArgs:                 helperArgs,
 		HostEnv:                    hostEnv,

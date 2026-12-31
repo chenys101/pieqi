@@ -61,6 +61,12 @@ export interface AppSettings {
    * 二进制按仓库钉版 SHA-256 校验；宿主侧 build/provision-e2e-browser.ps1 -Dest 预装。
    */
   e2e_browser_path: string
+  /**
+   * 服务端全局沙箱默认值（config.yaml `sandbox.enabled`，只读）。
+   * 新建任务未触碰沙箱开关时后端按此值决定；前端用它初始化开关显示，
+   * 避免"界面显示关、实际按开跑"；提交时未触碰仍不带 sandbox_enabled。
+   */
+  sandbox_enabled_default: boolean
 }
 
 export async function getSettings(): Promise<AppSettings> {

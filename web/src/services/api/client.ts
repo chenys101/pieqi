@@ -219,6 +219,15 @@ export async function requestBlob(path: string): Promise<{ blob: Blob; filename:
 // 新任务页真正的默认值取自 GET /api/agents 的 `default`；旧任务 DTO 无 agent 字段时用它兜底。
 export const DEFAULT_AGENT = 'claude'
 
+/** 只取用户消息原文：去掉 Prompt 里的注入块（围栏之后的部分；无围栏原样返回）。 */
+export function promptUserContent(prompt: string | undefined): string {
+  const p = String(prompt ?? '')
+  const marker = '--- 用户消息 ---\n'
+  const i = p.lastIndexOf(marker)
+  if (i < 0) return p
+  return p.slice(i + marker.length)
+}
+
 /**
  * 后端 DTO → 前端领域模型：字段命名 / 兜底逻辑收敛在此。
  *
@@ -229,7 +238,7 @@ export const DEFAULT_AGENT = 'claude'
 export function adaptTask(dto: TaskDto | TaskSummaryDto): Task {
   return {
     id: dto.id,
-    title: dto.title || truncateTitle(dto.prompt),
+    title: dto.title || truncateTitle(promptUserContent(dto.prompt)),
     prompt: dto.prompt,
     project: dto.project_id || dto.project_path,
     projectPath: dto.project_path,

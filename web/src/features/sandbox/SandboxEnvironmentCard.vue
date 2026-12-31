@@ -2,7 +2,8 @@
 // 新建任务页「运行环境」卡片：只负责展示与显式选择，不持有沙箱状态机。
 //
 // 边界事实来自后端：沙箱模式在创建时确定，运行期不可切换；这里选的是**创建时输入**，
-// 实际生效布局由后端固化到 sandbox_layout。开关默认关、用户未触碰时请求体不带任何
+// 实际生效布局由后端固化到 sandbox_layout。开关初始值跟随服务端全局默认
+// （GET /api/settings 的 sandbox_enabled_default），用户未触碰时请求体不带任何
 // sandbox 字段（三态语义见 services/api/tasks.ts 与 features/task/useNewTaskForm.ts）。
 import Switch from '@/components/ui/Switch.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'

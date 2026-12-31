@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"pieqi/internal/agent"
+	"pieqi/internal/agent/transport"
 	"pieqi/internal/exechide"
 	"pieqi/internal/model"
 
@@ -48,9 +49,125 @@ const titlePromptPrefix = "为下面这个开发任务起一个不超过 20 个�
 // errTitleEmpty 所有后端都跑通了但没产出可用标题（模型给了拒绝/元回复/空串）。
 var errTitleEmpty = errors.New("标题生成无可用结果")
 
-// errTitleSandboxSkipped 2.6：沙箱任务跳过标题生成（不额外起标题会话/不走
-// claude -p 宿主进程，避免沙箱任务触发未受控的标题后端；标题保留空由前端截断）。
-var errTitleSandboxSkipped = errors.New("sandbox task skips title generation")
+// userMessageMarker 员工会话 Prompt 中注入块之后「用户消息」段的围栏。
+const userMessageMarker = "--- 用户消息 ---\n"
+
+// titleSourceText 取用于标题概括 / 兜底标题的原文：只取用户消息，不含注入块。
+// 优先 Events 里首条非空 EventUser，其次 Prompt 围栏之后，最后退回整段 Prompt。
+func titleSourceText(t *model.Task) string {
+	if t == nil {
+		return ""
+	}
+	for _, ev := range t.Events {
+		if ev.Type == model.EventUser {
+			if s := strings.TrimSpace(ev.Text); s != "" {
+				return s
+			}
+		}
+	}
+	if i := strings.LastIndex(t.Prompt, userMessageMarker); i >= 0 {
+		if s := strings.TrimSpace(t.Prompt[i+len(userMessageMarker):]); s != "" {
+			return s
+		}
+	}
+	return strings.TrimSpace(t.Prompt)
+}
+
+// titleSessionEntry 在途标题会话句柄（沙箱销毁前需要取消并等待其退出）。
+type titleSessionEntry struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+	mu     sync.Mutex
+	sess   agent.AgentSession
+}
+
+func (e *titleSessionEntry) setSession(s agent.AgentSession) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.sess = s
+	e.mu.Unlock()
+}
+
+func (e *titleSessionEntry) closeSession(ctx context.Context) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	sess := e.sess
+	e.mu.Unlock()
+	if sess != nil {
+		_ = sess.Close(ctx)
+	}
+}
+
+// registerTitleSession 登记在途标题会话；任务销毁中/已销毁时拒绝注册（返回 false）。
+func (tr *TaskRunner) registerTitleSession(taskID string, e *titleSessionEntry) bool {
+	if tr == nil {
+		return false
+	}
+	tr.titleSessMu.Lock()
+	defer tr.titleSessMu.Unlock()
+	if _, dead := tr.titleDestroyed[taskID]; dead {
+		return false
+	}
+	if tr.titleSess == nil {
+		tr.titleSess = make(map[string]*titleSessionEntry)
+	}
+	tr.titleSess[taskID] = e
+	return true
+}
+
+func (tr *TaskRunner) unregisterTitleSession(taskID string, e *titleSessionEntry) {
+	if tr == nil {
+		return
+	}
+	tr.titleSessMu.Lock()
+	defer tr.titleSessMu.Unlock()
+	if cur := tr.titleSess[taskID]; cur == e {
+		delete(tr.titleSess, taskID)
+	}
+}
+
+func (tr *TaskRunner) titleTransportFactoryFor() transport.Factory {
+	if tr == nil {
+		return nil
+	}
+	tr.titleSessMu.Lock()
+	defer tr.titleSessMu.Unlock()
+	return tr.titleTransportFactory
+}
+
+// closeTitleSessionBeforeDestroy 标记任务进入销毁并等待在途标题会话退出（含 Close），
+// 避免标题 ACP 进程晚于租约/ACL 撤销仍在使用沙箱资源。
+func (tr *TaskRunner) closeTitleSessionBeforeDestroy(taskID string) {
+	if tr == nil {
+		return
+	}
+	tr.titleSessMu.Lock()
+	if tr.titleDestroyed == nil {
+		tr.titleDestroyed = make(map[string]struct{})
+	}
+	tr.titleDestroyed[taskID] = struct{}{}
+	e := tr.titleSess[taskID]
+	tr.titleSessMu.Unlock()
+	if e == nil {
+		return
+	}
+	e.cancel()
+	select {
+	case <-e.done:
+	case <-time.After(sandboxLiveProcExitWait):
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		e.closeSession(ctx)
+		cancel()
+		if tr.logger != nil {
+			tr.logger.Warn("sandbox task: wait title session exit timed out before cleanup",
+				zap.String("task", taskID))
+		}
+	}
+}
 
 // titleAgentTimeout 用任务自己的 agent 生成标题的上限。
 //
@@ -272,8 +389,14 @@ func (f *TitleInFlight) resetDone() {
 // 不阻塞任务创建流程；成功后写入 task.Title 并经 WS 推送。失败**不影响主流程**，
 // 但一定留痕（WARN）。
 func (tr *TaskRunner) GenerateTitleAsync(taskID string) {
-	if t, ok := tr.store.Get(taskID); ok && t != nil && t.IsSandbox() {
-		return // 2.6：沙箱任务跳过标题生成（不占用 inflight、不启后端）
+	if t, ok := tr.store.Get(taskID); ok && t != nil {
+		if strings.TrimSpace(t.Title) != "" {
+			return
+		}
+		// 沙箱任务必须等终态（租约已物化、沙箱仍 idle 保活）后再生成标题。
+		if t.IsSandbox() && !isTerminalTaskStatus(t.Status) {
+			return
+		}
 	}
 	if !tr.titleInflight.claim(taskID) {
 		return // 已在生成中（补齐与创建撞上），谁都不该再起一轮
@@ -282,7 +405,7 @@ func (tr *TaskRunner) GenerateTitleAsync(taskID string) {
 		attempted := false
 		defer func() { tr.titleInflight.release(taskID, attempted) }()
 		t, ok := tr.store.Get(taskID)
-		if !ok || t == nil || strings.TrimSpace(t.Prompt) == "" {
+		if !ok || t == nil || titleSourceText(t) == "" {
 			return
 		}
 		attempted = true
@@ -320,9 +443,6 @@ func (tr *TaskRunner) applyTitle(taskID, title string) {
 // 顺序即优先级：任务自己的 agent → claude -p。全部失败时把**每一级**的原因都写进
 // 返回的 error（而不是只报最后一级），否则排查时永远只看到兜底那一项。
 func (tr *TaskRunner) generateTitle(t *model.Task) (string, error) {
-	if t != nil && t.IsSandbox() {
-		return "", errTitleSandboxSkipped
-	}
 	var errs []error
 	for _, b := range tr.titleBackends(t) {
 		title, err := b.gen(context.Background())
@@ -340,19 +460,23 @@ func (tr *TaskRunner) generateTitle(t *model.Task) (string, error) {
 		tr.logger.Warn("title backend failed", zap.String("task", t.ID), zap.Error(err))
 		errs = append(errs, err)
 	}
+	if len(errs) == 0 {
+		return "", errors.New("没有可用的标题后端")
+	}
 	return "", errors.Join(errs...)
 }
 
 // titleBackends 按优先级列出可用的标题后端。
 func (tr *TaskRunner) titleBackends(t *model.Task) []titleBackend {
-	if t != nil && t.IsSandbox() {
-		return nil
-	}
 	out := make([]titleBackend, 0, 2)
 	if tr.titleAgentAvailable(t) {
 		out = append(out, titleBackend{name: "agent", gen: func(ctx context.Context) (string, error) {
 			return tr.titleFromTaskAgent(ctx, t)
 		}})
+	}
+	// 沙箱任务只用任务自己的 agent（在任务沙箱内跑），不走 claude -p 宿主兜底。
+	if t != nil && t.IsSandbox() {
+		return out
 	}
 	out = append(out, titleBackend{name: "claude -p", gen: func(ctx context.Context) (string, error) {
 		return tr.titleFromClaudePrint(ctx, t)
@@ -403,6 +527,40 @@ func titleOpenParams(t *model.Task) (agent.OpenParams, error) {
 	return agent.OpenParams{Agent: t.Agent, Cwd: dir, Model: t.Model}, nil
 }
 
+// titleOpenParamsFor 在 titleOpenParams 基础上为沙箱任务注入沙箱会话参数：
+// 标题 ACP 会话须跑在任务自己的沙箱内（经分派器按 TaskID+Attempt 路由 Named Pipe 传输）。
+func (tr *TaskRunner) titleOpenParamsFor(t *model.Task) (agent.OpenParams, error) {
+	p, err := titleOpenParams(t)
+	if err != nil {
+		return p, err
+	}
+	if t == nil || !t.IsSandbox() {
+		return p, nil
+	}
+	if tr.SandboxLifecyclePhase(t.ID) == string(sandboxPhaseDestroyed) {
+		return p, errors.New("沙箱任务已销毁，跳过标题会话")
+	}
+	env, err := tr.buildSandboxTaskEnv(t)
+	if err != nil {
+		return p, fmt.Errorf("沙箱标题会话环境初始化失败: %w", err)
+	}
+	fs := tr.sandboxFilesystem(t)
+	if fs == nil {
+		return p, errors.New("沙箱标题会话缺少 filesystem service（fail-closed）")
+	}
+	tf := tr.titleTransportFactoryFor()
+	if tf == nil {
+		return p, errors.New("沙箱标题会话缺少传输工厂（fail-closed）")
+	}
+	p.TaskID = t.ID
+	p.Attempt = t.EffectiveAttempt()
+	p.Sandbox = true
+	p.SandboxEnv = env
+	p.SandboxFS = sandboxFileSystemAdapter{fs: fs}
+	p.TransportFactory = tf
+	return p, nil
+}
+
 // titleFromTaskAgent 用**任务自己的 agent** 起一个独立会话生成标题。
 //
 // 关键取舍：不占任务自己的会话与 turn 队列。
@@ -417,14 +575,23 @@ func (tr *TaskRunner) titleFromTaskAgent(ctx context.Context, t *model.Task) (st
 	ctx, cancel := context.WithTimeout(ctx, titleAgentTimeout)
 	defer cancel()
 
-	params, err := titleOpenParams(t)
+	params, err := tr.titleOpenParamsFor(t)
 	if err != nil {
 		return "", err
 	}
+	entry := &titleSessionEntry{cancel: cancel, done: make(chan struct{})}
+	if !tr.registerTitleSession(t.ID, entry) {
+		return "", errors.New("沙箱任务正在销毁，跳过标题会话")
+	}
+	defer func() {
+		tr.unregisterTitleSession(t.ID, entry)
+		close(entry.done)
+	}()
 	sess, err := agent.Open(ctx, params)
 	if err != nil {
 		return "", fmt.Errorf("打开 %s 会话: %w", t.Agent, err)
 	}
+	entry.setSession(sess)
 	defer func() {
 		closeCtx, c := context.WithTimeout(context.Background(), 20*time.Second)
 		defer c()
@@ -454,7 +621,11 @@ func (tr *TaskRunner) titleFromTaskAgent(ctx context.Context, t *model.Task) (st
 			cancel()
 		}
 	})
-	if err := sess.Prompt(ctx, buildTitlePrompt(t.Prompt)); err != nil {
+	src := titleSourceText(t)
+	if src == "" {
+		return "", errTitleEmpty
+	}
+	if err := sess.Prompt(ctx, buildTitlePrompt(src)); err != nil {
 		mu.Lock()
 		pe := permErr
 		mu.Unlock()
@@ -502,7 +673,7 @@ func (tr *TaskRunner) titleFromClaudePrint(ctx context.Context, t *model.Task) (
 	}
 	args := tr.titleClaudeArgs
 	if args == nil {
-		args = []string{"-p", buildTitlePrompt(t.Prompt), "--output-format", "text"}
+		args = []string{"-p", buildTitlePrompt(titleSourceText(t)), "--output-format", "text"}
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
@@ -587,7 +758,11 @@ func (tr *TaskRunner) BackfillTitles(force bool) int {
 	}
 	n := 0
 	for _, t := range tr.store.List() {
-		if t == nil || t.IsSandbox() || strings.TrimSpace(t.Title) != "" || strings.TrimSpace(t.Prompt) == "" {
+		if t == nil || strings.TrimSpace(t.Title) != "" || titleSourceText(t) == "" {
+			continue
+		}
+		// 沙箱任务等终态（租约已物化）后再生成标题。
+		if t.IsSandbox() && !isTerminalTaskStatus(t.Status) {
 			continue
 		}
 		if !force && tr.titleInflight.AlreadyTried(t.ID) {

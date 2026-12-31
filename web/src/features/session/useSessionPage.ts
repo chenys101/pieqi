@@ -166,8 +166,8 @@ export function useSessionPage(taskId: ComputedRef<string>) {
    * 现在不带它（模型已改成会话级切换，见 switchModel 的注释）—— 直接绑上去会让
    * 图片数组落到模型参数位。用显式适配器把两边的签名对齐，比调整任一侧的公共签名好。
    */
-  function onSendPrompt(text: string, images: PendingImage[]) {
-    void submitPrompt(text, undefined, images)
+  async function onSendPrompt(text: string, images: PendingImage[]) {
+    await submitPrompt(text, undefined, images)
   }
 
   /** 决策横幅：waiting_input 且带 decision 时展示（与后端 CurrentDecision 对齐） */

@@ -464,3 +464,22 @@ func TestDefaultSandboxSecretDenySpecs_BaselineUnderTempDataRoot(t *testing.T) {
 		t.Fatalf("duplicate extra path should be deduped, got %d: %+v", len(specs), specs)
 	}
 }
+
+func TestConfig_SandboxAllowConcurrentRepoDefaultTrue(t *testing.T) {
+	p := writeTestConfig(t, "server:\n  port: 3000\n")
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if !cfg.Sandbox.AllowConcurrentRepo {
+		t.Fatal("sandbox.allow_concurrent_repo default must be true (personal concurrent mode)")
+	}
+	p2 := writeTestConfig(t, "server:\n  port: 3000\nsandbox:\n  allow_concurrent_repo: false\n")
+	cfg2, err := Load(p2)
+	if err != nil {
+		t.Fatalf("load explicit false: %v", err)
+	}
+	if cfg2.Sandbox.AllowConcurrentRepo {
+		t.Fatal("sandbox.allow_concurrent_repo=false must be preserved")
+	}
+}

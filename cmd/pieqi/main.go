@@ -269,6 +269,7 @@ func main() {
 	)
 	var sandboxRuntime *core.SandboxRuntime
 	runner.SetUseWorktrees(cfg.Pieqi.UseWorktrees)
+	runner.SetAllowConcurrentRepo(cfg.Sandbox.AllowConcurrentRepo)
 	runner.SetApprovalMaxWait(approvalMaxWait)
 	// 项目级执行锁（UC-6）：bot 对话任务在 ProjectPath 原地执行，同一项目同一时刻
 	// 只允许一个 turn（OS 文件锁，跨进程有效；锁文件在 <dataRoot>/locks/）。
@@ -385,6 +386,7 @@ func main() {
 	claudeTransportRT := agentRT.ClaudeTransportOrDefault()
 	// 3.2 前置：沙箱启用时注入分派工厂（非沙箱/非任务仍走 LocalFactory）。
 	transportFactory := sandboxTransportFactoryFor(sandboxRuntime, store)
+	runner.SetTitleTransportFactory(transportFactory)
 	if claudeTransportRT == "sdk-bridge" || len(acpProviders.Agents) > 0 {
 		mgr := agent.NewMultiAgentSessionManager(agentNames, defaultAgentName, agent.ManagerConfig{
 			MaxConcurrent: cfg.Pieqi.MaxConcurrentPerProject,

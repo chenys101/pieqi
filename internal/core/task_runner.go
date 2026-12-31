@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"pieqi/internal/agent"
+	"pieqi/internal/agent/transport"
 	"pieqi/internal/config"
 	"pieqi/internal/exechide"
 	"pieqi/internal/model"
@@ -41,6 +42,11 @@ type TaskRunner struct {
 	permissionMode   string
 	cleanupWorktrees bool
 	useWorktrees     bool // false：不建 git worktree，cwd=项目根（各 agent 自管隔离时）
+
+	// allowConcurrentRepo 个人开发并发模式：同仓允许多个沙箱/非沙箱会话并行，
+	// 放开混合模式互斥、同仓单沙箱会话锁、员工项目执行锁与 W2 cross-task 冻结。
+	// 默认 false（严格模式，测试与多用户场景保持原有串行/互斥口径）。
+	allowConcurrentRepo atomic.Bool
 
 	// hook 注入：仅 permissionMode==bypassPermissions 时写 settings.json
 	execPath       string   // pieqi 可执行文件绝对路径，os.Executable() 取
@@ -237,6 +243,12 @@ type TaskRunner struct {
 	titleClaudeBinary string
 	titleClaudeArgs   []string
 
+	// 沙箱标题会话：经同一份传输分派器路由到任务自己的沙箱（Named Pipe）。
+	titleTransportFactory transport.Factory
+	titleSessMu           sync.Mutex
+	titleSess             map[string]*titleSessionEntry
+	titleDestroyed        map[string]struct{}
+
 	// 只给 DAG 调度单测注入：nil = 走真实 Start（会拉起 agent 进程）。
 	// 调度本身要验证的是「谁被激活/谁被门禁挡住」，不该让测试依赖本机 agent。
 	startPlannedFn func(context.Context, *model.Task)
@@ -304,6 +316,15 @@ type acpWires struct {
 // 仅 permissionMode=="bypassPermissions" 时注入（plan 模式下 claude 自身会 ask）。
 // maxConcurrent 为每项目并发上限，<=0 表示不限制。
 // worktree 基准分支按目标仓库现算（origin/HEAD → main → master → HEAD），不走全局配置。
+func (tr *TaskRunner) SetTitleTransportFactory(f transport.Factory) {
+	if tr == nil {
+		return
+	}
+	tr.titleSessMu.Lock()
+	tr.titleTransportFactory = f
+	tr.titleSessMu.Unlock()
+}
+
 func NewTaskRunner(logger *zap.Logger, store *TaskStore, wm *WorktreeManager, bus *EventBus, hooks *HookService, sysPrompt, permissionMode string, cleanupWorktrees bool, execPath string, port int, hookTools []string, hookTimeoutSec, maxConcurrent int) *TaskRunner {
 	if permissionMode == "" {
 		permissionMode = "bypassPermissions"
@@ -403,6 +424,19 @@ func (tr *TaskRunner) SetUseWorktrees(v bool) {
 	tr.useWorktrees = v
 }
 
+// SetAllowConcurrentRepo 个人开发并发模式（sandbox.allow_concurrent_repo）：
+// true 时同仓允许多个沙箱/非沙箱会话并行执行；保留各 attempt 自己的 ACL/租约。
+func (tr *TaskRunner) SetAllowConcurrentRepo(v bool) {
+	if tr == nil {
+		return
+	}
+	tr.allowConcurrentRepo.Store(v)
+}
+
+func (tr *TaskRunner) concurrentRepoAllowed() bool {
+	return tr != nil && tr.allowConcurrentRepo.Load()
+}
+
 // SetProjectLock 接入项目级执行锁（UC-6）。pl 为 nil 或 timeout<=0 用默认上限。
 // 生产在 main.go 接线；单测不接线时锁行为完全不存在，既有路径零影响。
 func (tr *TaskRunner) SetProjectLock(pl *ProjectLock, timeout time.Duration) {
@@ -438,7 +472,7 @@ func (tr *TaskRunner) acquireTurnLock(task *model.Task) bool {
 	timeout := tr.projectLockTO
 	_, already := tr.turnLocks[task.ID]
 	tr.turnLockMu.Unlock()
-	if pl == nil || !needsProjectLock(task) || already {
+	if pl == nil || tr.concurrentRepoAllowed() || !needsProjectLock(task) || already {
 		return true
 	}
 
@@ -1190,6 +1224,13 @@ func (tr *TaskRunner) ResumeRich(taskID, text, turnModel string, images []agent.
 	if t.WorktreePath == "" {
 		return fmt.Errorf("task missing worktree, cannot resume")
 	}
+	// M3-6 混合模式互斥：同步前置校验。冲突是调度层面的临时拒绝（同仓另一模式任务
+	// 还活跃），必须在 captureTurnEnd / appendEvent / 入队之前拦住并返回结构化错误：
+	// 否则 API 先回 202，runACP/run 里的异步门禁再 destroyOnStartError 会把续问任务
+	// 保活的沙箱 attempt（会话/租约/私有根）清掉，冲突消失后也无法再续问。
+	if err := tr.sandboxMixedModeGate(t); err != nil {
+		return err
+	}
 
 	// Turn 边界快照：只有上一轮确实已结束（终态提交）才捕获。running 中提交的排在当前轮
 	// 之后，此刻 capture 只能采到**半程**状态，反而是脏数据；那一轮的快照由它自己的终态
@@ -1466,7 +1507,7 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 		return
 	}
 	if err := tr.sandboxMixedModeGate(task); err != nil {
-		tr.destroyOnStartError(task)
+		tr.releaseSandboxIdleOnGateReject(task)
 		tr.failTaskWithFailureClass(task.ID, err.Error(), model.FailureClassSandboxDenied)
 		return
 	}
@@ -1568,7 +1609,9 @@ func (tr *TaskRunner) run(parentCtx context.Context, task *model.Task, resumePro
 		return
 	}
 	// M2-6b：沙箱每 Attempt 记录 refs/heads/task/** 快照（best_effort 检测守卫）。
-	if task.IsSandbox() {
+	// 个人并发模式下并行任务会各自更新 refs/heads/task/**，cross-task 冻结会误伤，
+	// 因此该模式下不登记 W2 守卫。
+	if task.IsSandbox() && !tr.concurrentRepoAllowed() {
 		if _, err := StartW2Attempt(parentCtx, task.WorktreePath, task, tr.auditSinkRef()); err != nil {
 			tr.destroyOnStartError(task)
 			tr.failTaskWithFailureClass(task.ID, "sandbox w2: "+err.Error(), model.FailureClassSandboxDenied)
@@ -1759,7 +1802,9 @@ func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resume
 		phaseStart = now
 	}
 	if err := tr.sandboxMixedModeGate(task); err != nil {
-		tr.destroyOnStartError(task)
+		// 混合模式冲突是调度拒绝（临时），不是环境失效：保留续问任务保活的
+		// 沙箱 attempt，不能 destroyOnStartError 清掉会话/租约/私有根。
+		tr.releaseSandboxIdleOnGateReject(task)
 		tr.failTaskWithFailureClass(task.ID, err.Error(), model.FailureClassSandboxDenied)
 		return
 	}
@@ -1834,7 +1879,8 @@ func (tr *TaskRunner) runACP(parentCtx context.Context, task *model.Task, resume
 	}
 	markSandboxPhase("sandboxInitGate")
 	// M2-6b：沙箱每 Attempt 记录 refs/heads/task/** 快照（best_effort 检测守卫）。
-	if task.IsSandbox() {
+	// 个人并发模式下不登记（并行任务各自更新 task ref，cross-task 检测会误伤）。
+	if task.IsSandbox() && !tr.concurrentRepoAllowed() {
 		if _, err := StartW2Attempt(parentCtx, task.WorktreePath, task, tr.auditSinkRef()); err != nil {
 			tr.destroyOnStartError(task)
 			tr.failTaskWithFailureClass(task.ID, "sandbox w2: "+err.Error(), model.FailureClassSandboxDenied)
@@ -3507,6 +3553,8 @@ func (tr *TaskRunner) transition(taskID string, target model.TaskStatus, mutator
 		// 非沙箱保持原行为（仅 releaseSandboxFS + cleanup no-op，不强制关会话）。
 		if updated != nil && updated.IsSandbox() {
 			tr.onSandboxTerminal(updated, target)
+			// 沙箱标题会话要用已物化租约：终态 idle 保活期内再异步生成，不阻塞收尾。
+			tr.GenerateTitleAsync(taskID)
 		} else {
 			tr.finalizeSandboxTaskResources(updated, sandboxCloseReasonForStatus(target))
 		}

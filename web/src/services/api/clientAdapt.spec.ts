@@ -33,4 +33,12 @@ describe('adaptTask：沙箱布局与旧任务兼容', () => {
     expect(t.failureClass).toBe('sandbox_denied')
     expect(t.sandboxMode).toBe('sandbox')
   })
+
+  it('无 title 且 prompt 含 L1 注入块 → 兜底标题只取用户消息，不含 L1', () => {
+    const prompt =
+      '--- L1 全局 · config.yaml ---\n（未配置全局系统提示词）\n\n--- 用户消息 ---\n帮我修复登录超时'
+    const t = adaptTask(dto({ prompt, title: '' }))
+    expect(t.title).toBe('帮我修复登录超时')
+    expect(t.title).not.toContain('L1')
+  })
 })

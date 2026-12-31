@@ -274,3 +274,34 @@ func TestSessions(t *testing.T) {
 	}
 	_ = time.Now
 }
+
+func TestSessionTitle_FallbackOnlyUserContent(t *testing.T) {
+	// Prompt 含注入块 + 用户消息围栏：只取围栏后的用户消息。
+	prompt := "--- L1 全局 · config.yaml ---\n（未配置全局系统提示词）\n\n--- 用户消息 ---\n帮我修复登录超时"
+	tk := &model.Task{ID: "t1", Prompt: prompt}
+	if got := sessionTitle(tk); got != "帮我修复登录超时" {
+		t.Fatalf("sessionTitle=%q want 用户消息", got)
+	}
+	// EventUser 优先于 Prompt。
+	tk.Events = []model.TaskEvent{{Type: model.EventUser, Text: "事件里的消息"}}
+	if got := sessionTitle(tk); got != "事件里的消息" {
+		t.Fatalf("EventUser 优先 sessionTitle=%q", got)
+	}
+	// 压成单行。
+	tk.Events = nil
+	tk.Prompt = "--- 用户消息 ---\n第一行\n第二行"
+	if got := sessionTitle(tk); got != "第一行 第二行" {
+		t.Fatalf("单行折叠 sessionTitle=%q", got)
+	}
+	// 限长 24 个 rune（+ …）。
+	long := strings.Repeat("字", 30)
+	tk.Prompt = "--- 用户消息 ---\n" + long
+	got := sessionTitle(tk)
+	if got != strings.Repeat("字", 24)+"…" {
+		t.Fatalf("限长 24 sessionTitle=%q", got)
+	}
+	// 空用户消息退回 ID。
+	if got := sessionTitle(&model.Task{ID: "t2"}); got != "t2" {
+		t.Fatalf("空 prompt sessionTitle=%q want t2", got)
+	}
+}

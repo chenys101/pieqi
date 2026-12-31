@@ -428,8 +428,10 @@ func (p *sandboxPoolProvisioner) provisionOne(ctx context.Context, key SandboxPo
 	if merr := rt.MaterializePoolLease(ctx, task); merr != nil {
 		return fmt.Errorf("materialize pool lease: %w", merr)
 	}
-	if _, werr := StartW2Attempt(gitCtx, worktreePath, task, tr.auditSinkRef()); werr != nil {
-		return fmt.Errorf("sandbox w2: %w", werr)
+	if !tr.concurrentRepoAllowed() {
+		if _, werr := StartW2Attempt(gitCtx, worktreePath, task, tr.auditSinkRef()); werr != nil {
+			return fmt.Errorf("sandbox w2: %w", werr)
+		}
 	}
 	if locked {
 		rt.releaseRepoSessionLock(task)

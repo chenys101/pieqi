@@ -635,6 +635,11 @@ func (f *BotFlow) handleMessage(msg model.Message, content, modelOverride string
 		// 任务生命周期独立于 IM 消息：用 Background 派生（同 TaskRunner.Start 的约定）。
 		f.start(context.Background(), created)
 	}
+	// 异步生成一句话标题（大模型摘要，只概括用户消息）：与手工建任务同入口，不阻塞建任务；
+	// 沙箱任务在终态（租约已物化）后由 transition 钩子再触发。
+	if r := f.taskRunner(); r != nil {
+		r.GenerateTitleAsync(created.ID)
+	}
 	f.log().Info("bot task created",
 		zap.String("task", created.ID), zap.String("bot", bot.ID),
 		zap.String("channel", string(msg.Channel)),

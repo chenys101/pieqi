@@ -253,7 +253,7 @@ const showPromote = computed(() => canPromoteToRequirement(task.value))
             :usage="isMobile ? task.usage : undefined"
             :agent-label="isMobile ? agentLabel : ''"
             :agent-title="agentTitle"
-            @send="onSendPrompt"
+            :send-async="onSendPrompt"
             @cancel="cancel"
             @switch-model="switchModel"
             @switch-mode="switchMode"

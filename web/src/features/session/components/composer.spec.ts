@@ -828,3 +828,41 @@ describe('粘贴提示的可发现性', () => {
     expect(host.querySelector('[data-testid="composer-paste-hint"]')).toBeNull()
   })
 })
+
+describe('InterveneInput 提交失败', () => {
+  it('异步提交失败：保留输入内容并标记未正常提交，支持修改后重试', async () => {
+    let fail = true
+    const sendAsync = vi.fn(async () => {
+      if (fail) {
+        fail = false
+        throw new Error('409 sandbox mixed mode conflict')
+      }
+    })
+    const { host } = mount(InterveneInput, { canCancel: false, canSend: true, sendAsync })
+    const send = () => host.querySelector('button[aria-label="发送"]') as HTMLButtonElement
+
+    await type(host, '补充一句')
+    send().click()
+    await nextTick()
+    await Promise.resolve()
+    await nextTick()
+
+    expect(sendAsync).toHaveBeenCalledWith('补充一句', [])
+    // 失败：输入框内容不清空，且显示未正常提交标志
+    expect(ta(host).value).toBe('补充一句')
+    const err = host.querySelector('[data-testid="composer-submit-error"]')
+    expect(err?.textContent).toContain('未正常提交')
+    expect(err?.textContent).toContain('409 sandbox mixed mode conflict')
+    expect((ta(host) as HTMLTextAreaElement).disabled).toBe(false)
+
+    // 修改后重试成功：清空输入并移除失败标志
+    await type(host, '补充一句（修改后）')
+    send().click()
+    await nextTick()
+    await Promise.resolve()
+    await nextTick()
+    expect(sendAsync).toHaveBeenLastCalledWith('补充一句（修改后）', [])
+    expect(ta(host).value).toBe('')
+    expect(host.querySelector('[data-testid="composer-submit-error"]')).toBeNull()
+  })
+})

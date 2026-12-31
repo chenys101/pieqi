@@ -40,9 +40,13 @@ type settingsDto struct {
 	// E2EBrowserPath 沙箱真机 e2e 的钉版 headless shell 目录（绝对路径）。
 	// 空 = 未配置，沙箱 e2e 通道停用（宿主通道不受影响）。始终下发（不用 omitempty）。
 	E2EBrowserPath string `json:"e2e_browser_path"`
+	// SandboxEnabledDefault 服务端全局沙箱默认（config.yaml sandbox.enabled，只读）。
+	// 新建任务未显式传 sandbox_enabled 时后端按此值决定（见 sandboxRequestedForCreate）；
+	// 下发它，前端新建任务页的开关才能与真实生效值一致，而不是恒定显示关。
+	SandboxEnabledDefault bool `json:"sandbox_enabled_default"`
 }
 
-func toSettingsDTO(s core.Settings) settingsDto {
+func toSettingsDTO(s core.Settings, sandboxEnabledDefault bool) settingsDto {
 	recipes := s.TrustedRecipes
 	if recipes == nil {
 		recipes = []string{}
@@ -64,11 +68,17 @@ func toSettingsDTO(s core.Settings) settingsDto {
 		TrustedRecipes:          recipes,
 		// 空串也必须下发（不能 omitempty）：前端要用它区分"没配"与"配了"，
 		// 决定新建任务页项目选择器的默认形态。
-		DefaultProjectPath: s.DefaultProjectPath,
-		DefaultWorkflowID:  s.DefaultWorkflowID,
-		Agents:             agents,
-		E2EBrowserPath:     s.E2EBrowserPath,
+		DefaultProjectPath:    s.DefaultProjectPath,
+		DefaultWorkflowID:     s.DefaultWorkflowID,
+		Agents:                agents,
+		E2EBrowserPath:        s.E2EBrowserPath,
+		SandboxEnabledDefault: sandboxEnabledDefault,
 	}
+}
+
+// sandboxEnabledDefault 服务端全局沙箱默认（启动配置，不可经设置页热改）。
+func (s *Server) sandboxEnabledDefault() bool {
+	return s != nil && s.cfg != nil && s.cfg.Sandbox.Enabled
 }
 
 // validateAgentSelection 校验 agent 选择写进来的名字是否都是已知 agent。
@@ -113,10 +123,10 @@ func (s *Server) getSettings(c *gin.Context) {
 	if s.settings == nil {
 		// 未接线：回落到出厂默认，而不是报错 —— 前端只有一份渲染逻辑，
 		// 不该为"后端没接上"长一套降级界面。
-		c.JSON(http.StatusOK, toSettingsDTO(core.DefaultSettings()))
+		c.JSON(http.StatusOK, toSettingsDTO(core.DefaultSettings(), s.sandboxEnabledDefault()))
 		return
 	}
-	c.JSON(http.StatusOK, toSettingsDTO(s.settings.Get()))
+	c.JSON(http.StatusOK, toSettingsDTO(s.settings.Get(), s.sandboxEnabledDefault()))
 }
 
 // patchSettings 处理 PATCH /api/settings。补丁语义：未传字段保持不变。
@@ -185,5 +195,5 @@ func (s *Server) patchSettings(c *gin.Context) {
 			_ = s.workflows.SetDefaultID(id)
 		}
 	}
-	c.JSON(http.StatusOK, toSettingsDTO(next))
+	c.JSON(http.StatusOK, toSettingsDTO(next, s.sandboxEnabledDefault()))
 }

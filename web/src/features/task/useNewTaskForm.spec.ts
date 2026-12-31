@@ -102,10 +102,59 @@ describe('useNewTaskForm：运行环境三态提交', () => {
     expect(form.sandboxTouched.value).toBe(false)
   })
 
+  it('后端默认开沙箱 → 开关按默认显示为开，未触碰仍不提交 sandbox_enabled', async () => {
+    mocks.getSettings.mockResolvedValue({
+      default_project_path: '',
+      sandbox_enabled_default: true,
+    })
+    const form = readyForm()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(form.sandboxOn.value).toBe(true)
+    expect(form.sandboxTouched.value).toBe(false)
+    await form.submit()
+    expect(mocks.createTask.mock.calls.at(-1)?.[6]).toEqual({ sandboxEnabled: undefined, worktree: undefined })
+  })
+
+  it('后端默认开沙箱时用户显式关 → sandboxEnabled:false 覆盖默认', async () => {
+    mocks.getSettings.mockResolvedValue({
+      default_project_path: '',
+      sandbox_enabled_default: true,
+    })
+    const form = readyForm()
+    await new Promise((r) => setTimeout(r, 0))
+    form.setSandboxOn(false)
+    await form.submit()
+    expect(mocks.createTask.mock.calls.at(-1)?.[6]).toEqual({ sandboxEnabled: false, worktree: undefined })
+  })
+
   it('缺工作目录仍阻止提交（canSubmit / missingWorkdir 不回归）', () => {
     const form = mountForm()
     form.prompt.value = 'do it'
     expect(form.canSubmit.value).toBe(false)
     expect(form.missingWorkdir.value).toBe(true)
+  })
+})
+
+describe('useNewTaskForm：提交失败', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.getSettings.mockResolvedValue({ default_project_path: '' })
+  })
+
+  it('失败时保留提示词并标记未正常提交，可修改后重试', async () => {
+    mocks.createTask.mockRejectedValueOnce(new Error('409 conflict: sandbox mixed mode'))
+    const form = readyForm()
+    await form.submit()
+    expect(form.prompt.value).toBe('do it')
+    expect(form.submitError.value).toContain('409 conflict')
+    expect(mocks.error).toHaveBeenCalled()
+    expect(mocks.push).not.toHaveBeenCalled()
+
+    mocks.createTask.mockResolvedValueOnce(created)
+    form.prompt.value = 'do it (edited)'
+    await form.submit()
+    expect(form.prompt.value).toBe('do it (edited)')
+    expect(form.submitError.value).toBe('')
+    expect(mocks.push).toHaveBeenCalledWith('/sessions/t1')
   })
 })

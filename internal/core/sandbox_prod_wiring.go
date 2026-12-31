@@ -27,13 +27,13 @@ import (
 // sandbox.enabled=false（默认）不触发本装配；enabled=true 启动前 fail-closed，不静默降级。
 
 const (
-	SandboxWiringCodeDoctorInitFailed      = "sandbox_doctor_init_failed"
-	SandboxWiringCodeDoctorConfigInvalid   = "sandbox_doctor_config_invalid"
-	SandboxWiringCodeDoctorFailed          = "sandbox_doctor_failed"
-	SandboxWiringCodeDoctorUnhealthy       = "sandbox_doctor_unhealthy"
+	SandboxWiringCodeDoctorInitFailed    = "sandbox_doctor_init_failed"
+	SandboxWiringCodeDoctorConfigInvalid = "sandbox_doctor_config_invalid"
+	SandboxWiringCodeDoctorFailed        = "sandbox_doctor_failed"
+	SandboxWiringCodeDoctorUnhealthy     = "sandbox_doctor_unhealthy"
 	// SandboxWiringCodeAccountLocked 沙箱账户被锁定（瞬态，锁定窗口后自动解锁）：
 	// 调度器据此退避重试，而不是把整批票 fail-closed。
-	SandboxWiringCodeAccountLocked = "sandbox_account_locked"
+	SandboxWiringCodeAccountLocked         = "sandbox_account_locked"
 	SandboxWiringCodeProviderUnavailable   = "sandbox_provider_unavailable"
 	SandboxWiringCodeTransportUnavailable  = "sandbox_transport_unavailable"
 	SandboxWiringCodeAuditPathInvalid      = "sandbox_audit_path_invalid"
@@ -190,6 +190,9 @@ type SandboxWiringOptions struct {
 	LeaseMaxUses int
 	// RepoSessionLockTimeout same-repo session lock wait limit (<=0 uses default 10m queue wait).
 	RepoSessionLockTimeout time.Duration
+	// AllowConcurrentRepo 个人开发并发模式：为 true 时跳过同仓单会话锁，
+	// 允许同仓多个沙箱/非沙箱会话并行执行。
+	AllowConcurrentRepo bool
 	// SandboxIdleTTL idle sandbox resource destruction TTL (<=0 uses DefaultSandboxIdleTTL 15m,
 	// aligned with ACP idle reaper / pieqi.acp.idle_timeout).
 	SandboxIdleTTL time.Duration
@@ -238,6 +241,7 @@ type SandboxRuntime struct {
 	repoSessionMu              sync.Mutex
 	repoSessionHeld            map[string]*repoSessionHold
 	repoSessionTO              time.Duration
+	allowConcurrentRepo        bool
 	idleTTL                    time.Duration
 	cancelSettleTO             time.Duration
 	idleReaperMu               sync.Mutex
@@ -665,6 +669,7 @@ func AssembleSandboxRuntime(ctx context.Context, opts SandboxWiringOptions) (*Sa
 		repoSessionLocks:           sandbox.NewRepoSessionLockSet(dataRoot),
 		repoSessionHeld:            make(map[string]*repoSessionHold),
 		repoSessionTO:              opts.RepoSessionLockTimeout,
+		allowConcurrentRepo:        opts.AllowConcurrentRepo,
 		idleTTL:                    idleTTL,
 		cancelSettleTO:             settleTO,
 		doctorRefreshInterval:      opts.DoctorRefreshInterval,
@@ -927,6 +932,7 @@ func (rt *SandboxRuntime) AttachTaskRunner(tr *TaskRunner) {
 	tr.SetSandboxHasResources(rt.HasTaskResources)
 	tr.SetSandboxAttemptRetired(rt.IsTaskAttemptRetired)
 	tr.SetSandboxDataRoot(rt.dataRoot)
+	tr.SetAllowConcurrentRepo(rt.allowConcurrentRepo)
 	tr.sandboxHostEnv = append([]string(nil), rt.hostEnv...)
 	// Phase 2：池认领/回收路径需要同仓会话锁与 CleanupLeaseArtifacts 的运行时句柄。
 	tr.sandboxPoolMu.Lock()
@@ -1286,6 +1292,10 @@ func sandboxRepoSessionAttemptKey(task *model.Task) string {
 // closed with sandbox_repo_session_busy.
 func (rt *SandboxRuntime) acquireRepoSessionLock(ctx context.Context, task *model.Task) (bool, error) {
 	if rt == nil || task == nil || !task.IsSandbox() {
+		return false, nil
+	}
+	if rt.allowConcurrentRepo {
+		// 个人开发并发模式：不取同仓独占锁，多个沙箱/非沙箱会话可并行。
 		return false, nil
 	}
 	key := sandboxRepoSessionAttemptKey(task)

@@ -24,6 +24,12 @@ import type { PendingImage } from '@/types/image'
 
 const props = defineProps<{
   /**
+   * 异步提交函数（由会话页注入）：resolve = 已提交成功，reject = 未提交。
+   * 失败时保留输入框文本与图片，并在输入框上方显示「未正常提交」标志，支持修改后重试。
+   * 未注入时回退旧的 emit('send') 行为（测试/独立使用）。
+   */
+  sendAsync?: (text: string, images: PendingImage[]) => Promise<void>
+  /**
    * 输入框上方的常驻身份说明。规划会话页用它回答「我这句话发给谁」——
    * 这个身份必须写在常驻标题里，而不是 placeholder（首字一敲就看不见了）。
    */
@@ -103,6 +109,8 @@ const composing = computed(() => props.canSend)
 const text = ref('')
 const images = ref<PendingImage[]>([])
 const submitting = ref(false)
+/** 上次提交失败的原因；非空 = 显示「未正常提交」标志，输入内容保留可编辑。 */
+const sendError = ref('')
 const imagePicker = ref<{ open: (data: DataTransfer) => void } | null>(null)
 
 // 有图就算有内容 —— "只发一张图、不写字"是正当用法（让 agent 描述图片）。
@@ -119,12 +127,20 @@ const placeholder = computed(() => {
 async function onSend() {
   if (sendDisabled.value) return
   submitting.value = true
+  sendError.value = ''
   try {
-    emit('send', text.value.trim(), images.value)
+    if (props.sendAsync) {
+      await props.sendAsync(text.value.trim(), images.value)
+    } else {
+      emit('send', text.value.trim(), images.value)
+    }
+    // 只有确定提交成功才清空：失败时保留文本框与图片，用户可原地修改后重试。
     text.value = ''
     // 图发出去就清空：留在框里会让人以为"还没发"，且下一轮会重复带上
     // （而后端是**按轮**的，不会替我们记住）。
     images.value = []
+  } catch (err) {
+    sendError.value = err instanceof Error ? err.message : '提交失败'
   } finally {
     submitting.value = false
   }
@@ -176,10 +192,15 @@ function onPaste(data: DataTransfer | null) {
           <span class="text-[12.5px] font-semibold text-text">{{ composerTitle }}</span>
           <span v-if="composerHint" class="text-[11.5px] text-text-tertiary">{{ composerHint }}</span>
         </div>
+        <div v-if="sendError" class="mb-1.5 flex items-start gap-1.5 rounded-md border border-error/40 bg-error/10 px-2 py-1 text-[11.5px] text-error" role="alert" data-testid="composer-submit-error">
+          <span class="shrink-0 font-semibold">未正常提交</span>
+          <span class="min-w-0 flex-1 break-words">{{ sendError }}（内容已保留，可修改后重试）</span>
+        </div>
         <PromptInput
           v-model="text"
           :rows="composing ? 1 : 2"
           :max-height="composing ? COMPOSER_MAX_HEIGHT : undefined"
+          :invalid="!!sendError"
           aria-label="补充指令"
           :placeholder="placeholder"
           :disabled="!composing"

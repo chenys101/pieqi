@@ -125,12 +125,29 @@ func sessionTitle(t *model.Task) string {
 	if s := strings.TrimSpace(t.Title); s != "" {
 		return s
 	}
-	s := strings.TrimSpace(t.Prompt)
+	// 兜底标题只取用户消息，不含 Prompt 里的 L1/L3 等注入块。
+	s := ""
+	for _, ev := range t.Events {
+		if ev.Type == model.EventUser && strings.TrimSpace(ev.Text) != "" {
+			s = strings.TrimSpace(ev.Text)
+			break
+		}
+	}
+	if s == "" {
+		const marker = "--- 用户消息 ---\n"
+		if i := strings.LastIndex(t.Prompt, marker); i >= 0 {
+			s = strings.TrimSpace(t.Prompt[i+len(marker):])
+		}
+	}
+	if s == "" {
+		s = strings.TrimSpace(t.Prompt)
+	}
 	if s == "" {
 		return t.ID
 	}
-	if r := []rune(s); len(r) > 40 {
-		s = string(r[:40]) + "…"
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > 24 {
+		s = string(r[:24]) + "…"
 	}
 	return s
 }

@@ -467,6 +467,9 @@ func (tr *TaskRunner) destroySandboxTask(task *model.Task, reason string) error 
 	tr.sandboxLifecycleMu.Unlock()
 
 	closeReason := sandboxDestroyCloseReason(reason)
+	// 0) 关闭在途标题会话（沙箱内第二个 ACP 进程）：先取消并等它退出（含 Close），
+	// 再走 Close ACP 会话 → 释放锁 → Cleanup，保持 0.1 清理顺序。
+	tr.closeTitleSessionBeforeDestroy(task.ID)
 	// 1) Close ACP session / confirm process exit. Guard prevents onAgentSessionClosed
 	// from running cleanup before Close returns (preserves 0.1 strict order).
 	tr.beginSandboxPreCleanupClose(task.ID)

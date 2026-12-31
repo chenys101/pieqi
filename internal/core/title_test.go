@@ -1,7 +1,6 @@
 package core
 
 import (
-	"errors"
 	"os/exec"
 	"strings"
 	"testing"
@@ -401,45 +400,87 @@ func TestTitleOpenParamsNoWorkDir(t *testing.T) {
 	}
 }
 
-func TestSandboxTask_SkipsTitleGeneration(t *testing.T) {
+// TestTitleSourceText_StripsInjectedBlocks 标题只概括用户消息，不含 L1/L3/CTX 注入块。
+func TestTitleSourceText_StripsInjectedBlocks(t *testing.T) {
+	injected := "--- L1 全局 · config.yaml ---\n规则\n\n--- 用户消息 ---\n帮我修复登录超时\n"
+	if got := titleSourceText(&model.Task{Prompt: injected}); got != "帮我修复登录超时" {
+		t.Fatalf("Prompt 围栏后取用户消息 = %q", got)
+	}
+	// EventUser 优先于 Prompt
+	evMsg := "事件里的用户消息"
+	if got := titleSourceText(&model.Task{
+		Prompt: injected,
+		Events: []model.TaskEvent{
+			{Type: model.EventStatus, Text: "状态"},
+			{Type: model.EventUser, Text: "  " + evMsg + "  "},
+		},
+	}); got != evMsg {
+		t.Fatalf("EventUser 优先 = %q, want %q", got, evMsg)
+	}
+	// 普通 Prompt 原样（去首尾空白）
+	if got := titleSourceText(&model.Task{Prompt: "  修复标题不更新  "}); got != "修复标题不更新" {
+		t.Fatalf("普通 Prompt = %q", got)
+	}
+}
+
+// TestTitleOpenParamsFor_SandboxFailsClosed 沙箱标题会话缺少 FS/传输工厂时必须 fail-closed。
+func TestTitleOpenParamsFor_SandboxFailsClosed(t *testing.T) {
+	tr, _, _ := observedRunner(t)
+	dir := t.TempDir()
+	sb := &model.Task{
+		ID: "sb-title-failclosed", Agent: "codebuddy", ProjectPath: dir, WorktreePath: dir,
+		SandboxMode: model.SandboxModeSandbox, Status: model.TaskCompleted,
+	}
+	if _, err := tr.titleOpenParamsFor(sb); err == nil {
+		t.Fatal("沙箱任务未注入 sandboxFS / titleTransportFactory 时标题会话必须报错（fail-closed）")
+	}
+}
+
+// TestSandboxTask_TitleGenerationAfterTerminal 沙箱任务只在终态（租约已物化）后
+// 才排期标题；非终态不占 inflight、不排期，且沙箱标题后端不含 claude -p 宿主兜底。
+func TestSandboxTask_TitleGenerationAfterTerminal(t *testing.T) {
 	tr, store, logs := observedRunner(t)
 	dir := t.TempDir()
 	sb, err := store.Create(&model.Task{
-		ProjectID: "p-sb-title", Prompt: "沙箱任务不应生成标题", ProjectPath: dir,
-		WorktreePath: dir, SandboxMode: model.SandboxModeSandbox,
+		ProjectID:   "p-sb-title",
+		Prompt:      "--- L1 全局 · config.yaml ---\n规则\n\n--- 用户消息 ---\n沙箱任务生成标题",
+		ProjectPath: dir, WorktreePath: dir, SandboxMode: model.SandboxModeSandbox,
+		Status: model.TaskRunning,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if backends := tr.titleBackends(sb); len(backends) != 0 {
-		t.Fatalf("sandbox title backends=%d want 0", len(backends))
-	}
-	if _, err := tr.generateTitle(sb); !errors.Is(err, errTitleSandboxSkipped) {
-		t.Fatalf("generateTitle sandbox err=%v want errTitleSandboxSkipped", err)
+	for _, b := range tr.titleBackends(sb) {
+		if b.name == "claude -p" {
+			t.Fatalf("沙箱标题后端不得包含 claude -p 宿主兜底: %+v", b)
+		}
 	}
 	tr.titleClaudeBinary = "pieqi-nonexistent-binary-for-sandbox-title-test"
 	tr.GenerateTitleAsync(sb.ID)
-	if got, _ := store.Get(sb.ID); got == nil || got.Title != "" {
-		t.Fatalf("sandbox task title=%q want empty", got.Title)
+	if tr.titleInflight.Busy(sb.ID) {
+		t.Fatal("沙箱任务非终态时 GenerateTitleAsync 不得占用 inflight")
 	}
 	if n := tr.BackfillTitles(false); n != 0 {
-		t.Fatalf("BackfillTitles sandbox count=%d want 0", n)
+		t.Fatalf("非终态沙箱任务不得排期标题，BackfillTitles=%d", n)
 	}
-	// 非沙箱任务仍正常进入 Backfill，确认跳过仅限沙箱。
-	normal, err := store.Create(&model.Task{ProjectID: "p-title", Prompt: "普通任务", ProjectPath: dir})
-	if err != nil {
+	if got, _ := store.Get(sb.ID); got == nil || got.Title != "" {
+		t.Fatalf("沙箱任务非终态标题应保持空: %q", got.Title)
+	}
+
+	if _, err := store.Update(sb.ID, func(x *model.Task) bool { x.Status = model.TaskCompleted; return true }); err != nil {
 		t.Fatal(err)
 	}
-	if n := tr.BackfillTitles(true); n != 1 {
-		t.Fatalf("BackfillTitles mixed count=%d want 1 (normal only)", n)
+	if n := tr.BackfillTitles(false); n != 1 {
+		t.Fatalf("终态沙箱任务 BackfillTitles 应排期 1 条，got %d", n)
 	}
-	waitFor(t, 5*time.Second, "normal title failure warn", func() bool {
+	// 未接线 agent 会话（沙箱无 claude -p 兜底）→ 失败留 WARN，标题保持空。
+	waitFor(t, 5*time.Second, "sandbox title failure warn", func() bool {
 		return logs.FilterMessage("generate title failed; task keeps the heuristic title").Len() >= 1
 	})
+	waitFor(t, 5*time.Second, "sandbox title inflight release", func() bool {
+		return !tr.titleInflight.Busy(sb.ID)
+	})
 	if got, _ := store.Get(sb.ID); got == nil || got.Title != "" {
-		t.Fatalf("sandbox title mutated after backfill: %q", got.Title)
-	}
-	if got, _ := store.Get(normal.ID); got == nil || got.Title != "" {
-		t.Fatalf("normal title should remain heuristic on failure: %q", got.Title)
+		t.Fatalf("沙箱标题失败后应保持空标题，got %q", got.Title)
 	}
 }
